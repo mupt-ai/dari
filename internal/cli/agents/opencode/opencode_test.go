@@ -11,6 +11,37 @@ import (
 	"testing"
 )
 
+// OpenCode compacts against each model's own limit, so a model the router
+// serves a smaller window for must say so; one the router states no window
+// for keeps the 1M default.
+func TestModelsListTheRoutersContextWindows(t *testing.T) {
+	raw, err := openCodeConfig("http://localhost", "plugin", agents.Models{
+		Routing:        true,
+		Enabled:        []string{"openai/gpt-6.2-sol"},
+		ContextWindows: map[string]int{"dari/model/openai/gpt-6.2-sol": 272_000},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		Provider map[string]struct {
+			Models map[string]struct {
+				Limit map[string]int `json:"limit"`
+			} `json:"models"`
+		} `json:"provider"`
+	}
+	if err := json.Unmarshal([]byte(raw), &config); err != nil {
+		t.Fatal(err)
+	}
+	models := config.Provider["dari"].Models
+	if got := models["model/openai/gpt-6.2-sol"].Limit["context"]; got != 272_000 {
+		t.Errorf("gpt-6.2-sol context = %d, want the router's 272000", got)
+	}
+	if got := models["routing"].Limit["context"]; got != 1_000_000 {
+		t.Errorf("routing context = %d, want the 1000000 default", got)
+	}
+}
+
 func TestDirectModelsOfferThinkingVariants(t *testing.T) {
 	raw, err := openCodeConfig("http://localhost", "plugin", agents.Models{Routing: true, Enabled: []string{"openai/gpt-5.5"}})
 	if err != nil {
@@ -111,9 +142,6 @@ func TestBuildOpenCodeCommandInjectsSessionConfig(t *testing.T) {
 	}
 	if !model.Attachment || !slices.Contains(model.Modalities["input"], "image") {
 		t.Errorf("model does not accept images: %+v", model)
-	}
-	if model.Limit["context"] != 1_000_000 {
-		t.Errorf("context = %d", model.Limit["context"])
 	}
 
 	if len(config.Plugins) != 1 {

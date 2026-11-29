@@ -31,7 +31,7 @@ terminal:
 	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	models := agents.Models{Routing: true, Enabled: []string{"openai/gpt-6.1-sol"}}
+	models := agents.Models{Routing: true, Enabled: []string{"openai/gpt-6.1-sol"}, ContextWindows: map[string]int{"dari/model/openai/gpt-6.1-sol": 272_000}}
 	for range 2 {
 		if err := Setup(path, "https://routing.dari.dev/rtr_1", "dari_key", models); err != nil {
 			t.Fatal(err)
@@ -66,8 +66,11 @@ terminal:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Index(string(body), "dari/routing: {}") > strings.Index(string(body), "dari/model/openai/gpt-6.1-sol: {}") {
-		t.Fatalf("models are not in menu order:\n%s", body)
+	// Each model states the window Hermes compacts against: the router's, or
+	// the 1M default where the router states none.
+	routing, direct := strings.Index(string(body), "dari/routing: {context_length: 1000000}"), strings.Index(string(body), "dari/model/openai/gpt-6.1-sol: {context_length: 272000}")
+	if routing < 0 || direct < routing {
+		t.Fatalf("models do not state their windows in menu order:\n%s", body)
 	}
 	for _, comment := range []string{"# my Hermes setup", "# keep me"} {
 		if !strings.Contains(string(body), comment) {

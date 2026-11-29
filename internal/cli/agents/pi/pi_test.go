@@ -1,6 +1,7 @@
 package pi
 
 import (
+	"encoding/json"
 	"github.com/mupt-ai/dari/internal/cli/agents"
 	"os"
 	"path/filepath"
@@ -13,12 +14,23 @@ import (
 // loads it from its extensions directory, so no --extension is passed.
 func TestConfigurePointsTheInstalledExtensionAtTheRouter(t *testing.T) {
 	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
-	if err := Setup(os.Getenv("PI_CODING_AGENT_DIR"), "https://routing.test", "dak_1", agents.Models{Routing: true}); err != nil {
+	models := agents.Models{Routing: true, Enabled: []string{"openai/gpt-6.2-sol"}, ContextWindows: map[string]int{"dari/model/openai/gpt-6.2-sol": 272_000}}
+	if err := Setup(os.Getenv("PI_CODING_AGENT_DIR"), "https://routing.test", "dak_1", models); err != nil {
 		t.Fatal(err)
 	}
 	command := agents.Command{Path: "/pi", Args: []string{"-p", "review"}, Env: []string{agents.RoutingAPIKeyEnv + "=dari_route"}}
-	if err := Configure(&command, "https://routing.test/rtr_1", agents.Models{Routing: true}); err != nil {
+	if err := Configure(&command, "https://routing.test/rtr_1", models); err != nil {
 		t.Fatal(err)
+	}
+	// The extension reads each model's window from the launch, or from
+	// dari.json when Pi is run directly.
+	const windows = `{"dari/model/openai/gpt-6.2-sol":272000,"dari/routing":1000000}`
+	if got := agents.EnvironmentValue(command.Env, "DARI_CONTEXT_WINDOWS"); got != windows {
+		t.Errorf("DARI_CONTEXT_WINDOWS = %s, want %s", got, windows)
+	}
+	saved, err := readJSON(filepath.Join(os.Getenv("PI_CODING_AGENT_DIR"), "dari.json"))
+	if got, _ := json.Marshal(saved["contextWindows"]); err != nil || string(got) != windows {
+		t.Errorf("dari.json contextWindows = %s, %v; want %s", got, err, windows)
 	}
 	if command.Cleanup != nil {
 		t.Fatal("Pi command should not need cleanup")

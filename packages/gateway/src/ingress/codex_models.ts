@@ -3,27 +3,8 @@ import { createHash } from "node:crypto";
 import type { ReasoningEffort } from "@mupt-ai/dari-router/policy-engine";
 import type { ResolvedRouter } from "../types.js";
 import { CANONICAL_ROUTER_MODEL, explicitModelSlug } from "../protocol/input/router_model.js";
-import { catalogContextLimits } from "../models/canonical.js";
-import { effectiveContextWindow } from "../models/context_limits.js";
+import { listedContextWindow } from "../models/context_limits.js";
 import { modelSupportsHostedWebSearch } from "../providers/model_capabilities.js";
-
-const DEFAULT_CODEX_CONTEXT_WINDOW = 128_000;
-
-function codexRouterContextWindow(router: Pick<ResolvedRouter, "enabled_models" | "model_configs" | "allow_long_context">): number {
-  const windows = router.enabled_models.map((model) => {
-    const config = router.model_configs?.[model];
-    // A self-hosted gateway's configs state no limits, and a model its own
-    // provider serves there has no config: the catalog's limits apply.
-    const limits = config?.context_window == null && config?.standard_context_limit == null
-      ? catalogContextLimits(model, config?.provider)
-      : config;
-    const configured = effectiveContextWindow(limits, router.allow_long_context === true);
-    return typeof configured === "number" && Number.isFinite(configured) && configured > 0
-      ? Math.floor(configured)
-      : DEFAULT_CODEX_CONTEXT_WINDOW;
-  });
-  return windows.length > 0 ? Math.max(...windows) : DEFAULT_CODEX_CONTEXT_WINDOW;
-}
 
 function codexRouterSupportsHostedWebSearch(
   router: Pick<ResolvedRouter, "enabled_models" | "model_configs">
@@ -161,7 +142,7 @@ function codexCatalogEntries(
       displayName: "Dari Routing",
       description: "Routes Codex HTTP Responses requests through the configured Dari model router.",
       priority: 0,
-      contextWindow: codexRouterContextWindow(router),
+      contextWindow: listedContextWindow(router, router.enabled_models),
       hostedWebSearch: codexRouterSupportsHostedWebSearch(router),
       imageInput: router.enabled_models.some(imageInputFor),
     })]),
@@ -171,7 +152,7 @@ function codexCatalogEntries(
         displayName: model,
         description: `Serves ${model} directly, without routing.`,
         priority: index + 1,
-        contextWindow: codexRouterContextWindow({ ...router, enabled_models: [model] }),
+        contextWindow: listedContextWindow(router, [model]),
         hostedWebSearch: codexRouterSupportsHostedWebSearch({ ...router, enabled_models: [model] }),
         imageInput: imageInputFor(model),
         ...codexThinkingChoices(router, model),

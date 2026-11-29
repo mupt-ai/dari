@@ -38,6 +38,24 @@ for (const outcome of ["session_compact", "session_compact_failed"]) {
   });
 }
 
+// Pi compacts against the window a model is registered with: the launch's for
+// that model, or 1M for a model the router states no window for.
+test("Pi registers each model with the launch's context window", () => {
+  process.env.DARI_MODELS = JSON.stringify(["dari/routing", "dari/model/openai/gpt-6.2-sol"]);
+  process.env.DARI_CONTEXT_WINDOWS = JSON.stringify({ "dari/model/openai/gpt-6.2-sol": 272000 });
+  let provider: any;
+  try {
+    extension({ registerProvider(_name: string, config: any) { provider = config; }, on() {} });
+  } finally {
+    delete process.env.DARI_MODELS;
+    delete process.env.DARI_CONTEXT_WINDOWS;
+  }
+  expect(provider.models.map((model: any) => [model.id, model.contextWindow])).toEqual([
+    ["dari/routing", 1000000],
+    ["dari/model/openai/gpt-6.2-sol", 272000],
+  ]);
+});
+
 // The web search tool, driven with a stubbed fetch standing in for the router.
 afterEach(() => { delete process.env.DARI_ROUTING_API_KEY; });
 

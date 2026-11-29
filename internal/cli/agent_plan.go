@@ -78,17 +78,17 @@ func routerModels(ctx context.Context, baseURL, key, agent string) (agents.Model
 	if err := json.NewDecoder(resp.Body).Decode(&catalog); err != nil {
 		return agents.Models{}, fmt.Errorf("decode router models: %w", err)
 	}
-	models := agents.Models{RemoteCompaction: catalog.RemoteCompaction == "v2"}
+	models := agents.Models{RemoteCompaction: catalog.RemoteCompaction == "v2", ContextWindows: map[string]int{}}
 	for _, model := range catalog.Models {
 		if model.Slug == agents.RoutingModel {
 			models.Routing = true
 		} else if id, ok := strings.CutPrefix(model.Slug, agents.ExplicitModelPrefix); ok {
 			models.Enabled = append(models.Enabled, id)
+		} else {
+			continue
 		}
-	}
-	for _, model := range catalog.Models {
-		if model.Slug == models.Stable() {
-			models.ContextWindow = model.ContextWindow
+		if model.ContextWindow > 0 {
+			models.ContextWindows[model.Slug] = model.ContextWindow
 		}
 	}
 	return models, nil

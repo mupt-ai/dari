@@ -3,7 +3,8 @@
 // turns remain on the current lease, and a link to the conversation in
 // Activity. It also gives Pi a `web_search` tool when the router has a model
 // that can search. A `dari pi` launch supplies the status renderer, the models
-// to offer, the router's base URL, and its key through the environment; `pi`
+// to offer with their context windows, the router's base URL, and its key
+// through the environment; `pi`
 // run directly reads the same from dari.json, which setup saves beside Pi's
 // settings.
 import { readFileSync } from "node:fs";
@@ -75,6 +76,10 @@ export default function (pi: any) {
   const models: string[] = process.env.DARI_MODELS
     ? JSON.parse(process.env.DARI_MODELS)
     : saved.models ?? ["dari/routing"]
+  // The window Pi compacts against on each model.
+  const contextWindows: Record<string, number> = process.env.DARI_CONTEXT_WINDOWS
+    ? JSON.parse(process.env.DARI_CONTEXT_WINDOWS)
+    : saved.contextWindows ?? {}
   const routingBaseURL = process.env.DARI_ROUTING_BASE_URL ?? saved.baseUrl ?? "https://routing.dari.dev"
   pi.registerProvider("dari", {
     name: "Dari",
@@ -88,7 +93,7 @@ export default function (pi: any) {
       reasoning: id !== "dari/routing",
       input: ["text", "image"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: 1000000,
+      contextWindow: contextWindows[id] ?? 1000000,
       maxTokens: 128000
     }))
   });

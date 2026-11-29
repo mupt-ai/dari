@@ -108,7 +108,7 @@ func local(_ context.Context, command agents.Command, local agents.Local) (agent
 	if err != nil {
 		return command, err
 	}
-	id := agents.Models{Enabled: []string{"local/" + local.Model}, ContextWindow: local.Window}.Default()
+	id := agents.Models{Enabled: []string{"local/" + local.Model}}.Default()
 	command.Args = agents.InsertBeforeDoubleDash(command.Args, []string{"--model", id})
 	env := map[string]string{
 		"ANTHROPIC_BASE_URL":                       url,

@@ -29,6 +29,11 @@ func Configure(command *agents.Command, baseURL string, models agents.Models) er
 		return fmt.Errorf("encode Pi models: %w", err)
 	}
 	status["DARI_MODELS"] = string(menu)
+	windows, err := json.Marshal(contextWindows(models))
+	if err != nil {
+		return fmt.Errorf("encode Pi context windows: %w", err)
+	}
+	status["DARI_CONTEXT_WINDOWS"] = string(windows)
 	command.Env = agents.WithEnvironment(command.Env, status)
 	args := []string{"--provider", "dari"}
 	// Pi loads the provider extension Setup installed on its own. A launch
@@ -52,6 +57,15 @@ func Configure(command *agents.Command, baseURL string, models agents.Models) er
 	}
 	command.Args = agents.InsertBeforeDoubleDash(command.Args, args)
 	return nil
+}
+
+// contextWindows is the window Pi compacts against on each menu model.
+func contextWindows(models agents.Models) map[string]int {
+	windows := map[string]int{}
+	for _, model := range models.Menu() {
+		windows[model] = models.ContextWindow(model)
+	}
+	return windows
 }
 
 // installed reports whether Pi's extensions directory has this provider

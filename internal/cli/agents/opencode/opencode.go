@@ -188,7 +188,7 @@ func openCodeSettings(baseURL, pluginDirectory, apiKey string, models agents.Mod
 			"attachment": true,
 			"reasoning":  model != agents.RoutingModel,
 			"tool_call":  true,
-			"limit":      map[string]int{"context": 1_000_000, "output": 128_000},
+			"limit":      map[string]int{"context": models.ContextWindow(model), "output": 128_000},
 			"modalities": map[string][]string{"input": {"text", "image"}, "output": {"text"}},
 		}
 		if model != agents.RoutingModel {

@@ -133,7 +133,7 @@ func local(ctx context.Context, command agents.Command, local agents.Local) (age
 	if err != nil {
 		return command, err
 	}
-	models := agents.Models{Enabled: []string{"local/" + local.Model}, ContextWindow: local.Window}
+	models := agents.Models{Enabled: []string{"local/" + local.Model}}
 	Configure(&command, url, models)
 	if err := PrepareCatalog(ctx, &command, key, url, models); err != nil {
 		return command, err

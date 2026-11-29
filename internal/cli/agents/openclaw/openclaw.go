@@ -106,7 +106,7 @@ func provider(baseURL, key string, models agents.Models) map[string]any {
 			"name":          name,
 			"reasoning":     reasoning,
 			"input":         []string{"text", "image"},
-			"contextWindow": 1_000_000,
+			"contextWindow": models.ContextWindow(model),
 			"maxTokens":     128_000,
 			// OpenClaw sends a chosen thinking level only to a model that
 			// claims reasoning_effort support; the router picks it for routing.

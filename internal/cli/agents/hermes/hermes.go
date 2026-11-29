@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -114,12 +115,16 @@ type providerEntry struct {
 }
 
 func newProviderEntry(baseURL, key string, models agents.Models) providerEntry {
-	// Keep the menu's order, default first, in Hermes's model picker.
+	// Keep the menu's order, default first, in Hermes's model picker. Hermes
+	// compacts against the window a model states here.
 	offered := yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 	for _, id := range models.Menu() {
 		offered.Content = append(offered.Content,
 			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: id},
-			&yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Style: yaml.FlowStyle})
+			&yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Style: yaml.FlowStyle, Content: []*yaml.Node{
+				{Kind: yaml.ScalarNode, Tag: "!!str", Value: "context_length"},
+				{Kind: yaml.ScalarNode, Tag: "!!int", Value: strconv.Itoa(models.ContextWindow(id))},
+			}})
 	}
 	return providerEntry{
 		Name:                  "Dari",

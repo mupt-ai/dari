@@ -259,13 +259,19 @@ func TestPickerListsEveryChosenModel(t *testing.T) {
 }
 
 func TestClaudeCompactsAgainstTheRoutersContextWindow(t *testing.T) {
+	// The session's one window is the stable model's, whichever the router
+	// lists first; a router that states none leaves the 1M default.
 	for _, tc := range []struct {
-		window int
-		want   string
-	}{{272_000, "272000"}, {0, "1000000"}} {
-		env := routingEnvironment("dari_route", "https://routing.dari.dev", "", false, agents.Models{Routing: true, ContextWindow: tc.window})
+		windows map[string]int
+		want    string
+	}{
+		{map[string]int{"dari/routing": 272_000, "dari/model/anthropic/claude-opus-5": 1_000_000}, "272000"},
+		{nil, "1000000"},
+	} {
+		models := agents.Models{Routing: true, Enabled: []string{"anthropic/claude-opus-5"}, ContextWindows: tc.windows}
+		env := routingEnvironment("dari_route", "https://routing.dari.dev", "", false, models)
 		if got := env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"]; got != tc.want {
-			t.Errorf("window %d: CLAUDE_CODE_MAX_CONTEXT_TOKENS = %q, want %q", tc.window, got, tc.want)
+			t.Errorf("windows %v: CLAUDE_CODE_MAX_CONTEXT_TOKENS = %q, want %q", tc.windows, got, tc.want)
 		}
 	}
 }

@@ -125,7 +125,9 @@ func routingEnvironment(key, baseURL, headers string, claudeAI bool, models agen
 		"ANTHROPIC_API_KEY":                "",
 		customHeadersEnv:                   customHeaders(headers, headerKey),
 		"CLAUDE_CODE_GATEWAY_HINT_HEADERS": "1",
-		"CLAUDE_CODE_MAX_CONTEXT_TOKENS":   strconv.Itoa(contextWindow(models)),
+		// Claude Code takes one window for the session, so it is the stable
+		// model's, which no /model pick changes.
+		"CLAUDE_CODE_MAX_CONTEXT_TOKENS": strconv.Itoa(models.ContextWindow(models.Stable())),
 		// The classifier's requests are background work, which Dari serves on
 		// the cheapest model for dari/routing, with or without the plan.
 		autoModeModelEnv: agents.RoutingModel,
@@ -138,17 +140,6 @@ func routingEnvironment(key, baseURL, headers string, claudeAI bool, models agen
 		env[subagentModelEnv] = agents.RoutingModel
 	}
 	return env
-}
-
-// contextWindow is the window Claude Code compacts against: the router's for
-// the session's stable model, so compaction runs before a model's
-// standard-price limit rejects the prompt. Without one it keeps the 1M
-// window most of Dari's models serve.
-func contextWindow(models agents.Models) int {
-	if models.ContextWindow > 0 {
-		return models.ContextWindow
-	}
-	return 1_000_000
 }
 
 // customHeaders is an ANTHROPIC_CUSTOM_HEADERS value, one "Name: value" per

@@ -33,7 +33,7 @@ func local(_ context.Context, command agents.Command, local agents.Local) (agent
 	if err != nil {
 		return command, err
 	}
-	id := agents.Models{Enabled: []string{"local/" + local.Model}, ContextWindow: local.Window}.Default()
+	id := agents.Models{Enabled: []string{"local/" + local.Model}}.Default()
 	command.Args = agents.InsertBeforeDoubleDash(command.Args, []string{"--model", id, "-c", "endpoint_transport.base_url=" + strconv.Quote(url+"/v1"), "-c", `endpoint_transport.auth="bearer"`})
 	command.Env = agents.WithEnvironment(command.Env, map[string]string{"META_API_KEY": key, "MUSE_NO_AUTO_UPDATE": "1"})
 	return command, nil

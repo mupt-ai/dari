@@ -43,10 +43,20 @@ type Models struct {
 	// RemoteCompaction is set when the router accepts Codex's native
 	// (compaction_trigger) compaction protocol.
 	RemoteCompaction bool
-	// ContextWindow is the prompt size in tokens the router serves for the
-	// Stable model before its standard-price limits reject it; 0 when the
-	// router does not say.
-	ContextWindow int
+	// ContextWindows is the prompt size in tokens the router serves for each
+	// menu model before its standard-price limits reject it. A model the
+	// router states none for is absent.
+	ContextWindows map[string]int
+}
+
+// ContextWindow is the window an agent compacts against on a menu model: the
+// router's, so compaction runs before a model's standard-price limit rejects
+// the prompt. Without one it is the 1M window most of Dari's models serve.
+func (m Models) ContextWindow(model string) int {
+	if window := m.ContextWindows[model]; window > 0 {
+		return window
+	}
+	return 1_000_000
 }
 
 // Default is the model a launch starts on: the user's saved pick while the

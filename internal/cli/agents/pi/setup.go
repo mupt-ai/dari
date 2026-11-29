@@ -98,6 +98,7 @@ func Setup(dir, baseURL, key string, models agents.Models) error {
 		"baseUrl":          baseURL,
 		"apiKey":           key,
 		"models":           models.Menu(),
+		"contextWindows":   contextWindows(models),
 		"statusExecutable": executable,
 	}); err != nil {
 		return err

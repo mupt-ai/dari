@@ -53,7 +53,8 @@ func TestSetupMakesDariTheDefaultAndRemoveRestoresIt(t *testing.T) {
 	writeModel(`{"primary":"openai/gpt-6","fallbacks":["anthropic/claude-sonnet-4-6"]}`)
 	ctx := context.Background()
 
-	if err := Setup(ctx, executable, "https://routing.dari.dev/rtr_1", "dari_key", agents.Models{Routing: true, Enabled: []string{"openai/gpt-6.1-sol"}}); err != nil {
+	models := agents.Models{Routing: true, Enabled: []string{"openai/gpt-6.1-sol"}, ContextWindows: map[string]int{"dari/model/openai/gpt-6.1-sol": 272_000}}
+	if err := Setup(ctx, executable, "https://routing.dari.dev/rtr_1", "dari_key", models); err != nil {
 		t.Fatal(err)
 	}
 	var patch struct {
@@ -64,9 +65,10 @@ func TestSetupMakesDariTheDefaultAndRemoveRestoresIt(t *testing.T) {
 				API     string            `json:"api"`
 				Headers map[string]string `json:"headers"`
 				Models  []struct {
-					ID        string          `json:"id"`
-					Reasoning bool            `json:"reasoning"`
-					Compat    map[string]bool `json:"compat"`
+					ID            string          `json:"id"`
+					Reasoning     bool            `json:"reasoning"`
+					ContextWindow int             `json:"contextWindow"`
+					Compat        map[string]bool `json:"compat"`
 				} `json:"models"`
 			} `json:"providers"`
 		} `json:"models"`
@@ -88,6 +90,11 @@ func TestSetupMakesDariTheDefaultAndRemoveRestoresIt(t *testing.T) {
 	if len(dari.Models) != 2 || dari.Models[0].ID != "dari/routing" || dari.Models[0].Reasoning || !dari.Models[1].Reasoning || !dari.Models[0].Compat["sendSessionAffinityHeaders"] ||
 		dari.Models[0].Compat["supportsReasoningEffort"] || !dari.Models[1].Compat["supportsReasoningEffort"] {
 		t.Fatalf("models = %+v", dari.Models)
+	}
+	// Each model states the window OpenClaw compacts against: the router's, or
+	// the 1M default where the router states none.
+	if dari.Models[0].ContextWindow != 1_000_000 || dari.Models[1].ContextWindow != 272_000 {
+		t.Fatalf("context windows = %d, %d", dari.Models[0].ContextWindow, dari.Models[1].ContextWindow)
 	}
 	// Only the primary changes, so fallbacks the user configured remain.
 	if want := map[string]any{"primary": "dari/dari/routing"}; !reflect.DeepEqual(patch.Agents.Defaults.Model, want) {

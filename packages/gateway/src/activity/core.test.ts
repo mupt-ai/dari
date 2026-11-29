@@ -15,7 +15,7 @@ database.run(`create table organization_api_keys (
 database.run(`create table routing_requests (
   id text primary key, organization_id text not null, router_id text, api_key_id text, attributed_user_id text,
   received_at text not null, source_protocol text not null, request_kind text, conversation_id text, status text,
-  selected_model text, selected_provider text, provider_key_source text, decision_details text,
+  selected_model text, selected_provider text, provider_key_source text, selected_reasoning_effort text,
   provider_input_tokens integer, provider_cache_read_tokens integer, provider_cache_write_tokens integer,
   provider_output_tokens integer, provider_total_tokens integer, provider_total_cost_usd numeric,
   provider_pricing_known integer, provider_latency_ms integer, prefix_warm_tokens integer,
@@ -25,12 +25,12 @@ database.run(`insert into model_routers values ('rtr', 'Main')`);
 database.run(`insert into organization_api_keys values ('key_a', 'org', 'Laptop', 'dari_a', 'usr_ada', null)`);
 const insert = database.prepare(`insert into routing_requests
   (id, organization_id, router_id, api_key_id, attributed_user_id, received_at, source_protocol, request_kind,
-   conversation_id, status, selected_model, selected_provider, provider_key_source, decision_details,
+   conversation_id, status, selected_model, selected_provider, provider_key_source, selected_reasoning_effort,
    provider_input_tokens, provider_total_tokens, provider_total_cost_usd, provider_pricing_known, provider_latency_ms,
    prefix_warm_tokens, benchmark_model_id, benchmark_replay_cost_usd, model_switched)
   values (?, 'org', 'rtr', 'key_a', 'usr_ada', ?, 'openai_chat', ?, 'c1', ?, ?, ?, 'managed', ?, 10, 12, ?, ?, ?, ?, 'big', ?, 0)`);
 insert.run("r1", "2026-03-02T01:00:00.000000Z", "user_message", "completed", "small", "openai", null, "0.5", 1, 100, 0, "2");
-insert.run("r2", "2026-03-02T02:00:00.123456Z", "tool_continuation", "completed", "big", "openai", '{"selected_reasoning_effort":"high"}', "0.25", 1, 300, 5, "0.25");
+insert.run("r2", "2026-03-02T02:00:00.123456Z", "tool_continuation", "completed", "big", "openai", "high", "0.25", 1, 300, 5, "0.25");
 insert.run("r3", "2026-03-03T01:00:00.000000Z", "user_message", "provider_error", null, null, null, null, 0, null, 0, null);
 
 const platform = {} as ActivityPlatform;

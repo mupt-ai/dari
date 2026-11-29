@@ -14,7 +14,7 @@ database.run(`create table routing_requests (
   id text primary key, organization_id text not null, router_id text, api_key_id text, attributed_user_id text,
   received_at text not null, source_protocol text not null, request_kind text, conversation_id text,
   agent_session_id text, selected_model text, selected_provider text, provider_key_source text, status text,
-  decision_details text, provider_total_tokens integer, provider_cache_read_tokens integer,
+  selected_reasoning_effort text, provider_total_tokens integer, provider_cache_read_tokens integer,
   provider_total_cost_usd numeric, provider_pricing_known integer)`);
 database.run(`insert into users values ('usr_ada', 'ada@example.com', 'Ada'), ('usr_bob', 'bob@example.com', null)`);
 database.run(`insert into organization_api_keys values
@@ -22,10 +22,10 @@ database.run(`insert into organization_api_keys values
   ('key_b', 'org', 'CI', 'dari_b', null, '2026-01-01T00:00:00.000000Z')`);
 const insert = database.prepare(`insert into routing_requests
   (id, organization_id, router_id, api_key_id, attributed_user_id, received_at, source_protocol, request_kind,
-   conversation_id, selected_model, selected_provider, decision_details, provider_total_tokens,
+   conversation_id, selected_model, selected_provider, selected_reasoning_effort, provider_total_tokens,
    provider_cache_read_tokens, provider_total_cost_usd)
   values (?, 'org', 'rtr', ?, ?, ?, 'openai_chat', ?, ?, ?, 'openai', ?, ?, 5, ?)`);
-insert.run("r1", "key_a", "usr_ada", "2026-03-02T01:00:00.000000Z", "user_message", "c1", "gpt", '{"selected_reasoning_effort":"high"}', 100, "0.5");
+insert.run("r1", "key_a", "usr_ada", "2026-03-02T01:00:00.000000Z", "user_message", "c1", "gpt", "high", 100, "0.5");
 insert.run("r2", "key_a", "usr_ada", "2026-03-02T02:00:00.250000Z", "tool_result", "c1", "gpt", null, 50, "0.25");
 insert.run("r3", "key_a", "usr_bob", "2026-03-03T01:00:00.000000Z", "user_message", "c2", null, null, 10, null);
 insert.run("r4", "key_b", null, "2026-03-03T02:00:00.000000Z", "user_message", "c3", "gpt", null, 7, "1");

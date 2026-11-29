@@ -191,13 +191,30 @@ export function criteria(db: ActivityDb, organizationId: string, filters: Activi
   return sql`(${baseCriteria(db, organizationId, filters)} and ${dimensionCriteria(filters)})`;
 }
 
-/** The zero-based time bucket of a request row. */
-export function bucketIndex(db: ActivityDb, filters: ActivityFilters): Sql {
+/**
+ * The time bucket of a request row, to group by. Postgres bins the timestamp
+ * itself, which costs far less per row than epoch arithmetic and lets it hash
+ * the groups instead of sorting a week of rows. The start is written into the
+ * SQL rather than bound, so `bucketIndex` repeats this exact expression and
+ * Postgres reads it from the group.
+ */
+export function bucket(db: ActivityDb, filters: ActivityFilters): Sql {
+  if (db.dialect === "postgres") {
+    return sql`date_bin(interval '${filters.bucketSeconds} seconds', r.received_at, ${inlineStart(filters)})`;
+  }
   const start = timestamp(db, filters.start);
-  const seconds = db.dialect === "postgres"
-    ? sql`extract(epoch from (r.received_at - ${start}))`
-    : sql`(unixepoch(r.received_at, 'subsec') - unixepoch(${start}, 'subsec'))`;
-  return sql`floor(${seconds} / ${filters.bucketSeconds})`;
+  return sql`floor((unixepoch(r.received_at, 'subsec') - unixepoch(${start}, 'subsec')) / ${filters.bucketSeconds})`;
+}
+
+/** The zero-based time bucket of a request row, as a query grouped by `bucket` selects it. */
+export function bucketIndex(db: ActivityDb, filters: ActivityFilters): Sql {
+  if (db.dialect === "sqlite") return bucket(db, filters);
+  return sql`floor(extract(epoch from (${bucket(db, filters)} - ${inlineStart(filters)})) / ${filters.bucketSeconds})`;
+}
+
+// A canonical instant is digits and separators, never a caller's text.
+function inlineStart(filters: ActivityFilters): Sql {
+  return raw(`'${canonicalInstant(filters.start)}'::timestamptz`);
 }
 
 /** The start of a time bucket, as the API writes it. */

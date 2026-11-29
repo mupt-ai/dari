@@ -59,6 +59,7 @@ create table if not exists routing_requests (
   selected_model text,
   model_switched integer not null default 0,
   selected_provider text,
+  selected_reasoning_effort text,
   provider_key_source text,
   blob_bucket text,
   request_blob_key text,
@@ -207,6 +208,7 @@ export class ActivityStore {
   constructor(private readonly db: Database) {
     db.exec("PRAGMA foreign_keys = ON");
     db.exec(SCHEMA);
+    addReasoningEffortColumn(db);
     this.reads = sqliteActivityDb(db);
   }
 
@@ -308,6 +310,7 @@ export class ActivityStore {
       selected_model: model,
       model_switched: this.modelSwitched(report, model, conversationId, receivedAt) ? 1 : 0,
       selected_provider: text(report.selected_provider),
+      selected_reasoning_effort: text(record(report.decision_details)?.selected_reasoning_effort),
       provider_key_source: text(report.provider_key_source),
       blob_bucket: wroteBodies ? SELF_HOSTED_BLOB_BUCKET : null,
       request_blob_key: keys.client_request,
@@ -466,6 +469,19 @@ export class ActivityStore {
     ) as { selected_model: string } | null;
     return previous !== null && previous.selected_model !== model;
   }
+}
+
+// Databases from before the column read it from their steps' decision_details once.
+function addReasoningEffortColumn(db: Database): void {
+  const columns = db.query<{ name: string }, []>("PRAGMA table_info(routing_requests)").all();
+  if (columns.some((column) => column.name === "selected_reasoning_effort")) return;
+  db.transaction(() => {
+    db.run("ALTER TABLE routing_requests ADD COLUMN selected_reasoning_effort TEXT");
+    db.run(`update routing_requests
+            set selected_reasoning_effort = json_extract(decision_details, '$.selected_reasoning_effort')
+            where json_valid(decision_details)
+              and json_type(decision_details, '$.selected_reasoning_effort') = 'text'`);
+  })();
 }
 
 function usageColumns(prefix: "selector" | "provider", usage: Row | null): Row {

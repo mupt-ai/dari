@@ -2,6 +2,7 @@
    is attributed to (`people-keys`), and people over time (`people-series`). */
 
 import {
+  bucket,
   bucketIndex,
   bucketStart,
   criteria,
@@ -90,17 +91,18 @@ export const peopleSeries: ActivityRoute = async (request) => {
   const filters = validatedBucketFilters(query, protocols, bucketSeconds);
   const userIds = validatedComparisonUserIds(requested);
   const where = criteria(db, organizationId, filters);
-  const bucket = bucketIndex(db, filters);
+  const index = bucketIndex(db, filters);
+  const group = bucket(db, filters);
 
   const [activeRows, busiest] = await Promise.all([
     db.all<Row>(sql`
     select
-      ${bucket} as bucket_index,
+      ${index} as bucket_index,
       count(distinct r.attributed_user_id) as active_people
     from routing_requests r
     where ${where}
       and r.attributed_user_id is not null
-    group by 1
+    group by ${group}
     order by 1`),
     userIds.length > 0 ? [] : db.all<Row>(sql`
       select r.attributed_user_id
@@ -120,7 +122,7 @@ export const peopleSeries: ActivityRoute = async (request) => {
     const [points, counts] = await Promise.all([
       db.all<Row>(sql`
       select
-        ${bucket} as bucket_index,
+        ${index} as bucket_index,
         r.attributed_user_id,
         count(*) filter (where r.request_kind = 'user_message') as messages_sent,
         count(*) as model_steps,
@@ -129,7 +131,7 @@ export const peopleSeries: ActivityRoute = async (request) => {
       from routing_requests r
       where ${where}
         and r.attributed_user_id in (${compared})
-      group by 1, 2
+      group by ${group}, 2
       order by 1, 2`),
       db.all<Row>(sql`
       select
@@ -138,7 +140,7 @@ export const peopleSeries: ActivityRoute = async (request) => {
         count(*) as conversations
       from (
         select distinct
-          ${bucket} as bucket_index,
+          ${index} as bucket_index,
           r.attributed_user_id,
           r.router_id,
           r.api_key_id,

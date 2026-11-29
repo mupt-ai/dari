@@ -8,7 +8,7 @@ export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 /* Expressions over a `routing_requests` row under the alias `r`. */
 
 /** The thinking level of the model and thinking pair that served the step. */
-export const THINKING_LEVEL = sql`(r.decision_details ->> 'selected_reasoning_effort')`;
+export const THINKING_LEVEL = sql`r.selected_reasoning_effort`;
 
 /** The persisted conversation ID, with blank IDs as missing. */
 export const CONVERSATION_ID = sql`nullif(r.conversation_id, '')`;

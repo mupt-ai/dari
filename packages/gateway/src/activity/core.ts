@@ -3,6 +3,7 @@
 import type { ActivityRequest, ActivityRoute } from "./http.js";
 import {
   baseCriteria,
+  bucket,
   bucketIndex,
   bucketStart,
   criteria,
@@ -121,7 +122,7 @@ async function loadSeries(db: ActivityDb, filters: ActivityFilters, where: Sql):
       ) as predicted_warm_without_read
     from routing_requests r
     where ${where}
-    group by 1, 2, 3, 4
+    group by ${bucket(db, filters)}, 2, 3, 4
     order by 1, 2, 3 nulls last, 4 nulls last`);
   return rows.map((row) => ({
     bucket_start: bucketStart(filters, row.bucket_index),
@@ -291,7 +292,7 @@ export const routers: ActivityRoute = async (request) => {
     from routing_requests r
     where ${where}
       and r.router_id is not null
-    group by 1, 2
+    group by 1, ${bucket(db, filters)}
     order by 1, 2`),
   ]);
   const seriesByRouter = new Map<string, Array<{ bucket_start: string; messages_sent: number }>>();
@@ -638,8 +639,10 @@ export const filterOptions: ActivityRoute = async (request) => {
     where ${where}
       and r.router_id is not null
     order by m.name nulls last, r.router_id`),
+    // The distinct IDs first, then their names: joining every step to its
+    // key or person costs more than the read itself.
     db.all(sql`
-    select distinct
+    select
       k.id,
       k.label,
       k.key_prefix,
@@ -647,21 +650,23 @@ export const filterOptions: ActivityRoute = async (request) => {
       u.display_name,
       u.email
     from organization_api_keys k
-    join routing_requests r on r.api_key_id = k.id
     left join users u on u.id = coalesce(k.created_for_user_id, k.attributed_to_user_id)
-    where ${where}
-      and k.organization_id = ${organizationId}
+    where k.organization_id = ${organizationId}
+      and k.id in (select distinct r.api_key_id from routing_requests r where ${where})
     order by k.label, k.id`),
     db.all(sql`
-    select distinct
-      r.attributed_user_id,
+    select
+      u.id as attributed_user_id,
       u.display_name,
       u.email
-    from routing_requests r
-    join users u on u.id = r.attributed_user_id
-    where ${where}
-      and r.attributed_user_id is not null
-    order by u.display_name nulls last, u.email, r.attributed_user_id`),
+    from users u
+    where u.id in (
+      select distinct r.attributed_user_id
+      from routing_requests r
+      where ${where}
+        and r.attributed_user_id is not null
+    )
+    order by u.display_name nulls last, u.email, u.id`),
     db.all(sql`
     select distinct
       ${MODEL} as model,

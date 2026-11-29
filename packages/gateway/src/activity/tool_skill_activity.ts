@@ -2,7 +2,7 @@
    named tool calls, skill uses, and skill file reads found in routed
    requests. Tools group by capability ID, skills by observed name. */
 
-import { bucketIndex, bucketStart, criteria, type ActivityFilters } from "./filters.js";
+import { bucket, bucketIndex, bucketStart, criteria, type ActivityFilters } from "./filters.js";
 import { likePattern, raw, sql, type ActivityDb, type Sql } from "./sql.js";
 import { formatInstant, readInstant, readInt, type Instant } from "./values.js";
 import {
@@ -141,8 +141,6 @@ export async function toolSkillActivity(scope: Scope, metric: SeriesMetric, seri
     }
   }
   const names = new Map(rows.map((row) => [row.capability_id, row.observed_name]));
-  // Positional grouping: the bucket expression binds a value, and Postgres
-  // does not match two bound copies of it.
   const aggregate = await db.all(sql`
     select
       ${bucketIndex(db, filters)} as bucket_index,
@@ -151,7 +149,7 @@ export async function toolSkillActivity(scope: Scope, metric: SeriesMetric, seri
     from routing_tool_skill_events e
     join routing_requests r on r.id = e.routing_request_id
     where ${where}
-    group by 1
+    group by ${bucket(db, filters)}
     order by 1`);
   return {
     from_at: formatInstant(filters.start),
@@ -186,7 +184,7 @@ async function loadSeries(scope: Scope, ids: string[], names: Map<string, string
     join routing_requests r on r.id = e.routing_request_id
     where ${scopeCriteria(scope)}
       and ${item} in (${ids})
-    group by 1, 2
+    group by ${bucket(scope.db, scope.filters)}, 2
     order by 1, 2`);
   return rows.map((row) => {
     const id = String(row.capability_id);

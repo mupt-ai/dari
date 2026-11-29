@@ -1,5 +1,6 @@
 import { providerForModel } from "@mupt-ai/dari-router/policy-engine";
 
+import type { ResolvedRouterModelConfig } from "../types.js";
 import canonicalModels from "./canonical_models.json" with { type: "json" };
 import providerModels from "./provider_models.json" with { type: "json" };
 
@@ -11,6 +12,9 @@ export type CanonicalModel = {
   maker: string;
   // The default provider's accepted thinking levels.
   thinking_levels: string[];
+  // The default provider's context limits.
+  context_window: number | null;
+  standard_context_limit: number | null;
   // The providers whose API keys serve it when a router spec names none, in
   // order: the provider its id names, alone, when that one serves it; else
   // every provider and gateway that runs it.
@@ -40,6 +44,8 @@ export type ProviderModel = {
   native_model_id: string;
   api: string;
   base_url: string | null;
+  context_window: number | null;
+  standard_context_limit: number | null;
 };
 
 const PROVIDER_MODELS: readonly ProviderModel[] = providerModels;
@@ -52,4 +58,16 @@ export function providerModel(modelId: string, provider: string): ProviderModel 
 /** The providers and gateways besides the one its id names that serve a model. */
 export function otherModelProviders(modelId: string): string[] {
   return PROVIDER_MODELS.filter((row) => row.model_id === modelId).map((row) => row.provider);
+}
+
+/**
+ * A model's context limits as `provider` serves it, else as its default
+ * provider does; undefined for a model the catalog does not list.
+ */
+export function catalogContextLimits(
+  modelId: string,
+  provider: string | undefined,
+): Pick<ResolvedRouterModelConfig, "context_window" | "standard_context_limit"> | undefined {
+  return (provider === undefined ? undefined : providerModel(modelId, provider))
+    ?? CANONICAL_MODELS.find((model) => model.id === modelId);
 }

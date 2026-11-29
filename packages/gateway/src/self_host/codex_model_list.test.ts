@@ -91,3 +91,18 @@ test("Codex is told how to bring an out-of-date /model menu up to date", async (
   const otherError = ((await fromOther.json()) as { error: { message: string } }).error;
   expect(otherError.message).toBe("Model 'openai/gpt-0-gone' is not enabled on this router.");
 });
+
+// A self-hosted gateway's model configs state no context limits, so each
+// entry takes the catalog's: a model's standard-price limit where it has one
+// (GPT's, on a ChatGPT plan as on a key), else its whole window. Coding agents
+// compact against this window.
+test("the catalog lists each model's context window, not a default", async () => {
+  const gateway = await startStubGateway({ plans: ["openai_codex"], keys: ["anthropic"], owner: "gateway" });
+  stop = gateway.stop;
+  const response = await fetch(`${gateway.baseUrl}/v1/models`, { headers: { authorization: `Bearer ${gateway.gatewayKey}` } });
+  const { models } = (await response.json()) as { models: Array<{ slug: string; context_window: number }> };
+  expect(Object.fromEntries(models.map((model) => [model.slug, model.context_window]))).toEqual({
+    "dari/model/anthropic/claude-sonnet-5-5": 1_000_000,
+    "dari/model/openai/gpt-6.2-astra": 272_000,
+  });
+});

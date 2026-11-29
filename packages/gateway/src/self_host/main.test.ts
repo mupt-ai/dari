@@ -3,6 +3,8 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import type { CanonicalModel } from "../models/canonical.js";
+
 // End to end through the gateway entrypoint, the real runtime, and Pi's
 // OpenAI-compatible client, against a local stand-in for an
 // OpenAI-compatible provider. The gateway runs as its own process so no
@@ -384,9 +386,10 @@ hosted: { speculative_routing: true }
 test("the canonical models are listed for the model picker", async () => {
   const response = await fetch(`${baseUrl}/v1/canonical-models`, { headers: authorized() });
   expect(response.status).toBe(200);
-  const { data } = await response.json() as { data: { id: string; name: string; maker: string; thinking_levels: string[]; providers: string[] }[] };
+  const { data } = await response.json() as { data: CanonicalModel[] };
   expect(data.length).toBeGreaterThan(0);
-  for (const model of data) {
+  // Each also carries its context limits, which the picker does not show.
+  for (const { context_window, standard_context_limit, ...model } of data) {
     expect(model).toEqual({
       id: expect.stringMatching(/^[a-z0-9.-]+\/\S+$/),
       name: expect.any(String),

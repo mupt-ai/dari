@@ -2,18 +2,19 @@
 // Copies the canonical models from the monorepo's router model catalog into
 // src/models/canonical_models.json, the list the local model picker shows:
 // each model's id, display name, maker, its default provider's thinking
-// levels, and the providers whose API keys serve it when a router spec names
-// none.
+// levels and context limits, and the providers whose API keys serve it when a
+// router spec names none.
 // Also writes src/models/provider_models.json: each other provider or gateway
 // a self-hosted gateway can serve a model through (a router spec's
-// `provider`), with the model's id, API, and endpoint there.
+// `provider`), with the model's id, API, endpoint, and context limits there.
 // Run from the monorepo, where dari-backend/config is present.
 import { join, resolve } from "node:path";
 
 import { gatewayFor } from "../src/models/gateways.ts";
 
 type CatalogModel = { id: string; display_name: string; default_provider: string };
-type ProviderMapping = {
+type ContextLimits = { context_window?: number | null; standard_context_limit?: number | null };
+type ProviderMapping = ContextLimits & {
   model_id: string;
   provider: string;
   native_model_id: string;
@@ -21,7 +22,12 @@ type ProviderMapping = {
   base_url?: string | null;
   supported_thinking_levels?: string[];
 };
-type GatewayMapping = { model_id: string; gateway: string; native_model_id: string };
+type GatewayMapping = ContextLimits & { model_id: string; gateway: string; native_model_id: string };
+
+const contextLimits = (row: ContextLimits) => ({
+  context_window: row.context_window ?? null,
+  standard_context_limit: row.standard_context_limit ?? null,
+});
 
 // Their endpoints and credentials come from a cloud account, which a
 // self-hosted gateway has no setting for.
@@ -52,6 +58,7 @@ const providerModels = [
       native_model_id: row.native_model_id,
       api: row.api,
       base_url: row.base_url ?? null,
+      ...contextLimits(row),
     })),
   ...gatewayMappings.gateway_model_mappings.map((row) => {
     const gateway = gatewayFor(row.gateway);
@@ -62,6 +69,7 @@ const providerModels = [
       native_model_id: row.native_model_id,
       api: "openai-completions",
       base_url: gateway.baseUrl,
+      ...contextLimits(row),
     };
   }),
 ].filter((row) => catalogIds.has(row.model_id));
@@ -85,6 +93,7 @@ const models = catalog.models.map((model) => {
     name: model.display_name,
     maker,
     thinking_levels: mapping.supported_thinking_levels ?? [],
+    ...contextLimits(mapping),
     providers: model.default_provider === own ? [own] : [model.default_provider, ...others],
   };
 });

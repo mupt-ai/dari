@@ -308,9 +308,11 @@ test("a request with OpenAI's web search goes to hosted Dari for an OpenAI model
 test("lists every model of the router itself", async () => {
   const response = await fetch(`${baseUrl}/rtr_1/v1/models`, { headers: { authorization: "Bearer local-key" } });
   expect(response.status).toBe(200);
-  const list = await response.json() as { models: Array<{ slug: string }>; remote_compaction: string };
+  const list = await response.json() as { models: Array<{ slug: string; context_window: number }>; remote_compaction: string };
   const slugs = list.models.map((model) => model.slug);
   for (const id of [SONNET, GPT, OPUS]) expect(slugs).toContain(`dari/model/${id}`);
+  // A model hosted Dari serves keeps the window hosted Dari lists for it.
+  expect(list.models.find((model) => model.slug === `dari/model/${SOL}`)?.context_window).toBe(272_000);
   // The router lets Codex compact natively, as hosted Dari says.
   expect(list.remote_compaction).toBe("v2");
   expect(hosted("/rtr_1/v1/models")).toEqual([]);

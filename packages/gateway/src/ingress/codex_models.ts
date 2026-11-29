@@ -63,7 +63,10 @@ function codexCatalogEntry(args: CodexCatalogEntry): Record<string, unknown> {
     supports_image_detail_original: false,
     context_window: args.contextWindow,
     max_context_window: args.contextWindow,
-    auto_compact_token_limit: null,
+    // Codex compacts at 90% of the window by default, judged by the last
+    // response's usage. The standard-price check counts the next prompt by
+    // estimate, before the new tool output is measured, so compact earlier.
+    auto_compact_token_limit: Math.floor(args.contextWindow * 0.8),
     comp_hash: null,
     effective_context_window_percent: 95,
     experimental_supported_tools: [],

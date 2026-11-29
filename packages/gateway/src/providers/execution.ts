@@ -1,5 +1,6 @@
 import { DEFAULT_RESET_MIN_HOURS } from "../models/sources.js";
 import type { RoutingDecision } from "@mupt-ai/dari-router/policy-engine";
+import { isContextOverflow, type AssistantMessage } from "@mupt-ai/pi-ai";
 import { HttpError } from "../http/errors.js";
 import { linkUnavailableError, plansExhausted } from "../link/errors.js";
 import { piMessageToInteractionOutput } from "./pi_output.js";
@@ -496,6 +497,14 @@ async function throwProviderFailure(args: {
       { "retry-after": String(retryAfterSeconds(limit)), ...codex?.headers },
       codex?.body,
     );
+  }
+  // An overflow stays a context error, as hosted Dari's own refusal is when a
+  // connected gateway relays it, so the client compacts instead of retrying.
+  if (
+    isContextOverflow({ ...result.failure, stopReason: "error" } as unknown as AssistantMessage)
+    || providerFailureMessage(result.failure).includes("standard-price context range")
+  ) {
+    throw new HttpError(400, providerFailureMessage(result.failure), "context_length_exceeded");
   }
   const rejected = credentialRejectionFromFailure(result.failure);
   if (rejected !== null) {

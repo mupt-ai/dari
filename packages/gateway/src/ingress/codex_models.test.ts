@@ -37,6 +37,8 @@ test("Codex advertises the largest usable candidate window", () => {
 test("a bounded-only Codex router stays in its standard-price range", () => {
   const response = codexModelsResponse({ enabled_models: ["bounded"], model_configs: { bounded: config } }, () => false);
   expect((response.models as Array<Record<string, unknown>>)[0]!.context_window).toBe(272_000);
+  // Compacts with room for the estimate the standard-price check makes.
+  expect((response.models as Array<Record<string, unknown>>)[0]!.auto_compact_token_limit).toBe(217_600);
 });
 
 test("Codex lists each enabled model as an explicit dari/model slug after dari/routing", () => {

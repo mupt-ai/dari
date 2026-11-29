@@ -379,6 +379,23 @@ for (const [keySource, code] of [
   });
 }
 
+for (const message of [
+  "Your input exceeds the context window of this model.",
+  // Hosted Dari's refusal, as a connected gateway receives it.
+  "The prompt exceeds the standard-price context range of all compatible models. Shorten or compact the conversation.",
+]) test(`a provider's context overflow answers context_length_exceeded, so the client compacts: ${message}`, async () => {
+  router = strictRouter({});
+  const recording = globalThis.fetch;
+  globalThis.fetch = (async () => Response.json({ error: { message } }, { status: 400 })) as unknown as typeof fetch;
+  try {
+    const response = await chat(GPT);
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain("context_length_exceeded");
+  } finally {
+    globalThis.fetch = recording;
+  }
+});
+
 function strictRouter(overrides: Partial<ResolvedRouter>): ResolvedRouter {
   return {
     router_id: "rtr_bench",

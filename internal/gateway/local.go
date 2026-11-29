@@ -23,6 +23,10 @@ import (
 
 const binaryName = "dari-gateway"
 
+// maxLogBytes is how large the gateway's log grows before a start moves it
+// aside to gateway.log.1, replacing the one moved there before.
+const maxLogBytes = 10 << 20
+
 // localPort is where a local gateway listens, on loopback only:
 // DARI_GATEWAY_PORT, else 7340. Another port keeps a second gateway, such as
 // a test's, apart from the one this computer runs.
@@ -335,6 +339,11 @@ func Start(settings Settings) error {
 	}
 	if err := os.MkdirAll(filepath.Dir(p.log), 0o700); err != nil {
 		return err
+	}
+	if info, err := os.Stat(p.log); err == nil && info.Size() > maxLogBytes {
+		if err := os.Rename(p.log, p.log+".1"); err != nil {
+			return err
+		}
 	}
 	log, err := os.OpenFile(p.log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {

@@ -88,7 +88,8 @@ func newRootCmd(version string) *cobra.Command {
 		Short: "Route coding agents through Dari and manage your routers.",
 		Long: "Launch a coding agent with Dari, or use Dari commands to manage routing.\n\n" +
 			"Agent launchers pass their arguments through to the agent. Hosted Dari Commands\n" +
-			"manage your hosted Dari org, whichever way your agents route.",
+			"manage your hosted Dari org, whichever way your agents route. Local Inference\n" +
+			"runs models on this computer: `dari pull MODEL`, then `dari <agent> --local MODEL`.",
 		SilenceUsage:  true,
 		SilenceErrors: false,
 		Version:       version,
@@ -130,6 +131,9 @@ var commandRegistrars []func(*cobra.Command, *globalFlags)
 // coding agents route.
 const hostedGroup = "hosted"
 
+// localInferenceGroup lists the commands that run models on this computer.
+const localInferenceGroup = "local-inference"
+
 func registerCommands(root *cobra.Command, gf *globalFlags) {
 	for _, fn := range commandRegistrars {
 		fn(root, gf)
@@ -138,6 +142,7 @@ func registerCommands(root *cobra.Command, gf *globalFlags) {
 		&cobra.Group{ID: "agents", Title: "Agent Launchers"},
 		&cobra.Group{ID: "dari", Title: "Dari Commands"},
 		&cobra.Group{ID: hostedGroup, Title: "Hosted Dari Commands"},
+		&cobra.Group{ID: localInferenceGroup, Title: "Local Inference"},
 	)
 	for _, command := range root.Commands() {
 		if _, ok := agentNamed(command.Name()); ok {

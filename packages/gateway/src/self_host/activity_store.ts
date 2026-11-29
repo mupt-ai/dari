@@ -415,6 +415,34 @@ export class ActivityStore {
     }
   }
 
+  /**
+   * Delete up to `limit` requests received before `cutoff`, with their bodies
+   * and (by cascade) their tool and git events, and up to `limit` git events
+   * reported apart from any request. Returns how many went, so a caller
+   * clears a large backlog a batch at a time without holding the database.
+   */
+  prune(cutoff: Date, limit = 500): number {
+    const before = canonicalInstant(instantFromDate(cutoff));
+    return this.db.transaction(() => {
+      const old = this.db.query(
+        `select id, request_blob_key, response_blob_key, selector_prompt_blob_key, selector_output_blob_key
+         from routing_requests where received_at < ? limit ?`,
+      ).all(before, limit) as Array<Record<string, string | null>>;
+      for (const row of old) {
+        for (const key of [row.request_blob_key, row.response_blob_key, row.selector_prompt_blob_key, row.selector_output_blob_key]) {
+          if (key) this.db.query("delete from routing_request_blobs where object_key = ?").run(key);
+        }
+        this.db.query("delete from routing_requests where id = ?").run(row.id!);
+      }
+      const events = this.db.query(
+        `delete from routing_git_events where id in (
+           select id from routing_git_events where routing_request_id is null and occurred_at < ? limit ?
+         )`,
+      ).run(before, limit);
+      return old.length + events.changes;
+    })();
+  }
+
   /** A retained body, or null. */
   readBlob(key: string): string | null {
     const row = this.db.query("select body from routing_request_blobs where object_key = ?").get(key) as { body: string } | null;

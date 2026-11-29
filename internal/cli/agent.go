@@ -148,9 +148,11 @@ func runAgentLaunch(ctx context.Context, launch agentLaunch, stdin io.Reader, st
 	}
 
 	// Status lines render in the agent and in this launcher (Codex, Muse); both
-	// read this, and a hosted launch clears one inherited from a gateway session.
+	// read this. A gateway chosen with `dari gateway setup` reports nothing to
+	// hosted Activity, so its launches lose the link, and a hosted launch clears
+	// one inherited from such a session.
 	noActivityLink := ""
-	if !hostedRouting(baseURL) && !launch.onComputer {
+	if gw, err := currentGateway(); err == nil && gw != nil {
 		noActivityLink = "1"
 	}
 	if err := os.Setenv(agents.NoActivityLinkEnv, noActivityLink); err != nil {
@@ -290,16 +292,17 @@ func resolveAgentRouting(ctx context.Context, launch *agentLaunch, stdin io.Read
 	// here and sends the rest on to the same router at Dari. A launch in
 	// another organization (--org), or one only setting up, goes straight to
 	// Dari.
-	listURL, listKey := baseURL, access.key
-	var gw *gatewayConfig
+	key, url := access.key, baseURL
 	if choice.org == "" && !launch.setup() {
-		gw = launchGateway(ctx, access.key, stderr)
-	}
-	if gw != nil {
-		listURL, listKey = gw.url+strings.TrimPrefix(baseURL, routingBaseURL), gw.key
+		gw, err := launchGateway(ctx, access.key, stderr)
+		if err != nil {
+			return "", "", agents.Models{}, err
+		}
+		key, url = gw.key, gw.url+strings.TrimPrefix(baseURL, routingBaseURL)
+		launch.onComputer = true
 	}
 	// Discovery must use the same agent identity as the requests it will make.
-	models, err := routerModels(ctx, listURL, listKey, launch.name)
+	models, err := routerModels(ctx, url, key, launch.name)
 	if err != nil {
 		return "", "", agents.Models{}, err
 	}
@@ -316,11 +319,7 @@ func resolveAgentRouting(ctx context.Context, launch *agentLaunch, stdin io.Read
 	if !launch.setup() && choice.org == "" && (launch.reconfigure || choice.makeDefault || (choice.name != "" && agentUsesRouter(ctx, client, launch.name, routerID, stderr))) {
 		syncAgentSetup(ctx, launch.name, access.key, baseURL, models, stderr)
 	}
-	if gw != nil {
-		launch.onComputer = true
-		return listKey, listURL, models, nil
-	}
-	return access.key, baseURL, models, nil
+	return key, url, models, nil
 }
 
 // useLaunchOrg makes the launch run in the organization `--org` names, one
@@ -526,12 +525,6 @@ func buildAgentCommand(path string, launch agentLaunch, key, baseURL string, mod
 		}
 	}
 	return command, nil
-}
-
-// hostedRouting reports whether baseURL is hosted Dari routing, whose
-// requests appear on the Activity dashboard.
-func hostedRouting(baseURL string) bool {
-	return baseURL == routingBaseURL || strings.HasPrefix(baseURL, routingBaseURL+"/")
 }
 
 func agentRoutingBaseURL(routerID string) string {

@@ -399,11 +399,11 @@ func TestLaunchRunsThroughTheComputersGateway(t *testing.T) {
 	signInToTwoOrgs(t, api.URL)
 	t.Setenv("CODEX_HOME", t.TempDir())
 	var connected []string
-	launchGateway = func(_ context.Context, hostedKey string, _ io.Writer) *gatewayConfig {
+	launchGateway = func(_ context.Context, hostedKey string, _ io.Writer) (*gatewayConfig, error) {
 		connected = append(connected, hostedKey)
-		return &gatewayConfig{url: gw.URL, key: "gateway-key", local: true}
+		return &gatewayConfig{url: gw.URL, key: "gateway-key", local: true}, nil
 	}
-	t.Cleanup(func() { launchGateway = func(context.Context, string, io.Writer) *gatewayConfig { return nil } })
+	t.Cleanup(func() { launchGateway = passThroughGateway })
 
 	launch := agentLaunch{name: "codex", args: []string{"--router", "rtr_a", "exec", "hi"}}
 	key, baseURL, _, err := resolveAgentRouting(context.Background(), &launch, strings.NewReader(""), io.Discard)

@@ -182,19 +182,15 @@ func connectedGateway(ctx context.Context, settings gateway.Settings, hostedKey 
 	return gw, gw.ensure(ctx, stderr)
 }
 
-// launchGateway is this computer's gateway, connected with the launch's
-// routing key and running; nil routes the launch straight to Dari. A gateway
-// that does not start only warns.
-var launchGateway = func(ctx context.Context, hostedKey string, stderr io.Writer) *gatewayConfig {
+// launchGateway starts this computer's gateway, connected with the launch's
+// routing key. Every launch runs through it, so one that will not start fails
+// the launch. Tests replace it so none starts.
+var launchGateway = func(ctx context.Context, hostedKey string, stderr io.Writer) (*gatewayConfig, error) {
 	settings, err := hostedGatewaySettings()
-	if err == nil {
-		var gw *gatewayConfig
-		if gw, err = connectedGateway(ctx, settings, hostedKey, stderr); err == nil {
-			return gw
-		}
+	if err != nil {
+		return nil, err
 	}
-	agentStep(stderr, fmt.Sprintf("Could not start the gateway on this computer (%v); routing through Dari", err))
-	return nil
+	return connectedGateway(ctx, settings, hostedKey, stderr)
 }
 
 func hostedSubscriptionClient(gf *globalFlags) (*api.Client, error) {

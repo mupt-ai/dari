@@ -1,5 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 
+import { ActivityStore } from "./activity_store.js";
 import { startStubGateway } from "./stub_gateway.js";
 
 let stop: (() => Promise<void>) | undefined;
@@ -326,4 +328,37 @@ test("sessions that push and open a pull request show on that pull request", asy
   expect(detail.conversations).toHaveLength(2);
   const missing = await fetch(`${gateway.baseUrl}/v1/organizations/current/routing/activity/pull-requests/acme/web/13?from=${from}&to=${to}`, { headers: auth });
   expect(missing.status).toBe(404);
+});
+
+// Activity older than the retention window goes a batch at a time, with its
+// bodies and events; newer Activity stays whole.
+test("pruning drops Activity received before the cutoff, bodies and all", () => {
+  const db = new Database(":memory:");
+  const store = new ActivityStore(db);
+  const report = (requestId: string, receivedAt: string) => ({
+    request_id: requestId,
+    organization_id: "self-hosted",
+    router_id: "default",
+    agent_session_id: `session-${requestId}`,
+    received_at: receivedAt,
+    client_request_json: JSON.stringify({ messages: [requestId] }),
+    client_response_json: "{}",
+    tool_result_observations: [{ tool_call_id: "call_1", ordinal: 0 }],
+    git_events: [{ kind: "commit", repository: "mupt-ai/dari", commit_sha: requestId, ordinal: 0 }],
+  });
+  expect(store.record(report("oldest", "2026-10-01T00:00:00Z"))).toBe(true);
+  expect(store.record(report("old", "2026-11-01T00:00:00Z"))).toBe(true);
+  expect(store.record(report("new", "2026-11-20T00:00:00Z"))).toBe(true);
+  const count = (table: string) => (db.query(`select count(*) as n from ${table}`).get() as { n: number }).n;
+  expect(count("routing_request_blobs")).toBe(6);
+
+  const cutoff = new Date("2026-11-10T00:00:00Z");
+  expect(store.prune(cutoff, 1)).toBe(1);
+  expect(store.prune(cutoff, 1)).toBe(1);
+  expect(store.prune(cutoff, 1)).toBe(0);
+
+  expect(db.query("select request_id from routing_requests").all()).toEqual([{ request_id: "new" }]);
+  expect(count("routing_request_blobs")).toBe(2);
+  expect(count("routing_tool_result_observations")).toBe(1);
+  expect(db.query("select commit_sha from routing_git_events").all()).toEqual([{ commit_sha: "new" }]);
 });

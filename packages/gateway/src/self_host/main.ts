@@ -48,6 +48,10 @@ const CANONICAL_MODELS_ROUTE = "/v1/canonical-models";
 // How often a connected gateway reads idle plans' usage, so their meters move
 // without a request here.
 const IDLE_USAGE_INTERVAL_MS = 5 * 60_000;
+// How long Activity and unsent outbox rows are kept, unless
+// DARI_GATEWAY_RETENTION_DAYS says otherwise, and how often old ones go.
+const DEFAULT_RETENTION_DAYS = 7;
+const PRUNE_INTERVAL_MS = 60 * 60_000;
 
 /**
  * Start a self-hosted Dari Gateway from environment variables:
@@ -63,6 +67,8 @@ const IDLE_USAGE_INTERVAL_MS = 5 * 60_000;
  *   saved model lists and router specs, prefix-cache state, and Activity:
  *   each request's log row and, outside ZDR routers, its request and response
  *   bodies (default `dari-gateway.db`). It holds subscription tokens.
+ * - `DARI_GATEWAY_RETENTION_DAYS`: how many days of Activity, and of requests
+ *   waiting to sync to hosted Dari, the database keeps (default 7).
  * - `DARI_GATEWAY_ENCRYPTION_KEY`: encrypts the subscription tokens and API
  *   keys in the database (`openssl rand -base64 32`; see secret_box.ts for
  *   rotation). Unset, they are stored as they are, and the Dari Link approval
@@ -90,6 +96,7 @@ export async function startSelfHostedGateway(env: Record<string, string> = proce
   if (gatewayKeys.length === 0) {
     throw new Error("Set DARI_GATEWAY_KEYS to the comma-separated keys clients authenticate with.");
   }
+  const retentionDays = retentionDaysFromEnv(env.DARI_GATEWAY_RETENTION_DAYS);
   const config = await loadGatewayConfig(env.DARI_GATEWAY_CONFIG?.trim() || undefined);
   const routersDir = env.DARI_GATEWAY_ROUTERS_DIR?.trim();
   const specFiles = routersDir ? await loadRouterSpecDirectory(routersDir) : undefined;
@@ -242,6 +249,23 @@ export async function startSelfHostedGateway(env: Record<string, string> = proce
   );
   if (env.DARI_SESSION_PORT_FILE) await Bun.write(env.DARI_SESSION_PORT_FILE, String(server.port));
   sync?.start();
+  // A batch at a time, so a large backlog never holds up requests.
+  let closed = false;
+  let pruned: Promise<void> | null = null;
+  const prune = () => {
+    pruned ??= (async () => {
+      const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60_000);
+      sync?.prune(cutoff);
+      while (!closed && activity.prune(cutoff) > 0) await Bun.sleep(0);
+    })().catch((error: unknown) => {
+      console.error("Activity retention failed", error instanceof Error ? error.message : String(error));
+    }).finally(() => {
+      pruned = null;
+    });
+  };
+  prune();
+  const pruning = setInterval(prune, PRUNE_INTERVAL_MS);
+  pruning.unref?.();
   const idleUsage = sync === null ? null : setInterval(() => {
     void refreshStaleUsage(subscriptions, { fetch, baseUrls });
   }, IDLE_USAGE_INTERVAL_MS);
@@ -249,11 +273,24 @@ export async function startSelfHostedGateway(env: Record<string, string> = proce
   return {
     server,
     close: () => {
+      closed = true;
+      clearInterval(pruning);
       if (idleUsage !== null) clearInterval(idleUsage);
       sync?.stop();
       db.close();
     },
   };
+}
+
+/** DARI_GATEWAY_RETENTION_DAYS as a whole number of days; unset, the default. */
+function retentionDaysFromEnv(raw: string | undefined): number {
+  const value = raw?.trim();
+  if (!value) return DEFAULT_RETENTION_DAYS;
+  const days = Number(value);
+  if (!Number.isInteger(days) || days < 1) {
+    throw new Error(`DARI_GATEWAY_RETENTION_DAYS must be a whole number of days, at least 1; got ${JSON.stringify(raw)}.`);
+  }
+  return days;
 }
 
 /**

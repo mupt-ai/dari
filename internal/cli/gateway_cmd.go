@@ -16,12 +16,13 @@ func init() {
 		cmd := &cobra.Command{
 			Use:   "gateway",
 			Short: "Choose a routing mode and manage the local gateway",
-			Long: "Choose Hosted, Fully local, or Self-hosted routing with `dari gateway setup`.\n\n" +
-				"`status` and `setup` work in every mode, and `models` with a local or self-hosted\n" +
-				"gateway. `start` and `stop` manage only the Fully local gateway. Launches start it on\n" +
-				"their own; start it yourself for agents run directly after `dari setup <agent> --cli`.\n" +
-				"Hosted routing is managed by Dari. Use `dari accounts` for accounts and keys\n" +
-				"supported by the selected mode. Activity and team analytics require Hosted mode.",
+			Long: "Launches run through a gateway on this computer. Hosted, it serves your plans here\n" +
+				"and hands the rest to Dari; Fully local, it calls providers directly. Self-hosted\n" +
+				"launches use your team's gateway instead. Choose with `dari gateway setup`.\n\n" +
+				"Launches start this computer's gateway on their own. In Fully local mode, `start` it\n" +
+				"for agents run directly after `dari setup <agent> --cli`. Use `dari accounts` for\n" +
+				"accounts and keys supported by the selected mode. Activity and team analytics\n" +
+				"require Hosted mode.",
 		}
 		cmd.AddCommand(
 			&cobra.Command{
@@ -43,19 +44,23 @@ func init() {
 			newGatewayStatusCmd(),
 			&cobra.Command{
 				Use:   "start",
-				Short: "Start the local gateway in the background",
+				Short: "Start this computer's gateway in the background",
 				Args:  cobra.NoArgs,
 				RunE: func(cmd *cobra.Command, _ []string) error {
-					gw, err := localGateway()
+					selfHosted, err := selfHostedGateway()
 					if err != nil {
 						return err
 					}
-					return gw.ensure(cmd.Context(), cmd.ErrOrStderr())
+					if selfHosted {
+						return errors.New("agents route through a self-hosted gateway, which runs elsewhere; nothing to start here")
+					}
+					_, err = computerGateway(cmd.Context(), cmd.InOrStdin(), cmd.ErrOrStderr(), false)
+					return err
 				},
 			},
 			&cobra.Command{
 				Use:   "stop",
-				Short: "Stop the local gateway",
+				Short: "Stop this computer's gateway",
 				Args:  cobra.NoArgs,
 				RunE: func(cmd *cobra.Command, _ []string) error {
 					stopped, err := gateway.Stop(cmd.Context())
@@ -103,35 +108,40 @@ func newGatewayStatusCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			running := "stopped"
+			if gateway.Healthy(cmd.Context()) {
+				running = "running"
+			}
+			// This computer's gateway, which Hosted and Fully local launches run through.
+			printComputerGateway := func() {
+				if version := gateway.InstalledVersion(); version != "" {
+					fmt.Fprintf(out, "Version:   v%s\n", version)
+				}
+				dir, _ := gateway.Dir()
+				fmt.Fprintf(out, "Data:      %s\n", dir)
+				if log, err := gateway.LogPath(); err == nil {
+					fmt.Fprintf(out, "Log:       %s\n", log)
+				}
+			}
 			switch {
 			case gw == nil:
 				fmt.Fprintln(out, "Mode:      Hosted")
-				fmt.Fprintf(out, "Endpoint:  %s\n", routingBaseURL)
-				fmt.Fprintln(out, "Runtime:   managed by Dari")
+				fmt.Fprintf(out, "Endpoint:  %s, then %s\n", gateway.LocalURL(), routingBaseURL)
+				fmt.Fprintf(out, "Runtime:   local gateway %s, connected to Dari\n", running)
 				fmt.Fprintln(out, "Activity:  available")
+				printComputerGateway()
 			case gw.local:
-				running := "stopped"
-				if gateway.Healthy(cmd.Context()) {
-					running = "running"
-				}
 				autorouting := "off (add a Dari API key with `dari accounts auto-routing`)"
 				if gw.settings.AutoRoutingKey != "" {
 					autorouting = "on"
 				}
-				dir, _ := gateway.Dir()
 				fmt.Fprintln(out, "Mode:      Fully local")
 				fmt.Fprintf(out, "Endpoint:  %s\n", gw.url)
 				fmt.Fprintf(out, "Runtime:   local gateway %s\n", running)
 				fmt.Fprintln(out, "Activity:  served by the gateway")
 				fmt.Fprintf(out, "Hosted:    %s (`dari router`, `api-keys`, `org` act on it)\n", hostedAccount())
-				if version := gateway.InstalledVersion(); version != "" {
-					fmt.Fprintf(out, "Version:   v%s\n", version)
-				}
 				fmt.Fprintf(out, "Auto-routing: %s\n", autorouting)
-				fmt.Fprintf(out, "Data:         %s\n", dir)
-				if log, err := gateway.LogPath(); err == nil {
-					fmt.Fprintf(out, "Log:          %s\n", log)
-				}
+				printComputerGateway()
 			default:
 				source := "saved settings"
 				if os.Getenv(gatewayURLEnv) != "" {

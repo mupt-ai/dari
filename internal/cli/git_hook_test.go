@@ -32,13 +32,20 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv("DARI_CONFIG_DIR", configDir)
-	launchGateway = func(context.Context, string, io.Writer) *gatewayConfig { return nil }
+	launchGateway = passThroughGateway
 	computerClient = func(context.Context, io.Reader, io.Writer, bool) (*api.Client, error) {
 		return nil, errors.New("tests never start this computer's gateway")
 	}
 	code := m.Run()
 	_ = os.RemoveAll(configDir)
 	os.Exit(code)
+}
+
+// passThroughGateway stands in for this computer's gateway in tests: it
+// serves at the hosted routing URL with the hosted key, so a launch reaches the
+// test's routing server as it would through the gateway.
+func passThroughGateway(_ context.Context, hostedKey string, _ io.Writer) (*gatewayConfig, error) {
+	return &gatewayConfig{url: routingBaseURL, key: hostedKey}, nil
 }
 
 // testRepository is a repository on branch fix whose origin is on GitHub,

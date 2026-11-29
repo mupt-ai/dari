@@ -22,7 +22,7 @@ import (
 // CLI manages the matching runtime and never uses a hosted router or Ollama.
 func init() {
 	commandRegistrars = append(commandRegistrars, func(root *cobra.Command, _ *globalFlags) {
-		inference := &cobra.Command{Use: "inference <model>", Short: "Serve a local model with Dari's optimized engine.", Args: cobra.ExactArgs(1)}
+		inference := &cobra.Command{Use: "inference <model>", Short: "Serve a local model with Dari's optimized engine.", Args: cobra.ExactArgs(1), GroupID: localInferenceGroup}
 		configureServe(inference)
 		root.AddCommand(inference)
 		for _, parent := range []*cobra.Command{root, inference} {
@@ -30,6 +30,9 @@ func init() {
 			configureServe(serve)
 			run := &cobra.Command{Use: "run <model>", Short: "Start the local API for an installed model.", Args: cobra.ExactArgs(1)}
 			configureServe(run)
+			if parent == root {
+				serve.GroupID, run.GroupID = localInferenceGroup, localInferenceGroup
+			}
 			parent.AddCommand(serve, run)
 			for _, spec := range []struct {
 				use, description string
@@ -44,6 +47,9 @@ func init() {
 				}}
 				if cmd.Name() == "pull" && parent == inference {
 					cmd.Aliases = []string{"install"}
+				}
+				if parent == root {
+					cmd.GroupID = localInferenceGroup
 				}
 				parent.AddCommand(cmd)
 			}

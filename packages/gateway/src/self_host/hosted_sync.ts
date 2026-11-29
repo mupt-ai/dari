@@ -80,6 +80,11 @@ export class HostedSync {
     this.db.run("INSERT INTO hosted_request_outbox (row_json, queued_at) VALUES (?, ?)", [json, this.now()]);
   }
 
+  /** Drop rows queued before `cutoff` that hosted never took. */
+  prune(cutoff: Date): void {
+    this.db.run("DELETE FROM hosted_request_outbox WHERE queued_at < ?", [cutoff.getTime()]);
+  }
+
   private scheduleAccountsCheck(delayMs: number): void {
     this.accountsTimer = setTimeout(() => void this.checkAccounts(), delayMs);
     this.accountsTimer.unref?.();

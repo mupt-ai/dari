@@ -91,3 +91,11 @@ const UNSUPPORTED_MODEL_MESSAGE =
 export function unsupportedModelMessage(): string {
   return UNSUPPORTED_MODEL_MESSAGE;
 }
+
+/* Gemini API clients (Antigravity CLI, Gemini CLI) name a Gemini model in
+   the request path (`gemini-3.1-pro-preview`, and their flash-lite helpers).
+   Every name routes except `dari/model/<id>`, which serves that catalog
+   model, so a client's model fallbacks and helper calls all reach the router. */
+export function geminiRouterModel(model: string): string {
+  return explicitModelId(model) === null ? CANONICAL_ROUTER_MODEL : model;
+}

@@ -24,6 +24,11 @@ export type HarnessConversationIdentity =
       kind: "muse_code_thread";
       value: string;
       qualifiers?: string[];
+    }
+  | {
+      kind: "antigravity_conversation";
+      value: string;
+      qualifiers?: string[];
     };
 
 export type HarnessConversationScope = {

@@ -3,6 +3,7 @@ import type {
   InteractionRequestPurpose,
   SourceProtocol,
 } from "../interaction/types.js";
+import { antigravityConversationIdentity } from "../harnesses/antigravity.js";
 import {
   claudeCodeConversationIdentity,
   claudeCodeRequestContext,
@@ -70,16 +71,19 @@ export function harnessRequest(headers: Headers, body: {
   const session = chat || piContext !== undefined || openCodeContext !== undefined
     ? chatCompletionsConversationIdentity(headers, chat ? body.promptCacheKey : undefined)
     : undefined;
+  const antigravity = chat || codexContext !== undefined ? undefined : antigravityConversationIdentity(body.payload);
   const conversationIdentity = chat ? session
     : codexConversationIdentity(headers, body.payload)
       ?? (museClientId === undefined ? undefined : museCodeConversationIdentity(headers))
-      ?? session;
+      ?? session
+      ?? antigravity;
   // OpenClaw and Hermes send nothing of their own that tells them apart, so
   // the Dari CLI sets them up to name themselves.
   const clientHarness: ClientHarness | undefined = museClientId !== undefined ? "muse_code"
     : codexContext !== undefined ? "codex"
     : piContext !== undefined ? "pi"
     : openCodeContext !== undefined ? "opencode"
+    : antigravity !== undefined ? "antigravity"
     : claimedClientHarness(headers);
   return {
     ...(clientHarness === undefined ? {} : { clientHarness }),

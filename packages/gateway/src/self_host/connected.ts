@@ -1,9 +1,10 @@
 import { hostname } from "node:os";
 
 import type { ReasoningEffort } from "@mupt-ai/dari-router/policy-engine";
-import { anthropicToken, bearerToken } from "../http/auth.js";
+import { anthropicToken, bearerToken, geminiToken } from "../http/auth.js";
 import { errorResponse, HttpError } from "../http/errors.js";
 import { anthropicErrorResponse } from "../ingress/anthropic_messages.js";
+import { geminiErrorResponse } from "../ingress/gemini.js";
 import type { GatewayPlatform } from "../platform/platform.js";
 import { DEFAULT_ROUTER_ALIAS, HOSTED_DARI_PROVIDER, PRIVATE_HEADER } from "../platform/routing_contract.js";
 import type { Source } from "../models/sources.js";
@@ -171,6 +172,9 @@ async function readHostedRouter(hosted: HostedConnection, fetchImpl: typeof fetc
 // The calls this gateway serves itself: routed calls and model lists. Every
 // other path goes to hosted.
 const LOCAL_CALL = /^(?:\/[^/]+)?(?:\/v1)?\/(?:chat\/completions|responses|messages|models)$/;
+// Gemini API calls (Antigravity CLI): the model list at `{base}/v1beta/models`
+// and a model's calls at `{base}/v1beta/models/{model}:{method}`.
+const GEMINI_CALL = /^(?:\/[^/]+)?\/v1beta\/models(?:\/.+:(?:generateContent|streamGenerateContent|countTokens))?$/;
 
 /**
  * Serve a connected gateway: routed calls and model lists on `gateway` (the
@@ -196,18 +200,21 @@ export function connectedHandler(deps: {
     if (pathname === "/healthz" || pathname === "/health" || pathname === "/api/hello") {
       return await deps.gateway(request);
     }
-    // Claude Code reads errors in Anthropic's shape, as the gateway answers them.
-    const fail = MESSAGES_CALL.test(pathname) ? anthropicErrorResponse : errorResponse;
+    const gemini = GEMINI_CALL.test(pathname);
+    // Claude Code and Gemini API clients read errors in their own APIs'
+    // shapes, as the gateway answers them.
+    const fail = MESSAGES_CALL.test(pathname) ? anthropicErrorResponse : gemini ? geminiErrorResponse : errorResponse;
     try {
       const anthropic = !request.headers.has("authorization") && request.headers.has("x-api-key");
-      const key = anthropic ? anthropicToken(request.headers) : bearerToken(request.headers);
+      const key = gemini ? geminiToken(request.headers)
+        : anthropic ? anthropicToken(request.headers) : bearerToken(request.headers);
       if (gatewayKeyIndex(deps.gatewayKeys, key) === null) {
         throw new HttpError(401, "Missing or invalid gateway key.", "authentication_error");
       }
     } catch (error) {
       return fail(error);
     }
-    if (!LOCAL_CALL.test(pathname)) return await forward(request, deps, fail);
+    if (!LOCAL_CALL.test(pathname) && !gemini) return await forward(request, deps, fail);
     // Custom routing rules run only on hosted Dari: it serves those routers'
     // calls whole.
     if (request.method === "POST" && await usesCustomRules(deps.hostedRouter, pathname)) {
@@ -225,7 +232,7 @@ const MESSAGES_CALL = /\/messages(?:\/count_tokens)?$/;
 async function usesCustomRules(hostedRouter: HostedRouters, pathname: string): Promise<boolean> {
   let routerId = DEFAULT_ROUTER_ALIAS;
   const first = pathname.split("/")[1];
-  if (first !== undefined && first !== "v1" && !LOCAL_CALL.test(`/${first}`)) routerId = first;
+  if (first !== undefined && first !== "v1" && first !== "v1beta" && !LOCAL_CALL.test(`/${first}`)) routerId = first;
   try {
     return (await hostedRouter(routerId)).customRules;
   } catch {
@@ -241,7 +248,7 @@ async function forward(
 ): Promise<Response> {
   const url = new URL(request.url);
   const headers = new Headers(request.headers);
-  for (const name of ["host", "authorization", "x-api-key", "content-length", "connection", "accept-encoding"]) {
+  for (const name of ["host", "authorization", "x-api-key", "x-goog-api-key", "content-length", "connection", "accept-encoding"]) {
     headers.delete(name);
   }
   headers.set("authorization", `Bearer ${deps.hosted.apiKey}`);

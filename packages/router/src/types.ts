@@ -41,7 +41,7 @@ export type ChatCompletionRequest = {
   model?: string;
   messages?: ChatMessage[];
   stream?: boolean;
-  source_protocol?: "anthropic_messages" | "openai_chat" | "openai_responses";
+  source_protocol?: "anthropic_messages" | "openai_chat" | "openai_responses" | "gemini_generate_content";
   prompt_cache_key?: string;
   temperature?: number;
   top_p?: number;

@@ -9,7 +9,7 @@ import type {
   ProviderIdentity,
 } from "@mupt-ai/dari-router/protocols";
 
-export type SourceProtocol = "anthropic_messages" | "openai_chat" | "openai_responses";
+export type SourceProtocol = "anthropic_messages" | "openai_chat" | "openai_responses" | "gemini_generate_content";
 export type AgentRequestClass =
   | "main" | "subagent" | "workflow" | "auxiliary" | "compaction" | "side_reply" | "unknown";
 

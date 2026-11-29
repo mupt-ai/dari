@@ -21,6 +21,17 @@ export function anthropicToken(headers: Headers): string {
   return publicRoutingToken(apiKey);
 }
 
+// Gemini clients send `x-goog-api-key`, or a bearer token when
+// GEMINI_API_KEY_AUTH_MECHANISM=bearer.
+export function geminiToken(headers: Headers): string {
+  if (headers.get("authorization")) return bearerToken(headers);
+  const apiKey = headers.get("x-goog-api-key");
+  if (!apiKey) {
+    throw new HttpError(401, "Missing or invalid API key.", "authentication_error");
+  }
+  return publicRoutingToken(apiKey);
+}
+
 function publicRoutingToken(token: string): string {
   const internalToken = process.env.DARI_ROUTING_INTERNAL_TOKEN;
   if (internalToken && matchesInternalToken(token, internalToken)) {

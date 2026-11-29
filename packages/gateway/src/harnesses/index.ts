@@ -1,3 +1,4 @@
+import { antigravity } from "./antigravity.js";
 import { claudeCode } from "./claude_code.js";
 import { codex } from "./codex.js";
 import { hermes } from "./hermes.js";
@@ -17,7 +18,7 @@ export type Harness = {
   ownPlanOnly?: true;
 };
 
-export const HARNESSES = [claudeCode, codex, museCode, opencode, pi, openclaw, hermes] as const;
+export const HARNESSES = [claudeCode, codex, museCode, opencode, pi, openclaw, hermes, antigravity] as const;
 
 export type ClientHarness = (typeof HARNESSES)[number]["id"];
 

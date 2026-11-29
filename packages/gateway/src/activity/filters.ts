@@ -6,7 +6,7 @@ import { and, or, raw, sql, type ActivityDb, type Sql } from "./sql.js";
 import { canonicalInstant, formatInstant, readInt, type Instant } from "./values.js";
 
 /** The source protocols Activity reads, in display order. */
-export const SUPPORTED_SOURCE_PROTOCOLS = ["openai_chat", "openai_responses", "anthropic_messages"] as const;
+export const SUPPORTED_SOURCE_PROTOCOLS = ["openai_chat", "openai_responses", "anthropic_messages", "gemini_generate_content"] as const;
 export type SourceProtocol = (typeof SUPPORTED_SOURCE_PROTOCOLS)[number];
 
 /** Stands for the steps whose selector chose no model. */

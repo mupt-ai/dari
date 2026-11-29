@@ -95,7 +95,7 @@ func runAgentSetup(ctx context.Context, launch agentLaunch, stdin io.Reader, std
 
 // writeAgentSetup writes Dari into the agent's own config (cli) and its
 // desktop app's (desktop). Only the Claude app has a config of its own; the
-// Codex app reads the CLI's.
+// Codex and Antigravity apps read the CLI's.
 func writeAgentSetup(ctx context.Context, name string, cli, desktop bool, key, baseURL string, models agents.Models) error {
 	agent, _ := agentNamed(name)
 	setup := agent.Setup

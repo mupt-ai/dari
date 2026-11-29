@@ -5,7 +5,8 @@
  *   dari <agent>              the Dari CLI built from this checkout, which
  *     │                       sets the agent up as a launch does
  *     ▼
- *   the agent's own binary    Claude Code, Codex, OpenCode, Pi, Muse Code
+ *   the agent's own binary    Claude Code, Codex, OpenCode, Pi, Muse Code,
+ *     │                       Antigravity CLI
  *     │
  *     ▼
  *   this computer's gateway   packages/gateway, connected to hosted Dari as
@@ -64,7 +65,7 @@ const DARI_KEY = "dari_e2e_user_key";
 const ROOT = join(import.meta.dir, "..");
 const GATEWAY_MAIN = join(ROOT, "packages/gateway/src/self_host/main.ts");
 
-export type Agent = "claude" | "codex" | "opencode" | "pi" | "muse";
+export type Agent = "claude" | "codex" | "opencode" | "pi" | "muse" | "agy";
 
 /** One request as Activity shows it. */
 export type ActivityStep = {
@@ -306,8 +307,8 @@ export async function launch(agent: Agent, args: string[], options: {
     OPENCODE_DISABLE_AUTOUPDATE: "1",
     MUSE_NO_AUTO_UPDATE: "1",
   };
-  const run = async (command: string[]) => {
-    const child = Bun.spawn(command, { cwd: work, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const run = async (command: string[], extra: Record<string, string> = {}) => {
+    const child = Bun.spawn(command, { cwd: work, env: { ...env, ...extra }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const timer = setTimeout(() => child.kill("SIGKILL"), 120_000);
     const [stdout, stderr, exitCode] = await Promise.all([
       new Response(child.stdout).text(),
@@ -322,8 +323,9 @@ export async function launch(agent: Agent, args: string[], options: {
   try {
     if (options.setUp) {
       // `dari setup <agent> --cli`, so the agent run directly routes through
-      // Dari too, before the launch.
-      const setup = await run([dari, "setup", agent, "--cli"]);
+      // Dari too, before the launch. Antigravity CLI's goes in the profile of
+      // the shell it is told.
+      const setup = await run([dari, "setup", agent, "--cli"], { SHELL: "/bin/bash" });
       if (setup.exitCode !== 0) throw new Error(`dari setup ${agent} --cli failed:\n${setup.stderr}`);
     }
     const { exitCode, stdout, stderr } = await run([dari, agent, ...args]);

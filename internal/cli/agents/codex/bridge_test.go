@@ -168,7 +168,13 @@ func TestCodexBridgeStreamsAndPreservesNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	send(2, "thread/read", map[string]any{})
-	if name := read()["result"].(map[string]any)["thread"].(map[string]any)["name"]; name != "Fix Login Bug" {
+	reply := read()
+	// The restore after the first thread/read may run after the routing
+	// response set the status, and repeat it.
+	if reply["method"] == "thread/name/updated" {
+		reply = read()
+	}
+	if name := reply["result"].(map[string]any)["thread"].(map[string]any)["name"]; name != "Fix Login Bug" {
 		t.Fatal("persisted status as name", name)
 	}
 	_ = read() // Restored transient status after thread/read.

@@ -9,6 +9,7 @@ import { handleModels } from "../ingress/models.js";
 import { handleMuseCodeModels } from "../ingress/muse_models.js";
 import { handleChatCompletions } from "../ingress/chat_completions.js";
 import { anthropicErrorResponse, handleAnthropicMessages } from "../ingress/anthropic_messages.js";
+import { handleGeminiModels, handleGeminiRequest } from "../ingress/gemini.js";
 import { bindGatewayPlatform, type GatewayPlatform } from "../platform/platform.js";
 import { DEFAULT_ROUTER_ALIAS } from "../platform/routing_contract.js";
 import type { SelectorBackend } from "../strategies/routing.js";
@@ -21,7 +22,7 @@ export type GatewayHandlerOptions = {
 
 /**
  * The gateway's routed HTTP surface: `/v1/{chat/completions,responses,
- * messages,models}` on the default router and `/{router_id}/v1/...` on a
+ * messages,models}` and Gemini's `/v1beta/models` and `/v1beta/models/{model}:{method}` on the default router and `/{router_id}/v1/...` on a
  * named one, the Dari CLI's commit reports at `/v1/dari/git-events` on
  * either, the Dari Link grant endpoints under `/v1/link/`, and the Activity
  * reads under `/v1/organizations/{organization}/routing/activity/`. Binds
@@ -57,6 +58,24 @@ export function createRequestHandler(options: GatewayHandlerOptions) {
     const gitEvents = url.pathname.match(/^(?:\/([^/]+))?\/v1\/dari\/git-events$/);
     if (request.method === "POST" && gitEvents !== null) {
       return await handleGitEvents(request, gitEvents[1] ?? DEFAULT_ROUTER_ALIAS, options.platform.activity);
+    }
+
+    // Gemini CLI: `{base}/v1beta/models/{model}:{method}`, where the model may
+    // hold slashes, raw or percent-encoded.
+    const gemini = url.pathname.match(
+      /^(?:\/([^/]+))?\/v1beta\/models\/(.+):(generateContent|streamGenerateContent|countTokens)$/,
+    );
+    if (request.method === "POST" && gemini !== null) {
+      return await handleGeminiRequest(request, {
+        routerId: gemini[1] ?? DEFAULT_ROUTER_ALIAS,
+        model: decodeURIComponent(gemini[2]!),
+        method: gemini[3] as "generateContent" | "streamGenerateContent" | "countTokens",
+      }, selectorBackend);
+    }
+
+    const geminiModels = url.pathname.match(/^(?:\/([^/]+))?\/v1beta\/models$/);
+    if (request.method === "GET" && geminiModels !== null) {
+      return await handleGeminiModels(request, geminiModels[1] ?? DEFAULT_ROUTER_ALIAS);
     }
 
     const endpoint = routedEndpoint(url.pathname);

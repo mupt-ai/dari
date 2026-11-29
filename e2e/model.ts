@@ -142,7 +142,7 @@ function script(turn: Turn): { step: ModelCall["step"]; reply: Reply } {
 
 // Each agent names its shell tool, its subagent tool, and their arguments its
 // own way: Claude Code, Codex, OpenCode, Pi, and Muse Code, in that order.
-const SHELL_TOOLS = ["Bash", "exec_command", "shell", "bash", "muse__bash"];
+const SHELL_TOOLS = ["Bash", "exec_command", "shell", "bash", "muse__bash", "run_command"];
 const SUBAGENT_TOOLS = ["Agent", "multi_agent_v1__spawn_agent", "subagent"];
 const CODEX_WAIT_TOOL = "multi_agent_v1__wait_agent";
 
@@ -150,7 +150,7 @@ function shellCall(tools: Tool[]): Reply {
   const tool = tools.find((candidate) => SHELL_TOOLS.includes(candidate.name));
   if (tool === undefined) return { type: "text", text: `no shell tool among: ${tools.map((candidate) => candidate.name).join(", ")}` };
   return { type: "tool", name: tool.name, input: filled(tool, (name) =>
-    name === "command" || name === "cmd" ? shellCommand(tool.name) : undefined) };
+    name === "command" || name === "cmd" || name === "CommandLine" ? shellCommand(tool.name) : undefined) };
 }
 
 // Claude Code's command also keeps the environment it gives the commands it

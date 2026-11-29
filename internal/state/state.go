@@ -25,6 +25,7 @@ type SupabaseSession struct {
 	ExpiresAt    *int64 `json:"expires_at"`
 	UserID       string `json:"user_id"`
 	Email        string `json:"email"`
+	Phone        string `json:"phone,omitempty"`
 	DisplayName  string `json:"display_name,omitempty"`
 }
 

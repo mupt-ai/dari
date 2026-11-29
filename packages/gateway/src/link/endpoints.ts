@@ -79,6 +79,7 @@ import type {
   LinkUsageTotals,
   LinkUsageWindow,
   LinkPlatform,
+  LinkPhoneSignIn,
   LinkSignIn,
   LinkBudget,
   LinkBudgetStanding,
@@ -1331,7 +1332,7 @@ async function authorizePage(link: LinkPlatform, request: Request, params: URLSe
 async function homePage(approval: LinkApprovalPage, authorize: AuthorizeRequest, session: Session | null): Promise<Response> {
   const current = await grantToUpdate(approval, authorize, session);
   if (current instanceof Response) return current;
-  if (session === null) return introPage(approval, authorize);
+  if (session === null) return introPage(approval, authorize, approval.signIn?.phone === undefined ? undefined : {});
   const subscriptions = await approval.subscriptions(session.subject);
   return shareable(authorize, subscriptions).length > 0
     ? choosePage(authorize, session, subscriptions, current)
@@ -1367,7 +1368,10 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
   const secret = approval.sessionSecret();
   const session = sessionFrom(request, approval);
   if (session === null && approval.signIn !== undefined && !["deny", "sign_out"].includes(form.get("decision") ?? "")) {
-    return signIn(request, approval.signIn, secret, `${AUTHORIZE_PATH}?${authorizeQuery(authorize)}`);
+    const phone = approval.signIn.phone;
+    return phone === undefined || form.get("decision") === "sign_in"
+      ? signIn(request, approval.signIn, secret, `${AUTHORIZE_PATH}?${authorizeQuery(authorize)}`)
+      : await phoneSignIn(request, approval, phone, authorize, form);
   }
   const endConnect = clearCookie(request, CONNECT_COOKIE);
   // A plan's or a key provider's row on the select page is its own submit button.
@@ -1879,7 +1883,98 @@ const KINDS: Record<SubscriptionKind, { name: string; plan: string; at: string; 
 };
 
 // The first page a new user sees: what connecting means, and one button.
-function introPage(approval: LinkApprovalPage, authorize: AuthorizeRequest): Response {
+// Signing in by text message, on the intro card: a number, then the code
+// sent to it. A right code makes the browser that number's user.
+async function phoneSignIn(
+  request: Request,
+  approval: LinkApprovalPage,
+  phone: LinkPhoneSignIn,
+  authorize: AuthorizeRequest,
+  form: URLSearchParams,
+): Promise<Response> {
+  const decision = form.get("decision");
+  const number = phoneNumber(form);
+  if (decision === "send_code" || decision === "resend") {
+    if (number === null) return introPage(approval, authorize, { error: "Enter your phone number with its country code." });
+    const keys = [`n:${number}`, ...[phone.callerAddress(request)].filter((a) => a !== null).map((a) => `a:${a}`)];
+    const throttled = phoneThrottle.take(keys);
+    if (throttled !== null) return introPage(approval, authorize, decision === "resend" ? { number, error: throttled } : { error: throttled });
+    try {
+      await phone.sendCode(number, form.get("cf-turnstile-response") || undefined);
+    } catch (error) {
+      phoneThrottle.release(keys);
+      if (!userFacing(error)) throw error;
+      return introPage(approval, authorize, decision === "resend" ? { number, error: error.message } : { error: error.message });
+    }
+    return introPage(approval, authorize, { number });
+  }
+  if (decision === "verify_code" && number !== null) {
+    const code = form.get("code")?.replace(/\s/g, "") ?? "";
+    if (!/^\d{6}$/.test(code)) return introPage(approval, authorize, { number, error: "Enter the 6-digit code we sent you." });
+    let subject: string;
+    try {
+      subject = await phone.verifyCode(number, code);
+    } catch (error) {
+      if (!userFacing(error)) throw error;
+      return introPage(approval, authorize, { number, error: error.message });
+    }
+    return seeAuthorize(authorize, [userCookie(request, approval, subject)]);
+  }
+  return introPage(approval, authorize, {});
+}
+
+// The number as E.164: the country code and the number typed, or a whole
+// number posted back from the code step.
+function phoneNumber(form: URLSearchParams): string | null {
+  const digits = (value: string | null) => (value ?? "").replace(/[\s().-]/g, "");
+  const whole = form.get("phone") !== null
+    ? digits(form.get("phone"))
+    : `+${digits(form.get("country")).replace(/^\+/, "")}${digits(form.get("number"))}`;
+  return /^\+[1-9]\d{6,14}$/.test(whole) ? whole : null;
+}
+
+function userFacing(error: unknown): error is HttpError {
+  return error instanceof HttpError && (error.status === 400 || error.status === 429);
+}
+
+// Texts cost money and can harass a number, so a number gets five codes an
+// hour and one a minute, and a caller ten an hour. A text is counted before it
+// goes, so parallel requests cannot burst past, and given back if it fails.
+// Per instance, in memory.
+class PhoneThrottle {
+  private readonly times = new Map<string, number[]>();
+
+  take(keys: string[], now = Date.now()): string | null {
+    const [number, ...callers] = keys.map((key) => this.recent(key, now));
+    if (number!.some((at) => now - at < 60 * 1000)) return "We just sent a code. Wait a minute before asking for another.";
+    if (number!.length >= 5 || callers.some((times) => times.length >= 10)) return "Too many codes requested. Try again later.";
+    if (this.times.size > 10_000) {
+      for (const [key, times] of this.times) if (times.every((at) => now - at >= 60 * 60 * 1000)) this.times.delete(key);
+    }
+    for (const key of keys) this.times.set(key, [...this.recent(key, now), now]);
+    return null;
+  }
+
+  release(keys: string[]): void {
+    for (const key of keys) this.times.set(key, (this.times.get(key) ?? []).slice(0, -1));
+  }
+
+  private recent(key: string, now: number): number[] {
+    return (this.times.get(key) ?? []).filter((at) => now - at < 60 * 60 * 1000);
+  }
+}
+
+const phoneThrottle = new PhoneThrottle();
+
+const TURNSTILE_SCRIPT = "https://challenges.cloudflare.com/turnstile/v0/api.js";
+
+// The intro card. On a platform with phone sign-in, a signed-out user enters
+// their number here (`phone` without `number`), then the code texted to it.
+function introPage(
+  approval: LinkApprovalPage,
+  authorize: AuthorizeRequest,
+  phone?: { number?: string; error?: string },
+): Response {
   const app = escapeHtml(authorize.app.name);
   const kinds = connectKinds(approval, authorize);
   const keys = keyProviders(approval, authorize);
@@ -1892,6 +1987,45 @@ function introPage(approval: LinkApprovalPage, authorize: AuthorizeRequest): Res
   }
   const names = [...kinds.map((kind) => KINDS[kind].name), ...(keys.length > 0 ? ["an API key"] : [])];
   const ways = names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names.at(-1)}` : names[0]!;
+  const pair = `<div class="pair"><span class="tile">${escapeHtml(authorize.app.name.trim().charAt(0).toUpperCase())}</span><span class="join"></span>${DARI_MARK}</div>`;
+  const sms = approval.signIn?.phone;
+  if (phone !== undefined && sms !== undefined) {
+    const siteKey = sms.captchaSiteKey();
+    const captcha = siteKey === null ? "" : `<div class="cf-turnstile" data-sitekey="${escapeHtml(siteKey)}" data-theme="dark" data-size="flexible"></div>`;
+    if (phone.number !== undefined) {
+      return pane(authorize, {
+        title: `Connect ${authorize.app.name}`,
+        step: "connect_subscription",
+        error: phone.error,
+        captcha: siteKey !== null,
+        body: `${pair}
+<h1 class="lead">Enter Your Code</h1>
+<p class="returns">Sent to ${escapeHtml(phone.number)}</p>
+<input type="hidden" name="phone" value="${escapeHtml(phone.number)}">
+<label class="field" for="code">Code</label>
+<input id="code" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="123456" required autofocus>
+${captcha}`,
+        // The main button comes first, so Enter submits it.
+        footer: `<button class="btn primary" type="submit" name="decision" value="verify_code">Continue</button>
+<div class="actions"><button class="btn ghost" type="submit" name="decision" value="resend" formnovalidate>Resend Code</button><button class="btn ghost" type="submit" name="decision" value="change_number" formnovalidate>Change Number</button></div>`,
+      });
+    }
+    return pane(authorize, {
+      title: `Connect ${authorize.app.name}`,
+      step: "connect_subscription",
+      error: phone.error,
+      captcha: siteKey !== null,
+      body: `${pair}
+<h1 class="lead">${app} Uses Dari To Connect Your AI ${kinds.length > 0 ? "Subscriptions" : "API Keys"}</h1>
+<p class="returns">Returns to ${escapeHtml(new URL(authorize.redirectUri).host)}</p>
+<label class="field" for="number">Phone Number</label>
+<div class="phone"><input id="country" type="tel" name="country" aria-label="Country Code" inputmode="tel" value="+1" maxlength="5" required><input id="number" name="number" type="tel" inputmode="tel" autocomplete="tel-national" placeholder="Phone Number" required autofocus></div>
+<p class="hint">We text you a code to sign in. Message and data rates may apply.</p>
+${captcha}`,
+      footer: `<button class="btn primary" type="submit" name="decision" value="send_code">Continue</button>
+<button class="link-alt" type="submit" name="decision" value="sign_in" formnovalidate>Use Another Way</button>`,
+    });
+  }
   return pane(authorize, {
     title: `Connect ${authorize.app.name}`,
     step: "connect_subscription",
@@ -2115,6 +2249,8 @@ function pane(
     error?: string;
     cookies?: string[];
     refresh?: number;
+    // The page shows a Cloudflare Turnstile challenge.
+    captcha?: boolean;
   },
 ): Response {
   return page(
@@ -2129,14 +2265,14 @@ ${options.footer === undefined ? "" : `<div class="foot">${options.footer}</div>
 ${options.back === undefined ? "" : `<button class="nav back" type="submit" name="decision" value="${options.back}" formnovalidate aria-label="Back">${ICONS.back}</button>`}
 <button class="nav close" type="submit" name="decision" value="deny" formnovalidate aria-label="Close">${ICONS.close}</button>
 </form>`,
-    { cookies: options.cookies, event: eventFor(authorize, options.step), refresh: options.refresh },
+    { cookies: options.cookies, event: eventFor(authorize, options.step), refresh: options.refresh, captcha: options.captcha },
   );
 }
 
 function page(
   title: string,
   body: string,
-  options: { status?: number; cookies?: string[]; scriptNonce?: string; event?: PageEvent; refresh?: number } = {},
+  options: { status?: number; cookies?: string[]; scriptNonce?: string; event?: PageEvent; refresh?: number; captcha?: boolean } = {},
 ): Response {
   // Every page: a pressed button shows it is working until the next page loads.
   const busyNonce = options.scriptNonce ?? randomUUID();
@@ -2159,6 +2295,8 @@ document.addEventListener("change", (event) => {
 if (window.opener) window.opener.postMessage(event, eventOrigin);</script>`;
     options = { ...options, scriptNonce: nonce };
   }
+  if (options.captcha) body += `\n<script nonce="${options.scriptNonce}" src="${TURNSTILE_SCRIPT}" async defer></script>`;
+  const captchaOrigin = new URL(TURNSTILE_SCRIPT).origin;
   const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 ${options.refresh === undefined ? "" : `<meta http-equiv="refresh" content="${options.refresh}">\n`}<title>${escapeHtml(title)}</title>
@@ -2169,7 +2307,7 @@ ${body}
   const headers = new Headers({
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": "no-store",
-    "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; ${options.scriptNonce ? `script-src 'nonce-${options.scriptNonce}'; ` : ""}frame-ancestors 'none'`,
+    "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; ${options.scriptNonce ? `script-src 'nonce-${options.scriptNonce}'${options.captcha ? ` ${captchaOrigin}` : ""}; ` : ""}${options.captcha ? `frame-src ${captchaOrigin}; connect-src ${captchaOrigin}; ` : ""}frame-ancestors 'none'`,
     "X-Frame-Options": "DENY",
     // No other site sees these pages' URLs. Not no-referrer: under it a form
     // posts Origin: null, which an http gateway (sent no Sec-Fetch-Site) refuses.
@@ -2226,10 +2364,12 @@ input[type=checkbox]:checked::after{content:"";width:9px;height:5px;margin-top:-
 .step{display:flex;gap:12px;margin:0 0 20px}.step>div{flex:1;min-width:0}.step p,.step label{display:block;color:var(--muted);margin:0 0 10px}
 .n{flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:4px;background:rgba(237,237,237,.07);color:var(--muted);font-size:12px}
 .field{display:block;font-size:13px;font-weight:550;margin:0 0 8px}
-input[type=text],input[type=password]{display:block;width:100%;height:36px;padding:0 12px;border:1px solid var(--edge);border-radius:6px;background:var(--page);color:var(--ink);font:13px "Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+input[type=text],input[type=password],input[type=tel]{display:block;width:100%;height:36px;padding:0 12px;border:1px solid var(--edge);border-radius:6px;background:var(--page);color:var(--ink);font:13px "Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
 input::placeholder{color:var(--faint);font-family:Geist,ui-sans-serif,system-ui,sans-serif}
-input[type=text]:focus-visible,input[type=password]:focus-visible{outline:1px solid var(--mint);border-color:var(--mint)}
+input[type=text]:focus-visible,input[type=password]:focus-visible,input[type=tel]:focus-visible{outline:1px solid var(--mint);border-color:var(--mint)}
 .hint{color:var(--faint);font-size:12px;margin:10px 0 0}
+.phone{display:flex;gap:8px}.phone input:first-child{flex:none;width:72px}.phone input:last-child{flex:1;min-width:0}
+.cf-turnstile{margin:16px 0 0}
 .code{margin:0 0 16px;padding:18px 12px;border:1px solid var(--rule);border-radius:8px;background:rgba(237,237,237,.03);color:var(--ink);font:550 20px "Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.1em;text-align:center;user-select:all}
 .wait{display:flex;align-items:center;gap:10px;font-size:13px}
 .spin{flex:none;width:14px;height:14px;border:2px solid var(--edge);border-top-color:var(--ink);border-radius:50%;animation:spin .8s linear infinite}
@@ -2243,6 +2383,7 @@ input[type=text]:focus-visible,input[type=password]:focus-visible{outline:1px so
 .meter{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px}.meter small{flex:1;min-width:0}
 .pct{flex:none;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}.full .pct{color:#e5484d}
 .bar{flex:0 0 100%;height:4px;margin:8px 0 2px;border-radius:999px;background:rgba(237,237,237,.08);overflow:hidden}.bar>span{display:block;height:100%;border-radius:999px;background:var(--mint)}.full .bar>span{background:#d64548}
+.link-alt{display:block;margin:12px auto 0;padding:4px 8px;border:0;background:none;font:inherit;font-size:13px;color:var(--muted);cursor:pointer}.link-alt:hover{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
 .actions{display:flex;justify-content:space-between;margin:4px -8px 0}.actions .btn.ghost{margin:0}.actions span{display:flex}
 .fine{color:var(--faint);font-size:12px;margin:12px 0 0;text-align:center}
 .card:has(details[open]) .logos{display:none}

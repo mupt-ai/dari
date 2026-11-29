@@ -15,6 +15,7 @@ import { SubscriptionStore } from "../self_host/subscriptions/index.js";
 import { codexAccessToken, fakeFetch, jsonResponse } from "../self_host/subscriptions/test_support.js";
 import { addTestApp, approveTestGrant } from "./test_support.js";
 import type { LinkSignIn } from "../platform/platform.js";
+import { HttpError } from "../http/errors.js";
 import { ActivityStore } from "../self_host/activity_store.js";
 
 const BASE = "http://gateway.test";
@@ -375,6 +376,65 @@ test("a user who signs in with their account finds the plans it has", async () =
   expect(await (await browser.get("/v1/link/connections")).text()).toContain('value="sign_in"');
   const fromConnections = await browser.manage({ decision: "sign_in" });
   expect(new URL(fromConnections.headers.get("location")!).searchParams.get("next")).toBe("/v1/link/connections");
+});
+
+// With phone sign-in the intro card takes a number, then the texted code,
+// and the user is signed in without leaving the page.
+test("a user signs in with a code texted to their phone, on the same card", async () => {
+  const sent: Array<[string, string | undefined]> = [];
+  const browser = gateway([], {
+    url: () => "https://app.test/link/sign-in",
+    signOutUrl: () => "https://app.test/link/sign-out",
+    redeem: async () => null,
+    phone: {
+      captchaSiteKey: () => "site-key-1",
+      callerAddress: () => null,
+      sendCode: async (phone, captchaToken) => {
+        if (phone === "+15550000000") throw new HttpError(429, "Too many texts to this number.");
+        sent.push([phone, captchaToken]);
+      },
+      verifyCode: async (phone, code) => {
+        if (code !== "123456") throw new HttpError(400, "That code is wrong or expired.");
+        return `usr_${phone.slice(1)}`;
+      },
+    },
+  });
+  browser.links.addKey("usr_14155550100", "openrouter", "sk-or-phone");
+
+  const intro = await browser.page();
+  expect(intro).toContain('name="number"');
+  expect(intro).toContain('data-sitekey="site-key-1"');
+  expect(intro).toContain('value="sign_in"');
+
+  // A number without enough digits, or one the platform refuses, stays on the card.
+  expect(await (await browser.submit({ decision: "send_code", country: "+1", number: "12" })).text()).toContain("Enter your phone number with its country code.");
+  expect(await (await browser.submit({ decision: "send_code", country: "+1", number: "555 000 0000" })).text()).toContain("Too many texts to this number.");
+
+  const code = await browser.submit({ decision: "send_code", country: "+1", number: "(415) 555-0100", "cf-turnstile-response": "tok" });
+  expect(code.status).toBe(200);
+  const codePage = await code.text();
+  expect(codePage).toContain("Enter Your Code");
+  expect(codePage).toContain('name="phone" value="+14155550100"');
+  expect(sent).toEqual([["+14155550100", "tok"]]);
+  expect(code.headers.get("content-security-policy")).toContain("https://challenges.cloudflare.com");
+
+  // Asking again within a minute is throttled, without texting.
+  expect(await (await browser.submit({ decision: "resend", phone: "+14155550100" })).text()).toContain("Wait a minute");
+  expect(sent).toHaveLength(1);
+
+  expect(await (await browser.submit({ decision: "verify_code", phone: "+14155550100", code: "000000" })).text()).toContain("That code is wrong or expired.");
+  expect(browser.cookies.has("dari_link_user")).toBe(false);
+  const signedIn = await browser.submit({ decision: "verify_code", phone: "+14155550100", code: "123 456" });
+  expect(signedIn.status).toBe(303);
+  expect(browser.cookies.has("dari_link_user")).toBe(true);
+  const choose = await browser.page();
+  expect(choose).toContain("Share With Notes App");
+  expect(choose).toContain("Key ending hone");
+
+  // "Use Another Way" is the platform's own sign-in.
+  browser.cookies.clear();
+  const other = await browser.submit({ decision: "sign_in" });
+  expect(new URL(other.headers.get("location")!).pathname).toBe("/link/sign-in");
 });
 
 test("a browser Link remembered before it had accounts signs in", async () => {

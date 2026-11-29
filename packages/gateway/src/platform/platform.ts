@@ -288,6 +288,23 @@ export type LinkSignIn = {
   signOutUrl(): string;
   /** Who a ticket signed in, for which state, and when (epoch ms); null for no ticket. */
   redeem(ticket: string): Promise<{ subject: string; state: string; issuedAt: number } | null>;
+  /** Sign-in by text message on the page itself; the page offers it only when present. */
+  phone?: LinkPhoneSignIn;
+};
+
+/**
+ * Sign-in by a code the platform texts to an E.164 number. Each throws
+ * HttpError 400 (wrong or expired code, a number it cannot text) or 429 with a
+ * message the page shows the user.
+ */
+export type LinkPhoneSignIn = {
+  /** The Cloudflare Turnstile site key the page shows a challenge for; null for none. */
+  captchaSiteKey(): string | null;
+  /** The caller's address as the platform's proxy saw it, to limit texts per caller; null when unknown. */
+  callerAddress(request: Request): string | null;
+  sendCode(phone: string, captchaToken?: string): Promise<void>;
+  /** The Link subject of the number's user, made on their first sign-in. */
+  verifyCode(phone: string, code: string): Promise<string>;
 };
 
 /** A plan or API key the user added, and who they are now. */

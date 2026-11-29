@@ -20,6 +20,8 @@ func init() {
 			newAuthLoginCmd(gf),
 			newAuthLogoutCmd(gf),
 			newAuthStatusCmd(gf),
+			newAuthAddEmailCmd(gf),
+			newAuthAddPhoneCmd(gf),
 		)
 		root.AddCommand(auth)
 	})
@@ -86,6 +88,52 @@ func newAuthStatusCmd(gf *globalFlags) *cobra.Command {
 	}
 }
 
+func newAuthAddEmailCmd(gf *globalFlags) *cobra.Command {
+	return &cobra.Command{
+		Use:   "add-email EMAIL",
+		Short: "Add an email to your account; it is added once you open the confirmation link.",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			apiURL, err := gf.resolveAPIURL()
+			if err != nil {
+				return err
+			}
+			if err := auth.AddEmail(cmd.Context(), apiURL, args[0]); err != nil {
+				return err
+			}
+			return printJSON(map[string]any{"email": args[0], "confirmation_sent": true})
+		},
+	}
+}
+
+func newAuthAddPhoneCmd(gf *globalFlags) *cobra.Command {
+	var code string
+	cmd := &cobra.Command{
+		Use:   "add-phone PHONE",
+		Short: "Add a phone number (E.164, like +15551234567); run again with --code to verify it.",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			apiURL, err := gf.resolveAPIURL()
+			if err != nil {
+				return err
+			}
+			phone := args[0]
+			if code == "" {
+				if err := auth.AddPhone(cmd.Context(), apiURL, phone); err != nil {
+					return err
+				}
+				return printJSON(map[string]any{"phone": phone, "code_sent": true})
+			}
+			if _, err := auth.VerifyPhone(cmd.Context(), apiURL, phone, code); err != nil {
+				return err
+			}
+			return printJSON(map[string]any{"phone": phone, "verified": true})
+		},
+	}
+	cmd.Flags().StringVar(&code, "code", "", "The code texted to PHONE")
+	return cmd
+}
+
 // authLoginOutput shapes the JSON response for `dari auth login` to match the
 // Python CLI: {api_url, email, current_org}.
 func authLoginOutput(s *state.CliState) map[string]any {
@@ -109,6 +157,7 @@ func authStatusOutput(s auth.Status) map[string]any {
 	out := map[string]any{
 		"api_url":      nilIfEmpty(s.APIURL),
 		"email":        nilIfEmpty(s.Email),
+		"phone":        nilIfEmpty(s.Phone),
 		"current_org":  nil,
 		"logged_in":    s.LoggedIn,
 		"session_mode": nilIfEmpty(s.SessionMode),

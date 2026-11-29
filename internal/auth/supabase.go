@@ -36,6 +36,7 @@ type supabaseSession struct {
 type supabaseUser struct {
 	ID           string         `json:"id"`
 	Email        string         `json:"email"`
+	Phone        string         `json:"phone"`
 	UserMetadata map[string]any `json:"user_metadata"`
 }
 
@@ -89,50 +90,31 @@ func (c *supabaseClient) signOut(ctx context.Context, accessToken string) error 
 }
 
 func (c *supabaseClient) postToken(ctx context.Context, grantType string, body any) (*supabaseSession, error) {
-	buf, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url+"/auth/v1/token?grant_type="+grantType, bytes.NewReader(buf))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("apikey", c.apikey)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode >= 400 {
-		detail := strings.TrimSpace(string(raw))
-		var parsed struct {
-			Error            string `json:"error"`
-			ErrorDescription string `json:"error_description"`
-			Message          string `json:"message"`
-		}
-		if err := json.Unmarshal(raw, &parsed); err == nil {
-			switch {
-			case parsed.ErrorDescription != "":
-				detail = parsed.ErrorDescription
-			case parsed.Message != "":
-				detail = parsed.Message
-			case parsed.Error != "":
-				detail = parsed.Error
-			}
-		}
-		return nil, &api.HTTPError{Status: resp.StatusCode, Detail: detail}
-	}
 	var sess supabaseSession
-	if err := json.Unmarshal(raw, &sess); err != nil {
-		return nil, fmt.Errorf("decode supabase session: %w", err)
+	if err := c.do(ctx, http.MethodPost, "/auth/v1/token?grant_type="+grantType, "", body, &sess); err != nil {
+		return nil, err
 	}
+	return checkSession(&sess)
+}
+
+// updateUser asks Supabase to add an email or phone to the signed-in user.
+// An email gets a confirmation link; a phone gets a code for verifyPhoneChange.
+func (c *supabaseClient) updateUser(ctx context.Context, accessToken string, body map[string]string) error {
+	return c.do(ctx, http.MethodPut, "/auth/v1/user", accessToken, body, nil)
+}
+
+// verifyPhoneChange checks the code texted by updateUser and returns the
+// refreshed session, which now carries the phone.
+func (c *supabaseClient) verifyPhoneChange(ctx context.Context, accessToken, phone, code string) (*supabaseSession, error) {
+	var sess supabaseSession
+	body := map[string]string{"type": "phone_change", "phone": phone, "token": code}
+	if err := c.do(ctx, http.MethodPost, "/auth/v1/verify", accessToken, body, &sess); err != nil {
+		return nil, err
+	}
+	return checkSession(&sess)
+}
+
+func checkSession(sess *supabaseSession) (*supabaseSession, error) {
 	if sess.AccessToken == "" || sess.RefreshToken == "" || sess.User.ID == "" {
 		return nil, fmt.Errorf("supabase session missing required fields")
 	}
@@ -140,7 +122,62 @@ func (c *supabaseClient) postToken(ctx context.Context, grantType string, body a
 	if sess.ExpiresAt == 0 && sess.ExpiresIn > 0 {
 		sess.ExpiresAt = time.Now().Unix() + sess.ExpiresIn
 	}
-	return &sess, nil
+	return sess, nil
+}
+
+func (c *supabaseClient) do(ctx context.Context, method, path, accessToken string, body, out any) error {
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.url+path, bytes.NewReader(buf))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("apikey", c.apikey)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	if accessToken != "" {
+		req.Header.Set("Authorization", "Bearer "+accessToken)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode >= 400 {
+		detail := strings.TrimSpace(string(raw))
+		var parsed struct {
+			Error            string `json:"error"`
+			ErrorDescription string `json:"error_description"`
+			Message          string `json:"message"`
+			Msg              string `json:"msg"`
+		}
+		if err := json.Unmarshal(raw, &parsed); err == nil {
+			switch {
+			case parsed.ErrorDescription != "":
+				detail = parsed.ErrorDescription
+			case parsed.Message != "":
+				detail = parsed.Message
+			case parsed.Msg != "":
+				detail = parsed.Msg
+			case parsed.Error != "":
+				detail = parsed.Error
+			}
+		}
+		return &api.HTTPError{Status: resp.StatusCode, Detail: detail}
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("decode supabase response: %w", err)
+	}
+	return nil
 }
 
 // fetchAuthConfig calls {apiURL}/v1/auth/config and returns the Supabase

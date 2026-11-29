@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -70,6 +71,7 @@ type WaitFunc func(ctx context.Context, loginURL string, opened bool, await func
 type Status struct {
 	APIURL      string              `json:"api_url"`
 	Email       string              `json:"email"`
+	Phone       string              `json:"phone"`
 	CurrentOrg  *state.Organization `json:"current_org"`
 	LoggedIn    bool                `json:"logged_in"`
 	SessionMode string              `json:"session_mode"`
@@ -213,13 +215,15 @@ func CurrentStatus(apiURL string) (Status, error) {
 	if mode == "" {
 		return Status{}, nil
 	}
-	email := ""
+	email, phone := "", ""
 	if s.SupabaseSession != nil {
 		email = s.SupabaseSession.Email
+		phone = s.SupabaseSession.Phone
 	}
 	return Status{
 		APIURL:      s.APIURL,
 		Email:       email,
+		Phone:       phone,
 		CurrentOrg:  org,
 		LoggedIn:    true,
 		SessionMode: mode,
@@ -339,6 +343,7 @@ func sessionToStored(sess *supabaseSession) *state.SupabaseSession {
 		ExpiresAt:    &expires,
 		UserID:       sess.User.ID,
 		Email:        sess.User.Email,
+		Phone:        e164(sess.User.Phone),
 		DisplayName:  displayNameFromUser(sess.User),
 	}
 }
@@ -392,4 +397,70 @@ func OrgKeyClient(apiURL string) (*api.Client, error) {
 		return nil, fmt.Errorf("no cached API key for current org; run `dari org switch %s` to refresh", org.Slug)
 	}
 	return api.New(apiURL).WithBearer(org.APIKey), nil
+}
+
+// e164 restores the "+" Supabase drops when it stores a phone.
+func e164(phone string) string {
+	if phone == "" {
+		return ""
+	}
+	return "+" + strings.TrimPrefix(phone, "+")
+}
+
+// AddEmail asks Supabase to add email to the signed-in account. Supabase
+// emails a confirmation link; the address is added once it is opened.
+func AddEmail(ctx context.Context, apiURL, email string) error {
+	return withSupabase(ctx, apiURL, func(c *supabaseClient, token string) error {
+		return c.updateUser(ctx, token, map[string]string{"email": email})
+	})
+}
+
+// AddPhone asks Supabase to text a code to phone (E.164) for VerifyPhone.
+func AddPhone(ctx context.Context, apiURL, phone string) error {
+	return withSupabase(ctx, apiURL, func(c *supabaseClient, token string) error {
+		return c.updateUser(ctx, token, map[string]string{"phone": phone})
+	})
+}
+
+// VerifyPhone checks the texted code, stores the refreshed session, and
+// re-bootstraps so the Dari account records the phone.
+func VerifyPhone(ctx context.Context, apiURL, phone, code string) (*state.CliState, error) {
+	var sess *supabaseSession
+	err := withSupabase(ctx, apiURL, func(c *supabaseClient, token string) error {
+		var err error
+		sess, err = c.verifyPhoneChange(ctx, token, phone, code)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	var updated *state.CliState
+	if err := state.Update(func(s *state.CliState) error {
+		s.SupabaseSession = sessionToStored(sess)
+		updated = s
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if _, err := DoAuthenticated(ctx, apiURL, http.MethodPost, "/v1/me/bootstrap", nil, nil); err != nil {
+		return nil, err
+	}
+	return updated, nil
+}
+
+// withSupabase runs f with a fresh browser-login access token.
+func withSupabase(ctx context.Context, apiURL string, f func(*supabaseClient, string) error) error {
+	apiURL = api.NormalizeURL(apiURL)
+	if EnvAPIKeyValue() != "" {
+		return fmt.Errorf("adding an email or phone needs a browser login, not DARI_API_KEY")
+	}
+	s, err := refreshStoredSession(ctx, apiURL, "")
+	if err != nil {
+		return err
+	}
+	cfg, err := fetchAuthConfig(ctx, apiURL)
+	if err != nil {
+		return err
+	}
+	return translateAuthError(f(newSupabaseClient(cfg), s.SupabaseSession.AccessToken))
 }

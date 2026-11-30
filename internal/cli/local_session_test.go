@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -60,5 +61,26 @@ func TestLocalEngineBorrowsOnlyRequestedModel(t *testing.T) {
 	}
 	if requested.Load() != 2 {
 		t.Fatal("borrowed engine did not survive session teardown")
+	}
+}
+
+// A new user has no runtime to ask and no way to learn a model's name except
+// this list, so it must answer from the catalog the CLI ships.
+func TestListNamesSupportedModelsBeforeAnyPull(t *testing.T) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		t.Skip("local inference requires an Apple Silicon Mac")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("DARI_INFERENCE_SOURCE", "")
+	var out strings.Builder
+	cmd := newRootCmd("1.2.3")
+	cmd.SetArgs([]string{"list"})
+	cmd.SetOut(&out)
+	cmd.SetErr(io.Discard)
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if want := "NAME            STATUS\ninkling-2-mini  not installed\n"; out.String() != want {
+		t.Errorf("printed %q, want %q", out.String(), want)
 	}
 }

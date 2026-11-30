@@ -22,7 +22,7 @@ To use a different total window, pass it at startup, for example `./dari-inferen
 ./dari-inference run inkling-2-mini     # Start the API on port 8081
 ```
 
-`run` serves the installed model in the foreground. No separate `serve` step or terminal chat client is needed. Send requests from Pi or another HTTP client. Use `list` to see installed models and `show inkling-2-mini` to inspect the weights and model limit.
+`run` serves the installed model in the foreground. No separate `serve` step or terminal chat client is needed. Send requests from Pi or another HTTP client. Use `list` to see the supported models and which are installed, and `show inkling-2-mini` to inspect the weights and model limit.
 
 ```sh
 curl http://127.0.0.1:8081/api/generate -d '{"model":"inkling-2-mini","prompt":"What is 12 times 7?","options":{"num_ctx":100000},"stream":false}'

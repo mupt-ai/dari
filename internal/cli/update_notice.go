@@ -20,12 +20,12 @@ func shouldSkipUpdateNotice(cmd *cobra.Command) bool {
 		name := strings.TrimSpace(c.Name())
 		if c.Parent() == cmd.Root() {
 			switch name {
-			case "run", "serve", "pull", "list", "show":
+			case "run", "pull", "list", "show":
 				return true
 			}
 		}
 		switch name {
-		case "inference", "update", "completion", "help", "__complete", "__completeNoDesc":
+		case "update", "completion", "help", "__complete", "__completeNoDesc":
 			return true
 		}
 	}

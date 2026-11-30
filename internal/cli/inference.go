@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/mupt-ai/dari/inference"
 	"github.com/mupt-ai/dari/internal/cli/agents"
 	"github.com/mupt-ai/dari/internal/selfupdate"
 )
@@ -22,59 +23,58 @@ import (
 // CLI manages the matching runtime and never uses a hosted router or Ollama.
 func init() {
 	commandRegistrars = append(commandRegistrars, func(root *cobra.Command, _ *globalFlags) {
-		inference := &cobra.Command{Use: "inference <model>", Short: "Serve a local model with Dari's optimized engine.", Args: cobra.ExactArgs(1), GroupID: localInferenceGroup}
-		configureServe(inference)
-		root.AddCommand(inference)
-		for _, parent := range []*cobra.Command{root, inference} {
-			serve := &cobra.Command{Use: "serve", Short: "Start the local Dari inference server.", Args: cobra.NoArgs}
-			configureServe(serve)
-			run := &cobra.Command{Use: "run <model>", Short: "Start the local API for an installed model.", Args: cobra.ExactArgs(1)}
-			configureServe(run)
-			if parent == root {
-				serve.GroupID, run.GroupID = localInferenceGroup, localInferenceGroup
+		run := &cobra.Command{Use: "run <model>", Short: "Start the local API for an installed model.", Args: cobra.ExactArgs(1), GroupID: localInferenceGroup}
+		port := run.Flags().Int("port", 8081, "Local Dari HTTP port")
+		window := run.Flags().Int("context-window", 0, "Combined input and output token budget (default: $DARI_CONTEXT_LENGTH or 50000)")
+		snapshot := run.Flags().String("snapshot", "", "Use an existing local checkpoint")
+		run.RunE = func(cmd *cobra.Command, args []string) error {
+			argv := []string{"run", args[0], "--port", strconv.Itoa(*port)}
+			if cmd.Flags().Changed("context-window") {
+				argv = append(argv, "--context-window", strconv.Itoa(*window))
 			}
-			parent.AddCommand(serve, run)
-			for _, spec := range []struct {
-				use, description string
-				args             cobra.PositionalArgs
-			}{
-				{"pull <model>", "Explicitly download a supported model for Dari.", cobra.ExactArgs(1)},
-				{"list", "List installed Dari models without downloading anything.", cobra.NoArgs},
-				{"show <model>", "Show the local engine, checkpoint and model context limit.", cobra.ExactArgs(1)},
-			} {
-				cmd := &cobra.Command{Use: spec.use, Short: spec.description, Args: spec.args, RunE: func(cmd *cobra.Command, args []string) error {
-					return inferenceExec(cmd, append([]string{cmd.Name()}, args...)...)
-				}}
-				if cmd.Name() == "pull" && parent == inference {
-					cmd.Aliases = []string{"install"}
-				}
-				if parent == root {
-					cmd.GroupID = localInferenceGroup
-				}
-				parent.AddCommand(cmd)
+			if *snapshot != "" {
+				argv = append(argv, "--snapshot", *snapshot)
 			}
+			return inferenceExec(cmd, argv...)
+		}
+		root.AddCommand(run)
+		for _, spec := range []struct {
+			use, description string
+			args             cobra.PositionalArgs
+		}{
+			{"pull <model>", "Explicitly download a supported model for Dari.", cobra.ExactArgs(1)},
+			{"list", "List the supported models and whether each is installed.", cobra.NoArgs},
+			{"show <model>", "Show the local engine, checkpoint and model context limit.", cobra.ExactArgs(1)},
+		} {
+			root.AddCommand(&cobra.Command{Use: spec.use, Short: spec.description, Args: spec.args, GroupID: localInferenceGroup, RunE: func(cmd *cobra.Command, args []string) error {
+				err := inferenceExec(cmd, append([]string{cmd.Name()}, args...)...)
+				if cmd.Name() == "list" && errors.Is(err, errNoInferenceRuntime) {
+					return listUninstalledModels(cmd.OutOrStdout())
+				}
+				return err
+			}})
 		}
 	})
 }
 
-func configureServe(cmd *cobra.Command) {
-	port := cmd.Flags().Int("port", 8081, "Local Dari HTTP port")
-	window := cmd.Flags().Int("context-window", 0, "Combined input and output token budget (default: $DARI_CONTEXT_LENGTH or 50000)")
-	snapshot := cmd.Flags().String("snapshot", "", "Use an existing local checkpoint")
-	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		argv := []string{"serve"}
-		if len(args) != 0 {
-			argv = []string{"run", args[0]}
-		}
-		argv = append(argv, "--port", strconv.Itoa(*port))
-		if cmd.Flags().Changed("context-window") {
-			argv = append(argv, "--context-window", strconv.Itoa(*window))
-		}
-		if *snapshot != "" {
-			argv = append(argv, "--snapshot", *snapshot)
-		}
-		return inferenceExec(cmd, argv...)
+var errNoInferenceRuntime = errors.New("inference runtime is not installed")
+
+// Before the first pull there is no engine to ask, but the models it supports
+// ship with this CLI. The table is the engine's own (`dari-inference list`).
+func listUninstalledModels(out io.Writer) error {
+	names, err := inference.ModelNames()
+	if err != nil {
+		return err
 	}
+	width := len("NAME")
+	for _, name := range names {
+		width = max(width, len(name))
+	}
+	fmt.Fprintf(out, "%-*s  STATUS\n", width, "NAME")
+	for _, name := range names {
+		fmt.Fprintf(out, "%-*s  not installed\n", width, name)
+	}
+	return nil
 }
 
 func inferenceExec(cmd *cobra.Command, args ...string) error {
@@ -89,7 +89,7 @@ func runInference(ctx context.Context, version string, stdin io.Reader, stdout, 
 	child := exec.CommandContext(ctx, engine, args...)
 	// A foreground server owns the CLI PID, so a supervisor stopping `dari`
 	// also releases the listener and model memory. The engine launcher execs Python.
-	if agents.CanReplaceProcess && (args[0] == "run" || args[0] == "serve") {
+	if agents.CanReplaceProcess && args[0] == "run" {
 		if child.Err != nil {
 			return child.Err
 		}
@@ -132,7 +132,7 @@ func inferenceRuntime(ctx context.Context, version string, stderr io.Writer, ins
 		return engine, nil
 	}
 	if !install {
-		return "", fmt.Errorf("inference runtime for %s is not installed; run `dari pull <model>` first", tag)
+		return "", fmt.Errorf("%w for %s; run `dari pull <model>` first", errNoInferenceRuntime, tag)
 	}
 	uv, err := exec.LookPath("uv")
 	if err != nil {

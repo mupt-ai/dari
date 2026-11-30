@@ -38,13 +38,17 @@ def main():
     if args.snapshot and args.action in ("install", "pull", "list", "show"):
         parser.error("--snapshot is for serving existing weights")
     if args.action == "list":
-        print("NAME")
-        for name, model in MODELS.items():
+        # Every supported model, and whether its weights are here. The Dari
+        # CLI prints the same table before the runtime is installed.
+        width = max(map(len, ["NAME", *MODELS]))
+        print(f"{'NAME':{width}}  STATUS")
+        for name, model in sorted(MODELS.items()):
             try:
                 model.backend.resolve_snapshot(model, install=False)
+                status = "installed"
             except (LocalEntryNotFoundError, FileNotFoundError):
-                continue
-            print(name)
+                status = "not installed"
+            print(f"{name:{width}}  {status}")
         return
     name = args.model or (args.action if args.action in MODELS else DEFAULT_MODEL)
     model = MODELS[name]

@@ -33,7 +33,8 @@ const (
 var replacedKeys = []string{"provider", "default", "base_url", "api_key", "api_mode", "context_length"}
 
 type savedSetup struct {
-	Model map[string]any `json:"model"`
+	Model    map[string]any `json:"model"`
+	Activity *activitySetup `json:"activity,omitempty"`
 }
 
 // ConfigPath asks Hermes for its config file, which follows HERMES_HOME and
@@ -66,8 +67,12 @@ func Setup(path, baseURL, key string, models agents.Models) error {
 	}
 	root := doc.Content[0]
 	model := mapping(root, "model")
+	saved, err := readSaved(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
 	if scalar(model, "provider") != providerID {
-		saved := savedSetup{Model: map[string]any{}}
+		saved.Model = map[string]any{}
 		for _, name := range replacedKeys {
 			if value := lookup(model, name); value != nil {
 				var decoded any
@@ -76,9 +81,6 @@ func Setup(path, baseURL, key string, models agents.Models) error {
 				}
 				saved.Model[name] = decoded
 			}
-		}
-		if err := writeSaved(filepath.Dir(path), saved); err != nil {
-			return err
 		}
 	}
 	for _, name := range replacedKeys {
@@ -91,6 +93,12 @@ func Setup(path, baseURL, key string, models agents.Models) error {
 		return err
 	}
 	if err := set(mapping(root, "providers"), providerID, newProviderEntry(baseURL, key, models)); err != nil {
+		return err
+	}
+	if err := installActivity(filepath.Dir(path), root, &saved); err != nil {
+		return err
+	}
+	if err := writeSaved(filepath.Dir(path), saved); err != nil {
 		return err
 	}
 	return writeConfig(path, doc)
@@ -155,11 +163,11 @@ func RemoveSetup(path string) (bool, error) {
 	if len(providers.Content) == 0 {
 		remove(root, "providers")
 	}
+	saved, err := readSaved(filepath.Dir(path))
+	if err != nil {
+		return false, err
+	}
 	if model := lookup(root, "model"); model != nil && scalar(model, "provider") == providerID {
-		saved, err := readSaved(filepath.Dir(path))
-		if err != nil {
-			return false, err
-		}
 		for _, name := range replacedKeys {
 			remove(model, name)
 		}
@@ -173,6 +181,9 @@ func RemoveSetup(path string) (bool, error) {
 		if len(model.Content) == 0 {
 			remove(root, "model")
 		}
+	}
+	if err := removeActivity(filepath.Dir(path), root, saved.Activity); err != nil {
+		return false, err
 	}
 	if len(root.Content) == 0 {
 		if err := os.Remove(path); err != nil {

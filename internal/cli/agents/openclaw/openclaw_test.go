@@ -22,6 +22,7 @@ case "$1 $2" in
 "config file") echo "$dir/openclaw.json" ;;
 "config get")
   case "$3" in
+  plugins) [ -f "$dir/plugins.json" ] && cat "$dir/plugins.json" || unset_path "$3" ;;
   agents.defaults.model) [ -f "$dir/model.json" ] && cat "$dir/model.json" || unset_path "$3" ;;
   models.providers.dari) [ -f "$dir/provider" ] && echo '{}' || unset_path "$3" ;;
   *) exit 2 ;;
@@ -54,6 +55,17 @@ func TestSetupMakesDariTheDefaultAndRemoveRestoresIt(t *testing.T) {
 	ctx := context.Background()
 
 	models := agents.Models{Routing: true, Enabled: []string{"openai/gpt-6.1-sol"}, ContextWindows: map[string]int{"dari/model/openai/gpt-6.1-sol": 272_000}}
+	// A restricted installation should not silently change the user's allowlist.
+	policy := filepath.Join(dir, "plugins.json")
+	if err := os.WriteFile(policy, []byte(`{"allow":["other-plugin"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Setup(ctx, executable, "https://routing.dari.dev/rtr_1", "dari_key", models); err == nil {
+		t.Fatal("setup ignored the plugin allowlist")
+	}
+	if err := os.Remove(policy); err != nil {
+		t.Fatal(err)
+	}
 	if err := Setup(ctx, executable, "https://routing.dari.dev/rtr_1", "dari_key", models); err != nil {
 		t.Fatal(err)
 	}
@@ -117,8 +129,9 @@ func TestSetupMakesDariTheDefaultAndRemoveRestoresIt(t *testing.T) {
 	var restore map[string]any
 	readJSON(t, filepath.Join(dir, "patch-2.json"), &restore)
 	want := map[string]any{
-		"models": map[string]any{"providers": map[string]any{"dari": nil}},
-		"agents": map[string]any{"defaults": map[string]any{"model": map[string]any{"primary": "openai/gpt-6"}}},
+		"plugins": map[string]any{"entries": map[string]any{activityPlugin: nil}},
+		"models":  map[string]any{"providers": map[string]any{"dari": nil}},
+		"agents":  map[string]any{"defaults": map[string]any{"model": map[string]any{"primary": "openai/gpt-6"}}},
 	}
 	if !reflect.DeepEqual(restore, want) {
 		t.Fatalf("remove patch = %#v, want %#v", restore, want)

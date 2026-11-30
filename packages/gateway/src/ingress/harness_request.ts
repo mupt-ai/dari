@@ -3,14 +3,16 @@ import type {
   InteractionRequestPurpose,
   SourceProtocol,
 } from "../interaction/types.js";
-import { antigravityConversationIdentity } from "../harnesses/antigravity.js";
+import { antigravityConversationIdentity, antigravityTrajectory } from "../harnesses/antigravity.js";
 import {
   claudeCodeConversationIdentity,
   claudeCodeRequestContext,
   isClaudeCodeRequest,
 } from "../harnesses/claude_code.js";
 import { codexConversationIdentity, codexRequestContext, codexRequestPurpose } from "../harnesses/codex.js";
-import { museCodeClientId, museCodeConversationIdentity } from "../harnesses/muse_code.js";
+import { museCodeClientId, museCodeRequestContext, museCodeConversationIdentity } from "../harnesses/muse_code.js";
+import { openClawRequest } from "../harnesses/openclaw.js";
+import { hermesRequest } from "../harnesses/hermes.js";
 import { openCodeRequestContext } from "../harnesses/opencode.js";
 import { piRequestContext } from "../harnesses/pi.js";
 import {
@@ -60,6 +62,22 @@ export function harnessRequest(headers: Headers, body: {
     };
   }
   const museClientId = museCodeClientId(headers);
+  if (museClientId !== undefined && !chat) return {
+    clientHarness: "muse_code", museCodeClientId: museClientId,
+    agentContext: museCodeRequestContext(headers), conversationIdentity: museCodeConversationIdentity(headers),
+  };
+  const claimed = claimedClientHarness(headers);
+  if (claimed === "openclaw") {
+    const openclaw = openClawRequest(headers);
+    if (openclaw) return { clientHarness: claimed, ...openclaw };
+  }
+  if (claimed === "hermes") {
+    const hermes = hermesRequest(headers);
+    if (hermes) return { clientHarness: claimed, ...hermes };
+  }
+  const trajectory = !chat && (claimed === "antigravity" || body.sourceProtocol === "gemini_generate_content")
+    ? antigravityTrajectory(headers) : undefined;
+  if (trajectory !== undefined) return { clientHarness: "antigravity", ...trajectory };
   // Codex describes every request in its turn metadata.
   const codexContext = chat ? undefined : codexRequestContext(headers, body.payload);
   const piContext = codexContext === undefined ? piRequestContext(headers) : undefined;
@@ -68,13 +86,12 @@ export function harnessRequest(headers: Headers, body: {
   const requestPurpose = chat ? undefined : codexRequestPurpose(headers, body.payload);
   // Any chat completions caller may name its session; on the other APIs only
   // Pi and OpenCode, whose own headers do.
-  const session = chat || piContext !== undefined || openCodeContext !== undefined
+  const session = chat || piContext !== undefined || openCodeContext !== undefined || claimed === "openclaw" || claimed === "hermes"
     ? chatCompletionsConversationIdentity(headers, chat ? body.promptCacheKey : undefined)
     : undefined;
   const antigravity = chat || codexContext !== undefined ? undefined : antigravityConversationIdentity(body.payload);
   const conversationIdentity = chat ? session
     : codexConversationIdentity(headers, body.payload)
-      ?? (museClientId === undefined ? undefined : museCodeConversationIdentity(headers))
       ?? session
       ?? antigravity;
   // OpenClaw and Hermes send nothing of their own that tells them apart, so
@@ -84,7 +101,7 @@ export function harnessRequest(headers: Headers, body: {
     : piContext !== undefined ? "pi"
     : openCodeContext !== undefined ? "opencode"
     : antigravity !== undefined ? "antigravity"
-    : claimedClientHarness(headers);
+    : claimed;
   return {
     ...(clientHarness === undefined ? {} : { clientHarness }),
     ...(agentContext === undefined ? {} : { agentContext }),

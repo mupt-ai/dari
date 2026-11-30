@@ -1,5 +1,7 @@
-import { agentSuite } from "./suite.ts";
-import { CHATGPT_PLAN_TOKEN, ON_PLAN_GPT } from "./stack.ts";
+import { expect, test } from "bun:test";
+import { DONE } from "./model.ts";
+import { agentSuite, expectAnswer } from "./suite.ts";
+import { launch, CHATGPT_PLAN_TOKEN, ON_PLAN_GPT } from "./stack.ts";
 
 agentSuite({
   agent: "codex",
@@ -18,6 +20,14 @@ agentSuite({
     prompt,
   ],
   onPlan: { model: ON_PLAN_GPT, token: CHATGPT_PLAN_TOKEN },
-  mainClass: "main",
   subagentType: "thread_spawn",
 });
+
+test("codex auto-compacts between tool calls in the same session", async () => {
+  const session = await launch("codex", ["exec", "--skip-git-repo-check", "--sandbox", "danger-full-access",
+    "-c", "model_auto_compact_token_limit=1", "e2e:compact"], { model: ON_PLAN_GPT });
+  expectAnswer(session, DONE);
+  const main = session.activity.find(step => step.requestClass === "main");
+  expect(main?.session).toBeTruthy();
+  expect(session.activity.find(step => step.requestClass === "compaction")?.session).toBe(main!.session);
+}, 180_000);

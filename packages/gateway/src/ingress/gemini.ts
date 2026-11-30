@@ -1,5 +1,6 @@
 import type { ReasoningEffort } from "@mupt-ai/dari-router/policy-engine";
 
+import { antigravityLabelHeaders } from "../harnesses/antigravity.js";
 import { geminiToken } from "../http/auth.js";
 import { errorResponseHeaders, HttpError, normalizeError } from "../http/errors.js";
 import { LINK_GRANT_ERROR_CODES, LINK_TOKEN_ERROR_CODES } from "../link/errors.js";
@@ -37,7 +38,9 @@ export async function handleGeminiRequest(
     const interaction = geminiGenerateContentToInteraction({ ...rawPayload, model }, {
       stream: route.method === "streamGenerateContent",
     });
-    const harness = harnessRequest(request.headers, {
+    const harnessHeaders = new Headers(request.headers);
+    for (const [name, value] of Object.entries(antigravityLabelHeaders(rawPayload))) harnessHeaders.set(name, value);
+    const harness = harnessRequest(harnessHeaders, {
       sourceProtocol: "gemini_generate_content",
       payload: rawPayload,
       promptCacheKey: interaction.promptCacheKey,
@@ -63,6 +66,7 @@ export async function handleGeminiRequest(
       errorResponse: geminiErrorResponse,
       selectorBackend,
       clientHarness: harness.clientHarness,
+      harnessHeaders,
       harnessConversationIdentity: harness.conversationIdentity,
     });
   } catch (error) {

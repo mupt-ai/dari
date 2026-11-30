@@ -83,7 +83,7 @@ export function startModel(atLimit: readonly string[] = []): Model {
         return limitRefusal(api);
       }
       const turn = api === "anthropic_messages" ? anthropicTurn(body) : responsesTurn(body);
-      const { step, reply } = script(turn);
+      const { step, reply } = script(turn, calls);
       calls.push({
         api,
         path: pathname,
@@ -98,7 +98,9 @@ export function startModel(atLimit: readonly string[] = []): Model {
       if (api === "anthropic_messages") {
         return body.stream === true ? anthropicStream(model, reply) : Response.json(anthropicMessage(model, reply));
       }
-      return responsesStream(model, reply);
+      // A nearly full context makes the native client decide whether to compact.
+      const full = step === "shell" && turn.userText.some(text => text.includes("e2e:compact-full"));
+      return responsesStream(model, reply, full ? 999_990 : 10);
     },
   });
   return {
@@ -110,9 +112,15 @@ export function startModel(atLimit: readonly string[] = []): Model {
   };
 }
 
-function script(turn: Turn): { step: ModelCall["step"]; reply: Reply } {
+function script(turn: Turn, calls: readonly ModelCall[]): { step: ModelCall["step"]; reply: Reply } {
   const prompt = turn.userText.join("\n");
   const ran = turn.toolResults.length > 0;
+  // OpenCode validates the summary before it will resume the turn.
+  const template = /<template>([\s\S]*?)<\/template>/.exec(prompt)?.[1];
+  if (template && prompt.includes("Return only the structured summary")) {
+    const sections = template.split("\n").filter(line => /^#{1,6} /.test(line));
+    return { step: "other", reply: { type: "text", text: sections.map(title => `${title}\n- (none)`).join("\n\n") } };
+  }
   // A request with one tool wants its answer as that tool's arguments (Muse
   // Code's reminder check); it is not the agent's turn.
   if (turn.tools.length === 1 && !ran) {
@@ -122,6 +130,23 @@ function script(turn: Turn): { step: ModelCall["step"]; reply: Reply } {
   // (OpenCode's session title).
   if (turn.tools.length === 0) return { step: "other", reply: { type: "text", text: DONE } };
   if (prompt.includes("e2e:child")) return { step: "child", reply: { type: "text", text: CHILD_DONE } };
+  if (prompt.includes("e2e:search")) {
+    if (ran) return { step: "answer", reply: { type: "text", text: DONE } };
+    return { step: "other", reply: { type: "tool", name: "web_search", input: { query: "local fixture" } } };
+  }
+  if (prompt.includes("e2e:workflow")) {
+    if (ran) return { step: "answer", reply: { type: "text", text: DONE } };
+    const muse = turn.tools.some(tool => tool.name === "muse__workflow");
+    return { step: "spawn", reply: { type: "tool", name: muse ? "muse__workflow" : "Workflow", input: muse
+      ? { name: "Check child", script: 'return await agent("e2e:child")' }
+      : { script: 'export const meta = { name: "Check child", description: "Check one child", phases: [] }; return await agent("e2e:child")' } } };
+  }
+  // After compaction the agent can no longer see its previous tool result.
+  // Let the scripted provider finish the turn rather than request it again.
+  if (prompt.includes("e2e:compact")) {
+    if (!calls.some(call => call.step === "shell")) return { step: "shell", reply: shellCall(turn.tools) };
+    return { step: "answer", reply: { type: "text", text: DONE } };
+  }
   if (prompt.includes("e2e:tool")) {
     if (!ran) return { step: "shell", reply: shellCall(turn.tools) };
     const printed = turn.toolResults.some((result) => result.includes(TOOL_OUTPUT));
@@ -143,7 +168,7 @@ function script(turn: Turn): { step: ModelCall["step"]; reply: Reply } {
 // Each agent names its shell tool, its subagent tool, and their arguments its
 // own way: Claude Code, Codex, OpenCode, Pi, and Muse Code, in that order.
 const SHELL_TOOLS = ["Bash", "exec_command", "shell", "bash", "muse__bash", "run_command"];
-const SUBAGENT_TOOLS = ["Agent", "multi_agent_v1__spawn_agent", "subagent"];
+const SUBAGENT_TOOLS = ["Agent", "multi_agent_v1__spawn_agent", "subagent", "invoke_subagent", "delegate_task"];
 const CODEX_WAIT_TOOL = "multi_agent_v1__wait_agent";
 
 function shellCall(tools: Tool[]): Reply {
@@ -163,7 +188,10 @@ function subagentCall(tools: Tool[]): Reply {
   const tool = tools.find((candidate) => SUBAGENT_TOOLS.includes(candidate.name));
   if (tool === undefined) return { type: "text", text: `no subagent tool among: ${tools.map((candidate) => candidate.name).join(", ")}` };
   return { type: "tool", name: tool.name, input: filled(tool, (name) => {
-    if (name === "prompt" || name === "message") return "e2e:child";
+    if (tool.name === "delegate_task" && name === "background") return false;
+    if (name === "goal") return "e2e:child";
+    if (name === "TypeName") return "research";
+    if (name === "Prompt" || name === "prompt" || name === "message") return "e2e:child";
     // Claude Code's general agent is `general-purpose`; OpenCode's is `general`.
     if (name === "subagent_type") return "general-purpose";
     if (name === "agent") return "general";
@@ -283,7 +311,7 @@ function anthropicStream(model: string, reply: Reply): Response {
   ]);
 }
 
-function responsesStream(model: string, reply: Reply): Response {
+function responsesStream(model: string, reply: Reply, inputTokens: number): Response {
   const response = { id: `resp_${id()}`, object: "response", model, status: "in_progress", output: [] as unknown[] };
   const item = reply.type === "text"
     ? { id: `msg_${id()}`, type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: reply.text, annotations: [] }] }
@@ -312,7 +340,7 @@ function responsesStream(model: string, reply: Reply): Response {
         ...response,
         status: "completed",
         output: [item],
-        usage: { input_tokens: 10, input_tokens_details: { cached_tokens: 0 }, output_tokens: 5, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 15 },
+        usage: { input_tokens: inputTokens, input_tokens_details: { cached_tokens: 0 }, output_tokens: 5, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: inputTokens + 5 },
       },
     },
   );

@@ -276,6 +276,7 @@ export type AnthropicContextManagement = {
 };
 
 export type InteractionRequest = {
+  activitySourceProtocol?: SourceProtocol;
   sourceProtocol: SourceProtocol;
   requestPurpose?: InteractionRequestPurpose;
   agentContext?: AgentRequestContext;

@@ -32,9 +32,21 @@ terminal:
 		t.Fatal(err)
 	}
 	models := agents.Models{Routing: true, Enabled: []string{"openai/gpt-6.1-sol"}, ContextWindows: map[string]int{"dari/model/openai/gpt-6.1-sol": 272_000}}
-	for range 2 {
+	plugin := filepath.Join(filepath.Dir(path), "plugins", activityPlugin)
+	if err := os.MkdirAll(plugin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
 		if err := Setup(path, "https://routing.dari.dev/rtr_1", "dari_key", models); err != nil {
 			t.Fatal(err)
+		}
+		entry := filepath.Join(plugin, "__init__.py")
+		if i == 0 {
+			if err := os.Remove(entry); err != nil {
+				t.Fatal(err)
+			}
+		} else if body, err := os.ReadFile(entry); err != nil || string(body) != string(activityCode) {
+			t.Fatal("setup did not restore plugin")
 		}
 	}
 
@@ -81,6 +93,13 @@ terminal:
 		t.Fatalf("config mode = %v, %v; want 0600", info.Mode().Perm(), err)
 	}
 
+	cache := filepath.Join(filepath.Dir(path), "plugins", activityPlugin, "__pycache__")
+	if err := os.Mkdir(cache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cache, "__init__.cpython-311.pyc"), []byte("cache"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	removed, err := RemoveSetup(path)
 	if err != nil || !removed {
 		t.Fatalf("RemoveSetup() = %v, %v", removed, err)
@@ -97,6 +116,9 @@ terminal:
 	}
 	if removed, err := RemoveSetup(path); err != nil || removed {
 		t.Fatalf("second RemoveSetup() = %v, %v", removed, err)
+	}
+	if err := Setup(path, "https://routing.dari.dev/rtr_1", "dari_key", models); err != nil {
+		t.Fatalf("reinstall after plugin import: %v", err)
 	}
 }
 

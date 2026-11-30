@@ -1,14 +1,47 @@
 import { isRecord } from "@mupt-ai/dari-router/policy-engine";
 
 import type { HarnessConversationIdentity } from "../runtime/harness_identity/conversation.js";
+import type { AgentRequestContext } from "../interaction/types.js";
+import { boundedIdentity } from "../runtime/harness_identity/ids.js";
 import type { Harness } from "./index.js";
 
-// Antigravity (the CLI under `dari agy`, and the desktop app) sends no header
-// of its own: the gateway tells it apart by its system prompt.
+// Native Gemini requests carry labels; translated requests carry this projection.
 export const antigravity = {
   id: "antigravity",
-  headers: [],
+  headers: ["x-dari-agy-cascade", "x-dari-agy-root", "x-dari-agy-source", "x-dari-agy-parent", "x-dari-agy-agent"],
 } as const satisfies Harness;
+
+// Gemini labels do not survive translation to Responses or Messages. Forward
+// only these bounded identifiers to Dari, not the client's whole label map.
+export function antigravityLabelHeaders(payload: Record<string, unknown>): Record<string, string> {
+  const labels = payload.labels;
+  if (!isRecord(labels) || (labels.client !== "antigravity-cli" && labels.client !== "antigravity")) return {};
+  const headers: Record<string, string> = {};
+  for (const [key, name] of [["cascade_id", "x-dari-agy-cascade"], ["root_cascade_id", "x-dari-agy-root"],
+    ["parent_cascade_id", "x-dari-agy-parent"], ["subagent_type", "x-dari-agy-agent"],
+    ["trajectory_source", "x-dari-agy-source"]] as const) {
+    const value = boundedIdentity(labels[key], key);
+    if (value !== undefined && /^[\x20-\x7e]+$/.test(value)) headers[name] = value;
+  }
+  return headers;
+}
+
+export function antigravityTrajectory(headers: Headers) {
+  const cascade = boundedIdentity(headers.get("x-dari-agy-cascade"), "cascade_id");
+  if (!cascade) return undefined;
+  const root = boundedIdentity(headers.get("x-dari-agy-root"), "root_cascade_id") ?? cascade;
+  const source = headers.get("x-dari-agy-source");
+  const child = root !== cascade;
+  const agentType = boundedIdentity(headers.get("x-dari-agy-agent"), "subagent_type");
+  const parentAgentId = boundedIdentity(headers.get("x-dari-agy-parent"), "parent_cascade_id");
+  const requestClass = (child && agentType !== undefined) || source === "CORTEX_TRAJECTORY_SOURCE_SUBAGENT" ? "subagent"
+    : source?.startsWith("CORTEX_TRAJECTORY_SOURCE_ASYNC_") ? "auxiliary"
+    : ["CORTEX_TRAJECTORY_SOURCE_CLI", "CORTEX_TRAJECTORY_SOURCE_INTERACTIVE_CASCADE", "CORTEX_TRAJECTORY_SOURCE_VSCODE"].includes(source ?? "") ? "main" : "unknown";
+  return {
+    agentContext: { requestClass, ...(requestClass === "subagent" ? { agentId: cascade, agentType, parentAgentId } : {}) } satisfies AgentRequestContext,
+    conversationIdentity: { kind: "antigravity_conversation", value: root, ...(child ? { qualifiers: [cascade] } : {}) } satisfies HarnessConversationIdentity,
+  };
+}
 
 // Its system prompt names its app data directory (`antigravity-cli` for the
 // CLI, `antigravity` for the desktop app) and the conversation.

@@ -1,5 +1,7 @@
-import { agentSuite } from "./suite.ts";
-import { CHATGPT_PLAN_TOKEN, ON_PLAN_GPT } from "./stack.ts";
+import { expect, test } from "bun:test";
+import { DONE } from "./model.ts";
+import { agentSuite, expectAnswer } from "./suite.ts";
+import { launch, CHATGPT_PLAN_TOKEN, ON_PLAN_GPT } from "./stack.ts";
 
 // Pi has no subagents.
 agentSuite({
@@ -7,5 +9,21 @@ agentSuite({
   harness: "pi",
   args: (prompt) => ["-p", prompt],
   onPlan: { model: ON_PLAN_GPT, token: CHATGPT_PLAN_TOKEN },
-  mainClass: "main",
 });
+
+test("pi records its web search separately from the turn that called it", async () => {
+  const session = await launch("pi", ["-p", "e2e:search"], { model: ON_PLAN_GPT });
+  expectAnswer(session, DONE);
+  expect(session.activity.some(step => step.requestClass === "main")).toBe(true);
+  expect(session.activity.some(step => step.requestClass === "auxiliary")).toBe(true);
+}, 180_000);
+
+test("pi compacts the resumed session in a separate Activity step", async () => {
+  const session = await launch("pi", ["-p", "e2e:tool"], { model: ON_PLAN_GPT,
+    followUp: ["--mode", "rpc", "--continue"], rpcCommand: "compact" });
+  expect(session.exitCode).toBe(0);
+  expect(session.stdout).toContain('"success":true');
+  const main = session.activity.find(step => step.requestClass === "main");
+  expect(main?.session).toBeTruthy();
+  expect(session.activity.find(step => step.requestClass === "compaction")?.session).toBe(main!.session);
+}, 180_000);

@@ -6,10 +6,11 @@ import { CHATGPT_PLAN_TOKEN, launch, ON_PLAN_GPT } from "./stack.ts";
 
 agentSuite({
   agent: "opencode",
+  compactionAtContextLimit: "session",
   harness: "opencode",
   args: (prompt) => ["run", prompt],
+  auxiliaryType: "title",
   onPlan: { model: ON_PLAN_GPT, token: CHATGPT_PLAN_TOKEN },
-  mainClass: "main",
   subagentType: "general",
 });
 

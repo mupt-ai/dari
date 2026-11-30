@@ -24,6 +24,7 @@ export async function handleRoutedCompletion(args: {
   streamBody: RoutedProtocol["streamBody"];
   errorResponse: (error: unknown) => Response;
   selectorBackend: SelectorBackend;
+  harnessHeaders?: Headers;
   clientHarness?: ClientHarness;
   harnessConversationIdentity?: HarnessConversationIdentity;
   // Headers the client reads from a successful response, from its router.
@@ -33,10 +34,22 @@ export async function handleRoutedCompletion(args: {
   const clientRequestId = normalizedClientRequestId(args.request.headers.get("x-request-id"));
   const receivedAt = new Date();
   const startedMs = Date.now();
+  // A connected gateway may translate two calls from the same agent onto
+  // different APIs. Activity keys use the agent-facing protocol; parsing,
+  // provider execution, retained payloads and errors still use the wire API.
+  const headers = clientHeaders(args.harnessHeaders ?? args.request.headers);
+  let interaction = args.payload;
+  if (args.clientHarness && args.harnessConversationIdentity) {
+    const origin = args.request.headers.get("x-dari-agent-source-protocol");
+    const protocol = origin === "openai_chat" || origin === "openai_responses" || origin === "anthropic_messages" || origin === "gemini_generate_content"
+      ? origin : interaction.sourceProtocol;
+    headers["x-dari-agent-source-protocol"] = protocol;
+    if (protocol !== interaction.sourceProtocol) interaction = { ...interaction, activitySourceProtocol: protocol };
+  }
   const prepared = await prepareRoutedCompletion({
     routerId: args.routerId,
     apiKey: args.apiKey,
-    interaction: args.payload,
+    interaction,
     protocol: { responseBody: args.responseBody, streamBody: args.streamBody },
     receivedAt,
     startedMs,
@@ -45,7 +58,7 @@ export async function handleRoutedCompletion(args: {
     tagsHeader: args.request.headers.get("x-dari-tags"),
     privateRequest: args.request.headers.get(PRIVATE_HEADER) === "true",
     clientHarness: args.clientHarness,
-    clientHeaders: clientHeaders(args.request.headers),
+    clientHeaders: headers,
     harnessConversationIdentity: args.harnessConversationIdentity,
   }).catch((error: unknown) => ({ error }));
   if ("error" in prepared) {

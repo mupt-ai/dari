@@ -65,7 +65,7 @@ const DARI_KEY = "dari_e2e_user_key";
 const ROOT = join(import.meta.dir, "..");
 const GATEWAY_MAIN = join(ROOT, "packages/gateway/src/self_host/main.ts");
 
-export type Agent = "claude" | "codex" | "opencode" | "pi" | "muse" | "agy";
+export type Agent = "claude" | "codex" | "opencode" | "pi" | "muse" | "agy" | "hermes" | "openclaw";
 
 /** One request as Activity shows it. */
 export type ActivityStep = {
@@ -76,6 +76,7 @@ export type ActivityStep = {
   agentType: string | null;
   // The agent's session the request belongs to, or null without one.
   session: string | null;
+  conversationRef?: string;
   // Who served it: this computer's gateway (which uploads it to hosted
   // Activity) or hosted Dari.
   servedBy: "computer" | "dari";
@@ -123,6 +124,10 @@ export async function launch(agent: Agent, args: string[], options: {
   plansAtLimit?: boolean;
   // `dari setup <agent> --cli` runs first.
   setUp?: boolean;
+  // Continue the same saved session (e.g. a native /compact command).
+  followUp?: string[];
+  // A single Pi RPC command: close stdin only after its reply.
+  rpcCommand?: "compact";
 }): Promise<Session> {
   const dari = await buildDari();
   const dir = mkdtempSync(join(tmpdir(), "dari-e2e-"));
@@ -184,7 +189,7 @@ export async function launch(agent: Agent, args: string[], options: {
           id: "default",
           name: "default",
           is_default: true,
-          coding_agents: ["claude_code", "codex", "muse_code", "opencode", "pi"],
+          coding_agents: ["antigravity", "claude_code", "codex", "hermes", "muse_code", "openclaw", "opencode", "pi"],
           enabled_models: router.models.map((entry) => entry.id),
         }] });
       }
@@ -253,6 +258,10 @@ export async function launch(agent: Agent, args: string[], options: {
   // beforehand, with its plans and the stand-in provider.
   const home = join(dir, "home");
   const work = join(home, "work");
+  if (agent === "pi" && options.rpcCommand === "compact") {
+    mkdirSync(join(home, ".pi", "agent"), { recursive: true });
+    writeFileSync(join(home, ".pi", "agent", "settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 1 } }));
+  }
   mkdirSync(work, { recursive: true });
   const gatewayDir = join(home, ".config/dari/gateway");
   mkdirSync(join(gatewayDir, "bin"), { recursive: true });
@@ -313,11 +322,30 @@ export async function launch(agent: Agent, args: string[], options: {
     OPENCODE_DISABLE_AUTOUPDATE: "1",
     MUSE_NO_AUTO_UPDATE: "1",
   };
-  const run = async (command: string[], extra: Record<string, string> = {}) => {
-    const child = Bun.spawn(command, { cwd: work, env: { ...env, ...extra }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const run = async (command: string[], extra: Record<string, string> = {}, rpc?: "compact") => {
+    const child = Bun.spawn(command, { cwd: work, env: { ...env, ...extra }, stdin: rpc ? "pipe" : "ignore", stdout: "pipe", stderr: "pipe" });
     const timer = setTimeout(() => child.kill("SIGKILL"), 120_000);
     const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(child.stdout).text(),
+      (async () => {
+        if (!rpc || typeof child.stdin !== "object") return new Response(child.stdout).text();
+        child.stdin.write(JSON.stringify({ id: "e2e", type: rpc }) + "\n");
+        let output = "", pending = "", replied = false;
+        const decoder = new TextDecoder();
+        for await (const chunk of child.stdout) {
+          const text = decoder.decode(chunk, { stream: true });
+          output += text;
+          if (replied) continue;
+          const lines = (pending + text).split("\n");
+          pending = lines.pop()!;
+          if (lines.some(line => {
+            try { return JSON.parse(line).id === "e2e"; } catch { return false; }
+          })) {
+            replied = true;
+            child.stdin.end();
+          }
+        }
+        return output + decoder.decode();
+      })(),
       new Response(child.stderr).text(),
       child.exited,
     ]);
@@ -327,14 +355,17 @@ export async function launch(agent: Agent, args: string[], options: {
   };
 
   try {
-    if (options.setUp) {
+    const setupOnly = agent === "hermes" || agent === "openclaw";
+    if (options.setUp || setupOnly) {
       // `dari setup <agent> --cli`, so the agent run directly routes through
       // Dari too, before the launch. Antigravity CLI's goes in the profile of
       // the shell it is told.
       const setup = await run([dari, "setup", agent, "--cli"], { SHELL: "/bin/bash" });
       if (setup.exitCode !== 0) throw new Error(`dari setup ${agent} --cli failed:\n${setup.stderr}`);
     }
-    const { exitCode, stdout, stderr } = await run([dari, agent, ...args]);
+    let result = await run(setupOnly ? [agent, ...args] : [dari, agent, ...args]);
+    if (options.followUp && result.exitCode === 0) result = await run([...(setupOnly ? [agent] : [dari, agent]), ...options.followUp], {}, options.rpcCommand);
+    const { exitCode, stdout, stderr } = result;
 
     // The gateway uploads what it served in the background, a moment after
     // it answers.
@@ -443,6 +474,7 @@ async function dariActivity(url: string): Promise<ActivityStep[]> {
         agentId: step.agent_id,
         agentType: step.agent_type,
         session: detail.conversation.agent_session_id,
+        conversationRef: listed.conversation_ref,
         servedBy: "dari",
         at: step.received_at,
       });
@@ -452,9 +484,8 @@ async function dariActivity(url: string): Promise<ActivityStep[]> {
 }
 
 async function startGateway(env: Record<string, string>): Promise<{ url: string; stop(): Promise<void> }> {
-  const port = await freePort();
   const child = Bun.spawn(["bun", GATEWAY_MAIN], {
-    env: { PATH: process.env.PATH ?? "", PORT: String(port), ...env },
+    env: { PATH: process.env.PATH ?? "", PORT: "0", ...env },
     stdout: "pipe",
     // E2E_DEBUG=1 shows both gateways' logs.
     stderr: process.env.E2E_DEBUG ? "inherit" : "ignore",
@@ -462,11 +493,13 @@ async function startGateway(env: Record<string, string>): Promise<{ url: string;
   const reader = child.stdout.getReader();
   const decoder = new TextDecoder();
   let output = "";
-  while (!output.includes("dari-gateway listening")) {
+  let listening: RegExpExecArray | null;
+  while (!(listening = /dari-gateway listening (.+)\n/.exec(output))) {
     const { value, done } = await reader.read();
     if (done) throw new Error(`The gateway exited before listening:\n${output}`);
     output += decoder.decode(value);
   }
+  const { port } = JSON.parse(listening[1]!) as { port: number };
   reader.releaseLock();
   void child.stdout.pipeTo(new WritableStream({
     write(chunk) {
@@ -496,11 +529,4 @@ async function gatewayPort(): Promise<number> {
       return port;
     } catch { /* taken; try the next */ }
   }
-}
-
-async function freePort(): Promise<number> {
-  const probe = Bun.serve({ port: 0, fetch: () => new Response() });
-  const port = probe.port!;
-  await probe.stop(true);
-  return port;
 }

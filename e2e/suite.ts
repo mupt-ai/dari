@@ -27,10 +27,12 @@ export type AgentSpec = {
   args(prompt: string, servedBy: ActivityStep["servedBy"]): string[];
   // The plan on this computer that serves the agent, and the model it serves.
   onPlan: { model: string; token: string };
-  // What the agent says its own turns are. Muse Code does not say.
-  mainClass: "main" | "unknown";
   // The type the agent gives a subagent it starts; absent when it has none.
   subagentType?: string;
+  // Background work emitted alongside an ordinary tool turn.
+  auxiliaryType?: string;
+  workflow?: true;
+  compactionAtContextLimit?: "session" | "unscoped";
   // False for an agent `dari setup <agent> --cli` does not set up.
   cliSetup?: false;
 };
@@ -47,6 +49,31 @@ export function agentSuite(spec: AgentSpec): void {
       const turn = session.calls.filter((call) => call.step === "shell" || call.step === "answer");
       expect(turn.map((call) => call.step)).toEqual(["shell", "answer"]);
       for (const call of turn) expect(call.token).toBe(spec.onPlan.token);
+    }, TIMEOUT_MS);
+  }
+
+  if (spec.compactionAtContextLimit) {
+    test.concurrent(`${spec.agent} records automatic compaction and resumes its turn`, async () => {
+      const session = await launch(spec.agent, spec.args("e2e:compact-full", "computer"), { model: spec.onPlan.model });
+      expectAnswer(session, DONE);
+      const turn = session.activity.find(step => step.requestClass === "main");
+      expect(turn?.session).toBeTruthy();
+      const compact = session.activity.find(step => step.requestClass === "compaction");
+      expect(compact).toBeDefined();
+      expect(compact!.session).toBe(spec.compactionAtContextLimit === "session" ? turn!.session : null);
+    }, TIMEOUT_MS);
+  }
+
+  if (spec.workflow) {
+    test.concurrent(`${spec.agent} records a workflow worker under the parent session`, async () => {
+      const session = await launch(spec.agent, spec.args("e2e:workflow", "computer"), { model: spec.onPlan.model });
+      expectAnswer(session, DONE);
+      expect(session.calls.some(call => call.step === "child")).toBe(true);
+      const parent = session.activity.find(step => step.requestClass === "main");
+      const child = session.activity.find(step => step.requestClass === "workflow");
+      expect(parent?.session).toBeTruthy();
+      expect(child?.agentId).toBeTruthy();
+      expect(child?.session).toBe(parent?.session);
     }, TIMEOUT_MS);
   }
 
@@ -72,10 +99,20 @@ export function agentSuite(spec: AgentSpec): void {
       const steps = session.activity.filter((step) => step.model === path.model);
       expect(steps.length).toBeGreaterThanOrEqual(2);
       for (const step of steps) {
-        expect(step).toMatchObject({ servedBy: path.by, requestClass: spec.mainClass, agentId: null });
+        expect(step).toMatchObject({ servedBy: path.by, requestClass: "main", agentId: null });
       }
       expect(steps[0]!.session).not.toBeNull();
       expect(steps[1]!.session).toBe(steps[0]!.session);
+      if (spec.auxiliaryType) {
+        const auxiliary = session.activity.filter(step => step.agentType === spec.auxiliaryType);
+        expect(auxiliary.length).toBeGreaterThan(0);
+        for (const step of auxiliary) {
+          expect(step.requestClass).toBe("auxiliary");
+          if (step.servedBy === path.by) expect(step.session).toBe(steps[0]!.session);
+          if (step.servedBy === "dari" && path.by === "dari") expect(step.conversationRef).toBe(steps[0]!.conversationRef);
+          if (spec.agent === "muse") expect(step.agentId).not.toBeNull();
+        }
+      }
       expectNamed(session, spec, path.by);
 
       // The Activity link in Claude Code's status line opens the request

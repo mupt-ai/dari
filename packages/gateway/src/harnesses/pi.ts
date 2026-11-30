@@ -21,8 +21,3 @@ export function piRequestContext(headers: Headers): AgentRequestContext | undefi
       : "unknown",
   };
 }
-
-// OpenCode names the session behind every request, and a subagent's parent
-// session too. The `dari opencode` plugin adds the request kind and agent,
-// which OpenCode does not send itself. Like Claude Code's headers, these are
-// client-supplied routing hints, never inferred from prompt text.

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/mupt-ai/dari/internal/cli/agents"
@@ -27,7 +28,8 @@ const (
 )
 
 type savedSetup struct {
-	Primary string `json:"primary"`
+	Primary  string `json:"primary"`
+	Activity bool   `json:"activity,omitempty"`
 }
 
 // Setup adds Dari as the "dari" provider offering the router's models and
@@ -41,14 +43,54 @@ func Setup(ctx context.Context, executable, baseURL, key string, models agents.M
 	if err != nil {
 		return err
 	}
+	saved, err := readSaved(filepath.Dir(config))
+	if err != nil {
+		return err
+	}
 	if !isDariModel(primary) {
-		if err := writeSaved(filepath.Dir(config), savedSetup{Primary: primary}); err != nil {
+		saved.Primary = primary
+	}
+	// Respect the operator's plugin policy; never silently disable Activity
+	// or add Dari to an allowlist the operator maintains.
+	raw, found, err := get(ctx, executable, "plugins")
+	if err != nil {
+		return err
+	}
+	var plugins struct {
+		Enabled *bool                      `json:"enabled"`
+		Allow   []string                   `json:"allow"`
+		Deny    []string                   `json:"deny"`
+		Entries map[string]json.RawMessage `json:"entries"`
+	}
+	if found {
+		if err := json.Unmarshal(raw, &plugins); err != nil {
 			return err
 		}
 	}
+	if (plugins.Enabled != nil && !*plugins.Enabled) || slices.Contains(plugins.Deny, activityPlugin) ||
+		(len(plugins.Allow) > 0 && !slices.Contains(plugins.Allow, activityPlugin)) {
+		return fmt.Errorf("OpenClaw plugin policy does not permit %s; enable it before setting up Dari", activityPlugin)
+	}
+	if !saved.Activity {
+		if _, exists := plugins.Entries[activityPlugin]; exists {
+			return fmt.Errorf("OpenClaw already configures plugin %s", activityPlugin)
+		}
+	}
+	path, err := pluginPath(ctx, executable, config)
+	if err != nil {
+		return err
+	}
+	if err := agents.InstallPluginFiles(path, pluginFiles, saved.Activity); err != nil {
+		return err
+	}
+	saved.Activity = true
+	if err := writeSaved(filepath.Dir(config), saved); err != nil {
+		return err
+	}
 	patch := map[string]any{
-		"models": map[string]any{"providers": map[string]any{providerID: provider(baseURL, key, models)}},
-		"agents": map[string]any{"defaults": map[string]any{"model": map[string]any{"primary": providerID + "/" + models.Default()}}},
+		"models":  map[string]any{"providers": map[string]any{providerID: provider(baseURL, key, models)}},
+		"plugins": map[string]any{"entries": map[string]any{activityPlugin: map[string]bool{"enabled": true}}},
+		"agents":  map[string]any{"defaults": map[string]any{"model": map[string]any{"primary": providerID + "/" + models.Default()}}},
 	}
 	return applyPatch(ctx, executable, patch, "--replace-path", "models.providers."+providerID)
 }
@@ -69,6 +111,9 @@ func RemoveSetup(ctx context.Context, executable string) (bool, error) {
 		return false, err
 	}
 	patch := map[string]any{"models": map[string]any{"providers": map[string]any{providerID: nil}}}
+	if saved.Activity {
+		patch["plugins"] = map[string]any{"entries": map[string]any{activityPlugin: nil}}
+	}
 	primary, err := currentPrimary(ctx, executable)
 	if err != nil {
 		return false, err
@@ -82,6 +127,15 @@ func RemoveSetup(ctx context.Context, executable string) (bool, error) {
 	}
 	if err := applyPatch(ctx, executable, patch); err != nil {
 		return false, err
+	}
+	if saved.Activity {
+		path, err := pluginPath(ctx, executable, config)
+		if err != nil {
+			return false, err
+		}
+		if err := removePlugin(path); err != nil {
+			return false, err
+		}
 	}
 	if err := os.Remove(filepath.Join(filepath.Dir(config), setupFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, fmt.Errorf("remove OpenClaw setup record: %w", err)
@@ -168,9 +222,15 @@ func get(ctx context.Context, executable, path string) (json.RawMessage, bool, e
 }
 
 func configPath(ctx context.Context, executable string) (string, error) {
-	stdout, stderr, err := run(ctx, executable, nil, "config", "file")
+	return resolveConfigPath(ctx, executable, nil)
+}
+
+func resolveConfigPath(ctx context.Context, executable string, env []string) (string, error) {
+	cmd := exec.CommandContext(ctx, executable, "config", "file")
+	cmd.Env = env
+	stdout, err := cmd.Output()
 	if err != nil {
-		return "", commandError("find OpenClaw config", append(stdout, stderr...), err)
+		return "", commandError("find OpenClaw config", stdout, err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(stdout)), "\n")
 	path := strings.TrimSpace(lines[len(lines)-1])

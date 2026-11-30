@@ -125,14 +125,14 @@ export async function prepareRoutedCompletion(args: {
     : scopedHarnessSessionId({
         // Subagent qualifiers scope a conversation, not the session it belongs to.
         identity: { ...args.harnessConversationIdentity, qualifiers: undefined },
-        sourceProtocol: args.interaction.sourceProtocol,
+        sourceProtocol: args.interaction.activitySourceProtocol ?? args.interaction.sourceProtocol,
         scope: harnessScope,
       });
   const harnessConversationId = args.harnessConversationIdentity === undefined
     ? undefined
     : scopedHarnessConversationId({
         identity: args.harnessConversationIdentity,
-        sourceProtocol: args.interaction.sourceProtocol,
+        sourceProtocol: args.interaction.activitySourceProtocol ?? args.interaction.sourceProtocol,
         scope: harnessScope,
         conversationPrefix: args.interaction.agentContext === undefined
           ? interactionConversationPrefix(args.interaction)
@@ -219,7 +219,7 @@ export async function prepareRoutedCompletion(args: {
       ? routing.conversationId
       : scopedHarnessAgentId({
           identity,
-          sourceProtocol: args.interaction.sourceProtocol,
+          sourceProtocol: args.interaction.activitySourceProtocol ?? args.interaction.sourceProtocol,
           scope: harnessScope,
         });
     const pin = await gatewayPlatform().readSessionPin({ routerId: canonicalRouterId, pinKey: key });
@@ -297,7 +297,7 @@ async function agentConversationRow(args: {
   for (const requestClass of namedAgent ? ["subagent", "workflow", "main"] : ["main"]) {
     const conversationId = scopedHarnessConversationId({
       identity: args.identity,
-      sourceProtocol: args.interaction.sourceProtocol,
+      sourceProtocol: args.interaction.activitySourceProtocol ?? args.interaction.sourceProtocol,
       scope: args.scope,
       conversationPrefix: JSON.stringify([requestClass, prefix]),
     });

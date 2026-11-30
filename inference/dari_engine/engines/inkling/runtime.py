@@ -51,10 +51,12 @@ class Runtime:
         self.warm()
 
     def warm(self):
-        """Compile every block shape, then time each round depth once warm.
+        """Pick this GPU's expert tile, compile every block shape, then time
+        each round depth once warm.
 
         First-use compiles never reach a client, and the timings price depths.
         """
+        self.model.experts[0].calibrate()
         cursor = Cursor([], [{} for _ in range(48)])
         _, features = self.model(
             mx.array([list(range(1000, 1016))]), cursor.layers, taps=True

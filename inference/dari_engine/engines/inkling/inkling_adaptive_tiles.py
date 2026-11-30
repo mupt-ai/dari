@@ -15,6 +15,7 @@ def adaptive(
     buffers=1,
     simds=4,
     tile_prefix=prefix,
+    header=headers,
 ):
     body = render(default_tile() if tile_body is None else tile_body, SCRATCH="")
 
@@ -42,6 +43,6 @@ def adaptive(
         name=name,
         input_names=["a", "b", "sc", "gs", "starts", "base", "experts", "hot"],
         output_names=["y"],
-        header=headers,
+        header=header,
         source=src,
     )

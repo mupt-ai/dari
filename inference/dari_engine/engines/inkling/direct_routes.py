@@ -4,32 +4,60 @@ This avoids materializing eight copies of the normalized input and restores
 logical route order before FIR. No routes change. Input rows remain in token order until loaded into threadgroup memory.
 """
 
+import re
+import time
 from functools import lru_cache
 
 import mlx.core as mx
 
 from .inkling_adaptive_tiles import adaptive
 from .inkling_group_routes import _hist, _scatter
-from .inkling_partial_steel import prefix, tile_body
+from .inkling_partial_steel import MATMUL2D, headers, prefix, tile_body
 from .inkling_prefill_moe import PrefillMoE
 from .inkling_top8 import top8
 from .shaders import load_shader
 
 
 @lru_cache(None)
-def program(mode, hoist=False):
-    src = tile_body(mode, direct=True, hoist=hoist)
+def program(mode, hoist=False, matmul2d=False):
+    src = tile_body(mode, direct=True, hoist=hoist, matmul2d=matmul2d)
     layout = prefix + load_shader("expert_split_tail.metal")
     return adaptive(
         src,
-        name=f"inkling_route_io_{mode}_{int(hoist)}",
+        name=f"inkling_route_io_{mode}_{int(hoist)}_{int(matmul2d)}",
         tile_prefix=layout,
         simds=4,
+        header=headers + MATMUL2D if matmul2d else headers,
     )
 
 
 class Direct(PrefillMoE):
     hoist_addresses = False
+    # Whether tiles multiply through matmul2d: the same bits, on M5 and later
+    # GPUs from each core's matrix accelerator. `Runtime.warm` times both.
+    matmul2d = False
+
+    def calibrate(self, rows=1024):
+        """Keep whichever tile this GPU runs faster, for every layer's prefill.
+
+        Only GPUs with the accelerator (generation 17, the M5's, and later)
+        have two to choose from; the others keep the steel tile untimed.
+        """
+        if int(re.search(r"\d+", mx.device_info()["architecture"])[0]) < 17:
+            return
+        x = mx.sin(mx.arange(rows * self.router.shape[1])).astype(mx.bfloat16)
+        x = x.reshape(1, rows, -1)
+
+        def seconds(matmul2d):
+            Direct.matmul2d = matmul2d
+            mx.eval(self(x))  # Compiled before it is timed.
+            start = time.perf_counter()
+            mx.eval(self(x))
+            return time.perf_counter() - start
+
+        Direct.matmul2d = min(seconds(True) for _ in range(3)) < min(
+            seconds(False) for _ in range(3)
+        )
 
     @staticmethod
     def plan(ids):
@@ -74,7 +102,7 @@ class Direct(PrefillMoE):
             w, s, g = params
             width = w.shape[1]
             k = a.shape[-1]
-            return program(self.mode, self.hoist_addresses)(
+            return program(self.mode, self.hoist_addresses, self.matmul2d)(
                 inputs=[
                     a,
                     w,

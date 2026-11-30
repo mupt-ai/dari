@@ -1188,17 +1188,18 @@ test("an API key the user adds on the page serves a plain app on its grant", asy
       body: new URLSearchParams({ ...params, ...form }),
     });
 
-  const select = await (await submit({ decision: "select" })).text();
-  expect(select).toContain('<p class="label">API Keys</p>');
+  // API keys are one row on the select page, opening the providers as a step.
+  expect(await (await submit({ decision: "select" })).text()).toContain('name="decision" value="keys"');
+  const select = await (await submit({ decision: "keys" })).text();
   for (const provider of ["anthropic", "openai", "openrouter", "vercel-ai-gateway"]) {
     expect(select).toContain(`name="key" value="${provider}"`);
   }
   // An app that can use only some providers' keys is offered only those.
-  const some = await (await submit({ decision: "select", key_providers: "anthropic openrouter" })).text();
+  const some = await (await submit({ decision: "keys", key_providers: "anthropic openrouter" })).text();
   expect(some).toContain('name="key" value="openrouter"');
   expect(some).not.toContain('name="key" value="openai"');
   // An app that asks only for plans is offered no keys.
-  expect(await (await submit({ decision: "select", plans: "openai_codex" })).text()).not.toContain('name="key"');
+  expect(await (await submit({ decision: "select", plans: "openai_codex" })).text()).not.toContain('value="keys"');
   expect(await (await submit({ key: "anthropic" })).text()).toContain("Add Your Anthropic API Key");
 
   const added = await submit({ decision: "add_key", key_provider: "anthropic", api_key: "sk-ant-api03-test-1234" });
@@ -1206,7 +1207,7 @@ test("an API key the user adds on the page serves a plain app on its grant", asy
   const cookie = added.headers.getSetCookie().map((value) => value.split(";")[0]!).find((value) => value.startsWith("dari_link_user="))!;
   const choose = await (await fetch(`${gateway.baseUrl}/v1/link/authorize?${new URLSearchParams(params)}`, { headers: { cookie } })).text();
   // The page names the key by its ending, never the key.
-  expect(choose).toContain("Key ending 1234");
+  expect(choose).toContain("\u2022\u2022\u2022\u20221234");
   expect(choose).not.toContain("sk-ant-api03");
   const keyId = /name="credential_id" value="(key_[0-9a-f]+)" checked/.exec(choose)![1]!;
   const csrf = /name="csrf" value="([^"]+)"/.exec(choose)![1]!;

@@ -1335,7 +1335,7 @@ async function homePage(approval: LinkApprovalPage, authorize: AuthorizeRequest,
   if (session === null) return introPage(approval, authorize, approval.signIn?.phone === undefined ? undefined : {});
   const subscriptions = await approval.subscriptions(session.subject);
   return shareable(authorize, subscriptions).length > 0
-    ? choosePage(authorize, session, subscriptions, current)
+    ? await choosePage(approval, authorize, session, subscriptions, current)
     : introPage(approval, authorize);
 }
 
@@ -1379,13 +1379,14 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
   const keyProvider = keyProviders(approval, authorize).find((provider) => provider.id === (form.get("key") ?? form.get("key_provider")));
   if (form.get("key") !== null && form.get("decision") === null) {
     return keyProvider === undefined
-      ? selectPage(approval, authorize, "Choose a provider to add a key for.", [endConnect])
+      ? selectPage(approval, authorize, "Choose a provider to add a key for.", [endConnect], true)
       : keyPage(authorize, keyProvider, undefined, [endConnect]);
   }
   const decision = kind !== null ? "connect" : form.get("decision");
   if (decision === "deny") return redirect(back, { error: "access_denied" }, [endConnect]);
   if (decision === "sign_out") return signOut(request, approval, `${AUTHORIZE_PATH}?${authorizeQuery(authorize)}`);
   if (decision === "select") return selectPage(approval, authorize, undefined, [endConnect]);
+  if (decision === "keys") return selectPage(approval, authorize, undefined, [endConnect], true);
   if (decision === "connect") {
     if (!connectKinds(approval, authorize).includes(kind as SubscriptionKind)) {
       return selectPage(approval, authorize, "Choose a subscription to connect.", [endConnect]);
@@ -1410,7 +1411,7 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
     ]);
   }
   if (decision === "add_key") {
-    if (keyProvider === undefined) return selectPage(approval, authorize, "Choose a provider to add a key for.", [endConnect]);
+    if (keyProvider === undefined) return selectPage(approval, authorize, "Choose a provider to add a key for.", [endConnect], true);
     const apiKey = form.get("api_key")?.trim() ?? "";
     if (!apiKey) return keyPage(authorize, keyProvider, `Paste your ${keyProvider.name} API key.`);
     // A first plan makes the user, whom the cookie remembers.
@@ -1436,19 +1437,19 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
   if (current instanceof Response) return current;
   const subscriptions = await approval.subscriptions(session.subject);
   const credentialIds = [...new Set(form.getAll("credential_id"))];
-  if (credentialIds.length === 0) return choosePage(authorize, session, subscriptions, current, "Choose at least one subscription.");
+  if (credentialIds.length === 0) return await choosePage(approval, authorize, session, subscriptions, current, "Choose at least one subscription.");
   const usable = new Set(shareable(authorize, subscriptions).map((subscription) => subscription.id));
   if (!credentialIds.every((id) => usable.has(id))) {
-    return choosePage(authorize, session, subscriptions, current, `${authorize.app.name} cannot use one of the plans you chose.`);
+    return await choosePage(approval, authorize, session, subscriptions, current, `${authorize.app.name} cannot use one of the plans you chose.`);
   }
   const pooled = authorize.allowPooling ? undefined : subscriptions.find((subscription, index) =>
     credentialIds.includes(subscription.id)
     && subscriptions.slice(0, index).some((other) => credentialIds.includes(other.id) && pool(other) === pool(subscription)));
   if (pooled !== undefined) {
-    return choosePage(authorize, session, subscriptions, current, `${authorize.app.name} uses one account per provider: choose one ${planName(pooled)}${pooled.apiKeyProvider === undefined ? " account" : ""}.`);
+    return await choosePage(approval, authorize, session, subscriptions, current, `${authorize.app.name} uses one account per provider: choose one ${planName(pooled)}${pooled.apiKeyProvider === undefined ? " account" : ""}.`);
   }
   const limits = limitsFromForm(form, credentialIds);
-  if (limits === null) return choosePage(authorize, session, subscriptions, current, LIMITS_ERROR);
+  if (limits === null) return await choosePage(approval, authorize, session, subscriptions, current, LIMITS_ERROR);
   try {
     const { code } = await approval.approve({
       subject: session.subject,
@@ -1463,7 +1464,7 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
     return redirect(back, { code }, [endConnect]);
   } catch (error) {
     if (error instanceof HttpError && error.status === 400) {
-      return choosePage(authorize, session, subscriptions, current, error.message);
+      return await choosePage(approval, authorize, session, subscriptions, current, error.message);
     }
     throw error;
   }
@@ -1501,7 +1502,7 @@ async function finishConnect(
  * shares and used so far, its budget, and Disconnect; then the user's plans
  * and keys, each of which they can remove.
  */
-async function connectionsPage(approval: LinkApprovalPage, request: Request, error?: string): Promise<Response> {
+async function connectionsPage(approval: LinkApprovalPage, request: Request, error?: string, grantId?: string): Promise<Response> {
   const session = sessionFrom(request, approval);
   const title = "Connected Apps";
   if (session === null) {
@@ -1515,19 +1516,39 @@ async function connectionsPage(approval: LinkApprovalPage, request: Request, err
     approval.subscriptions(session.subject),
   ]);
   const csrf = `<input type="hidden" name="csrf" value="${session.csrf}">`;
-  const cards = connections.map((connection) => connectionCard(connection, csrf));
-  const planRows = plans.map((plan) => `<form class="option pick" method="post" action="${CONNECTIONS_PATH}">${csrf}
-<input type="hidden" name="remove_id" value="${escapeHtml(plan.id)}">${logo(plan.apiKeyProvider ?? plan.provider, planName(plan))}<span class="grow"><strong>${escapeHtml(planName(plan))}</strong><small>${escapeHtml(planLabel(plan))}</small></span><button class="nav drop" type="submit" name="decision" value="remove" aria-label="Remove">${ICONS.trash}</button></form>`);
+  // The pane a failed save came from stays open, with the reason in it.
+  const failed = error === undefined ? undefined : connections.find((connection) => connection.id === grantId)?.id ?? PLANS_PANE;
+  const opened = failed ?? connections[0]?.id ?? PLANS_PANE;
+  const alert = (id: string) => id === failed ? `<p role="alert">${escapeHtml(error!)}</p>` : "";
+  const link = (id: string, mark: string, name: string, detail: string) =>
+    `<a class="nrow${id === opened ? " on" : ""}" href="#${escapeHtml(id)}">${mark}<span class="grow"><strong>${escapeHtml(name)}</strong><small>${detail}</small></span>${ICONS.right}</a>`;
+  const shown = (id: string) => `${id === opened ? " first" : ""}${id === failed ? " shown" : ""}`;
+  const removable = plans.map((plan) => {
+    const apps = connections.filter((connection) => connection.subscriptions.some((shared) => shared.id === plan.id)).length;
+    return `<form class="srow" method="post" action="${CONNECTIONS_PATH}">${csrf}
+<input type="hidden" name="remove_id" value="${escapeHtml(plan.id)}">${logo(plan.apiKeyProvider ?? plan.provider, planName(plan))}<span class="grow"><strong>${escapeHtml(planName(plan))}</strong><small>${escapeHtml(plan.apiKeyProvider === undefined ? planLabel(plan) : redacted(plan))}</small></span><small>${apps} ${apps === 1 ? "app" : "apps"}</small><button class="nav drop" type="submit" name="decision" value="remove" aria-label="Remove">${ICONS.trash}</button></form>`;
+  });
+  const back = `<a class="nav back" href="${CONNECTIONS_PATH}" aria-label="Back">${ICONS.back}</a>`;
   return page(
     title,
-    `<div class="body">
-<h1>${title}</h1>
-${error === undefined ? "" : `<p role="alert">${escapeHtml(error)}</p>`}
-${cards.length === 0 ? "<p>No apps are connected.</p>" : cards.join("\n")}
-${planRows.length === 0 ? "" : `<p class="label">Your Plans And Keys</p>\n${planRows.join("\n")}`}
-${session.account ? `<form method="post" action="${CONNECTIONS_PATH}">${csrf}${SIGN_OUT}</form>` : ""}
+    `<div class="apps"><nav class="side"><h1>${title}</h1>
+${connections.length === 0 ? "<p>No apps are connected.</p>" : connections.map((connection) => link(connection.id, `<span class="tile sm">${escapeHtml(connection.appName.trim().charAt(0).toUpperCase())}</span>`, `${connection.appName}${connection.endpoint ? " (Endpoint)" : ""}`, connectionSummary(connection))).join("\n")}
+${plans.length === 0 ? "" : `<hr>${link(PLANS_PANE, `<span class="tile sm">${ICONS.key}</span>`, "Your Plans And Keys", `${plans.length} connected`)}`}
+${session.account ? `<form method="post" action="${CONNECTIONS_PATH}">${csrf}${SIGN_OUT}</form>` : ""}</nav>
+${connections.map((connection) => connectionCard(connection, csrf, back, shown(connection.id), alert(connection.id))).join("\n")}
+${plans.length === 0 ? "" : `<div class="app${shown(PLANS_PANE)}" id="${PLANS_PANE}">${back}<div class="body"><h1>Your Plans And Keys</h1>${alert(PLANS_PANE)}
+<div class="list">${removable.join("\n")}</div></div></div>`}
 </div>`,
+    { wide: true },
   );
+}
+
+const PLANS_PANE = "plans-and-keys";
+
+function connectionSummary(connection: LinkConnection): string {
+  const limited = connection.spend.filter((entry) => entry.monthlyUsd !== null || entry.maxPercent !== null).length;
+  const shared = connection.subscriptions.length;
+  return shared === 0 ? "Shares nothing" : `${shared} shared${limited > 0 ? `, ${limited} limited` : ""}`;
 }
 
 const LIMITS_ERROR = "Each plan limit is a percent above 0 and at most 100, and each key limit a dollar amount; leave it empty for none.";
@@ -1546,34 +1567,36 @@ function limitsFromForm(form: URLSearchParams, only?: readonly string[]): LinkLi
   }));
 }
 
-function connectionCard(connection: LinkConnection, csrf: string): string {
+// One app's pane: each plan or key it shares, with its use and the most of it
+// the app may use, then Save and Disconnect.
+function connectionCard(connection: LinkConnection, csrf: string, back: string, shown: string, alert: string): string {
   const names = connection.subscriptions.map(planName);
   // A plan's account tells it apart only when the app shares two of the same name.
-  const shown = (plan: LinkSubscription) =>
-    names.filter((name) => name === planName(plan)).length > 1 ? `${planName(plan)} (${planLabel(plan)})` : planName(plan);
-  // One row per shared plan or key: a plan's use of its quota and the most of
-  // it the app may use; a key's spend this month and the most it may spend.
+  const twice = (plan: LinkSubscription) => names.filter((name) => name === planName(plan)).length > 1;
   const row = (plan: LinkSubscription) => {
     const spend = connection.spend.find((entry) => entry.credentialId === plan.id);
     // A plan still limited in dollars, as before shares, keeps its dollars.
     const key = plan.apiKeyProvider !== undefined || (spend?.monthlyUsd ?? null) !== null;
     const field = `${key ? "usd" : "pct"}_${escapeHtml(plan.id)}`;
-    const used = key
-      ? `${dollars(spend?.spentUsd ?? 0)} this month`
-      : spend?.usedPercent == null ? "Usage not reported yet" : `Plan ${Math.round(spend.usedPercent)}% used`;
     const value = key ? spend?.monthlyUsd : spend?.maxPercent;
-    return `<label class="limit">${logo(plan.apiKeyProvider ?? plan.provider, planName(plan))}<span class="grow"><strong>${escapeHtml(shown(plan))}</strong><small>${used}${spend?.reached ? ", at the limit" : ""}</small></span>
-<span class="ub">${key ? "<i>$</i>" : ""}<input type="text" inputmode="decimal" name="${field}" value="${value ?? ""}" placeholder="None" aria-label="${escapeHtml(shown(plan))} ${key ? "Monthly Limit ($)" : "Most Of Plan (%)"}" autocomplete="off"><i>${key ? "/ Mo" : "%"}</i></span></label>`;
+    const percent = spend?.usedPercent == null ? null : Math.min(100, Math.round(spend.usedPercent));
+    const used = key
+      ? `<span class="mx">${dollars(spend?.spentUsd ?? 0)}<span class="mo">&nbsp;this month</span></span>`
+      : percent === null
+        ? `<span class="mx">Not reported</span>`
+        : `<span class="mx${percent >= 100 ? " full" : ""}"><span class="bar" role="meter" aria-label="Quota Used" aria-valuenow="${percent}" aria-valuemin="0" aria-valuemax="100"><span style="width:${Math.max(percent, 1)}%"></span>${value == null ? "" : `<i class="tick" aria-hidden="true" style="left:${Math.min(value, 100)}%"></i>`}</span><span class="pct">${percent}%</span></span>`;
+    const name = escapeHtml(planName(plan));
+    return `<label class="trow">${logo(plan.apiKeyProvider ?? plan.provider, planName(plan))}<span class="grow"><strong>${name}</strong><small>${escapeHtml(plan.apiKeyProvider === undefined ? planLabel(plan) : redacted(plan))}${spend?.reached ? ", at the limit" : ""}</small></span>${used}
+<span class="ub">${key ? "<i>$</i>" : ""}<input type="text" inputmode="decimal" name="${field}" value="${value ?? ""}" placeholder="None" aria-label="${name}${twice(plan) ? ` (${escapeHtml(planLabel(plan))})` : ""} ${key ? "Monthly Limit ($)" : "Most Of Plan (%)"}" autocomplete="off"><i>${key ? "/ Mo" : "%"}</i></span></label>`;
   };
-  const limited = connection.spend.some((entry) => entry.monthlyUsd !== null || entry.maxPercent !== null);
-  return `<form class="card" id="${escapeHtml(connection.id)}" method="post" action="${CONNECTIONS_PATH}">${csrf}
-<input type="hidden" name="grant_id" value="${escapeHtml(connection.id)}">
-<strong>${escapeHtml(connection.appName)}${connection.endpoint ? " (Endpoint)" : ""}</strong>
-${connection.subscriptions.length === 0 ? "<small>Shares nothing</small>" : `<span class="logos" role="img" aria-label="Shares ${escapeHtml(connection.subscriptions.map(shown).join(", "))}">${[...new Map(connection.subscriptions.map((plan) => [plan.apiKeyProvider ?? plan.provider, plan])).values()].map((plan) => logo(plan.apiKeyProvider ?? plan.provider, planName(plan))).join("")}</span>`}
-${connection.subscriptions.length === 0 ? "" : `<details${limited ? " open" : ""}><summary>Set Limit</summary>
-${connection.subscriptions.map(row).join("\n")}</details>`}
+  const shares = connection.subscriptions.length > 0;
+  return `<form class="app${shown}" id="${escapeHtml(connection.id)}" method="post" action="${CONNECTIONS_PATH}">${csrf}
+<input type="hidden" name="grant_id" value="${escapeHtml(connection.id)}">${back}
+<div class="body"><h1>${escapeHtml(connection.appName)}${connection.endpoint ? " (Endpoint)" : ""}</h1>${alert}
+${shares ? `<div class="list"><div class="trow thead"><span></span><span class="grow">Plan Or Key</span><span class="mx">Used</span><span class="lh">Limit</span></div>
+${connection.subscriptions.map(row).join("\n")}</div>` : "<p>Shares nothing.</p>"}</div>
 <!-- Save first, so Enter in a limit field saves rather than disconnects. -->
-<div class="row">${connection.subscriptions.length === 0 ? "" : `<button class="btn outline save" type="submit" name="decision" value="limits">Save</button>`}<button class="btn outline" type="submit" name="decision" value="disconnect">Disconnect</button></div>
+<div class="foot">${shares ? `<button class="btn primary" type="submit" name="decision" value="limits">Save</button>` : ""}<button class="${shares ? "link-alt" : "btn outline wide"}" type="submit" name="decision" value="disconnect">Disconnect</button></div>
 </form>`;
 }
 
@@ -1597,9 +1620,9 @@ async function connectionsSubmit(approval: LinkApprovalPage, request: Request, f
   }
   if (decision === "limits") {
     const limits = limitsFromForm(form);
-    if (limits === null) return await connectionsPage(approval, request, LIMITS_ERROR);
+    if (limits === null) return await connectionsPage(approval, request, LIMITS_ERROR, grantId);
     await approval.setLimits(session.subject, grantId, limits);
-    return back;
+    return new Response(null, { status: 303, headers: { Location: `${CONNECTIONS_PATH}#${encodeURIComponent(grantId)}`, "Cache-Control": "no-store" } });
   }
   const removing = form.get("remove_id");
   const plan = removing === null ? undefined : (await approval.subscriptions(session.subject)).find((candidate) => candidate.id === removing);
@@ -1615,7 +1638,7 @@ async function connectionsSubmit(approval: LinkApprovalPage, request: Request, f
 </div><div class="foot"><button class="btn danger" type="submit" name="decision" value="remove_confirmed">Remove</button></div></form>`);
   }
   if (plan !== undefined && decision === "remove_confirmed") await approval.remove(session.subject, plan.id);
-  return back;
+  return plan === undefined ? back : new Response(null, { status: 303, headers: { Location: `${CONNECTIONS_PATH}#${PLANS_PANE}`, "Cache-Control": "no-store" } });
 }
 
 function dollars(value: number): string {
@@ -2033,22 +2056,33 @@ ${captcha}`,
   });
 }
 
-// What to connect, as a grid of tiles: each kind of plan starts its
-// provider's sign-in, and each provider below takes an API key.
-function selectPage(approval: LinkApprovalPage, authorize: AuthorizeRequest, error?: string, cookies: string[] = []): Response {
-  const plans = connectKinds(approval, authorize).map((kind) =>
-    `<button class="option" type="submit" name="connect" value="${kind}" formnovalidate>${logo(kind, KINDS[kind].name)}<span><strong>${KINDS[kind].name}</strong><small>${KINDS[kind].plan}</small></span></button>`);
-  const keys = keyProviders(approval, authorize).map((provider) =>
-    `<button class="option slim" type="submit" name="key" value="${escapeHtml(provider.id)}" formnovalidate>${logo(provider.id, provider.name)}<strong>${escapeHtml(provider.name)}</strong></button>`);
+// What to connect: each kind of plan starts its provider's sign-in, and one
+// row below opens the providers that take an API key, as a step of its own.
+function selectPage(approval: LinkApprovalPage, authorize: AuthorizeRequest, error?: string, cookies: string[] = [], keysStep = false): Response {
+  const kinds = connectKinds(approval, authorize);
+  const keys = keyProviders(approval, authorize);
+  const row = (name: string, value: string, mark: string, label: string, detail = "") =>
+    `<button class="nrow" type="submit" name="${name}" value="${escapeHtml(value)}" formnovalidate>${mark}<strong class="grow">${escapeHtml(label)}</strong>${detail}${ICONS.right}</button>`;
+  if (kinds.length === 0 || keysStep) {
+    return pane(authorize, {
+      title: `Connect ${authorize.app.name}`,
+      step: "connect_subscription",
+      back: kinds.length === 0 ? "home" : "select",
+      error,
+      cookies,
+      body: `<h1>Add An API Key</h1>
+<div class="list">${keys.map((provider) => row("key", provider.id, logo(provider.id, provider.name), provider.name)).join("")}</div>`,
+    });
+  }
   return pane(authorize, {
     title: `Connect ${authorize.app.name}`,
     step: "connect_subscription",
     back: "home",
     error,
     cookies,
-    body: `<h1>${plans.length === 0 ? "Add An API Key" : keys.length === 0 ? "Select Your Subscription" : "Choose What To Connect"}</h1>
-${plans.length > 0 ? `${keys.length > 0 ? `<p class="label">Subscriptions</p>\n` : ""}<div class="grid">\n${plans.join("\n")}\n</div>` : ""}
-${keys.length > 0 ? `${plans.length > 0 ? `<p class="label">API Keys</p>\n` : ""}<div class="grid">\n${keys.join("\n")}\n</div>` : ""}`,
+    body: `<h1>${keys.length === 0 ? "Select Your Subscription" : "Choose What To Connect"}</h1>
+<div class="list">${kinds.map((kind) => row("connect", kind, logo(kind, KINDS[kind].name), KINDS[kind].name, `<small>${KINDS[kind].plan}</small>`)).join("")}</div>
+${keys.length === 0 ? "" : `<div class="list">${row("decision", "keys", ICONS.key.replace('class="icon"', 'class="logo"'), "Use An API Key", `<span class="stack">${keys.slice(0, 5).map((provider) => logo(provider.id, provider.name)).join("")}</span>`)}</div>`}`,
   });
 }
 
@@ -2058,7 +2092,7 @@ function keyPage(authorize: AuthorizeRequest, provider: LinkKeyProvider, error?:
   return pane(authorize, {
     title: `Add Your ${provider.name} API Key`,
     step: "connect_subscription",
-    back: "select",
+    back: "keys",
     error,
     cookies,
     body: `<span class="who">${logo(provider.id, provider.name)}</span>
@@ -2119,15 +2153,23 @@ function providerPage(authorize: AuthorizeRequest, connect: Connect, error?: str
 }
 
 // The user's plans and keys, ticked: one button shares them with the app.
-function choosePage(
+async function choosePage(
+  approval: LinkApprovalPage,
   authorize: AuthorizeRequest,
   session: Session,
   subscriptions: LinkSubscription[],
   current: GrantToUpdate | null,
   error?: string,
-): Response {
+): Promise<Response> {
   const app = escapeHtml(authorize.app.name);
   const plans = shareable(authorize, subscriptions);
+  // What the apps the user connected spent on each key this month.
+  const spent = new Map<string, number>();
+  if (plans.some((plan) => plan.apiKeyProvider !== undefined)) {
+    for (const entry of (await approval.connections(session.subject)).flatMap((connection) => connection.spend)) {
+      spent.set(entry.credentialId, (spent.get(entry.credentialId) ?? 0) + entry.spentUsd);
+    }
+  }
   // A new connection starts with every plan ticked; an update, with the plans
   // it shares now. Without pooling, only the first of each provider's, so an
   // update of a grant made with pooling saves as it opens.
@@ -2145,11 +2187,11 @@ function choosePage(
 <button type="submit" name="decision" value="approve" tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px"></button>
 ${plans.map((plan) => {
   const set = current?.limits.find((limit) => limit.credentialId === plan.id);
-  return planOption(authorize, plan, ticked.has(plan.id), set?.maxPercent ?? set?.monthlyUsd);
+  return planOption(authorize, plan, ticked.has(plan.id), set?.maxPercent ?? set?.monthlyUsd, spent.get(plan.id) ?? 0);
 }).join("\n")}
-<div class="actions"><button class="btn ghost" type="submit" name="decision" value="select" formnovalidate>${ICONS.plus}Connect Another</button><span><a class="btn ghost" href="${CONNECTIONS_PATH}" target="_blank" rel="noopener">Manage</a>${session.account ? SIGN_OUT : ""}</span></div>`,
+<div class="quiet"><button type="submit" name="decision" value="select" formnovalidate>${ICONS.plus}Connect Another</button><span><a href="${CONNECTIONS_PATH}" target="_blank" rel="noopener">Manage${ICONS.external}</a>${session.account ? `<button type="submit" name="decision" value="sign_out" formnovalidate>Sign Out</button>` : ""}</span></div>`,
     footer: `<button class="btn primary" type="submit" name="decision" value="approve">${current === null ? "Allow" : "Save"}</button>
-<p class="fine">${app} keeps access until you or it disconnect. Its requests fail while a plan is at its usage limit or yours.</p>`,
+<p class="fine">${app} keeps access until either of you disconnects. It pauses while a plan is at its limit or yours.</p>`,
   });
 }
 
@@ -2158,11 +2200,11 @@ function pool(subscription: LinkSubscription): string {
   return subscription.apiKeyProvider === undefined ? subscription.provider : `api_key:${subscription.apiKeyProvider}`;
 }
 
-// A plan or key to tick, and under it a strip stating its limit: how much of a
-// plan's quota may be used before the app stops, or what the app may spend on
-// a key in a month. The strip opens the amounts to pick from, one plan's at a
-// time so the list stays short.
-function planOption(authorize: AuthorizeRequest, subscription: LinkSubscription, ticked: boolean, limit: number | undefined): string {
+// A plan or key to tick, on one line with its limit: how much of a plan's
+// quota may be used before the app stops, or what the app may spend on a key
+// in a month. The limit opens the amounts to pick from underneath, one plan's
+// at a time so the list stays short.
+function planOption(authorize: AuthorizeRequest, subscription: LinkSubscription, ticked: boolean, limit: number | undefined, spentUsd: number): string {
   const key = subscription.apiKeyProvider !== undefined;
   const label = escapeHtml(key ? subscription.name : KINDS[subscription.provider as SubscriptionKind].name);
   const name = `${key ? "usd" : "pct"}_${escapeHtml(subscription.id)}`;
@@ -2171,40 +2213,51 @@ function planOption(authorize: AuthorizeRequest, subscription: LinkSubscription,
   const custom = limit !== undefined && !presets.includes(limit);
   const preset = (value: number | undefined) =>
     `<label><input type="radio" name="${name}" value="${value ?? ""}"${!custom && value === limit ? " checked" : ""}><span>${value === undefined ? "None" : amount(value)}</span></label>`;
-  return `<div class="plan">${planRow(authorize, subscription, ticked, limit)}
-<details class="cap" name="limit"><summary><span class="grow">Limit</span><span class="v${limit === undefined ? " none" : ""}">${limit === undefined ? "None" : `${amount(limit)} ${key ? "/ Month" : "Of Plan"}`}</span>${ICONS.chevron}</summary>
+  return `<div class="plan">${planRow(authorize, subscription, ticked, spentUsd)}
+<details class="cap" name="limit"><summary aria-label="${label} Limit"><span class="v${limit === undefined ? " none" : ""}">${limit === undefined ? "Limit" : amount(limit)}</span>${ICONS.chevron}</summary>
 <div class="seg" role="radiogroup" aria-label="${label} Limit">${[undefined, ...presets].map(preset).join("")}<input type="text" inputmode="decimal" name="${name}" value="${custom ? limit : ""}" placeholder="Custom" aria-label="${label} ${key ? "Monthly Limit ($)" : "Most Of Plan (%)"}" autocomplete="off"></div></details></div>`;
 }
 
-function planRow(authorize: AuthorizeRequest, subscription: LinkSubscription, ticked: boolean, limit: number | undefined): string {
+// The row to tick, with room on its right for the limit laid over it.
+function planRow(authorize: AuthorizeRequest, subscription: LinkSubscription, ticked: boolean, spentUsd: number): string {
   // Without pooling, ticking one of a pool unticks the rest (see `page`).
   const pooled = authorize.allowPooling ? "" : ` data-pool="${escapeHtml(pool(subscription))}"`;
-  const box = `<input type="checkbox"${pooled} name="credential_id" value="${escapeHtml(subscription.id)}"${ticked ? " checked" : ""}>`;
+  const box = `<span class="room"></span><input type="checkbox"${pooled} name="credential_id" value="${escapeHtml(subscription.id)}"${ticked ? " checked" : ""}>`;
   if (subscription.apiKeyProvider !== undefined) {
-    return `<label class="option pick">${logo(subscription.apiKeyProvider, subscription.name)}<span class="grow"><strong>${escapeHtml(subscription.name)}</strong><small>API key &middot; ${escapeHtml(planLabel(subscription))}</small></span>${box}</label>`;
+    return `<label class="option pick">${logo(subscription.apiKeyProvider, subscription.name)}<span class="grow"><strong>${escapeHtml(subscription.name)}</strong><small>${escapeHtml(redacted(subscription))} &middot; ${dollars(spentUsd)} used</small></span>${box}</label>`;
   }
   const kind = subscription.provider as SubscriptionKind;
   const only = subscriptionClient(kind);
   // What the app says it does with the plan, on hover.
   const purpose = authorize.purposes[only === "claude_code" || only === "muse_code" ? only : "any_app"];
-  return `<label class="option pick"${purpose === undefined ? "" : ` title="${escapeHtml(purpose)}"`}>${logo(kind, KINDS[kind].name)}<span class="grow"><strong>${KINDS[kind].name}</strong>${meter(subscription, planLabel(subscription), limit)}</span>${box}</label>`;
+  return `<label class="option pick"${purpose === undefined ? "" : ` title="${escapeHtml(purpose)}"`}>${logo(kind, KINDS[kind].name)}<span class="grow"><strong>${KINDS[kind].name}</strong><small>${escapeHtml(planLabel(subscription))}${used(subscription)}</small></span>${box}</label>`;
 }
 
-// The plan's account, and how much of its quota it used as the dashboard
-// shows it: a bar for its fullest shared window that has not reset, red at
-// the limit, with a mark where the user's own limit for the app stops it.
-function meter(subscription: LinkSubscription, account: string, limit: number | undefined): string {
+// A key as its last characters show it: "Key ending a1b2" reads "••••a1b2".
+function redacted(key: LinkSubscription): string {
+  const ending = /^Key ending (.+)$/.exec(key.label ?? "")?.[1];
+  return ending === undefined ? planLabel(key) : `\u2022\u2022\u2022\u2022${ending}`;
+}
+
+// How much of the plan's quota it used, after its account, as the dashboard
+// shows it; red at the limit, with when it resets on hover.
+function used(subscription: LinkSubscription): string {
+  const shown = quotaUsed(subscription);
+  if (shown === null) return "";
+  const full = shown.percent >= 100;
+  return ` &middot; <span class="pct${full ? " full" : ""}" title="${full ? "Until" : "Resets"} ${escapeHtml(new Date(shown.until).toUTCString())}">${full ? "Limit reached" : `${shown.percent}% used`}</span>`;
+}
+
+// The plan's fullest shared window that has not reset, or 100% while the
+// plan is held at its limit; null before any usage is reported.
+function quotaUsed(subscription: LinkSubscription): { percent: number; until: string } | null {
   const now = Date.now();
   const held = subscription.unavailableUntil !== null && Date.parse(subscription.unavailableUntil) > now ? subscription.unavailableUntil : null;
+  if (held !== null) return { percent: 100, until: held };
   const fullest = subscription.usage
     .filter((window) => window.modelFamily === undefined && Date.parse(window.resetsAt) > now)
     .reduce<LinkUsageWindow | null>((most, window) => most === null || window.utilization > most.utilization ? window : most, null);
-  const shown = held !== null
-    ? { percent: 100, until: held }
-    : fullest === null ? null : { percent: Math.min(100, Math.round(fullest.utilization * 100)), until: fullest.resetsAt };
-  if (shown === null) return `<small>${escapeHtml(account)}</small>`;
-  const full = shown.percent >= 100;
-  return `<span class="meter${full ? " full" : ""}" title="${full ? "Until" : "Resets"} ${escapeHtml(new Date(shown.until).toUTCString())}"><small>${escapeHtml(account)}</small><span class="pct">${full ? "Limit Reached" : `${shown.percent}%`}</span><span class="bar" role="meter" aria-label="Quota Used" aria-valuenow="${shown.percent}" aria-valuemin="0" aria-valuemax="100"><span style="width:${Math.max(shown.percent, 1)}%"></span><i class="tick" aria-hidden="true" style="left:${Math.min(limit ?? 0, 100)}%"${limit === undefined ? " hidden" : ""}></i></span></span>`;
+  return fullest === null ? null : { percent: Math.min(100, Math.round(fullest.utilization * 100)), until: fullest.resetsAt };
 }
 
 // A provider's mark, or without one the first letter of its name.
@@ -2252,7 +2305,7 @@ function pane(
     step: LinkStep;
     body: string;
     footer?: string;
-    back?: "home" | "select";
+    back?: "home" | "select" | "keys";
     error?: string;
     cookies?: string[];
     refresh?: number;
@@ -2279,7 +2332,8 @@ ${options.back === undefined ? "" : `<button class="nav back" type="submit" name
 function page(
   title: string,
   body: string,
-  options: { status?: number; cookies?: string[]; scriptNonce?: string; event?: PageEvent; refresh?: number; captcha?: boolean } = {},
+  // `wide`: the page uses a wide window, as two panes side by side.
+  options: { status?: number; cookies?: string[]; scriptNonce?: string; event?: PageEvent; refresh?: number; captcha?: boolean; wide?: boolean } = {},
 ): Response {
   // Every page: a pressed button shows it is working until the next page loads.
   const busyNonce = options.scriptNonce ?? randomUUID();
@@ -2293,9 +2347,8 @@ document.addEventListener("change", (event) => {
   if (!(box instanceof HTMLInputElement) || !box.checked || !box.dataset.pool) return;
   for (const other of box.form?.querySelectorAll("input[data-pool]") ?? []) if (other !== box && other.dataset.pool === box.dataset.pool) other.checked = false;
 });
-// A plan's limit is one amount, picked or typed: the strip above states it, and
-// a plan's usage bar marks it. Only an amount can be typed, so the strip
-// states exactly what the form posts.
+// A plan's limit is one amount, picked or typed, and the plan's row states it.
+// Only an amount can be typed, so the row states exactly what the form posts.
 document.addEventListener("input", (event) => {
   const field = event.target;
   const cap = field instanceof HTMLInputElement ? field.closest(".cap") : null;
@@ -2310,13 +2363,16 @@ document.addEventListener("input", (event) => {
   const key = field.name.startsWith("usd_");
   const amount = field.value;
   const stated = cap.querySelector(".v");
-  stated.textContent = amount === "" ? "None" : key ? "$" + amount + " / Month" : amount + "% Of Plan";
+  stated.textContent = amount === "" ? "Limit" : key ? "$" + amount : amount + "%";
   stated.classList.toggle("none", amount === "");
-  const tick = key ? null : cap.parentElement.querySelector(".tick");
-  if (!tick) return;
-  tick.hidden = !(amount > 0 && amount <= 100);
-  tick.style.left = amount + "%";
 });
+// The connections page marks the pane its address opens; with none, the first.
+const marked = () => {
+  const links = Array.from(document.querySelectorAll(".side a"));
+  const open = links.find((link) => link.hash !== "" && link.hash === location.hash) ?? (location.hash.length > 1 ? null : links.find((link) => link.hash === "#" + document.querySelector(".app.first")?.id));
+  for (const link of links) link.classList.toggle("on", link === open);
+};
+if (document.querySelector(".side")) { addEventListener("hashchange", marked); marked(); }
 // An error under a long list would open out of sight, below what scrolls.
 document.querySelector("[role=alert]")?.scrollIntoView({ block: "nearest" });</script>`;
   options = { ...options, scriptNonce: busyNonce };
@@ -2334,7 +2390,7 @@ if (window.opener) window.opener.postMessage(event, eventOrigin);</script>`;
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 ${options.refresh === undefined ? "" : `<meta http-equiv="refresh" content="${options.refresh}">\n`}<title>${escapeHtml(title)}</title>
 <style>${PAGE_STYLE}</style>
-</head><body><main><section><header>${DARI_MARK}</header>
+</head><body><main><section${options.wide ? ` class="wide"` : ""}><header>${DARI_MARK}</header>
 ${body}
 </section></main></body></html>`;
   const headers = new Headers({
@@ -2386,16 +2442,14 @@ small{display:block;color:var(--faint);font-size:12px;line-height:1.4;overflow-w
 .points{list-style:none;margin:0;padding:0;border-top:1px solid var(--rule)}
 .points li{display:flex;gap:12px;padding:16px 0;border-bottom:1px solid var(--rule)}
 .points .icon{margin-top:3px;color:var(--faint)}.points p{margin:2px 0 0;font-size:13px}
-.label{color:var(--faint);font-size:12px;margin:20px 0 8px}h1+.label{margin-top:0}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .option{display:flex;flex-direction:column;align-items:flex-start;gap:12px;min-width:0;padding:14px 12px 12px;border:1px solid var(--rule);border-radius:6px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:border-color .15s,background-color .15s}
 .option:hover,.option:has(input:checked){border-color:rgba(237,237,237,.4);background:var(--hover)}
 .option strong{display:block;font-size:14px;line-height:1.35}
-.option.slim{flex-direction:row;align-items:center;gap:10px;padding:10px 12px}.slim .logo{width:16px;height:16px}.slim strong{font-size:13px}
 .option.pick{flex-direction:row;align-items:center;margin:0 0 8px;padding:12px}.grow{flex:1;min-width:0}
-input[type=checkbox]{appearance:none;-webkit-appearance:none;flex:none;display:grid;place-content:center;width:20px;height:20px;margin:0 0 0 4px;border:1.5px solid rgba(237,237,237,.25);border-radius:50%;background:transparent;cursor:pointer;transition:background-color .15s,border-color .15s}
-input[type=checkbox]:checked{border-color:var(--ink);background:var(--ink)}
-input[type=checkbox]:checked::after{content:"";width:9px;height:5px;margin-top:-2px;border:solid var(--card);border-width:0 0 2px 2px;transform:rotate(-45deg)}
+input[type=checkbox]{appearance:none;-webkit-appearance:none;flex:none;display:grid;place-content:center;width:16px;height:16px;margin:0 2px 0 6px;border:1px solid rgba(237,237,237,.3);border-radius:4px;background:transparent;cursor:pointer;transition:background-color .15s,border-color .15s}
+input[type=checkbox]:hover{border-color:rgba(237,237,237,.55)}
+input[type=checkbox]:checked{border-color:#c4c4c8;background:#c4c4c8}
+input[type=checkbox]:checked::after{content:"";width:8px;height:4px;margin-top:-2px;border:solid var(--card);border-width:0 0 1.5px 1.5px;transform:rotate(-45deg)}
 .who{display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;margin:0 0 16px;border:1px solid var(--rule);border-radius:6px;background:var(--page)}
 .step{display:flex;gap:12px;margin:0 0 20px}.step>div{flex:1;min-width:0}.step p,.step label{display:block;color:var(--muted);margin:0 0 10px}
 .n{flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:4px;background:rgba(237,237,237,.07);color:var(--muted);font-size:12px}
@@ -2416,24 +2470,28 @@ input[type=text]:focus-visible,input[type=password]:focus-visible,input[type=tel
 .nav.drop{position:static;flex:none;width:28px;height:28px;margin:0 -4px 0 0;color:var(--faint)}
 .btn.outline{border-color:var(--edge)}.btn.outline:hover{border-color:rgba(237,237,237,.4);background:var(--hover)}
 .btn.ghost{height:32px;margin:4px 0 0 -8px;padding:0 10px 0 8px;font-size:13px;color:var(--muted)}.btn.ghost:hover{background:rgba(237,237,237,.06);color:var(--ink)}
-.meter{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px}.meter small{flex:1;min-width:0}
-.pct{flex:none;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}.full .pct{color:#e5484d}
-.bar{position:relative;flex:0 0 100%;height:4px;margin:8px 0 2px;border-radius:999px;background:rgba(237,237,237,.08)}.bar>span{display:block;height:100%;border-radius:999px;background:var(--mint)}.full .bar>span{background:#d64548}
+.mx{flex:none;display:flex;align-items:center;gap:8px;color:var(--faint);font-size:12px;font-variant-numeric:tabular-nums}
+.pct{color:var(--muted);font-size:12px;line-height:1}.full .pct,.pct.full{color:#e5484d}.plan .pct{line-height:inherit;color:inherit}.plan .pct.full{color:#e5484d}
+.bar{position:relative;display:block;width:100%;height:4px;border-radius:999px;background:rgba(237,237,237,.08)}.bar>span{display:block;height:100%;border-radius:999px;background:var(--mint)}.full .bar>span{background:#d64548}
 .link-alt{display:block;margin:12px auto 0;padding:4px 8px;border:0;background:none;font:inherit;font-size:13px;color:var(--muted);cursor:pointer}.link-alt:hover{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
 .actions{display:flex;justify-content:space-between;margin:4px -8px 0}.actions .btn.ghost{margin:0}.actions span{display:flex}
-.fine{color:var(--faint);font-size:12px;margin:12px 0 0;text-align:center}
-.card:has(details[open]) .logos{display:none}
-.logos{display:flex;gap:8px;margin:8px 0 0}.logos .logo,.limit .logo{width:16px;height:16px}
-.plan{margin:0 0 8px;border:1px solid var(--rule);border-radius:6px;transition:border-color .15s,background-color .15s}
-.plan:hover,.plan:has(input[type=checkbox]:checked){border-color:rgba(237,237,237,.4);background:var(--hover)}
-.plan>.option.pick,.plan>.option.pick:hover{margin:0;border:0;background:transparent}
-.plan:not(:has(input[type=checkbox]:checked)) .cap{display:none}
-details.cap{margin:0}
-.cap summary,details.cap[open] summary{display:flex;align-items:center;gap:8px;min-height:30px;padding:0 10px 0 12px;border-top:1px solid var(--rule);color:var(--muted);font-size:13px;text-decoration:none}
-.cap summary .grow{color:var(--faint);font-size:12px}.cap .v.none{color:var(--faint)}
-.cap summary .icon{width:14px;height:14px;color:var(--faint);transition:transform .15s}.cap[open] summary .icon{transform:rotate(180deg)}
-.cap summary:hover .v,.cap summary:hover .icon{color:var(--ink)}.cap summary:focus-visible{outline:1px solid var(--mint);outline-offset:-1px}
-.seg{display:flex;margin:2px 12px 10px;overflow:hidden;border:1px solid var(--edge);border-radius:6px;font-size:13px;line-height:18px}
+.quiet{display:flex;justify-content:space-between;margin:10px 2px 0}.quiet span{display:flex;gap:16px}
+.quiet button,.quiet a{display:inline-flex;align-items:center;gap:6px;padding:0;border:0;background:none;color:var(--faint);font:inherit;font-size:13px;text-decoration:none;cursor:pointer;transition:color .15s}
+.quiet button:hover,.quiet a:hover{color:var(--ink)}.quiet .icon{width:13px;height:13px}
+.fine{max-width:300px;margin:10px auto 0;color:var(--faint);font-size:11px;line-height:1.45;text-align:center;text-wrap:balance}
+.plan{position:relative;margin:0 0 6px;border:1px solid var(--rule);border-radius:6px;transition:border-color .15s,background-color .15s}
+.plan:hover,.plan:has(input[type=checkbox]:checked){border-color:rgba(237,237,237,.2);background:var(--hover)}
+.plan>.option.pick,.plan>.option.pick:hover{gap:10px;min-height:52px;margin:0;padding:8px 12px;border:0;background:transparent}
+.plan small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* The limit lies over the row, in the room it leaves before the tick. */
+.room{flex:none;width:64px}
+.plan:not(:has(input[type=checkbox]:checked)) :is(.cap,.room){display:none}
+details.cap{margin:0}summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:none}
+.cap summary{position:absolute;top:12px;right:42px;display:flex;align-items:center;justify-content:space-between;gap:2px;width:64px;height:28px;padding:0 5px 0 8px;border:1px solid transparent;border-radius:6px;color:var(--ink);font-size:12px;font-variant-numeric:tabular-nums;transition:border-color .15s,background-color .15s}
+.cap .v{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cap .v.none{color:var(--faint)}
+.cap summary .icon{width:12px;height:12px;color:var(--faint);transition:transform .15s}.cap[open] summary .icon{transform:rotate(180deg)}
+.cap summary:hover,.cap[open] summary{background:rgba(237,237,237,.07)}.cap summary:has(.v:not(.none)){border-color:var(--edge)}.cap summary:focus-visible{outline:1px solid var(--mint);outline-offset:1px}
+.seg{display:flex;margin:0 12px 10px;overflow:hidden;border:1px solid var(--edge);border-radius:6px;font-size:13px;line-height:18px}
 .seg label{flex:1;min-width:0;border-right:1px solid var(--rule);cursor:pointer}.seg input[type=radio]{position:absolute;opacity:0;pointer-events:none}
 .seg span{display:block;padding:4px 0;color:var(--muted);text-align:center;font-variant-numeric:tabular-nums;transition:background-color .15s,color .15s}
 .seg label:hover span{background:rgba(237,237,237,.06);color:var(--ink)}
@@ -2446,10 +2504,32 @@ details.cap{margin:0}
 .ub i+input[type=text]{width:5ch;text-align:left}.ub input[type=text]:placeholder-shown{width:5ch;text-align:center}.ub:has(input:placeholder-shown) i{display:none}
 @supports (field-sizing:content){.ub input[type=text],.ub i+input[type=text],.ub input[type=text]:placeholder-shown{field-sizing:content;width:auto;min-width:2ch;max-width:8ch}}
 .tick{position:absolute;top:-3px;width:2px;height:10px;margin-left:-1px;border-radius:1px;background:var(--ink)}
-.limit{display:flex;align-items:center;gap:10px;margin:10px 0 0}.card:has(details:not([open])) .save{display:none}
-details{margin:12px 0 0}summary{cursor:pointer;list-style:none;display:inline-block;font-size:13px;color:var(--faint);text-decoration:underline;text-underline-offset:3px}summary::-webkit-details-marker{display:none}summary:hover{color:inherit}details[open] summary{display:none}
-.card{display:block;margin:0 0 12px;padding:14px 12px;border:1px solid var(--rule);border-radius:6px}.card>small{margin:2px 0 0}.card .field{margin:16px 0 8px}
-.row{display:flex;gap:8px;margin:16px 0 0}.row .btn{flex:1}
+.list{margin:0 0 12px;border:1px solid var(--rule);border-radius:6px;overflow:hidden}
+.nrow{display:flex;align-items:center;gap:12px;width:100%;min-height:48px;padding:10px 12px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;text-decoration:none;cursor:pointer;transition:background-color .15s}
+.list>*+*{border-top:1px solid var(--rule)}
+.nrow:hover{background:var(--hover)}.mo{display:none}.nrow:focus-visible{outline:1px solid var(--mint);outline-offset:-1px}
+.nrow strong{display:block;font-size:14px;line-height:1.35}.nrow>small{flex:none}.nrow>.icon{width:14px;height:14px;color:var(--faint)}
+.stack{flex:none;display:flex;gap:6px}.stack .logo{width:14px;height:14px;color:var(--faint)}
+.tile.sm{flex:none;width:28px;height:28px;font-size:13px}.tile.sm .icon{width:14px;height:14px;color:var(--muted)}
+/* Connected Apps: the apps, and the pane of the one the address names. */
+.apps{flex:1;display:flex;min-height:0}
+.side{flex:1;min-width:0;padding:28px 24px 16px;overflow-y:auto}.side .nrow{border-radius:6px}
+.side hr{margin:8px 0;border:0;border-top:1px solid var(--rule)}
+.app{display:none;flex:1;flex-direction:column;min-width:0;min-height:0}
+.apps:has(.app:target) .side,.apps:has(.app.shown) .side{display:none}
+.app:target,.app.shown{display:flex}.apps:has(.app:target) .app.shown:not(:target){display:none}
+.trow{display:flex;align-items:center;gap:10px;min-height:52px;padding:8px 12px;cursor:text}.trow .logo{width:16px;height:16px}
+.trow strong{display:block;font-size:13px;line-height:1.35}.trow small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trow .mx{width:72px}.trow .mx .bar{flex:1}.trow .pct{width:30px;text-align:right}
+.trow.thead{min-height:32px;padding-left:38px;color:var(--faint);font-size:12px;cursor:default}.trow.thead span:first-child{display:none}.lh{width:96px;text-align:right}
+.trow .ub{flex:none;justify-content:flex-end;width:96px}
+form.srow{flex:none;display:flex;flex-direction:row;align-items:center;gap:10px;min-height:52px;padding:8px 8px 8px 12px}.srow .logo{width:16px;height:16px}.srow strong{display:block;font-size:13px}.srow>small{flex:none}.srow .nav.drop{margin:0}
+.btn.outline.wide{width:100%}
+@media (min-width:900px){section.wide{width:860px}
+.side{flex:none;width:280px;padding:28px 12px 16px;border-right:1px solid var(--rule)}.side h1,.side>p{margin-left:12px;margin-right:12px}.side hr{margin:8px 12px}
+.apps .side{display:block!important}.apps .nav.back{display:none}
+.apps:not(:has(.app:target)) .app.first{display:flex}
+.trow .mx{width:132px}.side .nrow.on{background:var(--hover)}.mo{display:inline}}
 .nav{position:absolute;top:10px;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--muted);cursor:pointer}
 .nav:hover{background:rgba(237,237,237,.06);color:var(--ink)}.back{left:12px}.close{right:12px}
 .done{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;margin:0 0 20px;border:1px solid rgba(142,230,189,.4);border-radius:6px;background:rgba(142,230,189,.1);color:var(--mint)}.done .icon{width:22px;height:22px}

@@ -108,7 +108,8 @@ test("an app that asks for supported plans offers ChatGPT, Grok, OpenCode Go, Ve
   const select = await (await browser.submit({ decision: "select" })).text();
   const offered = [...select.matchAll(/name="connect" value="([a-z_]+)"/g)].map((match) => match[1]);
   expect(offered.sort()).toEqual(["openai_codex", "opencode_go", "vercel_token_pass", "xai_grok"]);
-  expect(select).toContain('name="key" value="openai"');
+  expect(select).toContain('name="decision" value="keys"');
+  expect(await (await browser.submit({ decision: "keys" })).text()).toContain('name="key" value="openai"');
 });
 
 // A self-hosted gateway needs no account: the user picks a plan, signs in to its provider,
@@ -278,20 +279,22 @@ test("the connections page sets a grant's spend limits, disconnects it, and remo
 
   const page = await browser.connections();
   expect(page).toContain("Notes App");
-  expect(page).toContain('aria-label="Shares Claude"');
+  // Each app is a link to its own pane, which the address opens.
+  expect(page).toContain(`href="#${grant!.id}"`);
   expect(page).toContain(`id="${grant!.id}"`);
   // Enter in a limit field presses the card's first submit button: Save, not Disconnect.
   expect(/<button[^>]*type="submit"[^>]*>/.exec(page.slice(page.indexOf(`id="${grant!.id}"`)))![0]).toContain('value="limits"');
 
   // A plan's limit is a share of its quota; a forged form changes nothing.
-  expect(page).toContain("Set Limit");
+  expect(page).toContain("Plan Or Key");
   expect(page).toContain(`name="pct_${id}"`);
   expect(page).not.toContain("Most Tokens");
   expect(await (await browser.manage({ csrf, grant_id: grant!.id, decision: "limits", [`pct_${id}`]: "lots" })).text())
     .toContain("percent above 0");
   await browser.manage({ csrf: "forged", grant_id: grant!.id, decision: "limits", [`pct_${id}`]: "10" });
   expect(browser.links.grant(grant!.id)!.limits).toEqual([{ credentialId: id, maxPercent: 25 }]);
-  expect((await browser.manage({ csrf, grant_id: grant!.id, decision: "limits", [`pct_${id}`]: "10%" })).status).toBe(303);
+  const saved = await browser.manage({ csrf, grant_id: grant!.id, decision: "limits", [`pct_${id}`]: "10%" });
+  expect(saved.headers.get("location")).toBe(`/v1/link/connections#${grant!.id}`);
   expect(browser.links.grant(grant!.id)!.limits).toEqual([{ credentialId: id, maxPercent: 10 }]);
   expect(await browser.connections()).toContain('value="10"');
 
@@ -346,7 +349,7 @@ test("a user who signs in with their account finds the plans it has", async () =
   expect(browser.cookies.has("dari_link_sign_in")).toBe(false);
   const choose = await browser.page();
   expect(choose).toContain("Share With Notes App");
-  expect(choose).toContain("Key ending mine");
+  expect(choose).toContain("\u2022\u2022\u2022\u2022mine &middot; $0.00 used");
 
   // They can sign out, from the approval page or the connections page. The
   // platform ends its own sign-in too, then returns them to the page, so they
@@ -431,7 +434,7 @@ test("a user signs in with a code texted to their phone, on the same card", asyn
   expect(browser.cookies.has("dari_link_user")).toBe(true);
   const choose = await browser.page();
   expect(choose).toContain("Share With Notes App");
-  expect(choose).toContain("Key ending hone");
+  expect(choose).toContain("\u2022\u2022\u2022\u2022hone");
 
   // "Use Another Way" is the platform's own sign-in.
   browser.cookies.clear();
@@ -444,7 +447,7 @@ test("a browser Link remembered before it had accounts signs in", async () => {
   const browser = gateway([jsonResponse({ data: [] }), jsonResponse({ device_auth_id: "dev_1", user_code: "ABCD-1234" })]);
   await browser.page();
   expect((await browser.submit({ decision: "add_key", key_provider: "openrouter", api_key: "sk-or-before" })).status).toBe(303);
-  expect(await browser.connections()).toContain("Key ending fore");
+  expect(await browser.connections()).toContain("\u2022\u2022\u2022\u2022fore");
   expect((await browser.submit({ connect: "openai_codex" })).status).toBe(303);
 
   // Neither that user nor their provider sign-in under way carries over.

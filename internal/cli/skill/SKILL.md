@@ -33,7 +33,7 @@ hosted:
 Install the CLI and authenticate:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/mupt-ai/dari/main/install.sh | bash
+curl -fsSL https://dari.dev/install.sh | bash
 dari auth login
 dari router models
 ```

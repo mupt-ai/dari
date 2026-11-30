@@ -7,7 +7,7 @@ Runnable router specs for Dari's managed router path. TypeScript framework examp
 Install the [Dari CLI](https://github.com/mupt-ai/dari), sign in, and inspect the current model catalog:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/mupt-ai/dari/main/install.sh | bash
+curl -fsSL https://dari.dev/install.sh | bash
 dari auth login
 dari router models
 ```

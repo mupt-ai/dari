@@ -403,12 +403,8 @@ func ensureAgentRouter(
 	if agentInputIsTerminal(stdin) {
 		intro = "Green is recommended."
 	}
-	pinningDefault := false
-	if !setup.ownsRouter() {
-		pinningDefault = defaultRouter.SessionPinning
-	}
 	modelProviders := agentProvidersFor(models, modelIDs(models))
-	picked, err := pickAgentModels(ctx, client, stdin, stderr, agentModelPickInput{
+	choices, err := pickAgentModels(ctx, client, stdin, stderr, agentModelPickInput{
 		title:             title,
 		intro:             intro,
 		models:            models,
@@ -416,13 +412,10 @@ func ensureAgentRouter(
 		recommendedLevels: suggestion.levels,
 		keyContext:        keyContext,
 		modelProviders:    modelProviders,
-		askPinning:        true,
-		pinningDefault:    pinningDefault,
 	})
 	if err != nil {
 		return "", err
 	}
-	choices, sessionPinning := picked.choices, picked.sessionPinning
 	choices = keyContext.withSources(models, choices, modelProviders)
 	agentStep(stderr, "Paying with "+agentSourceSummary(models, choices))
 	keys := keyContext.keys(choices)
@@ -431,9 +424,8 @@ func ensureAgentRouter(
 		body := agentRouterUpdateBody(defaultRouter, models, choices)
 		keys.apply(body.ModelProviders)
 		body.ProviderCredentialIDs = keys.credentialIDs
-		body.SessionPinning = sessionPinning
 		body.ModelSources = keys.modelSources(defaultRouter, body.EnabledModels, body.ModelProviders)
-		if len(keys.credentialIDs) > 0 || body.SessionPinning != defaultRouter.SessionPinning || agentRouterNeedsUpdate(defaultRouter, choices) ||
+		if len(keys.credentialIDs) > 0 || agentRouterNeedsUpdate(defaultRouter, choices) ||
 			!maps.EqualFunc(body.ModelSources, defaultRouter.ModelSources, slices.Equal) {
 			if defaultRouter, err = putAgentRouter(ctx, client, defaultRouter.ID, body); err != nil {
 				return "", err
@@ -451,7 +443,6 @@ func ensureAgentRouter(
 		keys.apply(body.ModelProviders)
 		body.ProviderCredentialIDs = keys.credentialIDs
 		body.ModelSources = keys.modelSources(agentRouter{}, body.EnabledModels, body.ModelProviders)
-		body.SessionPinning = sessionPinning
 		var created agentRouter
 		createErr := client.Do(ctx, http.MethodPost, "/v1/organizations/current/routers", body, &created)
 		if createErr == nil {
@@ -522,19 +513,16 @@ func reconfigureAgentRouter(ctx context.Context, client *api.Client, setup agent
 		recommendedLevels: suggestion.levels,
 		keyContext:        keyContext,
 		modelProviders:    modelProviders,
-		askPinning:        true,
-		pinningDefault:    router.SessionPinning,
 	})
 	if err != nil {
 		return err
 	}
-	choices := keyContext.withSources(models, picked.choices, modelProviders)
+	choices := keyContext.withSources(models, picked, modelProviders)
 	agentStep(stderr, "Paying with "+agentSourceSummary(models, choices))
 	keys := keyContext.keys(choices)
 	body := agentRouterUpdateBody(router, models, choices)
 	keys.apply(body.ModelProviders)
 	body.ProviderCredentialIDs = keys.credentialIDs
-	body.SessionPinning = picked.sessionPinning
 	body.ModelSources = keys.modelSources(router, body.EnabledModels, body.ModelProviders)
 	if _, err := putAgentRouter(ctx, client, router.ID, body); err != nil {
 		return err
@@ -555,38 +543,25 @@ type agentModelPickInput struct {
 	recommendedLevels map[string][]string
 	keyContext        agentKeyContext
 	modelProviders    map[string]string
-	// askPinning asks whether Dari picks per turn or per session; without it
-	// the pick keeps pinningDefault.
-	askPinning     bool
-	pinningDefault bool
 }
 
-// agentModelPick is what the models picker chose.
-type agentModelPick struct {
-	choices        []agentModelChoice
-	sessionPinning bool
-}
-
-// pickAgentModels runs the models picker, then session pinning when asked,
-// until the user finishes. Esc on the second page comes back to the models as
-// they were chosen; Esc on the models asks before leaving setup.
+// pickAgentModels runs the models picker until the user finishes. Esc on the
+// models asks before leaving setup.
 func pickAgentModels(
 	ctx context.Context,
 	client *api.Client,
 	stdin io.Reader,
 	stderr io.Writer,
 	in agentModelPickInput,
-) (agentModelPick, error) {
+) ([]agentModelChoice, error) {
 	sources := map[string][]agentModelSource{}
 	for _, model := range in.models {
 		sources[model.ID] = in.keyContext.sources(model, in.modelProviders[model.ID])
 	}
-	defaultIDs, currentLevels := in.defaultIDs, in.currentLevels
-	pick := agentModelPick{sessionPinning: in.pinningDefault}
 	for {
 		routing, err := autoroutingAllowed(ctx, client)
 		if err != nil {
-			return agentModelPick{}, err
+			return nil, err
 		}
 		note := []string{in.intro + " Dari picks among the checked models."}
 		if !routing {
@@ -596,11 +571,11 @@ func pickAgentModels(
 			}
 			note = []string{in.intro + " Switch with /model.", offer}
 		}
-		pick.choices, err = selectAgentModels(stdin, stderr, in.title, note, !routing, in.models, defaultIDs, currentLevels, in.recommendedLevels, sources)
+		choices, err := selectAgentModels(stdin, stderr, in.title, note, !routing, in.models, in.defaultIDs, in.currentLevels, in.recommendedLevels, sources)
 		if errors.Is(err, errAgentWantsAutorouting) {
 			// Esc on the auto-routing page comes back to the models.
 			if _, err := getAutorouting(ctx, client, stdin, stderr); err != nil && !errors.Is(err, errAgentChoiceCanceled) {
-				return agentModelPick{}, err
+				return nil, err
 			}
 			continue
 		}
@@ -612,30 +587,12 @@ func pickAgentModels(
 			if err == nil {
 				err = errAgentQuit
 			}
-			return agentModelPick{}, err
+			return nil, err
 		}
 		if err != nil {
-			return agentModelPick{}, err
+			return nil, err
 		}
-		if !in.askPinning {
-			return pick, nil
-		}
-		pick.sessionPinning, err = chooseAgentSessionPinning(stdin, stderr, in.pinningDefault)
-		if errors.Is(err, errAgentChoiceCanceled) {
-			// Back to the models, as they were just chosen, which are no
-			// longer settled.
-			dropAgentStep("Models: ")
-			defaultIDs, currentLevels = nil, map[string][]string{}
-			for _, choice := range pick.choices {
-				defaultIDs = append(defaultIDs, choice.ID)
-				currentLevels[choice.ID] = choice.Levels
-			}
-			continue
-		}
-		if err != nil {
-			return agentModelPick{}, err
-		}
-		return pick, nil
+		return choices, nil
 	}
 }
 
@@ -1668,23 +1625,4 @@ func fetchAgentModelSuggestion(
 	return agentModelSuggestion{}, fmt.Errorf(
 		"no %q model suggestion is configured on the backend", suggestionID,
 	)
-}
-
-// chooseAgentSessionPinning asks whether the router keeps one model for each
-// session. Without a terminal it asks nothing and keeps current, so scripts
-// leave the router's routing mode as it is.
-func chooseAgentSessionPinning(stdin io.Reader, stderr io.Writer, current bool) (bool, error) {
-	if !agentInputIsTerminal(stdin) {
-		return current, nil
-	}
-	choice, err := runAgentChoiceTUI(stdin, stderr, "Route", []string{
-		"Dari can hold a model for a few turns (a lease) to keep its prompt cache warm.",
-	}, []agentChoiceOption{
-		{label: "Every Turn", description: "A pick for each request, holding a model with short leases", done: "Routing every turn"},
-		{label: "Once per Session", description: "One pick per session and subagent", done: "Routing once per session"},
-	})
-	if err != nil {
-		return false, err
-	}
-	return choice == 1, nil
 }

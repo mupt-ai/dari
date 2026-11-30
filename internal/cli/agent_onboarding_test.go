@@ -1726,19 +1726,6 @@ func TestMuseCodeRouterServesThePlan(t *testing.T) {
 	}
 }
 
-func TestAgentSessionPinningKeepsTheRoutersModeWithoutTerminal(t *testing.T) {
-	for _, current := range []bool{false, true} {
-		var stderr strings.Builder
-		pinned, err := chooseAgentSessionPinning(strings.NewReader("1\n"), &stderr, current)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if pinned != current || stderr.Len() != 0 {
-			t.Errorf("current %v: pinned = %v, stderr = %q", current, pinned, stderr.String())
-		}
-	}
-}
-
 func TestAgentRouterUpdateKeepsTheRoutersSessionSettings(t *testing.T) {
 	body := agentRouterUpdateBody(agentRouter{Name: "Default", SessionPinning: true, NativeCompaction: true}, nil, nil)
 	encoded, _ := json.Marshal(body)

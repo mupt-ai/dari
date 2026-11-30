@@ -4,7 +4,7 @@ paste the output:
 
     uv run python experiments/accelerator.py
 
-Prints the expert tile both ways (steel and matmul2d, the same bits), MLX's own
+Prints the expert tile both ways (steel and register-fragment matmul2d), MLX's own
 kernels beside ours, cold prefill with each tile, a prefill chunk by stage, and
 the round costs the engine timed at start.
 """

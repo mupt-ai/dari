@@ -20,6 +20,12 @@ class FusedModel(DirectModel):
 
     @staticmethod
     def prefill_attention(q, k, v, rel, sinks, local):
+        from .matrix_device import matrix_accelerator
+
+        if matrix_accelerator() and q.shape[1] >= 1024:
+            from .nax_attention import attention
+
+            return attention(q, k, v, rel, sinks, local)
         from .sparse_prefill import attention
 
         return attention(q, k, v, rel, sinks, local, 32, 64, whole=True)

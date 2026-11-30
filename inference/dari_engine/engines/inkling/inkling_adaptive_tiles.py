@@ -16,6 +16,7 @@ def adaptive(
     simds=4,
     tile_prefix=prefix,
     header=headers,
+    min_tail=8,
 ):
     body = render(default_tile() if tile_body is None else tile_body, SCRATCH="")
 
@@ -33,6 +34,10 @@ def adaptive(
         (16, 16, 1, simds),
         (32, 32, 2, simds // 2),
     ]:
+        # A 16x16 accumulator has no product instruction in tile_matmad_nax.
+        # Pad small tails to the first supported specialization instead.
+        if bm < min_tail:
+            continue
         src += render(
             load_shader("expert_tail_dispatch.metal"),
             LIMIT=str(limit),

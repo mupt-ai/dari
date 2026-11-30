@@ -4,7 +4,6 @@ This avoids materializing eight copies of the normalized input and restores
 logical route order before FIR. No routes change. Input rows remain in token order until loaded into threadgroup memory.
 """
 
-import re
 import time
 from functools import lru_cache
 
@@ -12,9 +11,11 @@ import mlx.core as mx
 
 from .inkling_adaptive_tiles import adaptive
 from .inkling_group_routes import _hist, _scatter
-from .inkling_partial_steel import MATMUL2D, headers, prefix, tile_body
+from .inkling_partial_steel import prefix, tile_body
 from .inkling_prefill_moe import PrefillMoE
 from .inkling_top8 import top8
+from .matrix_device import matrix_accelerator
+from .mlx_headers import expert_headers
 from .shaders import load_shader
 
 
@@ -27,14 +28,14 @@ def program(mode, hoist=False, matmul2d=False):
         name=f"inkling_route_io_{mode}_{int(hoist)}_{int(matmul2d)}",
         tile_prefix=layout,
         simds=4,
-        header=headers + MATMUL2D if matmul2d else headers,
+        header=expert_headers(nax=matmul2d),
+        min_tail=32 if matmul2d else 8,
     )
 
 
 class Direct(PrefillMoE):
     hoist_addresses = False
-    # Whether tiles multiply through matmul2d: the same bits, on M5 and later
-    # GPUs from each core's matrix accelerator. `Runtime.warm` times both.
+    # Runtime.warm benchmarks the matrix accelerator against the steel fallback.
     matmul2d = False
 
     def calibrate(self, rows=1024):
@@ -43,7 +44,7 @@ class Direct(PrefillMoE):
         Only GPUs with the accelerator (generation 17, the M5's, and later)
         have two to choose from; the others keep the steel tile untimed.
         """
-        if int(re.search(r"\d+", mx.device_info()["architecture"])[0]) < 17:
+        if not matrix_accelerator():
             return
         x = mx.sin(mx.arange(rows * self.router.shape[1])).astype(mx.bfloat16)
         x = x.reshape(1, rows, -1)

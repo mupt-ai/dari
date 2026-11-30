@@ -9,13 +9,6 @@ headers = expert_headers()
 prefix = load_shader("expert_tile_coordinates.metal")
 
 
-# Metal's tensor operations, for the tiles that multiply through matmul2d.
-MATMUL2D = (
-    "#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\n"
-    "using namespace mpp::tensor_ops;\n"
-)
-
-
 def tile_body(
     mode="nvfp4",
     *,
@@ -45,15 +38,15 @@ def tile_body(
     elif bounded:
         sections["INPUT_LOAD"] = load_shader("expert_contiguous_load.metal")
     if matmul2d:
-        # The same sums in the same order through matmul2d; its store undoes
-        # the route sort as the direct tile's does.
-        assert direct, "the matmul2d tile stores routed rows"
-        sections["PRODUCT"] = load_shader("expert_matmul2d.metal")
-        sections["MULTIPLY"] = (
-            "product.run(rows, gates, sums);\n"
-            "if constexpr (ACT) product.run(rows, ups, up_sums);"
-        )
-        sections["STORE"] = load_shader("expert_matmul2d_store.metal")
+        # Paired fragments keep a gate and its up value in the same lane.
+        # Matrix hardware uses different rounding than the steel fallback.
+        assert direct, "the accelerator tile stores routed rows"
+        for slot, shader in (
+            ("PRODUCT", "product"),
+            ("MULTIPLY", "multiply"),
+            ("STORE", "store"),
+        ):
+            sections[slot] = load_shader(f"expert_nax_{shader}.metal")
     return render(load_shader("expert_tile.metal"), **(sections | overrides))
 
 

@@ -1,0 +1,157 @@
+[
+  {
+    "id": "first-512-0",
+    "phase": "first",
+    "target": 512,
+    "reference_tokens": 512,
+    "reference_ids_sha256_le32": "ecf728bf3a128e2c7ecf15942c23b49b2484dd3af5383d46135529c81793a308"
+  },
+  {
+    "id": "warm-512-1",
+    "phase": "warm",
+    "target": 512,
+    "reference_tokens": 512,
+    "reference_ids_sha256_le32": "f208ffc5d0b042ed243fe1d6ebdbc927c66c90a7f20e1356a6dfc22e1c8a6ebc"
+  },
+  {
+    "id": "warm-2048-2",
+    "phase": "warm",
+    "target": 2048,
+    "reference_tokens": 2048,
+    "reference_ids_sha256_le32": "d49bc186e808909f0ffcaca02ea2188e307362b2d53db3619507a8d9029db300"
+  },
+  {
+    "id": "warm-8192-3",
+    "phase": "warm",
+    "target": 8192,
+    "reference_tokens": 8192,
+    "reference_ids_sha256_le32": "f4f49b9882b12d3656892ea2423f4ae0a918266c4f04c00daf458d88f12014b3"
+  },
+  {
+    "id": "warm-512-4",
+    "phase": "warm",
+    "target": 512,
+    "reference_tokens": 512,
+    "reference_ids_sha256_le32": "38f3a7a528f7ab0d4651228a56e50f725914a0ea5ac747988d71f51362f23d81"
+  },
+  {
+    "id": "warm-2048-5",
+    "phase": "warm",
+    "target": 2048,
+    "reference_tokens": 2048,
+    "reference_ids_sha256_le32": "3012f278b5592c41cefd901a9b82b85326f5989a3d36b2bc86c95e79af47493a"
+  },
+  {
+    "id": "warm-8192-6",
+    "phase": "warm",
+    "target": 8192,
+    "reference_tokens": 8192,
+    "reference_ids_sha256_le32": "45cb876820a56ef598c9f5626c64e4606888f6d994b31021d481a775922a1d05"
+  },
+  {
+    "id": "warm-512-7",
+    "phase": "warm",
+    "target": 512,
+    "reference_tokens": 512,
+    "reference_ids_sha256_le32": "1a60b2572a5c04f95657b1558c9716baa6eb724ed0ed85ac1790ecf4ba22346a"
+  },
+  {
+    "id": "warm-2048-8",
+    "phase": "warm",
+    "target": 2048,
+    "reference_tokens": 2048,
+    "reference_ids_sha256_le32": "a727472189ae52791c631c8e6f01add3a28a7c8a5a6af2ca91845578df8d3272"
+  },
+  {
+    "id": "warm-8192-9",
+    "phase": "warm",
+    "target": 8192,
+    "reference_tokens": 8192,
+    "reference_ids_sha256_le32": "e97b9b32cc4e25bf72711d1a2f78193268d6e3e22c3770deb5ede5b20e511e25"
+  },
+  {
+    "id": "swe_bugfix",
+    "phase": "original",
+    "target": null,
+    "reference_tokens": 381,
+    "reference_ids_sha256_le32": "70d993168e40aeb8903e416285a6a9de7aa3fa6e23212490224f9bf56519f923",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a careful coding agent. Analyze the supplied repository excerpt and return a minimal patch in unified diff format, followed by concise tests to run. Do not invent files or APIs."
+      },
+      {
+        "role": "user",
+        "content": "A small Python service has a regression. Diagnose and patch it.\n\n--- src/cache.py ---\nfrom time import monotonic\n\nclass TTLCache:\n    def __init__(self, ttl_seconds):\n        self.ttl = ttl_seconds\n        self.items = {}\n\n    def put(self, key, value):\n        self.items[key] = (value, monotonic() + self.ttl)\n\n    def get(self, key):\n        item = self.items.get(key)\n        if item is None:\n            return None\n        value, expires_at = item\n        if monotonic() > expires_at:\n            del self.items[key]\n            return None\n        return value\n\n--- tests/test_cache.py ---\ndef test_expired_entry_is_missing(monkeypatch):\n    clock = iter([10.0, 11.0, 12.0])\n    monkeypatch.setattr('cache.monotonic', lambda: next(clock))\n    cache = TTLCache(1)\n    cache.put('k', 'v')\n    assert cache.get('k') is None\n\nThe test fails at the assertion. Explain the boundary issue, patch the correct comparison, and add tests for a live entry, exact expiry, and missing key."
+      }
+    ]
+  },
+  {
+    "id": "incident_triage",
+    "phase": "original",
+    "target": null,
+    "reference_tokens": 202,
+    "reference_ids_sha256_le32": "8a2f7d8001b5f4cb3bf2585eca119fd6e20507df75da4c2fdb29c72974528f5d",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are an incident-response coding agent. Prioritize evidence, identify the likely cause, and return an ordered, low-risk investigation/remediation plan. Clearly separate facts from hypotheses."
+      },
+      {
+        "role": "user",
+        "content": "A production API's p95 latency rose from 180 ms to 2.4 s at 14:05 UTC. Error rate is still under 0.2%. Deploy 8f31c2 completed at 13:58. Database CPU is 42%, connection pool saturation is 98%, and outbound payment-provider latency is unchanged. A new dashboard shows request volume flat, but worker queue depth is growing. Logs show many requests waiting for a DB connection; SQL execution times are normal once a connection is acquired. Give the next 6 actions, what evidence each gathers, and a safe mitigation if saturation is confirmed. Avoid assuming the deploy is causal without checking."
+      }
+    ]
+  },
+  {
+    "id": "repo_change_plan",
+    "phase": "original",
+    "target": null,
+    "reference_tokens": 148,
+    "reference_ids_sha256_le32": "46c54630cab2753085e45a2d5d998f0d9f9f82e85a6912017cac4d11fd7cd59e",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a coding agent planning a change. Produce a concrete implementation plan, risks, and tests. Be precise about invariants; do not write code unless needed to clarify."
+      },
+      {
+        "role": "user",
+        "content": "We need to add idempotency to POST /payments. Existing behavior: request JSON is validated, then a payment row is inserted, then a provider charge is made, then the row is marked settled. Clients may retry after timeouts. Propose a safe design covering key scope, concurrent duplicate requests, mismatched payloads for reused keys, crash windows around provider calls, retention, and backward compatibility. State any limits that cannot be solved without provider support."
+      }
+    ]
+  },
+  {
+    "id": "tool_result_synthesis",
+    "phase": "original",
+    "target": null,
+    "reference_tokens": 203,
+    "reference_ids_sha256_le32": "86dc9ca54052b52f14d52c78e980fc50f328063e086640312650cbf898e007e6",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are an agent synthesizing tool outputs. Ground conclusions in the data given. Return a short decision memo with recommendation, evidence, caveats, and next check."
+      },
+      {
+        "role": "user",
+        "content": "Task: determine why nightly data import is incomplete. Tool outputs:\n- scheduler: run 2026-11-28T02:00Z status=success, job_id=imp-771\n- object store: expected 120 files, 120 present; newest modified 02:03Z\n- importer logs: processed 117, skipped 3 with reason='schema_version=7 unsupported'; importer build=2.14.0\n- catalog DB: 117 new partitions; no transaction errors\n- upstream release note: schema v7 introduced optional field `source_region`; all prior fields unchanged\nRecommend the likely cause and next actions, distinguishing data loss from compatibility failure."
+      }
+    ]
+  },
+  {
+    "id": "long_context_review",
+    "phase": "original",
+    "target": null,
+    "reference_tokens": 364,
+    "reference_ids_sha256_le32": "38f801493fc195fdfa4cff5bcf516376744a0bb4b98df2c5a2bd81f940f0172f",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a senior coding agent reviewing a proposed diff. Find correctness and operational risks, not style nits. Rank findings by severity and cite exact lines or logic. If no issue, say so."
+      },
+      {
+        "role": "user",
+        "content": "Review this proposed change.\n\n```diff\n def reserve(inventory, sku, quantity, db):\n-    row = db.query_one('SELECT available FROM stock WHERE sku = ?', [sku])\n-    if row.available < quantity:\n-        raise OutOfStock()\n-    db.execute('UPDATE stock SET available = available - ? WHERE sku = ?', [quantity, sku])\n+    with db.transaction():\n+        row = db.query_one('SELECT available FROM stock WHERE sku = ?', [sku])\n+        if row.available < quantity:\n+            raise OutOfStock()\n+        db.execute('UPDATE stock SET available = available - ? WHERE sku = ?', [quantity, sku])\n+        db.execute('INSERT INTO reservations(sku, quantity) VALUES (?, ?)', [sku, quantity])\n+        return db.last_insert_id()\n```\n\nAssumptions: PostgreSQL READ COMMITTED; there is a unique index on stock.sku; reservations has no uniqueness constraint; quantity is a validated positive integer; this function can be called concurrently by multiple workers. Identify race conditions and propose a minimal SQL-level fix. Also explain whether the transaction alone guarantees inventory cannot go negative."
+      }
+    ]
+  }
+]

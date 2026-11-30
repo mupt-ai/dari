@@ -45,6 +45,8 @@ let stub: ReturnType<typeof Bun.serve>;
 let gateway: ReturnType<typeof Bun.spawn>;
 let baseUrl: string;
 let claudePlan: string;
+// What hosted Dari answers a model it serves with instead, when set.
+let hostedRefusal: (() => Response) | null = null;
 
 beforeAll(async () => {
   stub = Bun.serve({
@@ -102,8 +104,8 @@ beforeAll(async () => {
         });
       }
       // Hosted Dari serving a model it was asked for.
-      if (pathname === "/rtr_1/v1/messages") return anthropicReply({ "x-request-id": HOSTED_REQUEST_ID });
-      if (pathname === "/rtr_1/v1/responses") return codexReply("gpt-6.1-sol");
+      if (pathname === "/rtr_1/v1/messages") return hostedRefusal?.() ?? anthropicReply({ "x-request-id": HOSTED_REQUEST_ID });
+      if (pathname === "/rtr_1/v1/responses") return hostedRefusal?.() ?? codexReply("gpt-6.1-sol");
       if (pathname === "/v1/gateway/accounts") return Response.json({ accounts: [] });
       if (pathname === "/v1/gateway/requests") return Response.json({ stored: ["x"], rejected: [] });
       return Response.json({ served_by: "hosted" });
@@ -258,6 +260,89 @@ test("sends a model only Dari serves to hosted Dari as that model, with the Dari
   expect(decision.row).toMatchObject({ selected_model: OPUS, decision_details: expect.objectContaining({ decision_source: "explicit_model" }) });
 });
 
+test("hosted Dari's refusal reaches the client with hosted's status and words, not inside a 502", async () => {
+  const message = "Your Claude Code subscription hit its usage limit. It resets in 3h.";
+  hostedRefusal = () => Response.json(
+    { type: "error", error: { type: "rate_limit_error", message, code: "subscription_usage_limit" } },
+    { status: 429, headers: { "retry-after": "10800" } },
+  );
+  try {
+    const response = await claudeCode(`dari/model/${OPUS}`);
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("10800");
+    expect(await response.json()).toEqual({
+      type: "error",
+      error: { type: "rate_limit_error", message, code: "subscription_usage_limit" },
+    });
+  } finally {
+    hostedRefusal = null;
+  }
+});
+
+test("Codex gets hosted's ChatGPT limit in the shape it shows its own notice for", async () => {
+  const message = "Your ChatGPT subscription hit its usage limit. It resets in 3h.";
+  const promo = "Add another ChatGPT subscription at https://app.dari.dev/credentials?buy=openai_codex";
+  hostedRefusal = () => Response.json(
+    { error: { message, type: "usage_limit_reached", code: "subscription_usage_limit", resets_at: 1_900_000_000 } },
+    { status: 429, headers: { "retry-after": "10800", "x-codex-promo-message": promo } },
+  );
+  try {
+    const response = await fetch(`${baseUrl}/rtr_1/v1/responses`, {
+      method: "POST",
+      headers: { authorization: "Bearer local-key", "content-type": "application/json" },
+      body: JSON.stringify({ model: `dari/model/${SOL}`, stream: true, input: "hi" }),
+    });
+    expect(response.status).toBe(429);
+    expect(response.headers.get("x-codex-promo-message")).toBe(promo);
+    expect(await response.json()).toEqual({
+      error: { message, type: "usage_limit_reached", code: "subscription_usage_limit", resets_at: 1_900_000_000 },
+    });
+  } finally {
+    hostedRefusal = null;
+  }
+});
+
+test("an OpenAI client keeps its own error type when hosted refused in Anthropic's shape", async () => {
+  hostedRefusal = () => Response.json(
+    { type: "error", error: { type: "api_error", message: "Router resolution failed." } },
+    { status: 503 },
+  );
+  try {
+    const response = await fetch(`${baseUrl}/rtr_1/v1/chat/completions`, {
+      method: "POST",
+      headers: { authorization: "Bearer local-key", "content-type": "application/json" },
+      body: JSON.stringify({ model: `dari/model/${OPUS}`, messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      error: { message: "Router resolution failed.", type: "server_error", code: "provider_execution_failed" },
+    });
+  } finally {
+    hostedRefusal = null;
+  }
+});
+
+test("Gemini clients get hosted's refusal as a Gemini error with its status", async () => {
+  const message = "Your Claude Code subscription hit its usage limit. It resets in 3h.";
+  hostedRefusal = () => Response.json(
+    { type: "error", error: { type: "rate_limit_error", message, code: "subscription_usage_limit" } },
+    { status: 429, headers: { "retry-after": "10800" } },
+  );
+  try {
+    const response = await fetch(`${baseUrl}/rtr_1/v1beta/models/${encodeURIComponent(`dari/model/${OPUS}`)}:generateContent`, {
+      method: "POST",
+      headers: { "x-goog-api-key": "local-key", "content-type": "application/json", "user-agent": "GeminiCLI/0.30.0" },
+      body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }),
+    });
+    expect(response.status).toBe(429);
+    expect(await response.json()).toEqual({
+      error: { code: 429, message, status: "RESOURCE_EXHAUSTED", dari_code: "subscription_usage_limit" },
+    });
+  } finally {
+    hostedRefusal = null;
+  }
+});
+
 test("in private mode no request syncs, and hosted Dari is asked to keep only what billing needs", async () => {
   const setPrivate = async (on: boolean) => (await fetch(`${baseUrl}/v1/gateway/private`, {
     method: "PUT",
@@ -310,7 +395,7 @@ test("a request with OpenAI's web search goes to hosted Dari for an OpenAI model
   // Codex asks for the search on every turn; refused here, its session fails.
   expect(response.status).toBe(200);
   expect(await response.text()).toContain("hi");
-  const [served] = hosted("/rtr_1/v1/responses");
+  const served = hosted("/rtr_1/v1/responses").at(-1);
   expect(JSON.parse(served!.body).tools).toEqual([expect.objectContaining({ type: "web_search" })]);
 });
 

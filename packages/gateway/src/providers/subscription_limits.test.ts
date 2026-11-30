@@ -185,7 +185,7 @@ describe("detectSubscriptionUsageLimit", () => {
       now: NOW,
     });
     expect(bare?.resetsAt).toEqual(new Date(NOW.getTime() + DEFAULT_USAGE_LIMIT_WINDOW_MS));
-    expect(subscriptionUsageLimitMessage(bare!)).toStartWith("Your Muse Code subscription usage limit is reached.");
+    expect(subscriptionUsageLimitMessage(bare!, undefined, NOW)).toStartWith("Your Muse Code subscription hit its usage limit. It resets in 1h.");
     expect(subscriptionUsageLimitFromFailure(failureWithSubscriptionUsageLimit({}, bare!))).toEqual(bare);
   });
 
@@ -332,14 +332,14 @@ describe("per-model usage limits", () => {
       switched: true,
     };
     expect(subscriptionUsageLimitFromFailure(failureWithSubscriptionUsageLimit(FAILURE, limit))).toEqual(limit);
-    expect(subscriptionSwitchedMessage(limit)).toBe(
-      "Your ChatGPT subscription usage limit for openai/gpt-5.3-codex-spark is reached; it resets at "
-        + `${limit.resetsAt.toISOString()}. Dari routes to other models until then; retry the request.`,
+    expect(subscriptionSwitchedMessage(limit, NOW)).toBe(
+      "Your ChatGPT subscription hit its usage limit for openai/gpt-5.3-codex-spark. "
+        + "It resets in 3h; until then Dari routes to other models. Retry the request.",
     );
     // Codex would render its own notice as if the whole plan were spent.
     expect(codexUsageLimitError(limit)).toBeNull();
     expect(subscriptionUsageLimitMessage(limit)).toStartWith(
-      "Your ChatGPT subscription usage limit for openai/gpt-5.3-codex-spark is reached.",
+      "Your ChatGPT subscription hit its usage limit for openai/gpt-5.3-codex-spark.",
     );
   });
 });
@@ -354,21 +354,34 @@ test("the failure marker round-trips through the provider message", () => {
   expect(tagged.errorMessage).toBe(FAILURE.errorMessage);
   expect(subscriptionUsageLimitFromFailure(tagged)).toEqual(limit);
   expect(subscriptionUsageLimitFromFailure(FAILURE)).toBeNull();
-  const hosted = subscriptionUsageLimitMessage(limit, "https://app.dari.dev/credentials");
-  expect(hosted).toContain("Claude Code subscription usage limit is reached");
-  expect(hosted).toContain(limit.resetsAt.toISOString());
-  expect(hosted).toContain("add another Claude Code subscription at https://app.dari.dev/credentials?buy=anthropic_claude_code.");
+  expect(subscriptionUsageLimitMessage(limit, "https://app.dari.dev/credentials", NOW)).toBe(
+    "Your Claude Code subscription hit its usage limit. It resets in 3h. To keep going, add another at "
+      + "https://app.dari.dev/credentials?buy=anthropic_claude_code or mark this one available early at "
+      + "https://app.dari.dev/credentials.",
+  );
   // A self-hosted gateway has no web page; `dari accounts` manages its plans.
-  expect(subscriptionUsageLimitMessage(limit)).toEndWith(
-    "To keep going now, add another Claude Code subscription or mark this one available early with `dari accounts`.",
+  expect(subscriptionUsageLimitMessage(limit, undefined, NOW)).toBe(
+    "Your Claude Code subscription hit its usage limit. It resets in 3h. "
+      + "To keep going, add another or mark this one available early with `dari accounts`.",
   );
   expect(retryAfterSeconds(limit, NOW)).toBe(3600 * 3);
   const switched = { ...limit, switched: true };
   expect(subscriptionUsageLimitFromFailure(failureWithSubscriptionUsageLimit(FAILURE, switched))).toEqual(switched);
   expect(subscriptionSwitchedMessage(limit)).toBe(
-    "Your Claude Code subscription usage limit is reached. "
-      + "Dari switched to your next connected Claude Code subscription; retry the request.",
+    "Your Claude Code subscription hit its usage limit. "
+      + "Dari switched to your next connected Claude Code subscription. Retry the request.",
   );
+});
+
+test("a reset reads as the time left in its two largest units", () => {
+  const limit = { oauthProvider: "xai_grok" as const, reason: "" };
+  const message = (ms: number) => subscriptionUsageLimitMessage({ ...limit, resetsAt: new Date(NOW.getTime() + ms) }, "u", NOW);
+  expect(message(0)).toContain("It resets in under a minute.");
+  expect(message(20_000)).toContain("It resets in 1m.");
+  expect(message(12 * 60_000)).toContain("It resets in 12m.");
+  expect(message((2 * 60 + 5) * 60_000 - 30_000)).toContain("It resets in 2h 5m.");
+  expect(message((2 * 24 + 4) * 3_600_000 + 59 * 60_000)).toContain("It resets in 2d 4h.");
+  expect(message(6 * 24 * 3_600_000)).toContain("It resets in 6d.");
 });
 
 // Claude Code's unified limiter reports each window on every response; the

@@ -440,18 +440,36 @@ export function subscriptionUsageLimitFromFailure(
  * platform's accounts page it links there; without one (a self-hosted
  * gateway) it points at `dari accounts`, which manages either.
  */
-export function subscriptionUsageLimitMessage(limit: SubscriptionUsageLimit, accountsUrl?: string): string {
-  const label = SUBSCRIPTION_LABEL[limit.oauthProvider];
-  const scope = limit.model === undefined ? "" : ` for ${limit.model}`;
-  const reached = `Your ${label} subscription usage limit${scope} is reached. It resets at ${limit.resetsAt.toISOString()}. `;
+export function subscriptionUsageLimitMessage(
+  limit: SubscriptionUsageLimit,
+  accountsUrl?: string,
+  now = new Date(),
+): string {
+  const reached = `${usageLimitReached(limit)} It resets ${resetsIn(limit.resetsAt, now)}.`;
   if (accountsUrl === undefined) {
-    return reached
-      + `To keep going now, add another ${label} subscription or mark this one available early with \`dari accounts\`.`;
+    return `${reached} To keep going, add another or mark this one available early with \`dari accounts\`.`;
   }
-  const buy = BUYABLE_SUBSCRIPTIONS.has(limit.oauthProvider)
-    ? ` To keep going now, add another ${label} subscription at ${accountsUrl}?buy=${limit.oauthProvider}.`
-    : "";
-  return `${reached}Mark it available early at ${accountsUrl}.${buy}`;
+  if (BUYABLE_SUBSCRIPTIONS.has(limit.oauthProvider)) {
+    return `${reached} To keep going, add another at ${accountsUrl}?buy=${limit.oauthProvider}`
+      + ` or mark this one available early at ${accountsUrl}.`;
+  }
+  return `${reached} To keep going, mark it available early at ${accountsUrl}.`;
+}
+
+function usageLimitReached(limit: SubscriptionUsageLimit): string {
+  const scope = limit.model === undefined ? "" : ` for ${limit.model}`;
+  return `Your ${SUBSCRIPTION_LABEL[limit.oauthProvider]} subscription hit its usage limit${scope}.`;
+}
+
+/** When a limit resets, as the coarsest two units: "in 2d 4h", "in 3h 12m". */
+function resetsIn(resetsAt: Date, now: Date): string {
+  const minutes = Math.ceil((resetsAt.getTime() - now.getTime()) / 60_000);
+  if (minutes < 1) return "in under a minute";
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  const rest = minutes % 60;
+  const parts = days > 0 ? [[days, "d"], [hours, "h"]] : hours > 0 ? [[hours, "h"], [rest, "m"]] : [[rest, "m"]];
+  return `in ${parts.filter(([value]) => value !== 0).map(([value, unit]) => `${value}${unit}`).join(" ")}`;
 }
 
 /**
@@ -476,14 +494,14 @@ export function codexUsageLimitError(limit: SubscriptionUsageLimit, accountsUrl?
   };
 }
 
-export function subscriptionSwitchedMessage(limit: SubscriptionUsageLimit): string {
-  const label = SUBSCRIPTION_LABEL[limit.oauthProvider];
+export function subscriptionSwitchedMessage(limit: SubscriptionUsageLimit, now = new Date()): string {
+  const reached = usageLimitReached(limit);
   if (limit.model !== undefined) {
-    return `Your ${label} subscription usage limit for ${limit.model} is reached; it resets at `
-      + `${limit.resetsAt.toISOString()}. Dari routes to other models until then; retry the request.`;
+    return `${reached} It resets ${resetsIn(limit.resetsAt, now)}; until then Dari routes to other models. `
+      + "Retry the request.";
   }
-  return `Your ${label} subscription usage limit is reached. `
-    + `Dari switched to your next connected ${label} subscription; retry the request.`;
+  return `${reached} Dari switched to your next connected ${SUBSCRIPTION_LABEL[limit.oauthProvider]} subscription. `
+    + "Retry the request.";
 }
 
 export function retryAfterSeconds(limit: SubscriptionUsageLimit, now = new Date()): number {

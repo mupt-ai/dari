@@ -53,6 +53,7 @@ import {
 import type { NextSubscription } from "../platform/platform.js";
 import { providerResponseCaptureFromError, type ProviderResponseCapture } from "./response_capture.js";
 import { createStreamFinalizer } from "./stream_finalization.js";
+import { failureWithHostedRefusal, hostedRefusalError } from "./hosted_refusal.js";
 import { readCodexModelLimitReset, readCodexUsage } from "./codex_usage.js";
 import {
   detectSubscriptionUsageLimit,
@@ -518,7 +519,9 @@ async function throwProviderFailure(args: {
       "provider_credential_rejected",
     );
   }
-  throw new HttpError(
+  // Hosted Dari's refusal (a plan at its limit, a router it cannot serve)
+  // reaches the client as hosted worded it.
+  throw hostedRefusalError(result.failure) ?? new HttpError(
     502,
     providerFailureMessage(result.failure),
     "provider_execution_failed",
@@ -816,7 +819,9 @@ async function providerFailedAttempt(
       kind: "provider_failed",
       message: rejected
         ? failureWithCredentialRejection(message, { provider: execution.provider, status })
-        : message,
+        : execution.provider === HOSTED_DARI_PROVIDER
+          ? failureWithHostedRefusal(message, responseCapture?.last)
+          : message,
       latencyMs,
       retryable: !isPromptPolicyRejection(message),
       ...(planRefused || rejected || keyLimited ? { failover: true as const } : {}),

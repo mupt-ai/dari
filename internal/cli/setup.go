@@ -155,7 +155,7 @@ func postRouterSetup(ctx context.Context, client *api.Client, agent, path string
 		if pickErr != nil || picked == 1 {
 			return errAgentQuit
 		}
-		page := accountsPage{client: client, providers: templateSubscriptions(agentSetups[agent]), hosted: true}
+		page := accountsPage{client: client, providers: agentSetups[agent].subscriptions, hosted: true}
 		if _, pageErr := page.run(ctx, stdin, stderr); pageErr != nil && !errors.Is(pageErr, errAgentChoiceCanceled) {
 			return pageErr
 		}

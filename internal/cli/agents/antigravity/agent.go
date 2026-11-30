@@ -17,7 +17,7 @@ var Agent = agents.Agent{
 	Help:          "Launch Antigravity CLI through Dari; forward all following arguments (`dari setup agy` for setup)",
 	CodingAgent:   Harness,
 	Suggestion:    "default",
-	Subscriptions: []string{"openai_codex"},
+	Subscriptions: []string{"openai_codex", "xai_grok", "opencode_go", "vercel_token_pass"},
 	// The launch's proxy must outlive a Ctrl-C that only interrupts a turn.
 	HandlesInterrupt: true,
 	Configure: func(command *agents.Command, key, baseURL string, models agents.Models, _ bool) error {

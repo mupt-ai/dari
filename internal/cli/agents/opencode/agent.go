@@ -17,7 +17,7 @@ var Agent = agents.Agent{
 	Help:             "Launch OpenCode through Dari; forward all following arguments (`dari setup opencode` for setup)",
 	CodingAgent:      "opencode",
 	Suggestion:       "default",
-	Subscriptions:    []string{"openai_codex"},
+	Subscriptions:    []string{"openai_codex", "xai_grok", "opencode_go", "vercel_token_pass"},
 	HandlesInterrupt: true,
 	Configure: func(command *agents.Command, _, baseURL string, models agents.Models, _ bool) error {
 		return Configure(command, baseURL, models)

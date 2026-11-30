@@ -19,7 +19,7 @@ var Agent = agents.Agent{
 	Help:             "Launch Codex through Dari; forward all following arguments (`dari setup codex` for setup)",
 	CodingAgent:      "codex",
 	Suggestion:       "codex",
-	Subscriptions:    []string{"openai_codex"},
+	Subscriptions:    []string{"openai_codex", "xai_grok", "opencode_go", "vercel_token_pass"},
 	RouterKey:        "dari-cli:codex",
 	SessionEnv:       "CODEX_THREAD_ID",
 	HandlesInterrupt: true,

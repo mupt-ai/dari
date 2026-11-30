@@ -319,11 +319,11 @@ func TestSubscriptionLinesMarkEveryLimitReached(t *testing.T) {
 
 func TestAgentSubscriptionProvidersMatchTheAgent(t *testing.T) {
 	for agent, want := range map[string][]agentSubscriptionProvider{
-		"claude":   {claudeSubscription, codexSubscription},
-		"codex":    {codexSubscription},
-		"muse":     {museSubscription},
-		"opencode": {codexSubscription},
-		"pi":       {codexSubscription},
+		"claude":   {claudeSubscription, codexSubscription, grokSubscription, opencodeGoSubscription, vercelTokenPassSubscription},
+		"codex":    {codexSubscription, grokSubscription, opencodeGoSubscription, vercelTokenPassSubscription},
+		"muse":     {museSubscription, grokSubscription, opencodeGoSubscription, vercelTokenPassSubscription},
+		"opencode": {codexSubscription, grokSubscription, opencodeGoSubscription, vercelTokenPassSubscription},
+		"pi":       {codexSubscription, grokSubscription, opencodeGoSubscription, vercelTokenPassSubscription},
 	} {
 		if got := agentSubscriptionProviders(agent); !slices.Equal(got, want) {
 			t.Errorf("%s: providers = %v, want %v", agent, got, want)

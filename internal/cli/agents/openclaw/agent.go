@@ -15,7 +15,7 @@ var Agent = agents.Agent{
 	Help:          "Launch OpenClaw, set up once with `dari setup openclaw --cli`; forward all following arguments",
 	CodingAgent:   "openclaw",
 	Suggestion:    "default",
-	Subscriptions: []string{"openai_codex"},
+	Subscriptions: []string{"openai_codex", "xai_grok", "opencode_go", "vercel_token_pass"},
 	Setup: &agents.Setup{
 		Applies: "its gateway picks it up without a restart",
 		IsSetUp: func(ctx context.Context) (bool, bool) {

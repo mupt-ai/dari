@@ -18,7 +18,7 @@ var Agent = agents.Agent{
 	Help:          "Launch Hermes Agent, set up once with `dari setup hermes --cli`; forward all following arguments",
 	CodingAgent:   "hermes",
 	Suggestion:    "default",
-	Subscriptions: []string{"openai_codex"},
+	Subscriptions: []string{"openai_codex", "xai_grok", "opencode_go", "vercel_token_pass"},
 	Setup: &agents.Setup{
 		Applies: "new sessions use it; run `hermes gateway restart` for messaging sessions already open",
 		IsSetUp: func(ctx context.Context) (bool, bool) {

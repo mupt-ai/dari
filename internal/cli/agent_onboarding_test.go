@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
@@ -1998,4 +1999,32 @@ func planModels(body map[string]any) []string {
 	}
 	slices.Sort(models)
 	return models
+}
+
+func TestTurningSubscriptionsOffKeepsSubscriptionOnlyModelsOnTheirPlan(t *testing.T) {
+	var sent map[string][]string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ModelSources map[string][]string `json:"model_sources"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		sent = body.ModelSources
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+	router := agentRouter{
+		ID:             "rtr_1",
+		Name:           "Pi",
+		EnabledModels:  []string{"openai/gpt", "opencode-go/kimi"},
+		ModelProviders: map[string]string{"openai/gpt": "openai", "opencode-go/kimi": "opencode-go"},
+		ModelSources:   map[string][]string{"openai/gpt": {"plan"}, "opencode-go/kimi": {"plan"}},
+	}
+	if err := setAgentRouterSubscription(context.Background(), api.New(server.URL), router, agentSetups["pi"].subscriptions, false); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string][]string{"openai/gpt": {"managed"}, "opencode-go/kimi": {"plan"}}; !maps.EqualFunc(sent, want, slices.Equal) {
+		t.Fatalf("sources = %v, want %v", sent, want)
+	}
 }

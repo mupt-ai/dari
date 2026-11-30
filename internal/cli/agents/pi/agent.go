@@ -14,7 +14,7 @@ var Agent = agents.Agent{
 	Help:          "Launch Pi through Dari; forward all following arguments",
 	CodingAgent:   "pi",
 	Suggestion:    "default",
-	Subscriptions: []string{"openai_codex"},
+	Subscriptions: []string{"openai_codex", "xai_grok", "opencode_go", "vercel_token_pass"},
 	Configure: func(command *agents.Command, _, baseURL string, models agents.Models, _ bool) error {
 		return Configure(command, baseURL, models)
 	},

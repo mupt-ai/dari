@@ -191,21 +191,11 @@ func saveExperimentPayments(
 	return putAgentRouter(ctx, client, router.ID, body)
 }
 
-// templateSubscriptions are the plans that can pay for a template's models
-// in agent: the agent's own, and OpenCode Go, which serves any client.
-func templateSubscriptions(setup agentSetup) []agentSubscriptionProvider {
-	plans := slices.Clone(setup.subscriptions)
-	if !slices.Contains(plans, opencodeGoSubscription) {
-		plans = append(plans, opencodeGoSubscription)
-	}
-	return plans
-}
-
 // templateSetupSteps are the ways a model's picker row can set up a way to
 // pay: connecting a subscription the template can use, or adding a key.
 func templateSetupSteps(setup agentSetup, router agentRouter, keyContext agentKeyContext, provider string) []agentModelSource {
 	var steps []agentModelSource
-	for _, plan := range templateSubscriptions(setup) {
+	for _, plan := range setup.subscriptions {
 		if _, connected := keyContext.subscriptions[plan.routerProvider]; !connected &&
 			plan.routerProvider == provider && slices.Contains(router.planProviders(), provider) {
 			steps = append(steps, agentModelSource{kind: "connect", provider: provider, modelProvider: provider, label: "Connect " + plan.name})
@@ -300,7 +290,7 @@ func chooseTemplatePayments(
 		step := row.sources[row.source]
 		switch step.kind {
 		case "connect":
-			plan := templateSubscriptions(setup)[slices.IndexFunc(templateSubscriptions(setup), func(plan agentSubscriptionProvider) bool {
+			plan := setup.subscriptions[slices.IndexFunc(setup.subscriptions, func(plan agentSubscriptionProvider) bool {
 				return plan.routerProvider == step.provider
 			})]
 			// A failed or abandoned sign-in comes back here, saying why, so it
@@ -456,7 +446,7 @@ func applyAgentExperiment(
 		}
 	}
 	models = includeCurrentAgentModels(models, router)
-	connected, err := connectedAgentSubscriptions(ctx, client, templateSubscriptions(setup))
+	connected, err := connectedAgentSubscriptions(ctx, client, setup.subscriptions)
 	if err != nil {
 		return "", err
 	}

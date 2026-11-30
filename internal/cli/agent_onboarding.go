@@ -988,9 +988,10 @@ func setAgentRouterSubscription(
 		if slices.ContainsFunc(subscriptions, func(s agentSubscriptionProvider) bool { return s.routerProvider == router.ModelProviders[model] }) {
 			if enabled && !slices.Contains(current, "plan") {
 				next = []string{"plan"}
-			} else if !enabled && slices.Contains(current, "plan") {
+			} else if !enabled && slices.Contains(current, "plan") && !subscriptionOnlyProviders[router.ModelProviders[model]] {
 				// Off its plan, a model keeps its key or Dari credits, else
-				// moves to Dari credits.
+				// moves to Dari credits. Nothing else pays for a
+				// subscription-only model, so it keeps its plan.
 				next = slices.DeleteFunc(slices.Clone(current), func(source string) bool { return source == "plan" || source == "reset" })
 				if len(next) == 0 {
 					next = []string{"managed"}

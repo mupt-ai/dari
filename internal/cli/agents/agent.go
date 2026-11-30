@@ -23,8 +23,9 @@ type Agent struct {
 	// one the frontend shows.
 	Suggestion string
 	// Subscriptions are the personal subscriptions it can use, by provider ID,
-	// its own first: a ChatGPT plan serves OpenAI models to any client, while
-	// Claude Code and Muse Code plans serve only their own agent.
+	// its own first: ChatGPT, Grok, OpenCode Go, and Vercel Token Pass plans
+	// serve any client, while Claude Code and Muse Code plans serve only their
+	// own agent.
 	Subscriptions []string
 	// RouterKey names the router it sets up for itself; empty shares the
 	// organization's default router.

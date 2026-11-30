@@ -15,7 +15,7 @@ var Agent = agents.Agent{
 	Help:          "Launch Claude Code through Dari; forward all following arguments (`dari setup claude` for setup)",
 	CodingAgent:   "claude_code",
 	Suggestion:    "claude",
-	Subscriptions: []string{"anthropic_claude_code", "openai_codex"},
+	Subscriptions: []string{"anthropic_claude_code", "openai_codex", "xai_grok", "opencode_go", "vercel_token_pass"},
 	RouterKey:     "dari-cli:claude-code",
 	SessionEnv:    "CLAUDE_CODE_SESSION_ID",
 	// A launch whose settings are in a temporary file waits for Claude Code

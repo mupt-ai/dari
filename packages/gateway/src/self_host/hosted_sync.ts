@@ -19,7 +19,7 @@ const RETRY_BASE_MS = 5_000;
 const RETRY_MAX_MS = 15 * 60_000;
 const DRAIN_INTERVAL_MS = 2_000;
 
-type OutboxRow = { id: number; row_json: string };
+type OutboxRow = { id: number; row_json: string; hosted_request_id: string | null };
 
 /**
  * What a gateway connected to hosted Dari tells it: the requests it served,
@@ -49,6 +49,10 @@ export class HostedSync {
       row_json TEXT NOT NULL,
       queued_at INTEGER NOT NULL
     )`);
+    const columns = db.query<{ name: string }, []>("PRAGMA table_info(hosted_request_outbox)").all();
+    if (!columns.some((column) => column.name === "hosted_request_id")) {
+      db.run("ALTER TABLE hosted_request_outbox ADD COLUMN hosted_request_id TEXT");
+    }
   }
 
   /** Check the accounts on Dari and send waiting requests now, then keep at it. */
@@ -66,8 +70,12 @@ export class HostedSync {
     this.drainTimer = null;
   }
 
-  /** Queue a served request's log row for hosted Activity. */
-  enqueue(row: Record<string, unknown>): void {
+  /**
+   * Queue a served request's log row for hosted Activity. For a request hosted
+   * Dari served, `hostedRequestId` names hosted's row, which takes only the
+   * routing decision from this one.
+   */
+  enqueue(row: Record<string, unknown>, hostedRequestId?: string): void {
     let json = JSON.stringify(row);
     if (json.length > MAX_ROW_BYTES) {
       json = JSON.stringify({
@@ -77,7 +85,10 @@ export class HostedSync {
         client_response_json: null,
       });
     }
-    this.db.run("INSERT INTO hosted_request_outbox (row_json, queued_at) VALUES (?, ?)", [json, this.now()]);
+    this.db.run(
+      "INSERT INTO hosted_request_outbox (row_json, queued_at, hosted_request_id) VALUES (?, ?, ?)",
+      [json, this.now(), hostedRequestId ?? null],
+    );
   }
 
   /** Drop rows queued before `cutoff` that hosted never took. */
@@ -126,7 +137,7 @@ export class HostedSync {
   private async drainDue(): Promise<void> {
     while (this.now() >= this.drainPausedUntil) {
       const due = this.db
-        .query<OutboxRow, [number]>("SELECT id, row_json FROM hosted_request_outbox ORDER BY id LIMIT ?")
+        .query<OutboxRow, [number]>("SELECT id, row_json, hosted_request_id FROM hosted_request_outbox ORDER BY id LIMIT ?")
         .all(MAX_BATCH_ROWS);
       const batch: OutboxRow[] = [];
       let bytes = 0;
@@ -138,14 +149,22 @@ export class HostedSync {
       if (batch.length === 0) return;
       // Rows are stored as JSON already; spliced in, they are not parsed again.
       const body = `{"gateway_id":${JSON.stringify(this.hosted.gatewayId)},"requests":[${
-        batch.map((row) => `{"row":${row.row_json}}`).join(",")
+        batch.map((row) => `{"row":${row.row_json}${
+          row.hosted_request_id === null ? "" : `,"hosted_request_id":${JSON.stringify(row.hosted_request_id)}`
+        }}`).join(",")
       }]}`;
       let status: number;
+      // Decisions whose hosted row is not stored yet: they wait for the next drain.
+      let pending: string[] = [];
       try {
         const response = await this.call("POST", "/v1/gateway/requests", body);
         status = response.status;
         if (response.ok) {
-          const result = await response.json() as { rejected?: Array<{ request_id: string | null; error: string }> };
+          const result = await response.json() as {
+            rejected?: Array<{ request_id: string | null; error: string }>;
+            pending?: string[];
+          };
+          pending = result.pending ?? [];
           if (result.rejected?.length) console.error("hosted Activity refused requests", JSON.stringify(result.rejected));
         } else {
           console.error("hosted Activity sync failed", `HTTP ${status}: ${(await response.text()).slice(0, 300)}`);
@@ -156,8 +175,12 @@ export class HostedSync {
       }
       // Taken, or refused for good (a malformed or oversized batch): sent.
       if ((status >= 200 && status < 300) || status === 400 || status === 413) {
-        this.db.run(`DELETE FROM hosted_request_outbox WHERE id IN (${batch.map(() => "?").join(",")})`, batch.map((row) => row.id));
+        const sent = batch.filter((row) => row.hosted_request_id === null || !pending.includes(row.hosted_request_id));
+        if (sent.length > 0) {
+          this.db.run(`DELETE FROM hosted_request_outbox WHERE id IN (${sent.map(() => "?").join(",")})`, sent.map((row) => row.id));
+        }
         this.drainFailures = 0;
+        if (sent.length < batch.length) return;
         continue;
       }
       // Anything else may pass later: the rows wait, and so does every send.

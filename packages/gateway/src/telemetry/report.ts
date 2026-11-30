@@ -155,6 +155,7 @@ export class RequestReporter {
   private providerAttempts: ProviderAttemptReport[] = [];
   private billingProviderAttempts: RoutingBillingProviderAttemptFacts[] = [];
   private decisionDetails: Record<string, unknown> = {};
+  private hostedRequestId: string | null = null;
   private reported = false;
   private terminal: FrozenProviderTerminal | null = null;
   private prefixStatePromise: Promise<unknown> | null = null;
@@ -230,6 +231,11 @@ export class RequestReporter {
 
   attachServingDecision(decision: RoutingDecision): void {
     this.decision = decision;
+  }
+
+  // Hosted Dari served this request, and logs it under this ID.
+  attachHostedRequestId(requestId: string): void {
+    this.hostedRequestId = requestId;
   }
 
   recordProviderAttempt(attempt: ProviderAttemptRecord): void {
@@ -654,6 +660,7 @@ export class RequestReporter {
         router: requestRecordRouter(a.credentials),
         candidates: a.candidates.map(({ model, reasoningEffort }) => ({ model, reasoningEffort })),
         ...(a.sessionPinKey === undefined ? {} : { sessionPinKey: a.sessionPinKey }),
+        ...(this.hostedRequestId === null ? {} : { hostedRequestId: this.hostedRequestId }),
         row: ingestPayload,
         summary: {
           request_id: a.requestId,

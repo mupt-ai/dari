@@ -581,6 +581,7 @@ function countingReporter(counts: ReporterCounts): RoutedRuntimeReporter {
     attachServingDecision() {
       counts.servingDecisions += 1;
     },
+    attachHostedRequestId() {},
     modelCost() { return null; },
     recordProviderAttempt() {
       counts.providerAttempts += 1;

@@ -196,9 +196,15 @@ export async function launch(agent: Agent, args: string[], options: {
       if (url.pathname === "/v1/gateway/router") return Response.json(router);
       if (url.pathname === "/v1/gateway/accounts") return Response.json({ accounts: [] });
       if (url.pathname === "/v1/gateway/requests") {
-        const body = await request.json() as { requests: Array<{ row: Record<string, unknown> }> };
-        uploads.push(...body.requests.map((entry) => entry.row));
-        return Response.json({ stored: body.requests.map((entry) => entry.row.request_id), rejected: [] });
+        const body = await request.json() as { requests: Array<{ row: Record<string, unknown>; hosted_request_id?: string }> };
+        // A request hosted served is already hosted's row; its decision only joins it.
+        const served = body.requests.filter((entry) => entry.hosted_request_id === undefined);
+        uploads.push(...served.map((entry) => entry.row));
+        return Response.json({
+          stored: body.requests.map((entry) => entry.hosted_request_id ?? entry.row.request_id),
+          pending: [],
+          rejected: [],
+        });
       }
       if (url.pathname === "/v1/auto-router/select") {
         // The selector picks among the pairs it is offered: the model the

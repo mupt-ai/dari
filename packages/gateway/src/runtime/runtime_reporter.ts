@@ -75,6 +75,7 @@ export type RoutedRuntimeReporter = {
   attachSpeculativeSelectorRun(run: SelectorRun, servingDecision: RoutingDecision): void;
   attachDecision(decision: RoutingDecision): void;
   attachServingDecision(decision: RoutingDecision): void;
+  attachHostedRequestId(requestId: string): void;
   recordProviderAttempt(attempt: ProviderAttemptRecord): void;
   modelCost(attempt?: ProviderAttemptRecord): number | null;
   attachDecisionDetails(details: Record<string, unknown>): void;
@@ -103,6 +104,7 @@ export function createExperimentRoutedRuntimeReporter(): ExperimentRoutedRuntime
     attachSpeculativeSelectorRun() {},
     attachDecision() {},
     attachServingDecision() {},
+    attachHostedRequestId() {},
     recordProviderAttempt() {},
     modelCost() { return null; },
     attachAdoptedSelectorOutput() {},

@@ -187,9 +187,13 @@ const claudeCode = (model: string, key = "local-key", fields: Record<string, unk
 
 const hosted = (path: string) => hostedCalls.filter((call) => call.path === path);
 
-const syncedModels = () => hosted("/v1/gateway/requests")
-  .flatMap((call) => JSON.parse(call.body).requests)
-  .map((request: { row: { selected_model: string } }) => request.row.selected_model);
+const syncedEntries = () => hosted("/v1/gateway/requests")
+  .flatMap((call) => JSON.parse(call.body).requests as Array<{ row: Record<string, unknown>; hosted_request_id?: string }>);
+
+// The requests served here; a request hosted served syncs only its decision.
+const syncedModels = () => syncedEntries()
+  .filter((request) => request.hosted_request_id === undefined)
+  .map((request) => request.row.selected_model);
 
 test("reads the accounts on Dari as soon as it starts, and reports none of its own plans", async () => {
   await waitFor(() => hosted("/v1/gateway/accounts").length > 0);
@@ -247,6 +251,11 @@ test("sends a model only Dari serves to hosted Dari as that model, with the Dari
   const body = JSON.parse(served!.body);
   expect(body.model).toBe(`dari/model/${OPUS}`);
   expect(body.output_config).toEqual({ effort: "high" });
+
+  // Hosted logs it as a named model; this gateway's decision joins that row.
+  await waitFor(() => syncedEntries().some((request) => request.hosted_request_id === HOSTED_REQUEST_ID));
+  const decision = syncedEntries().find((request) => request.hosted_request_id === HOSTED_REQUEST_ID)!;
+  expect(decision.row).toMatchObject({ selected_model: OPUS, decision_details: expect.objectContaining({ decision_source: "explicit_model" }) });
 });
 
 test("in private mode no request syncs, and hosted Dari is asked to keep only what billing needs", async () => {
@@ -413,6 +422,35 @@ test("queued requests wait out a hosted failure and go in batches of 16", async 
   posts.length = 0;
   await sync.drain();
   expect(posts).toEqual([16, 4]);
+  expect(db.query("SELECT COUNT(*) AS n FROM hosted_request_outbox").get()).toEqual({ n: 0 });
+});
+
+test("a decision waits while hosted has not stored the request it joins", async () => {
+  const pending = new Set(["hosted-1"]);
+  const sent: Array<Array<{ row: unknown; hosted_request_id?: string }>> = [];
+  const fetchStub = (async (_url: string, init: RequestInit) => {
+    const requests = JSON.parse(String(init.body)).requests;
+    sent.push(requests);
+    return Response.json({
+      stored: [],
+      pending: requests.flatMap((request: { hosted_request_id?: string }) =>
+        request.hosted_request_id !== undefined && pending.has(request.hosted_request_id) ? [request.hosted_request_id] : []),
+      rejected: [],
+    });
+  }) as unknown as typeof fetch;
+  const db = new Database(":memory:");
+  const sync = new HostedSync(db, new SubscriptionStore(db), {
+    url: "http://hosted.test", apiKey: "k", gatewayId: "gw", gatewayName: "mac",
+  }, fetchStub);
+  sync.enqueue({ request_id: "local-1" });
+  sync.enqueue({ request_id: "local-2" }, "hosted-1");
+  await sync.drain();
+  expect(sent).toEqual([[{ row: { request_id: "local-1" } }, { row: { request_id: "local-2" }, hosted_request_id: "hosted-1" }]]);
+  expect(db.query("SELECT COUNT(*) AS n FROM hosted_request_outbox").get()).toEqual({ n: 1 });
+
+  pending.clear();
+  await sync.drain();
+  expect(sent.at(-1)).toEqual([{ row: { request_id: "local-2" }, hosted_request_id: "hosted-1" }]);
   expect(db.query("SELECT COUNT(*) AS n FROM hosted_request_outbox").get()).toEqual({ n: 0 });
 });
 

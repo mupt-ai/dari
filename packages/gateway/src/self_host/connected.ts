@@ -30,7 +30,8 @@ import { gatewayKeyIndex, resolveSelfHostedRouter } from "./resolve.js";
  *   reports, goes to hosted with the user's Dari key.
  * - The requests served here sync to hosted Activity (hosted_sync.ts), each
  *   naming the plan that served it. The plans themselves never leave this
- *   computer. Requests hosted Dari served are hosted's to log. Dari Link and
+ *   computer. Requests hosted Dari served are hosted's to log; of those this
+ *   gateway sends only its routing decision, to join hosted's row. Dari Link and
  *   Activity are hosted's, not served here.
  * - In private mode (private_mode.ts) every request is private
  *   (PRIVATE_HEADER): none syncs, and hosted Dari keeps only what billing
@@ -85,11 +86,14 @@ export function createConnectedPlatform(deps: SelfHostedPlatformDeps & {
     },
     recordRequest(record) {
       console.info("routing request", JSON.stringify(record.summary));
-      // Hosted Dari logs the requests it served itself, and private ones
-      // stay on this computer.
-      if (record.summary.selected_provider === HOSTED_DARI_PROVIDER || record.private) return;
+      // Private requests stay on this computer. Hosted Dari logs the ones it
+      // served itself, as a named model: this gateway's routing decision is
+      // sent to join that row.
+      if (record.private) return;
+      const servedByHosted = record.summary.selected_provider === HOSTED_DARI_PROVIDER;
+      if (servedByHosted && record.hostedRequestId === undefined) return;
       try {
-        deps.sync.enqueue(record.row);
+        deps.sync.enqueue(record.row, servedByHosted ? record.hostedRequestId : undefined);
       } catch (error) {
         console.error("hosted Activity queue failed", error instanceof Error ? error.message : String(error));
       }

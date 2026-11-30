@@ -634,6 +634,8 @@ export type RequestRecord = {
   link?: { grantId: string; thinking: string | null; costUsd: number | null; credentialId: string | null };
   // The user's plan that served the request, when one did.
   subscriptionCredentialId?: string;
+  // Hosted Dari served the request (as a provider), and logs it under this ID.
+  hostedRequestId?: string;
   // The request asked to stay out of Activity (ResolvedRouter.private): only
   // what billing needs may be kept.
   private: boolean;

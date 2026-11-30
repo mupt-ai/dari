@@ -183,6 +183,7 @@ export async function completeNonStreaming(args: {
     choice,
   } = result;
   const requestId = servedRequestId(args.requestId, choice.execution, responseCapture);
+  if (requestId !== args.requestId) args.reporter.attachHostedRequestId(requestId);
   let output: ReturnType<typeof piMessageToInteractionOutput>;
   let responseBody: Record<string, unknown>;
   try {
@@ -674,6 +675,7 @@ export async function executeStreaming(args: {
   const { execution } = args.choice;
   const started = args.startedStream;
   const requestId = servedRequestId(args.requestId, execution, started.responseCapture);
+  if (requestId !== args.requestId) args.reporter.attachHostedRequestId(requestId);
   args.reporter.attachServingDecision(args.choice.decision);
   const observed = observeDeliveredOutput(started.providerStream.events);
   const finalizer = createStreamFinalizer({

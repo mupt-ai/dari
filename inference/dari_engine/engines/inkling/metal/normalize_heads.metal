@@ -1,5 +1,6 @@
 // Slots 0–23 are full queries, 24–47 are relative queries, 48–55 are keys, and 56–63 are values.
-// Only values use RMS normalization; the other heads are norm-clipped.
+// Only values use RMS normalization; the other heads are norm-clipped. Queries are written
+// [row, head], keys and values [head, row], the layout of the caches they join.
 
 int row = thread_position_in_grid.y, head_slot = thread_position_in_grid.x / 32,
     lane = thread_position_in_grid.x % 32;
@@ -12,7 +13,9 @@ int head_index =
 const device T *src = head_slot < 24 ? q : (head_slot < 48 ? r : (head_slot < 56 ? k : v));
 device T *dst = head_slot < 24 ? qn : (head_slot < 48 ? rn : (head_slot < 56 ? kn : vn));
 float values[4], sum = 0;
-int output_offset = (row * head_count + head_index) * head_width;
+int output_offset =
+    (head_slot < 48 ? row * head_count + head_index : head_index * int(q_shape[1]) + row) *
+    head_width;
 for (int j = 0; j < 4; j++) {
     int channel = j * 32 + lane;
     int stride = head_slot < 24 ? q_strides[1]

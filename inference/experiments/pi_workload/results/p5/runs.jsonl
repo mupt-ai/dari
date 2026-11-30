@@ -1,0 +1,20 @@
+{"engine":"ours-official","trial":1,"task":1,"start":1795983970.924974,"end":1795983991.071826,"pi_rc":0,"tests_ok":1,"account":"month net|2026-01 $1995.50|2026-02 -$1235.05|"}
+{"engine":"ours-official","trial":1,"task":2,"start":1795983991.15924,"end":1795984013.752855,"pi_rc":0,"tests_ok":1,"account":"month net|2026-02 -$35.05|"}
+{"engine":"ours-official","trial":2,"task":1,"start":1795984013.8535922,"end":1795984031.15617,"pi_rc":0,"tests_ok":1,"account":"month net|2026-01 $1995.50|2026-02 -$1235.05|"}
+{"engine":"ours-official","trial":2,"task":2,"start":1795984031.2518442,"end":1795984049.083241,"pi_rc":0,"tests_ok":1,"account":"month net|2026-02 -$35.05|"}
+{"engine":"ours-official","trial":3,"task":1,"start":1795984049.1876569,"end":1795984068.614264,"pi_rc":0,"tests_ok":1,"account":"month net|2026-01 $1995.50|2026-02 -$1235.05|"}
+{"engine":"ours-official","trial":3,"task":2,"start":1795984068.701355,"end":1795984085.8607428,"pi_rc":0,"tests_ok":1,"account":"month net|2026-02 -$35.05|"}
+{"engine":"ours-official","trial":4,"task":1,"start":1795984085.9759629,"end":1795984107.49927,"pi_rc":0,"tests_ok":1,"account":"month net|2026-01 $1995.50|2026-02 -$1235.05|"}
+{"engine":"ours-official","trial":4,"task":2,"start":1795984107.585809,"end":1795984127.312295,"pi_rc":0,"tests_ok":1,"account":"month net|2026-02 -$35.05|"}
+{"engine":"ours-official","trial":5,"task":1,"start":1795984127.414182,"end":1795984145.975137,"pi_rc":0,"tests_ok":1,"account":"month net|2026-01 $1995.50|2026-02 -$1235.05|"}
+{"engine":"ours-official","trial":5,"task":2,"start":1795984146.0624,"end":1795984170.4315689,"pi_rc":0,"tests_ok":1,"account":"month net|2026-02 -$35.05|"}
+{"engine":"mlx-serve","trial":1,"task":1,"start":1795984216.180786,"end":1795984238.346442,"pi_rc":0,"tests_ok":1,"account":"month net|2026-01 $1995.50|2026-02 -$1235.05|"}
+{"engine":"mlx-serve","trial":1,"task":2,"start":1795984238.438058,"end":1795984260.1408708,"pi_rc":0,"tests_ok":1,"account":"month net|2026-02 -$35.05|"}
+{"engine":"mlx-serve","trial":2,"task":1,"start":1795984260.256778,"end":1795984284.835333,"pi_rc":0,"tests_ok":1,"account":"month net|2026-01 $1995.50|2026-02 -$1235.05|"}
+{"engine":"mlx-serve","trial":2,"task":2,"start":1795984284.933821,"end":1795984305.8908548,"pi_rc":0,"tests_ok":1,"account":"month net|2026-02 -$35.05|"}
+{"engine":"mlx-serve","trial":3,"task":1,"start":1795984305.992318,"end":1795984328.619112,"pi_rc":0,"tests_ok":1,"account":"month net|2026-01 $1995.50|2026-02 -$1235.05|"}
+{"engine":"mlx-serve","trial":3,"task":2,"start":1795984328.7107651,"end":1795984355.3460858,"pi_rc":0,"tests_ok":1,"account":"month net|2026-02 -$35.05|"}
+{"engine":"mlx-serve","trial":4,"task":1,"start":1795984355.451953,"end":1795984374.539254,"pi_rc":0,"tests_ok":1,"account":"month net|2026-01 $1995.50|2026-02 -$1235.05|"}
+{"engine":"mlx-serve","trial":4,"task":2,"start":1795984374.633313,"end":1795984399.348705,"pi_rc":0,"tests_ok":1,"account":"month net|2026-02 -$35.05|"}
+{"engine":"mlx-serve","trial":5,"task":1,"start":1795984399.4526331,"end":1795984423.3379252,"pi_rc":0,"tests_ok":1,"account":"month net|2026-01 $1995.50|2026-02 -$1235.05|"}
+{"engine":"mlx-serve","trial":5,"task":2,"start":1795984423.430397,"end":1795984445.8703098,"pi_rc":0,"tests_ok":1,"account":"month net|2026-02 -$35.05|"}

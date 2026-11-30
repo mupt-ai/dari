@@ -11,6 +11,7 @@ import json
 
 import mlx.core as mx
 
+from .affine_rows import affine_rows, fits
 from .chunk_cache import append
 from .shared_decode import decode_rows
 
@@ -50,9 +51,30 @@ def apply(x, p):
     if len(p) == 1:
         return x @ p[0]
     w, scales, biases, bits = p
+    if fits(x.size // x.shape[-1], w):
+        return affine_rows(x, w, scales, biases, bits)
     return mx.quantized_matmul(
         x, w, scales, biases, transpose=True, group_size=64, bits=bits
     )
+
+
+def top(scores, n, block=32):
+    """Indices of each row's *n* highest scores, in no particular order.
+
+    Partitioning the whole vocabulary sorts it. Instead pick the *n* blocks
+    with the highest maxima, then the best *n* of their entries: a block
+    holding one of the top *n* has a maximum at least the n-th score, and at
+    most *n* blocks do, so the result is exact up to ties.
+    """
+    rows, size = scores.shape
+    pad = -size % block
+    blocks = mx.pad(scores, [(0, 0), (0, pad)], constant_values=-mx.inf)
+    blocks = blocks.reshape(rows, -1, block)
+    best = mx.argpartition(-blocks.max(-1), n - 1, axis=-1)[:, :n]
+    ids = (best[..., None] * block + mx.arange(block)).reshape(rows, -1)
+    values = mx.take_along_axis(blocks.reshape(rows, -1), ids, axis=-1)
+    pick = mx.argpartition(-values, n - 1, axis=-1)[:, :n]
+    return mx.take_along_axis(ids, pick, axis=-1)
 
 
 def residual(x, update):
@@ -121,36 +143,52 @@ class Draft:
         self.static = recurrent[2 * state :], w[m + "rnn_proj.bias"].astype(mx.float32)
         # Fold the latent projection into the shared vocabulary head once:
         # lm_head(h + hidden_out(z)) = lm_head(h) + z @ folded + folded_bias.
-        head = target.w["lm_head.weight"][:VOCAB]
-        self.vocabulary = dense(head, self.VOCAB_BITS)
+        w_head = target.w["lm_head.weight"]
+        if "lm_head.scales" in target.w:
+            # Share the target's 4-bit head; fold from its dequantized values.
+            q = (w_head, target.w["lm_head.scales"], target.w["lm_head.biases"])
+            self.vocabulary = (*(z[:VOCAB] for z in q), 4)
+            head = mx.dequantize(*self.vocabulary[:3], group_size=64, bits=4)
+        else:
+            head = w_head[:VOCAB]
+            self.vocabulary = dense(head, self.VOCAB_BITS)
         self.folded = head @ w[m + "hidden_out.weight"]
         self.folded_bias = head @ w[m + "hidden_out.bias"]
         mx.eval(self.__dict__)
         # One compiled graph per depth for the sequential greedy proposals.
         self.greedy = mx.compile(self.chain)
 
-    def recur(self, s, last, context):
-        """Advance the recurrent proposal state past *last*; return its latent."""
-        previous = self.previous[last].astype(mx.float32)
-        gates = mx.concatenate([s, previous], axis=-1) @ self.step + context
+    def recur(self, s, previous, context):
+        """Advance the recurrent proposal state past a token (its *previous* row); return its latent."""
+        gates = (
+            mx.concatenate([s, previous.astype(mx.float32)], axis=-1) @ self.step
+            + context
+        )
         keep, update, latent = mx.split(gates, 3, axis=-1)
         keep = mx.sigmoid(keep)
         s = keep * s + (1 - keep) * mx.tanh(update)
         return s, mx.tanh(latent).astype(mx.bfloat16)
 
     def chain(self, token, context, base, candidates):
-        """Greedy proposals: each row's best candidate given the previous one.
+        """Greedy proposals: each row's best candidate given the previous one,
+        and the probability the head gives it among the row's candidates.
 
         The softcap is monotonic, so greedy selection skips it.
         """
         s = mx.zeros((1, self.step.shape[0] // 2), mx.float32)
-        last, tokens = token, []
+        # Read every candidate's rows of the vocabulary-sized tables at once:
+        # each read of such a table ends a command buffer, and a proposal of
+        # many buffers holds up whoever schedules it.
+        folded, following = self.folded[candidates], self.previous[candidates]
+        previous, tokens, sure = self.previous[token], [], []
         for i in range(base.shape[0]):
-            s, latent = self.recur(s, last, context[i])
-            scores = base[i] + (latent @ self.folded[candidates[i]].T)[0]
-            last = candidates[i, mx.argmax(scores)].reshape(1)
-            tokens.append(last)
-        return mx.concatenate(tokens)
+            s, latent = self.recur(s, previous, context[i])
+            scores = base[i] + (latent @ folded[i].T)[0]
+            best = mx.argmax(scores)
+            previous = following[i, best].reshape(1, -1)
+            tokens.append(candidates[i, best].reshape(1))
+            sure.append(mx.softmax(mx.tanh(scores / SOFTCAP) * SOFTCAP)[best])
+        return mx.concatenate(tokens), mx.stack(sure)
 
     def extend(self, state, features):
         """Append context rows for the next committed positions to *state*.
@@ -180,21 +218,11 @@ class Draft:
         state["feature"] = norm(mixed[:, -1:, 3], self.head_norm)[0]
         state["offset"] = start + n
 
-    def skip(self, state, n):
-        """Advance past *n* positions without context rows.
-
-        Long prompts give the draft only their final stretch: its context then
-        starts after the skipped positions, which saves the target's full final
-        layer over most of the prompt. Earlier rows would leave a gap, so drop them.
-        """
-        offset = state.get("offset", 0) + n
-        state.clear()
-        state["offset"] = offset
-
     def propose(self, state, token, depth, temperature=0.0):
         """Draft *depth* tokens after *token*, the not-yet-consumed next token.
 
-        Returns the drafted ids and, when sampling, each row's distribution.
+        Returns the drafted ids and, when sampling, each row's distribution;
+        a greedy draft returns each id's probability in its place.
         """
         position = state["offset"]
         x = mx.concatenate(
@@ -234,8 +262,7 @@ class Draft:
         # The recurrent correction only reorders likely tokens, so score each
         # row's top candidates rather than the whole vocabulary. Verification
         # still decides against the target's full distribution.
-        candidates = mx.argpartition(-base, self.CANDIDATES - 1, axis=-1)
-        candidates = candidates[:, : self.CANDIDATES]
+        candidates = top(base, self.CANDIDATES)
         base = mx.take_along_axis(base, candidates, axis=-1).astype(mx.float32)
         weight, bias = self.static
         context = mx.concatenate(
@@ -243,12 +270,12 @@ class Draft:
         )
         context = context.astype(mx.float32) @ weight + bias
         if not temperature:
-            return self.greedy(mx.array([token]), context, base, candidates), None
+            return self.greedy(mx.array([token]), context, base, candidates)
         s = mx.zeros((1, self.step.shape[0] // 2), mx.float32)
         last = mx.array([token])
         tokens, probs = [], []
         for i in range(depth):
-            s, latent = self.recur(s, last, context[i])
+            s, latent = self.recur(s, self.previous[last], context[i])
             scores = base[i] + (latent @ self.folded[candidates[i]].T)[0]
             scores = mx.tanh(scores.astype(mx.float32) / SOFTCAP) * (
                 SOFTCAP / temperature

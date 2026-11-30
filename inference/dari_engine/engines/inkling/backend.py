@@ -16,13 +16,13 @@ def max_context(snapshot):
     ]
 
 
-def load(snapshot, context_window):
+def load(snapshot, context_window, weights="official"):
     import mlx.core as mx
 
     from .runtime import Runtime
 
     mx.set_cache_limit(512 * 1024**2)
-    return Runtime(snapshot, context_window)
+    return Runtime(snapshot, context_window, weights)
 
 
 def resolve_snapshot(model, install):

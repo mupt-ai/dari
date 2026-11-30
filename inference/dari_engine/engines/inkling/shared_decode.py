@@ -48,26 +48,33 @@ rows_partial = mx.fast.metal_kernel(
 )
 rows_merge = mx.fast.metal_kernel(
     name="inkling_shared_kv_rows_merge",
-    input_names=["part", "stats", "sinks"],
+    input_names=["part", "stats", "sinks", "gate"],
     output_names=["out"],
+    ensure_row_contiguous=False,
     source=load_shader("shared_kv_rows_merge.metal"),
 )
 
 
-def decode_rows(q, k, v, rel, sinks, new=None, length=None, full=False):
+def decode_rows(q, k, v, rel, sinks, new=None, length=None, full=False, gate=None):
     """Attention for a few consecutive query rows, reading each KV block once.
 
     Global layers pass their chronological cache, new rows included. Local
-    layers pass their 1024-slot ring of earlier keys and the *new* rows, with
-    *length* the position after the last row. *full* rows see every key with
-    no relative bias, as a bidirectional draft block does.
+    layers pass their 1024-slot ring of earlier keys and the *new* rows.
+    *length* is the position after the last row (every key a global cache
+    holds, unless given), as a number or a one-element array. *full* rows see every key with
+    no relative bias, as a bidirectional draft block does. With *gate*
+    ``[1, rows, 3072]``, the rows leave times its sigmoid.
     """
     rows = q.shape[1]
     local = new is not None
     if not local:
-        length = k.shape[2]
         new = k[:, :, :1], v[:, :, :1]
-    parts = 64
+    if length is None:
+        length = k.shape[2]
+    if not isinstance(length, mx.array):
+        length = mx.array([length], mx.uint32)
+    # A local layer's 1024 keys split eight ways; more partitions only add output to merge.
+    parts = 8 if local else 64
     out = rows_partial(
         inputs=[
             mx.contiguous(q),
@@ -75,7 +82,7 @@ def decode_rows(q, k, v, rel, sinks, new=None, length=None, full=False):
             v,
             *(mx.contiguous(z) for z in new),
             rel,
-            mx.array([length], mx.uint32),
+            length,
         ],
         template=[("PARTS", parts), ("L", rows), ("LOCAL", local), ("FULL", full)],
         grid=(32 * rows * parts, 8, 1),
@@ -84,8 +91,8 @@ def decode_rows(q, k, v, rel, sinks, new=None, length=None, full=False):
         output_dtypes=[mx.float32, mx.float32],
     )
     return rows_merge(
-        inputs=[*out, mx.contiguous(sinks)],
-        template=[("PARTS", parts)],
+        inputs=[*out, sinks, sinks if gate is None else gate],
+        template=[("PARTS", parts), ("GATED", gate is not None)],
         grid=(32, 24, rows),
         threadgroup=(32, 1, 1),
         output_shapes=[(1, rows, 3072)],

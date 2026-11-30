@@ -1,0 +1,20 @@
+{"engine":"splash","trial":1,"task":1,"start":1795995129.924478,"end":1795995159.1645901,"pi_rc":0,"tests_ok":1,"account":"month net|2026-01 $1995.50|2026-02 -$1235.05|"}
+{"engine":"splash","trial":1,"task":2,"start":1795995159.259258,"end":1795995175.499126,"pi_rc":0,"tests_ok":1,"account":"month net|2026-02 -$35.05|"}
+{"engine":"splash","trial":2,"task":1,"start":1795995175.59851,"end":1795995192.872013,"pi_rc":0,"tests_ok":1,"account":"month net|2026-01 $1995.50|2026-02 -$1235.05|"}
+{"engine":"splash","trial":2,"task":2,"start":1795995192.967797,"end":1795995209.59484,"pi_rc":0,"tests_ok":1,"account":"month net|2026-02 -$35.05|"}
+{"engine":"splash","trial":3,"task":1,"start":1795995209.704809,"end":1795995235.5459049,"pi_rc":0,"tests_ok":1,"account":"month net|2026-01 $1995.50|2026-02 -$1235.05|"}
+{"engine":"splash","trial":3,"task":2,"start":1795995235.6308968,"end":1795995258.709218,"pi_rc":0,"tests_ok":1,"account":"month net|2026-02 -$35.05|"}
+{"engine":"splash","trial":4,"task":1,"start":1795995258.807351,"end":1795995275.810973,"pi_rc":0,"tests_ok":1,"account":"month net|2026-01 $1995.50|2026-02 -$1235.05|"}
+{"engine":"splash","trial":4,"task":2,"start":1795995275.903892,"end":1795995292.6898072,"pi_rc":0,"tests_ok":1,"account":"month net|2026-02 -$35.05|"}
+{"engine":"splash","trial":5,"task":1,"start":1795995292.803702,"end":1795995311.388306,"pi_rc":0,"tests_ok":1,"account":"month net|2026-01 $1995.50|2026-02 -$1235.05|"}
+{"engine":"splash","trial":5,"task":2,"start":1795995311.4743521,"end":1795995333.858539,"pi_rc":0,"tests_ok":1,"account":"month net|2026-02 -$35.05|"}
+{"engine":"ours-official","trial":1,"task":1,"start":1795995383.339042,"end":1795995408.502317,"pi_rc":0,"tests_ok":1,"account":"month net|2026-01 $1995.50|2026-02 -$1235.05|"}
+{"engine":"ours-official","trial":1,"task":2,"start":1795995408.5885298,"end":1795995426.825523,"pi_rc":0,"tests_ok":1,"account":"month net|2026-02 -$35.05|"}
+{"engine":"ours-official","trial":2,"task":1,"start":1795995426.927666,"end":1795995446.9638689,"pi_rc":0,"tests_ok":1,"account":"month net|2026-01 $1995.50|2026-02 -$1235.05|"}
+{"engine":"ours-official","trial":2,"task":2,"start":1795995447.056746,"end":1795995463.1688619,"pi_rc":0,"tests_ok":1,"account":"month net|2026-02 -$35.05|"}
+{"engine":"ours-official","trial":3,"task":1,"start":1795995463.278234,"end":1795995482.9040608,"pi_rc":0,"tests_ok":1,"account":"month net|2026-01 $1995.50|2026-02 -$1235.05|"}
+{"engine":"ours-official","trial":3,"task":2,"start":1795995483.014666,"end":1795995496.472468,"pi_rc":0,"tests_ok":1,"account":"month net|2026-02 -$35.05|"}
+{"engine":"ours-official","trial":4,"task":1,"start":1795995496.571383,"end":1795995514.421383,"pi_rc":0,"tests_ok":1,"account":"month net|2026-01 $1995.50|2026-02 -$1235.05|"}
+{"engine":"ours-official","trial":4,"task":2,"start":1795995514.507647,"end":1795995529.9718919,"pi_rc":0,"tests_ok":1,"account":"month net|2026-02 -$35.05|"}
+{"engine":"ours-official","trial":5,"task":1,"start":1795995530.0816362,"end":1795995548.931791,"pi_rc":0,"tests_ok":1,"account":"month net|2026-01 $1995.50|2026-02 -$1235.05|"}
+{"engine":"ours-official","trial":5,"task":2,"start":1795995549.016375,"end":1795995564.996712,"pi_rc":0,"tests_ok":1,"account":"month net|2026-02 -$35.05|"}

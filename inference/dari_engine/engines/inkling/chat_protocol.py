@@ -2,12 +2,17 @@
 
 Tool execution belongs to the client. A native call is opaque until its closing
 marker: never stream an executable prefix of an incomplete or malformed call.
+Thinking streams as reasoning_content: a client that replays it renders the
+same tokens the model decoded, so the next turn resumes the cached decode.
 """
 
 import json
 import uuid
 
 from dari_engine.protocol import InvalidGeneration
+
+# Channels streamed as text, and the OpenAI delta field each one fills.
+TEXT = {"content_text": "content", "content_thinking": "reasoning_content"}
 
 
 def assistant_events(tokenizer, tokens, names, limit):
@@ -33,10 +38,10 @@ def assistant_events(tokenizer, tokens, names, limit):
         marker = markers.get(token)
         eos = token in tokenizer.eos_token_ids
         if marker or eos:
-            if channel == "content_text":
+            if channel in TEXT:
                 decoder.finalize()
                 if tail := decoder.last_segment:
-                    yield {"content": tail}, None, count
+                    yield {TEXT[channel]: tail}, None, count
             if channel == "content_invoke_tool_json":
                 if marker != "end_message":
                     raise InvalidGeneration("Unterminated tool call")
@@ -69,21 +74,21 @@ def assistant_events(tokenizer, tokens, names, limit):
                 break
             if marker == "content_invoke_tool_json":
                 name = tokenizer.decode(buffer)
-            if marker == "content_text":
+            if marker in TEXT:
                 decoder.reset()
             channel = "header" if marker in ("message_model", "end_message") else marker
             buffer = []
-        elif channel == "content_text":
+        elif channel in TEXT:
             decoder.add_token(token)
             if text := decoder.last_segment:
-                yield {"content": text}, None, count
+                yield {TEXT[channel]: text}, None, count
         elif channel in ("header", "content_invoke_tool_json"):
             buffer.append(token)
         if count == limit:
-            if channel == "content_text":
+            if channel in TEXT:
                 decoder.finalize()
                 if tail := decoder.last_segment:
-                    yield {"content": tail}, None, count
+                    yield {TEXT[channel]: tail}, None, count
             break
     # A closed native message is complete even if the outer turn EOS does
     # not fit in the token budget. Never publish an unfinished sibling.

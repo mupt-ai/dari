@@ -129,12 +129,13 @@ class ChatHandler(BaseHTTPRequestHandler):
             }
 
         if not request.get("stream"):
-            parts = []
-            calls = []
+            parts, thinking, calls = [], [], []
             try:
                 for delta, reason, count in output:
                     if "content" in delta:
                         parts.append(delta["content"])
+                    if "reasoning_content" in delta:
+                        thinking.append(delta["reasoning_content"])
                     for call in delta.get("tool_calls", []):
                         calls.append({k: v for k, v in call.items() if k != "index"})
             except InvalidGeneration as error:
@@ -146,6 +147,8 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "role": "assistant",
                 "content": "".join(parts) if parts or not calls else None,
             }
+            if thinking:
+                message["reasoning_content"] = "".join(thinking)
             if calls:
                 message["tool_calls"] = calls
             self.reply(
@@ -195,11 +198,11 @@ class ChatHandler(BaseHTTPRequestHandler):
             pass  # The last completed prefix remains reusable.
 
 
-def serve(name, model, snapshot, port, context_window):
+def serve(name, model, snapshot, port, context_window, weights="official"):
     with HTTPServer(("127.0.0.1", port), ChatHandler) as server:
         server.model_name = name
         server.model = model
-        server.runtime = model.backend.load(snapshot, context_window)
+        server.runtime = model.backend.load(snapshot, context_window, weights)
         print(
             f"{name} ready on port {server.server_port}; context: {context_window:,} tokens; weights: {snapshot}",
             flush=True,

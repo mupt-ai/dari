@@ -7,6 +7,8 @@ Start with the `.metal` file to read the math. Its Python caller names the input
 | A cross-pass message | [message_load_norm.metal](message_load_norm.metal), [inverse_rms.metal](inverse_rms.metal) | Reconstruct two weighted rows, then normalize the message and hidden state independently. |
 | Decode attention | [shared_kv_parts.metal](shared_kv_parts.metal) → [shared_kv_merge.metal](shared_kv_merge.metal) | Three queries reuse one KV head. Each partition keeps its own softmax maximum; merge rescales the partial sums. |
 | Expert selection | [top8.metal](top8.metal) → [route_hist.metal](route_hist.metal) → [route_scatter.metal](route_scatter.metal) | Select by biased priority, weight by unbiased probability, then stably group the selected routes. |
+| Experts for decode and verify blocks | [route_plan.metal](route_plan.metal) → [routed_lanes.metal](routed_lanes.metal) → [rows_expert_fir.metal](rows_expert_fir.metal) | Up to 32 rows: list each selected expert's routes, read its weights once for all of them, then mix, filter and add the residual. |
+| Dense projections of a wide verify block | [dense_rows.metal](dense_rows.metal) | Nine to 32 rows against BF16 weights as 8x8 matrix tiles, one accumulator per eight rows, each weight read once. |
 | An expert matrix multiply | [expert_tile_coordinates.metal](expert_tile_coordinates.metal) → [expert_tile.metal](expert_tile.metal) | `BM`, `BN`, `BK` are the input-row, output-channel, and reduction tile sizes. Look at the default contiguous FP4 path before following a variant. |
 | Mixing the residual bank | [prefill_bank_mix.metal](prefill_bank_mix.metal) | Score the current and saved rows, normalize their scores, then blend in the same order. |
 

@@ -25,7 +25,7 @@ class ToolFrames(unittest.TestCase):
         ids = self.tokenizer.encode(native, add_special_tokens=False)
         return list(assistant_events(self.tokenizer, ids, {"read"}, limit or len(ids)))
 
-    def test_hidden_then_multiple_complete_calls(self):
+    def test_thinking_then_multiple_complete_calls(self):
         native = "<|content_thinking|>private<|end_message|>"
         for path in ["one.py", "two.py"]:
             native += (
@@ -36,7 +36,8 @@ class ToolFrames(unittest.TestCase):
         events = self.events(native + "<|content_model_end_sampling|>")
         self.assertEqual(events[-1][1], "tool_calls")
         self.assertFalse(any("content" in delta for delta, _, _ in events))
-        calls = events[0][0]["tool_calls"]
+        self.assertEqual(events[0][0], {"reasoning_content": "private"})
+        calls = events[1][0]["tool_calls"]
         self.assertEqual(
             [json.loads(call["function"]["arguments"]) for call in calls],
             [{"path": "one.py"}, {"path": "two.py"}],
@@ -61,3 +62,46 @@ class ToolFrames(unittest.TestCase):
         for body in ["{", '{"name":"bash","args":{}}']:
             with self.assertRaises(InvalidGeneration):
                 self.events(prefix + body + "<|end_message|>")
+
+    def test_replayed_turn_renders_the_decoded_tokens(self):
+        # A client that sends back the thinking and the call renders exactly the
+        # tokens the model decoded, so the next request resumes that decode.
+        tools = [{"type": "function", "function": {"name": "read", "parameters": {}}}]
+        history = [{"role": "user", "content": "Read one.py"}]
+
+        def render(messages):
+            return self.tokenizer.apply_chat_template(
+                prepare({"messages": messages})[0],
+                tools=tools,
+                tokenize=True,
+                add_generation_prompt=False,
+                reasoning_effort="low",
+            )
+
+        decoded = (
+            "<|content_thinking|>I will read it first.<|end_message|>"
+            '<|message_model|>read<|content_invoke_tool_json|>{"name":"read","args":{"path":"one.py"}}<|end_message|>'
+        )
+        tokens = self.tokenizer.encode(decoded, add_special_tokens=False)
+        message, calls = {"role": "assistant", "content": None}, []
+        for delta, _, _ in assistant_events(
+            self.tokenizer, tokens, {"read"}, len(tokens)
+        ):
+            message["reasoning_content"] = message.get(
+                "reasoning_content", ""
+            ) + delta.get("reasoning_content", "")
+            calls += delta.get("tool_calls", [])
+        message["tool_calls"] = [
+            {k: v for k, v in c.items() if k != "index"} for c in calls
+        ]
+        prompt = render(history) + self.tokenizer.encode(
+            "<|message_model|>", add_special_tokens=False
+        )
+        replay = render(
+            history
+            + [
+                message,
+                {"role": "tool", "tool_call_id": calls[0]["id"], "content": "x"},
+            ]
+        )
+        self.assertEqual(replay[: len(prompt) + len(tokens)], prompt + tokens)

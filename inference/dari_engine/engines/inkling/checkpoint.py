@@ -116,7 +116,39 @@ def official_weights(raw):
     return weights
 
 
-def load_text_weights(path):
+# Dense matrices every token reads. Quantized to the community checkpoint's
+# 4-bit affine layout, which every engine path already serves.
+DENSE = (
+    "self_attn.q_proj",
+    "self_attn.r_proj",
+    "self_attn.k_proj",
+    "self_attn.v_proj",
+    "self_attn.o_proj",
+    "self_attn.gate_proj",
+    "self_attn.sink_proj",
+    "self_attn.k_sconv.weight_proj",
+    "self_attn.v_sconv.weight_proj",
+)
+
+
+def quantize_dense(weights):
+    for key in list(weights):
+        name = key.removesuffix(".weight")
+        if name == key or not (
+            name in ("lm_head", PREFIX + "embed_tokens") or name.endswith(DENSE)
+        ):
+            continue
+        q, scales, biases = mx.quantize(weights[key], group_size=64, bits=4)
+        weights[key], weights[name + ".scales"], weights[name + ".biases"] = (
+            q,
+            scales,
+            biases,
+        )
+        mx.eval(q, scales, biases)
+    return weights
+
+
+def load_text_weights(path, quantize=False):
     index = json.loads((path / "model.safetensors.index.json").read_text())[
         "weight_map"
     ]
@@ -132,4 +164,7 @@ def load_text_weights(path):
             for k, v in mx.load(str(path / shard)).items()
             if k.startswith(prefixes)
         )
-    return official_weights(weights) if official else weights
+    if not official:
+        return weights
+    weights = official_weights(weights)
+    return quantize_dense(weights) if quantize else weights

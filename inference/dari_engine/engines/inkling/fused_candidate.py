@@ -2,12 +2,12 @@
 
 from . import prefill_mix
 from .combined_candidate import DirectModel
-from .direct_experts import DirectExperts
+from .direct_routes import Direct
 from .implicit_messages import ImplicitMessageBank
 from .local_head_fir import filtered
 
 
-class HoistedExperts(DirectExperts):
+class HoistedExperts(Direct):
     hoist_addresses = True
 
 
@@ -24,10 +24,10 @@ class FusedModel(DirectModel):
 
         return attention(q, k, v, rel, sinks, local, 32, 64, whole=True)
 
-    def __init__(self, path):
+    def __init__(self, path, **kw):
         from .packed_message_gate import pack
 
-        super().__init__(path)
+        super().__init__(path, **kw)
         for w in self.layers:
             for name in ("q", "k", "v", "mlp"):
                 p = name + "_message_gate."

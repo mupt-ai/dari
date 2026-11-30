@@ -25,25 +25,3 @@ def expert_fir(expert, inv, coeff, prior, weight, res):
         output_shapes=[res.shape, prior.shape],
         output_dtypes=[mx.bfloat16, mx.bfloat16],
     )
-
-
-_decode = mx.fast.metal_kernel(
-    name="inkling_decode_expert_fir",
-    input_names=["expert", "coeff", "prior", "w", "res"],
-    output_names=["out", "history"],
-    source=load_shader("decode_expert_fir.metal"),
-)
-
-
-def decode_expert_fir(expert, coeff, prior, weight, res):
-    d = res.shape[-1]
-    if prior is None:
-        prior = mx.zeros((1, 3, d), mx.bfloat16)
-    return _decode(
-        inputs=[expert, coeff, prior, weight, res],
-        template=[("D", d)],
-        grid=(d, 1, 1),
-        threadgroup=(64, 1, 1),
-        output_shapes=[res.shape, prior.shape],
-        output_dtypes=[mx.bfloat16, mx.bfloat16],
-    )

@@ -11,6 +11,7 @@ from functools import lru_cache
 
 import mlx.core as mx
 
+from .inkling_conv import fir_history
 from .shaders import expand_inputs, load_shader, render
 
 
@@ -55,4 +56,4 @@ def post_attention(z, prior, fir, x, bank, query, weight, skip, final):
     if prior is None:
         prior = mx.zeros((1, 3, 2304), z.dtype)
     y, res = _apply(x, bank, query, weight, final, post=(z, prior, fir), skip=skip)
-    return res, y, mx.contiguous(z[:, -3:])
+    return res, y, fir_history(prior, z)

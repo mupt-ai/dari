@@ -1,5 +1,6 @@
 // One SIMD group owns a head: 24 query, 24 relative-query, 8 key, then 8 value heads. Only the key
-// and value paths need the causal filter.
+// and value paths need the causal filter. Queries are written [row, head], keys and values
+// [head, row], the layout of the caches they join.
 
 uint row = thread_position_in_grid.y, head_slot = thread_position_in_grid.x / 32,
      lane = thread_index_in_simdgroup;
@@ -46,6 +47,6 @@ float scale = head_slot >= 56
 for (uint j = 0; j < 4; j++) {
     uint channel = 32 * j + lane;
     if (channel < head_width)
-        dest[(row * (head_slot < 48 ? 24 : 8) + head_index) * head_width + channel] =
-            T(values[j] * scale);
+        dest[(head_slot < 48 ? row * 24 + head_index : head_index * q_shape[1] + row) * head_width +
+             channel] = T(values[j] * scale);
 }

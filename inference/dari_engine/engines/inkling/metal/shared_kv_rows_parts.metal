@@ -50,7 +50,7 @@ for (uint batch = shard; batch < blocks; batch += 4 * PARTS) {
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint sub = 0; sub < 4; sub++) {
         uint start = lo + (batch + sub * PARTS) * 8;
-        if (start > position || (LOCAL && start + 1031 < position))
+        if (start > position || (LOCAL && start + 1031 <= position))
             continue;
         const threadgroup bfloat4 *keys = (const threadgroup bfloat4 *)staged_keys + sub * 8 * 32;
         const threadgroup bfloat4 *values =

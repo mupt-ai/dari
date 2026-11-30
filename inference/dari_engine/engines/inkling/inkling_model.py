@@ -1,31 +1,34 @@
 """Single-sequence Inkling Mini text transformer, using only MLX primitives."""
 
+from functools import partial
 from pathlib import Path
 
 import mlx.core as mx
 
+from . import dense_rows
+from .affine_rows import affine_rows, fits
 from .checkpoint import load_text_weights
+from .chunk_cache import reserve
 from .inkling_block import rms
 from .inkling_conv import dynamic_fir, fir_history, static_fir
 from .inkling_depth import depth
-from .inkling_expert_fir import decode_expert_fir, expert_fir
+from .inkling_expert_fir import expert_fir
 from .inkling_heads import normalize
 from .inkling_message import gate_input
 from .inkling_norm import rms_cast
 from .inkling_prefill import decode_mask, striped
 from .inkling_prefill_moe import PrefillMoE
+from .routed_experts import routed_fir
 
 
 def linear(w, p, x):
     if p + ".scales" in w:
-        return mx.quantized_matmul(
-            x,
-            w[p + ".weight"],
-            w[p + ".scales"],
-            w[p + ".biases"],
-            bits=4,
-            group_size=64,
-        )
+        q = w[p + ".weight"], w[p + ".scales"], w[p + ".biases"]
+        if fits(x.size // x.shape[-1], q[0]) and x.shape[-1] % 128 == 0:
+            return affine_rows(x, *q, 4)
+        return mx.quantized_matmul(x, *q, bits=4, group_size=64)
+    if dense_rows.fits(x, w[p + ".weight"]):
+        return dense_rows.dense_rows(x, w[p + ".weight"])
     return x @ w[p + ".weight"].T
 
 
@@ -71,20 +74,44 @@ def local_window(past, off, k, v):
 def rewind(cache, journal, keep):
     """Keep the first *keep* rows of a journaled forward in every visit's state.
 
-    Global KV rows past the offset are dead and later overwritten. Local ring
-    slots get back what the dropped rows replaced, and FIR histories are
-    rebuilt from the state before the forward.
+    Global KV rows past the offset are dead and later overwritten. Local rows
+    were only read; the next forward writes the kept ones into their ring
+    slots, so a second rewind may still keep fewer. FIR histories are rebuilt
+    from the state before the forward.
     """
     for state, entry in zip(cache, journal, strict=True):
         state["offset"] = entry["offset"] + keep
         for key, (history, z) in entry["fir"].items():
             state[key] = fir_history(history, z[:, :keep])
-        if "ring" in entry and keep < entry["ring"][0].size:
-            slots, saved = entry["ring"]
-            ring = tuple(z[:] for z in state["storage"])
-            for z, old in zip(ring, saved):
-                z[:, :, slots[keep:]] = old[:, :, keep:]
-            state["storage"] = ring
+        if "rows" in entry:
+            state["kept"] = entry["rows"], entry["offset"], keep
+
+
+def with_kept(state, dtype):
+    """A local visit's ring with the rows the last rewind kept in their slots."""
+    ring = state.get("storage") or tuple(
+        mx.zeros((1, 8, 1024, 128), dtype) for _ in range(2)
+    )
+    if "kept" not in state:
+        return ring
+    rows, offset, keep = state["kept"]
+    start = offset % 1024
+    first = min(keep, 1024 - start)  # Rows before the ring wraps.
+
+    def written(z, new):
+        z = mx.slice_update(z, new[:, :, :first], mx.array([start]), (2,))
+        if first < keep:
+            z = mx.slice_update(z, new[:, :, first:keep], mx.array([0]), (2,))
+        return z
+
+    return tuple(written(z, new) for z, new in zip(ring, rows))
+
+
+ROUTED = (
+    32  # Widest block whose experts read each selected expert once, fused with the FIR.
+)
+# The layer each of a forward's 48 visits runs: the looped core three times.
+VISITS = (*range(6), *(3 * tuple(range(6, 18))), *range(18, 24))
 
 
 class Model:
@@ -100,8 +127,8 @@ class Model:
     compact_message_bank = False
     expert_class = PrefillMoE
 
-    def __init__(self, path):
-        self.w = load_text_weights(Path(path))
+    def __init__(self, path, *, quantize=False):
+        self.w = load_text_weights(Path(path), quantize)
         self.layers = [
             {
                 k.removeprefix(f"model.language_model.layers.{i}."): v
@@ -132,17 +159,32 @@ class Model:
                         ]
                     )
         self.experts = [self.expert_class(self.w, i) for i in range(24)]
+        self.graphs = {}  # Compiled verification forwards.
 
-    def block(self, i, x, bank, cache, msg, *, last_only=False, journal=None):
+    def block(
+        self,
+        i,
+        x,
+        bank,
+        cache,
+        msg,
+        *,
+        last_only=False,
+        journal=None,
+        at=None,
+        far=None,
+    ):
         linear = self.project_linear
         w = self.layers[i]
         L = x.shape[1]
         local = i % 6 != 5
         dtype = x.dtype
         fusion = self.prefill_mix if L >= 128 else None
-        fuse_local_input = fusion is not None and local and i != 0
+        # The bank mixes fuse their norms (and the filter before the MLP's) at any width.
+        mixing = self.prefill_mix
+        fuse_local_input = mixing is not None and local and i != 0
         if fuse_local_input:
-            prepared = fusion.local_input(
+            prepared = mixing.local_input(
                 x,
                 bank,
                 w["attention_input.query"],
@@ -227,7 +269,12 @@ class Model:
         else:
             q0, r0, gate, sinks = mx.split(proj("qrgs", a), [3072, 3456, 6528], axis=-1)
             k0, v0 = proj("k", b), proj("v", c)
-        if local and L >= 128 and self.local_prefill_heads is not None:
+        # The fused filter needs three rows; a journal keeps what it filtered.
+        fused = L >= 128 or (journal is not None and L >= 3)
+        if local and fused and self.local_prefill_heads is not None:
+            if journal is not None:
+                for p, z in (("self_attn.k_sconv", k0), ("self_attn.v_sconv", v0)):
+                    journal["fir"][p] = cache.get(p), z
             q, r, k, v = self.local_prefill_heads(
                 q0,
                 r0,
@@ -251,28 +298,32 @@ class Model:
         cache["offset"] = off + L
         if journal is not None:
             journal["offset"] = off
-        if not local and off + L > 8192:
-            tau = (1 + 0.1 * mx.log(mx.maximum((mx.arange(L) + off + 1) / 8192, 1)))[
+        if at is None:
+            # The block's position: a compiled graph is fed it instead, with
+            # *far* saying whether its rows pass the log-scaling floor.
+            at, far = mx.array([off], mx.uint32), off + L > 8192
+        if not local and far:
+            tau = (1 + 0.1 * mx.log(mx.maximum((mx.arange(L) + at + 1) / 8192, 1)))[
                 None, :, None, None
             ]
             q = (q.astype(mx.float32) * tau).astype(dtype)
             r = (r.astype(mx.float32) * tau).astype(dtype)
-        k, v = k.transpose(0, 2, 1, 3), v.transpose(0, 2, 1, 3)
         rows = None
+        if "kept" in cache:
+            cache["storage"] = with_kept(cache, dtype)
+            del cache["kept"]
         if journal is not None and local:
-            # Attend over the ring as it was plus the block's own rows, then
-            # write the rows into their ring slots, keeping what they replace.
-            ring = cache.get("storage") or tuple(
-                mx.zeros((1, 8, 1024, 128), dtype) for _ in range(2)
+            # Attend over the ring as it was plus the block's own rows; rewind
+            # keeps some of them for the next forward to write into the ring.
+            rows = journal["rows"] = k, v
+            k, v = with_kept(cache, dtype)
+        elif journal is not None:
+            # Write the rows past the committed ones; a rewind leaves those it
+            # drops to be overwritten.
+            k, v = cache["storage"] = tuple(
+                mx.slice_update(z, new, at, (2,))
+                for z, new in zip(reserve(cache.get("storage"), off + L, dtype), (k, v))
             )
-            slots = (off + mx.arange(L)) % 1024
-            journal["ring"] = slots, tuple(z[:, :, slots] for z in ring)
-            rows = k, v
-            stored = tuple(z[:] for z in ring)
-            for z, new in zip(stored, rows):
-                z[:, :, slots] = new
-            cache["storage"] = stored
-            k, v = ring
         elif L == 1 and "storage" in cache:
             store_k, store_v = cache["storage"]
             slot = off % 1024 if local else off
@@ -295,7 +346,6 @@ class Model:
             k, v, cache["storage"] = local_window(cache.get("storage"), off, k, v)
             d = mx.arange(L)[:, None] + k.shape[2] - L - mx.arange(k.shape[2])
         else:
-            assert journal is None, "rewind needs the paged global store"
             past = cache.get("storage")
             if past is not None:
                 prev = [z[:, :, :off] for z in past]
@@ -331,7 +381,9 @@ class Model:
         ):
             h = self.long_decode_attention(q, k, v, rel, sinks, 256)
         elif journal is not None:
-            h = self.long_rows_attention(q, k, v, rel, sinks, rows, off + L)
+            # This read applies the output gate as it merges its partitions.
+            h = self.long_rows_attention(q, k, v, rel, sinks, rows, at + L, gate=gate)
+            gate = None
         else:
             if L == 1:
                 mask = decode_mask(rel, off, k.shape[2], local)
@@ -383,12 +435,14 @@ class Model:
                     .transpose(0, 2, 1, 3)
                     .reshape(1, L, -1)
                 )
-        z = proj("o", attention_gate(h, gate))
+        z = proj("o", h if gate is None else attention_gate(h, gate))
         key = "post_attention_convolution"
         if i % 6 == 0:
             bank = bank + [norm]
-        if fusion is not None and not last_only:
-            res, h, cache[key] = fusion.post_attention(
+        if mixing is not None and not last_only:
+            if journal is not None:
+                journal["fir"][key] = cache.get(key), z
+            res, h, cache[key] = mixing.post_attention(
                 z,
                 cache.get(key),
                 w[key + ".conv1d.weight"],
@@ -410,28 +464,98 @@ class Model:
                 res = res + x.astype(mx.float32)
             h = mix(bank + [rms(res)], w["mlp_input.query"])[..., 0, :]
             normalized = gate_norm(h, 3, "mlp", w["post_attention_layernorm.weight"])
-        if L == 1:
-            key = "post_mlp_convolution"
-            fused_decode = getattr(self.experts[i], "decode_with_fir", None)
-            if fused_decode is not None and self.experts[i].mode == "nvfp4":
-                y, cache[key] = fused_decode(
-                    normalized, cache.get(key), w[key + ".conv1d.weight"], res
-                )
-                return y, bank
-            out, _, coeff = self.experts[i](normalized, return_routed=True)
-            y, cache[key] = decode_expert_fir(
-                out, coeff, cache.get(key), w[key + ".conv1d.weight"], res
+        key = "post_mlp_convolution"
+        if L <= ROUTED:
+            y, history, mixed = routed_fir(
+                self.experts[i],
+                normalized,
+                cache.get(key),
+                w[key + ".conv1d.weight"],
+                res,
             )
+            if journal is not None:
+                journal["fir"][key] = cache.get(key), mixed
+            cache[key] = history
             return y, bank
-        if L >= 8 and journal is None:
-            routed = self.experts[i](normalized, return_routed=True)
-            key = "post_mlp_convolution"
-            y, cache[key] = expert_fir(
-                *routed, cache.get(key), w[key + ".conv1d.weight"], res
-            )
-            return y, bank
-        h = self.experts[i](normalized)
-        return (res + conv("post_mlp_convolution", h)).astype(dtype), bank
+        assert journal is None, "a journaled block verifies at most 32 rows"
+        routed = self.experts[i](normalized, return_routed=True)
+        y, cache[key] = expert_fir(
+            *routed, cache.get(key), w[key + ".conv1d.weight"], res
+        )
+        return y, bank
+
+    # What a visit keeps between forwards besides its position: the trailing
+    # inputs of its four causal filters, and its keys and values.
+    FILTERS = {
+        "self_attn.k_sconv": 1024,
+        "self_attn.v_sconv": 1024,
+        "post_attention_convolution": 2304,
+        "post_mlp_convolution": 2304,
+    }
+
+    def verify(self, ids, cache):
+        """A journaled forward of a verification block, returning its logits,
+        the draft head's features and the journal.
+
+        Building the forward's few thousand operations costs milliseconds of
+        Python a round. A compiled graph replays them instead: it is traced
+        once per block width and fed the block's position, so the same graph
+        serves every round. *cache* changes only when ``commit`` (the third
+        value) is called, which returns the journal; a caller may build several
+        blocks and commit one.
+        """
+        rows, offset = ids.shape[1], cache[0].get("offset", 0)
+        dtype = self.w["model.language_model.embed_norm.weight"].dtype
+        states = []
+        for i, state in enumerate(cache):
+            held = {
+                key: state[key] if key in state else mx.zeros((1, 3, width), dtype)
+                for key, width in self.FILTERS.items()
+            }
+            if VISITS[i] % 6 != 5:
+                held["storage"] = with_kept(state, dtype)
+            else:
+                held["storage"] = reserve(state.get("storage"), offset + rows, dtype)
+            states.append(held)
+        far = offset + rows > 8192
+        if far not in self.graphs:
+            self.graphs[far] = mx.compile(partial(self.graph, far))
+        at = mx.array([offset], mx.uint32)
+        logits, features, after, journal = self.graphs[far](ids, at, states)
+
+        def commit():
+            for state, before, new, entry in zip(cache, states, after, journal):
+                state.update(before)
+                state.update(new)
+                state.pop("kept", None)
+                state["offset"] = offset + rows
+                entry["offset"] = offset
+                entry["fir"] = {
+                    key: (before[key], z) for key, z in entry["fir"].items()
+                }
+            # The buffers the graph read must have no other holder when it
+            # runs, or each global visit copies its whole cache to write a row.
+            states.clear()
+            return journal
+
+        return logits, features, commit
+
+    def graph(self, far, ids, at, states):
+        """The forward ``verify`` compiles: arrays in, arrays out."""
+        cache = [dict(state) for state in states]
+        journal = [{"fir": {}} for _ in cache]
+        logits, features = self(ids, cache, taps=True, journal=journal, at=at, far=far)
+        after = [
+            {
+                key: state[key]
+                for key in (*self.FILTERS, *(() if "rows" in entry else ("storage",)))
+            }
+            for state, entry in zip(cache, journal)
+        ]
+        for entry in journal:
+            entry["fir"] = {key: z for key, (_, z) in entry["fir"].items()}
+            del entry["offset"]
+        return logits, features, after, journal
 
     def embed(self, ids):
         e = "model.language_model.embed_tokens."
@@ -446,16 +570,17 @@ class Model:
             )
         return rms(x, self.w["model.language_model.embed_norm.weight"])
 
-    def __call__(self, ids, cache, *, taps=False, journal=None):
+    def __call__(self, ids, cache, *, taps=False, journal=None, at=None, far=None):
         """Logits for the last row, or for every row of a journaled forward.
 
-        A journal (one dict per visit, see ``rewind``) records what is needed to
-        keep only a prefix of the rows afterwards. With ``taps``, also return
+        A journal (one dict per visit) records what ``rewind`` needs to keep a
+        prefix of the rows afterwards; local rings gain those rows at the next
+        forward. With ``taps``, also return
         the draft head's features for every row: the residual entering visits
         5, 23 and 41, then the normalized final hidden state.
         """
         p = "model.language_model."
-        assert journal is None or ids.shape[1] <= 8, (
+        assert journal is None or ids.shape[1] <= 32, (
             "journals cover verification blocks"
         )
         x = self.embed(ids)
@@ -467,7 +592,9 @@ class Model:
             if taps and visit in (5, 23, 41):
                 features.append(x)
             entry = None if journal is None else journal[visit]
-            out = self.block(i, x, bank, cache[visit], msg, journal=entry, **kw)
+            out = self.block(
+                i, x, bank, cache[visit], msg, journal=entry, at=at, far=far, **kw
+            )
             visit += 1
             return out
 

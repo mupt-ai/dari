@@ -30,18 +30,22 @@ class Cursor:
 
 class PrefixCache:
     def __init__(self):
-        self.block = self.prompt = self.tip = None
+        self.block = self.prompt = self.tip = self.preamble = None
 
     def resume(self, tokens):
         # Prefer decoded history, fall back to the original prompt (tool calls
-        # can be reserialized), then to a block before the end of that prompt.
-        for cursor in (self.tip, self.prompt, self.block):
+        # can be reserialized), then to a block before the end of that prompt,
+        # then to the system prompt and tools a new conversation shares.
+        for cursor in (self.tip, self.prompt, self.block, self.preamble):
             if cursor is not None and tokens[: len(cursor.tokens)] == cursor.tokens:
                 break
         else:
             cursor = Cursor([], [{} for _ in range(48)])
         # Transfer ownership before any model call. A failed forward must never
         # publish a partially advanced cursor or reuse another branch's state.
+        # The preamble stays: every new conversation resumes a copy of it.
+        if cursor is self.preamble:
+            cursor = cursor.checkpoint()
         if cursor is self.block or not cursor.tokens:
             self.block = None
         self.tip = self.prompt = None

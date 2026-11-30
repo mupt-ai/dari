@@ -30,6 +30,14 @@ def main():
         default=os.getenv("DARI_CONTEXT_LENGTH"),
         help="Combined input and output budget (default: model-specific)",
     )
+    parser.add_argument(
+        "--weights",
+        choices=["official", "4bit"],
+        default=os.getenv("DARI_INFERENCE_WEIGHTS", "official"),
+        help="official serves the checkpoint as published; 4bit also stores "
+        "attention, the vocabulary head and the embedding in 4 bits at load "
+        "(faster decode, slightly different outputs)",
+    )
     args = parser.parse_args()
     if args.action in ("run", "pull", "show") and not args.model:
         parser.error(f"{args.action} requires a model name")
@@ -75,7 +83,7 @@ def main():
         window = (
             model.context_window if args.context_window is None else args.context_window
         )
-        serve(name, model, snapshot, args.port, window)
+        serve(name, model, snapshot, args.port, window, args.weights)
 
 
 if __name__ == "__main__":

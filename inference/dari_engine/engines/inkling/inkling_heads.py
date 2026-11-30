@@ -20,6 +20,6 @@ def normalize(q, r, k, v, qs, rs):
         template=[("T", q.dtype)],
         grid=(64 * 32, l, 1),
         threadgroup=(128, 1, 1),
-        output_shapes=[(1, l, 24, 128), (1, l, 24, 16), (1, l, 8, 128), (1, l, 8, 128)],
+        output_shapes=[(1, l, 24, 128), (1, l, 24, 16), (1, 8, l, 128), (1, 8, l, 128)],
         output_dtypes=[q.dtype] * 4,
     )

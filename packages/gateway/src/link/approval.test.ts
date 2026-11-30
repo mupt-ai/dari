@@ -269,7 +269,7 @@ test("the connections page sets a grant's spend limits, disconnects it, and remo
   const id = /name="credential_id" value="([^"]+)"/.exec(choose)![1]!;
   const csrf = /name="csrf" value="([^"]+)"/.exec(choose)![1]!;
   // The user may limit the app while allowing it.
-  expect(choose).toContain("Set Limits");
+  expect(choose).toContain(`name="pct_${id}"`);
   expect(await (await browser.submit({ decision: "approve", csrf, credential_id: id, [`pct_${id}`]: "200" })).text()).toContain("percent above 0");
   expect(browser.links.grants(null)).toEqual([]);
   await browser.submit({ decision: "approve", csrf, credential_id: id, [`pct_${id}`]: "25" });
@@ -280,10 +280,12 @@ test("the connections page sets a grant's spend limits, disconnects it, and remo
   expect(page).toContain("Notes App");
   expect(page).toContain('aria-label="Shares Claude"');
   expect(page).toContain(`id="${grant!.id}"`);
+  // Enter in a limit field presses the card's first submit button: Save, not Disconnect.
+  expect(/<button[^>]*type="submit"[^>]*>/.exec(page.slice(page.indexOf(`id="${grant!.id}"`)))![0]).toContain('value="limits"');
 
   // A plan's limit is a share of its quota; a forged form changes nothing.
   expect(page).toContain("Set Limit");
-  expect(page).toContain("% Of Plan");
+  expect(page).toContain(`name="pct_${id}"`);
   expect(page).not.toContain("Most Tokens");
   expect(await (await browser.manage({ csrf, grant_id: grant!.id, decision: "limits", [`pct_${id}`]: "lots" })).text())
     .toContain("percent above 0");

@@ -1546,12 +1546,6 @@ function limitsFromForm(form: URLSearchParams, only?: readonly string[]): LinkLi
   }));
 }
 
-// A limit field for one plan or key, as the connections page and consent share.
-function limitInput(plan: LinkSubscription, id: string, label: string, value: number | undefined): string {
-  const key = plan.apiKeyProvider !== undefined;
-  return `<input id="${id}" type="text" inputmode="decimal" name="${key ? "usd" : "pct"}_${escapeHtml(plan.id)}" value="${value ?? ""}" placeholder="${key ? "$ / Month" : "% Of Plan"}" aria-label="${escapeHtml(label)} ${key ? "Monthly Limit ($)" : "Most Of Plan (%)"}" autocomplete="off">`;
-}
-
 function connectionCard(connection: LinkConnection, csrf: string): string {
   const names = connection.subscriptions.map(planName);
   // A plan's account tells it apart only when the app shares two of the same name.
@@ -1564,13 +1558,12 @@ function connectionCard(connection: LinkConnection, csrf: string): string {
     // A plan still limited in dollars, as before shares, keeps its dollars.
     const key = plan.apiKeyProvider !== undefined || (spend?.monthlyUsd ?? null) !== null;
     const field = `${key ? "usd" : "pct"}_${escapeHtml(plan.id)}`;
-    const id = `${field}_${escapeHtml(connection.id)}`;
     const used = key
       ? `${dollars(spend?.spentUsd ?? 0)} this month`
       : spend?.usedPercent == null ? "Usage not reported yet" : `Plan ${Math.round(spend.usedPercent)}% used`;
     const value = key ? spend?.monthlyUsd : spend?.maxPercent;
-    return `<div class="limit">${logo(plan.apiKeyProvider ?? plan.provider, planName(plan))}<label class="grow" for="${id}"><strong>${escapeHtml(shown(plan))}</strong><small>${used}${spend?.reached ? ", at the limit" : ""}</small></label>
-<input id="${id}" type="text" inputmode="decimal" name="${field}" value="${value ?? ""}" placeholder="${key ? "$ / Month" : "% Of Plan"}" aria-label="${escapeHtml(shown(plan))} ${key ? "Monthly Limit ($)" : "Most Of Plan (%)"}" autocomplete="off"></div>`;
+    return `<label class="limit">${logo(plan.apiKeyProvider ?? plan.provider, planName(plan))}<span class="grow"><strong>${escapeHtml(shown(plan))}</strong><small>${used}${spend?.reached ? ", at the limit" : ""}</small></span>
+<span class="ub">${key ? "<i>$</i>" : ""}<input type="text" inputmode="decimal" name="${field}" value="${value ?? ""}" placeholder="None" aria-label="${escapeHtml(shown(plan))} ${key ? "Monthly Limit ($)" : "Most Of Plan (%)"}" autocomplete="off"><i>${key ? "/ Mo" : "%"}</i></span></label>`;
   };
   const limited = connection.spend.some((entry) => entry.monthlyUsd !== null || entry.maxPercent !== null);
   return `<form class="card" id="${escapeHtml(connection.id)}" method="post" action="${CONNECTIONS_PATH}">${csrf}
@@ -1578,9 +1571,9 @@ function connectionCard(connection: LinkConnection, csrf: string): string {
 <strong>${escapeHtml(connection.appName)}${connection.endpoint ? " (Endpoint)" : ""}</strong>
 ${connection.subscriptions.length === 0 ? "<small>Shares nothing</small>" : `<span class="logos" role="img" aria-label="Shares ${escapeHtml(connection.subscriptions.map(shown).join(", "))}">${[...new Map(connection.subscriptions.map((plan) => [plan.apiKeyProvider ?? plan.provider, plan])).values()].map((plan) => logo(plan.apiKeyProvider ?? plan.provider, planName(plan))).join("")}</span>`}
 ${connection.subscriptions.length === 0 ? "" : `<details${limited ? " open" : ""}><summary>Set Limit</summary>
-${connection.subscriptions.map(row).join("\n")}
-<button class="btn outline" type="submit" name="decision" value="limits">Save</button></details>`}
-<div class="row"><button class="btn outline" type="submit" name="decision" value="disconnect">Disconnect</button></div>
+${connection.subscriptions.map(row).join("\n")}</details>`}
+<!-- Save first, so Enter in a limit field saves rather than disconnects. -->
+<div class="row">${connection.subscriptions.length === 0 ? "" : `<button class="btn outline save" type="submit" name="decision" value="limits">Save</button>`}<button class="btn outline" type="submit" name="decision" value="disconnect">Disconnect</button></div>
 </form>`;
 }
 
@@ -2150,14 +2143,10 @@ function choosePage(
 <input type="hidden" name="csrf" value="${session.csrf}">
 <!-- First in the form, so Enter in a limit field allows rather than pressing Connect Another. -->
 <button type="submit" name="decision" value="approve" tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px"></button>
-${plans.map((plan) => planOption(authorize, plan, ticked.has(plan.id))).join("\n")}
-<details${current?.limits.length ? " open" : ""}><summary>Set Limits</summary>
 ${plans.map((plan) => {
   const set = current?.limits.find((limit) => limit.credentialId === plan.id);
-  const label = plan.apiKeyProvider === undefined ? KINDS[plan.provider as SubscriptionKind].name : plan.name;
-  return `<div class="limit">${logo(plan.apiKeyProvider ?? plan.provider, label)}<label class="grow" for="limit_${escapeHtml(plan.id)}"><strong>${escapeHtml(label)}</strong><small>${escapeHtml(planLabel(plan))}</small></label>${limitInput(plan, `limit_${escapeHtml(plan.id)}`, label, set?.maxPercent ?? set?.monthlyUsd)}</div>`;
+  return planOption(authorize, plan, ticked.has(plan.id), set?.maxPercent ?? set?.monthlyUsd);
 }).join("\n")}
-</details>
 <div class="actions"><button class="btn ghost" type="submit" name="decision" value="select" formnovalidate>${ICONS.plus}Connect Another</button><span><a class="btn ghost" href="${CONNECTIONS_PATH}" target="_blank" rel="noopener">Manage</a>${session.account ? SIGN_OUT : ""}</span></div>`,
     footer: `<button class="btn primary" type="submit" name="decision" value="approve">${current === null ? "Allow" : "Save"}</button>
 <p class="fine">${app} keeps access until you or it disconnect. Its requests fail while a plan is at its usage limit or yours.</p>`,
@@ -2169,7 +2158,25 @@ function pool(subscription: LinkSubscription): string {
   return subscription.apiKeyProvider === undefined ? subscription.provider : `api_key:${subscription.apiKeyProvider}`;
 }
 
-function planOption(authorize: AuthorizeRequest, subscription: LinkSubscription, ticked: boolean): string {
+// A plan or key to tick, and under it a strip stating its limit: how much of a
+// plan's quota may be used before the app stops, or what the app may spend on
+// a key in a month. The strip opens the amounts to pick from, one plan's at a
+// time so the list stays short.
+function planOption(authorize: AuthorizeRequest, subscription: LinkSubscription, ticked: boolean, limit: number | undefined): string {
+  const key = subscription.apiKeyProvider !== undefined;
+  const label = escapeHtml(key ? subscription.name : KINDS[subscription.provider as SubscriptionKind].name);
+  const name = `${key ? "usd" : "pct"}_${escapeHtml(subscription.id)}`;
+  const amount = (value: number) => key ? `$${value}` : `${value}%`;
+  const presets = key ? [10, 25, 50] : [50, 75, 90];
+  const custom = limit !== undefined && !presets.includes(limit);
+  const preset = (value: number | undefined) =>
+    `<label><input type="radio" name="${name}" value="${value ?? ""}"${!custom && value === limit ? " checked" : ""}><span>${value === undefined ? "None" : amount(value)}</span></label>`;
+  return `<div class="plan">${planRow(authorize, subscription, ticked, limit)}
+<details class="cap" name="limit"><summary><span class="grow">Limit</span><span class="v${limit === undefined ? " none" : ""}">${limit === undefined ? "None" : `${amount(limit)} ${key ? "/ Month" : "Of Plan"}`}</span>${ICONS.chevron}</summary>
+<div class="seg" role="radiogroup" aria-label="${label} Limit">${[undefined, ...presets].map(preset).join("")}<input type="text" inputmode="decimal" name="${name}" value="${custom ? limit : ""}" placeholder="Custom" aria-label="${label} ${key ? "Monthly Limit ($)" : "Most Of Plan (%)"}" autocomplete="off"></div></details></div>`;
+}
+
+function planRow(authorize: AuthorizeRequest, subscription: LinkSubscription, ticked: boolean, limit: number | undefined): string {
   // Without pooling, ticking one of a pool unticks the rest (see `page`).
   const pooled = authorize.allowPooling ? "" : ` data-pool="${escapeHtml(pool(subscription))}"`;
   const box = `<input type="checkbox"${pooled} name="credential_id" value="${escapeHtml(subscription.id)}"${ticked ? " checked" : ""}>`;
@@ -2180,13 +2187,13 @@ function planOption(authorize: AuthorizeRequest, subscription: LinkSubscription,
   const only = subscriptionClient(kind);
   // What the app says it does with the plan, on hover.
   const purpose = authorize.purposes[only === "claude_code" || only === "muse_code" ? only : "any_app"];
-  return `<label class="option pick"${purpose === undefined ? "" : ` title="${escapeHtml(purpose)}"`}>${logo(kind, KINDS[kind].name)}<span class="grow"><strong>${KINDS[kind].name}</strong>${meter(subscription, planLabel(subscription))}</span>${box}</label>`;
+  return `<label class="option pick"${purpose === undefined ? "" : ` title="${escapeHtml(purpose)}"`}>${logo(kind, KINDS[kind].name)}<span class="grow"><strong>${KINDS[kind].name}</strong>${meter(subscription, planLabel(subscription), limit)}</span>${box}</label>`;
 }
 
 // The plan's account, and how much of its quota it used as the dashboard
 // shows it: a bar for its fullest shared window that has not reset, red at
-// the limit.
-function meter(subscription: LinkSubscription, account: string): string {
+// the limit, with a mark where the user's own limit for the app stops it.
+function meter(subscription: LinkSubscription, account: string, limit: number | undefined): string {
   const now = Date.now();
   const held = subscription.unavailableUntil !== null && Date.parse(subscription.unavailableUntil) > now ? subscription.unavailableUntil : null;
   const fullest = subscription.usage
@@ -2197,7 +2204,7 @@ function meter(subscription: LinkSubscription, account: string): string {
     : fullest === null ? null : { percent: Math.min(100, Math.round(fullest.utilization * 100)), until: fullest.resetsAt };
   if (shown === null) return `<small>${escapeHtml(account)}</small>`;
   const full = shown.percent >= 100;
-  return `<span class="meter${full ? " full" : ""}" title="${full ? "Until" : "Resets"} ${escapeHtml(new Date(shown.until).toUTCString())}"><small>${escapeHtml(account)}</small><span class="pct">${full ? "Limit Reached" : `${shown.percent}%`}</span><span class="bar" role="meter" aria-label="Quota Used" aria-valuenow="${shown.percent}" aria-valuemin="0" aria-valuemax="100"><span style="width:${Math.max(shown.percent, 1)}%"></span></span></span>`;
+  return `<span class="meter${full ? " full" : ""}" title="${full ? "Until" : "Resets"} ${escapeHtml(new Date(shown.until).toUTCString())}"><small>${escapeHtml(account)}</small><span class="pct">${full ? "Limit Reached" : `${shown.percent}%`}</span><span class="bar" role="meter" aria-label="Quota Used" aria-valuenow="${shown.percent}" aria-valuemin="0" aria-valuemax="100"><span style="width:${Math.max(shown.percent, 1)}%"></span><i class="tick" aria-hidden="true" style="left:${Math.min(limit ?? 0, 100)}%"${limit === undefined ? " hidden" : ""}></i></span></span>`;
 }
 
 // A provider's mark, or without one the first letter of its name.
@@ -2285,7 +2292,33 @@ document.addEventListener("change", (event) => {
   const box = event.target;
   if (!(box instanceof HTMLInputElement) || !box.checked || !box.dataset.pool) return;
   for (const other of box.form?.querySelectorAll("input[data-pool]") ?? []) if (other !== box && other.dataset.pool === box.dataset.pool) other.checked = false;
-});</script>`;
+});
+// A plan's limit is one amount, picked or typed: the strip above states it, and
+// a plan's usage bar marks it. Only an amount can be typed, so the strip
+// states exactly what the form posts.
+document.addEventListener("input", (event) => {
+  const field = event.target;
+  const cap = field instanceof HTMLInputElement ? field.closest(".cap") : null;
+  if (!cap) return;
+  const custom = cap.querySelector("input[type=text]");
+  if (field !== custom) custom.value = "";
+  else {
+    const typed = custom.value.replace(/[^0-9.]/g, "");
+    if (typed !== custom.value) custom.value = typed;
+    for (const preset of cap.querySelectorAll("input[type=radio]")) preset.checked = typed === "" && preset.value === "";
+  }
+  const key = field.name.startsWith("usd_");
+  const amount = field.value;
+  const stated = cap.querySelector(".v");
+  stated.textContent = amount === "" ? "None" : key ? "$" + amount + " / Month" : amount + "% Of Plan";
+  stated.classList.toggle("none", amount === "");
+  const tick = key ? null : cap.parentElement.querySelector(".tick");
+  if (!tick) return;
+  tick.hidden = !(amount > 0 && amount <= 100);
+  tick.style.left = amount + "%";
+});
+// An error under a long list would open out of sight, below what scrolls.
+document.querySelector("[role=alert]")?.scrollIntoView({ block: "nearest" });</script>`;
   options = { ...options, scriptNonce: busyNonce };
   if (options.event !== undefined) {
     const nonce = options.scriptNonce ?? randomUUID();
@@ -2330,10 +2363,13 @@ main{min-height:100%;display:flex}
 section{position:relative;flex:1;display:flex;flex-direction:column;background:var(--card);min-width:0}
 @media (min-width:560px){body{background:var(--page)}main{align-items:center;justify-content:center;padding:24px}
 section{flex:none;width:400px;min-height:620px;border:1px solid var(--rule);border-radius:8px;box-shadow:0 25px 50px -12px rgba(0,0,0,.5);overflow:hidden}}
+/* Where the pane fits the window, a long list scrolls inside it and the button stays in view. */
+@media (min-width:560px) and (min-height:668px){section{max-height:calc(100vh - 48px)}}
+@media (max-width:559.98px) and (min-height:560px){main{height:100%}}
 header{flex:none;height:52px;display:flex;align-items:center;justify-content:center;border-bottom:1px solid var(--rule)}
 .mark{width:24px;height:24px}
 form{flex:1;display:flex;flex-direction:column;min-height:0}
-.body{flex:1;padding:28px 24px 16px}
+.body{flex:1;min-height:0;overflow-y:auto;padding:28px 24px 16px}
 .foot{flex:none;padding:8px 24px 24px}
 .center{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding-bottom:64px}
 h1{font-size:20px;font-weight:550;letter-spacing:-.02em;line-height:1.3;margin:0 0 20px}
@@ -2382,14 +2418,36 @@ input[type=text]:focus-visible,input[type=password]:focus-visible,input[type=tel
 .btn.ghost{height:32px;margin:4px 0 0 -8px;padding:0 10px 0 8px;font-size:13px;color:var(--muted)}.btn.ghost:hover{background:rgba(237,237,237,.06);color:var(--ink)}
 .meter{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px}.meter small{flex:1;min-width:0}
 .pct{flex:none;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}.full .pct{color:#e5484d}
-.bar{flex:0 0 100%;height:4px;margin:8px 0 2px;border-radius:999px;background:rgba(237,237,237,.08);overflow:hidden}.bar>span{display:block;height:100%;border-radius:999px;background:var(--mint)}.full .bar>span{background:#d64548}
+.bar{position:relative;flex:0 0 100%;height:4px;margin:8px 0 2px;border-radius:999px;background:rgba(237,237,237,.08)}.bar>span{display:block;height:100%;border-radius:999px;background:var(--mint)}.full .bar>span{background:#d64548}
 .link-alt{display:block;margin:12px auto 0;padding:4px 8px;border:0;background:none;font:inherit;font-size:13px;color:var(--muted);cursor:pointer}.link-alt:hover{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
 .actions{display:flex;justify-content:space-between;margin:4px -8px 0}.actions .btn.ghost{margin:0}.actions span{display:flex}
 .fine{color:var(--faint);font-size:12px;margin:12px 0 0;text-align:center}
 .card:has(details[open]) .logos{display:none}
 .logos{display:flex;gap:8px;margin:8px 0 0}.logos .logo,.limit .logo{width:16px;height:16px}
-.limit{display:flex;align-items:center;gap:10px;margin:10px 0 0}.limit small{display:block}.limit input{width:110px;margin:0}
-details{margin:12px 0 0}summary{cursor:pointer;list-style:none;display:inline-block;font-size:13px;color:var(--faint);text-decoration:underline;text-underline-offset:3px}summary::-webkit-details-marker{display:none}summary:hover{color:inherit}details[open] summary{display:none}details .btn{margin:12px 0 0}
+.plan{margin:0 0 8px;border:1px solid var(--rule);border-radius:6px;transition:border-color .15s,background-color .15s}
+.plan:hover,.plan:has(input[type=checkbox]:checked){border-color:rgba(237,237,237,.4);background:var(--hover)}
+.plan>.option.pick,.plan>.option.pick:hover{margin:0;border:0;background:transparent}
+.plan:not(:has(input[type=checkbox]:checked)) .cap{display:none}
+details.cap{margin:0}
+.cap summary,details.cap[open] summary{display:flex;align-items:center;gap:8px;min-height:30px;padding:0 10px 0 12px;border-top:1px solid var(--rule);color:var(--muted);font-size:13px;text-decoration:none}
+.cap summary .grow{color:var(--faint);font-size:12px}.cap .v.none{color:var(--faint)}
+.cap summary .icon{width:14px;height:14px;color:var(--faint);transition:transform .15s}.cap[open] summary .icon{transform:rotate(180deg)}
+.cap summary:hover .v,.cap summary:hover .icon{color:var(--ink)}.cap summary:focus-visible{outline:1px solid var(--mint);outline-offset:-1px}
+.seg{display:flex;margin:2px 12px 10px;overflow:hidden;border:1px solid var(--edge);border-radius:6px;font-size:13px;line-height:18px}
+.seg label{flex:1;min-width:0;border-right:1px solid var(--rule);cursor:pointer}.seg input[type=radio]{position:absolute;opacity:0;pointer-events:none}
+.seg span{display:block;padding:4px 0;color:var(--muted);text-align:center;font-variant-numeric:tabular-nums;transition:background-color .15s,color .15s}
+.seg label:hover span{background:rgba(237,237,237,.06);color:var(--ink)}
+.seg :checked+span,.seg label:hover :checked+span,.seg input[type=text]:not(:placeholder-shown){background:rgba(237,237,237,.15);color:var(--ink)}
+.seg input[type=text]{flex:1;min-width:0;width:0;height:auto;padding:4px 0;border:0;border-radius:0;background:transparent;font:450 13px/18px Geist,ui-sans-serif,system-ui,sans-serif;font-variant-numeric:tabular-nums;text-align:center}
+.seg :focus-visible+span,.seg input[type=text]:focus-visible{outline:0;box-shadow:inset 0 0 0 1px var(--mint)}
+.ub{display:inline-flex;align-items:center;gap:3px;height:28px;padding:0 9px;border:1px solid var(--edge);border-radius:6px;background:var(--page);color:var(--faint);transition:border-color .15s}.ub i{font-style:normal}
+.ub:hover{border-color:rgba(237,237,237,.4)}.ub:focus-within{border-color:var(--mint);outline:1px solid var(--mint)}
+.ub input[type=text]{width:3ch;height:auto;padding:0;border:0;background:transparent;font:450 13px Geist,ui-sans-serif,system-ui,sans-serif;font-variant-numeric:tabular-nums;text-align:right}.ub input[type=text]:focus-visible{outline:0}
+.ub i+input[type=text]{width:5ch;text-align:left}.ub input[type=text]:placeholder-shown{width:5ch;text-align:center}.ub:has(input:placeholder-shown) i{display:none}
+@supports (field-sizing:content){.ub input[type=text],.ub i+input[type=text],.ub input[type=text]:placeholder-shown{field-sizing:content;width:auto;min-width:2ch;max-width:8ch}}
+.tick{position:absolute;top:-3px;width:2px;height:10px;margin-left:-1px;border-radius:1px;background:var(--ink)}
+.limit{display:flex;align-items:center;gap:10px;margin:10px 0 0}.card:has(details:not([open])) .save{display:none}
+details{margin:12px 0 0}summary{cursor:pointer;list-style:none;display:inline-block;font-size:13px;color:var(--faint);text-decoration:underline;text-underline-offset:3px}summary::-webkit-details-marker{display:none}summary:hover{color:inherit}details[open] summary{display:none}
 .card{display:block;margin:0 0 12px;padding:14px 12px;border:1px solid var(--rule);border-radius:6px}.card>small{margin:2px 0 0}.card .field{margin:16px 0 8px}
 .row{display:flex;gap:8px;margin:16px 0 0}.row .btn{flex:1}
 .nav{position:absolute;top:10px;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--muted);cursor:pointer}

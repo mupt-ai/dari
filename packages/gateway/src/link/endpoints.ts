@@ -31,7 +31,8 @@
    - POST /v1/link/endpoints     the user makes a personal endpoint: a grant
                                  for themselves, and its key, which an app
                                  that takes their own key calls with
-   - PUT  /v1/link/grants/{id}   rename an endpoint or change its plans
+   - PUT  /v1/link/grants/{id}   change a grant's plans and keys, or rename
+                                 an endpoint
    - POST /v1/link/grants/{id}/keys  another key for an endpoint
 
    The user's own routes take their personal key, or on hosted Dari their
@@ -39,7 +40,8 @@
    - GET  /v1/link/session       where a platform's sign-in returns the user
    - GET  /v1/link/connections   the page where the approval page's user sees
                                  the apps they connected, sets each one's
-                                 budget, disconnects it, and removes plans
+                                 limits, shares more with it or disconnects
+                                 it, and removes plans
    - POST /v1/link/connections   each of those changes
 
    A confidential client authenticates at the token and revocation endpoints
@@ -385,15 +387,15 @@ async function manage(link: LinkPlatform, request: Request, pathname: string): P
     if (grantRoute !== null && request.method === "PUT") {
       const grantId = decodeURIComponent(grantRoute[1]!);
       const body = (await parseJsonRequest(request)) as Record<string, unknown> | null;
-      const updated = await link.updateEndpoint({
+      const updated = await link.updateGrant({
         apiKey,
         grantId,
         ...(typeof body?.name === "string" ? { name: body.name } : {}),
         ...(body?.credential_ids === undefined ? {} : { credentialIds: credentialIdsFrom(body.credential_ids) }),
       });
-      if (!updated) throw new HttpError(404, `No endpoint ${grantId}.`, "not_found");
+      if (!updated) throw new HttpError(404, `No grant ${grantId}.`, "not_found");
       const grant = (await link.grants(apiKey)).find((candidate) => candidate.id === grantId);
-      if (grant === undefined) throw new HttpError(404, `No endpoint ${grantId}.`, "not_found");
+      if (grant === undefined) throw new HttpError(404, `No grant ${grantId}.`, "not_found");
       return Response.json(managedGrantBody(grant));
     }
     if (grantRoute !== null && request.method === "DELETE") {
@@ -1317,12 +1319,13 @@ async function authorizePage(link: LinkPlatform, request: Request, params: URLSe
   const secret = approval.sessionSecret();
   const session = sessionFrom(request, approval);
   // On a platform with accounts, only a signed-in user has a provider sign-in under way.
-  const connect = session === null && approval.signIn !== undefined ? null : connectFrom(request, secret);
+  const connect = session === null && approval.signIn !== undefined ? null : connectFrom(request, secret, null);
   if (connect !== null) {
     // A provider that gave the user a code to enter is asked whether they approved.
+    const flow = approvalFlow(approval, authorize);
     return connect.userCode === null
-      ? providerPage(authorize, connect)
-      : await finishConnect(approval, request, authorize, session, connect, "");
+      ? providerPage(flow, connect)
+      : await finishConnect(approval, request, flow, connect, "", approvalSteps(approval, request, authorize, session));
   }
   return await homePage(approval, authorize, session);
 }
@@ -1348,8 +1351,11 @@ async function grantToUpdate(
   session: Session | null,
 ): Promise<GrantToUpdate | null | Response> {
   if (authorize.grantId === null) return null;
-  const grant = session === null ? null : await approval.grant(session.subject, authorize.grantId, authorize.app.clientId);
-  if (grant === null) authorize.grantId = null;
+  const grant = session === null ? null : await approval.grant(session.subject, authorize.grantId);
+  if (grant === null || grant.clientId !== authorize.app.clientId) {
+    authorize.grantId = null;
+    return null;
+  }
   return grant;
 }
 
@@ -1374,60 +1380,11 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
       : await phoneSignIn(request, approval, phone, authorize, form);
   }
   const endConnect = clearCookie(request, CONNECT_COOKIE);
-  // A plan's or a key provider's row on the select page is its own submit button.
-  const kind = form.get("connect");
-  const keyProvider = keyProviders(approval, authorize).find((provider) => provider.id === (form.get("key") ?? form.get("key_provider")));
-  if (form.get("key") !== null && form.get("decision") === null) {
-    return keyProvider === undefined
-      ? selectPage(approval, authorize, "Choose a provider to add a key for.", [endConnect], true)
-      : keyPage(authorize, keyProvider, undefined, [endConnect]);
-  }
-  const decision = kind !== null ? "connect" : form.get("decision");
+  const decision = form.get("decision");
   if (decision === "deny") return redirect(back, { error: "access_denied" }, [endConnect]);
   if (decision === "sign_out") return signOut(request, approval, `${AUTHORIZE_PATH}?${authorizeQuery(authorize)}`);
-  if (decision === "select") return selectPage(approval, authorize, undefined, [endConnect]);
-  if (decision === "keys") return selectPage(approval, authorize, undefined, [endConnect], true);
-  if (decision === "connect") {
-    if (!connectKinds(approval, authorize).includes(kind as SubscriptionKind)) {
-      return selectPage(approval, authorize, "Choose a subscription to connect.", [endConnect]);
-    }
-    let started: LinkConnect;
-    try {
-      started = await approval.startConnect(kind as SubscriptionKind);
-    } catch (error) {
-      if (!(error instanceof HttpError)) throw error;
-      // A gateway that cannot take subscriptions says why; anything else is the provider.
-      const reason = error.code === "link_not_configured" ? error.message : `Could not reach ${KINDS[kind as SubscriptionKind].at}. Try again.`;
-      return selectPage(approval, authorize, reason, [endConnect]);
-    }
-    return seeAuthorize(authorize, [
-      signedCookie(
-        request,
-        secret,
-        CONNECT_COOKIE,
-        { session: started.session, kind, url: started.authorizationUrl, code: started.userCode },
-        CONNECT_SECONDS,
-      ),
-    ]);
-  }
-  if (decision === "add_key") {
-    if (keyProvider === undefined) return selectPage(approval, authorize, "Choose a provider to add a key for.", [endConnect], true);
-    const apiKey = form.get("api_key")?.trim() ?? "";
-    if (!apiKey) return keyPage(authorize, keyProvider, `Paste your ${keyProvider.name} API key.`);
-    // A first plan makes the user, whom the cookie remembers.
-    let added;
-    try {
-      added = await approval.addKey(session?.subject ?? null, keyProvider.id, apiKey);
-    } catch (error) {
-      if (!(error instanceof HttpError) || (error.status !== 400 && error.code !== "link_not_configured")) throw error;
-      return keyPage(authorize, keyProvider, error.message);
-    }
-    return seeAuthorize(authorize, [userCookie(request, approval, added.subject), endConnect]);
-  }
-  const connect = connectFrom(request, secret);
-  if (decision === "complete" && connect !== null) {
-    return await finishConnect(approval, request, authorize, session, connect, form.get("authorization_response")?.trim() ?? "");
-  }
+  const step = await connectStep(approval, request, form, approvalFlow(approval, authorize), approvalSteps(approval, request, authorize, session));
+  if (step !== null) return step;
   // Anything else goes back to where the user stands.
   if (decision !== "approve" || session === null) return seeAuthorize(authorize, [endConnect]);
   if (!sameText(form.get("csrf") ?? "", session.csrf)) {
@@ -1470,31 +1427,116 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
   }
 }
 
+// Where connecting a plan or key goes on: `next` shows where the user stands,
+// with these cookies; `added` takes a new plan or key on. Without a subject,
+// a first plan makes the user.
+type ConnectSteps = {
+  subject: string | null;
+  // The user's app that the plan joins, on the connections page.
+  grantId: string | null;
+  next: (cookies: string[]) => Response;
+  added: (plan: LinkPlanAdded) => Promise<Response>;
+};
+
+function approvalSteps(approval: LinkApprovalPage, request: Request, authorize: AuthorizeRequest, session: Session | null): ConnectSteps {
+  return {
+    subject: session?.subject ?? null,
+    grantId: null,
+    next: (cookies) => seeAuthorize(authorize, cookies),
+    // The cookie remembers the user a first plan made.
+    added: async (plan) => seeAuthorize(authorize, [userCookie(request, approval, plan.subject), clearCookie(request, CONNECT_COOKIE)]),
+  };
+}
+
+// The steps that connect a plan or add an API key, for an app that asks and
+// for one of the user's apps alike: a plan's or a key provider's row is its
+// own submit button. Null for a submission that is none of them.
+async function connectStep(
+  approval: LinkApprovalPage,
+  request: Request,
+  form: URLSearchParams,
+  flow: Flow,
+  steps: ConnectSteps,
+): Promise<Response | null> {
+  const endConnect = clearCookie(request, CONNECT_COOKIE);
+  const kind = form.get("connect");
+  const decision = form.get("decision");
+  const keyProvider = flow.keys.find((provider) => provider.id === (form.get("key") ?? form.get("key_provider")));
+  if (form.get("key") !== null && decision === null) {
+    return keyProvider === undefined
+      ? selectPage(flow, "Choose a provider to add a key for.", [endConnect], true)
+      : keyPage(flow, keyProvider, undefined, [endConnect]);
+  }
+  if (kind !== null) {
+    if (!flow.kinds.includes(kind as SubscriptionKind)) return selectPage(flow, "Choose a subscription to connect.", [endConnect]);
+    let started: LinkConnect;
+    try {
+      started = await approval.startConnect(kind as SubscriptionKind);
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error;
+      // A gateway that cannot take subscriptions says why; anything else is the provider.
+      const reason = error.code === "link_not_configured" ? error.message : `Could not reach ${KINDS[kind as SubscriptionKind].at}. Try again.`;
+      return selectPage(flow, reason, [endConnect]);
+    }
+    return steps.next([
+      signedCookie(
+        request,
+        approval.sessionSecret(),
+        CONNECT_COOKIE,
+        {
+          session: started.session,
+          kind,
+          url: started.authorizationUrl,
+          code: started.userCode,
+          ...(steps.grantId === null ? {} : { grant: steps.grantId }),
+        },
+        CONNECT_SECONDS,
+      ),
+    ]);
+  }
+  if (decision === "select") return selectPage(flow, undefined, [endConnect]);
+  if (decision === "keys") return selectPage(flow, undefined, [endConnect], true);
+  if (decision === "add_key") {
+    if (keyProvider === undefined) return selectPage(flow, "Choose a provider to add a key for.", [endConnect], true);
+    const apiKey = form.get("api_key")?.trim() ?? "";
+    if (!apiKey) return keyPage(flow, keyProvider, `Paste your ${keyProvider.name} API key.`);
+    let added;
+    try {
+      added = await approval.addKey(steps.subject, keyProvider.id, apiKey);
+    } catch (error) {
+      if (!(error instanceof HttpError) || (error.status !== 400 && error.code !== "link_not_configured")) throw error;
+      return keyPage(flow, keyProvider, error.message);
+    }
+    return await steps.added(added);
+  }
+  const connect = connectFrom(request, approval.sessionSecret(), steps.grantId);
+  if (decision === "complete" && connect !== null) {
+    return await finishConnect(approval, request, flow, connect, form.get("authorization_response")?.trim() ?? "", steps);
+  }
+  return null;
+}
+
 // Finish a provider sign-in: with the code the user pasted, or by asking the
 // provider whether the user approved the code it gave them.
 async function finishConnect(
   approval: LinkApprovalPage,
   request: Request,
-  authorize: AuthorizeRequest,
-  session: Session | null,
+  flow: Flow,
   connect: Connect,
   authorizationResponse: string,
+  steps: ConnectSteps,
 ): Promise<Response> {
-  const endConnect = clearCookie(request, CONNECT_COOKIE);
   let connected: LinkPlanAdded | null;
   try {
-    // A first plan makes the user, whom the cookie remembers.
-    connected = await approval.completeConnect(session?.subject ?? null, connect.session, authorizationResponse);
+    connected = await approval.completeConnect(steps.subject, connect.session, authorizationResponse);
   } catch (error) {
     if (!(error instanceof HttpError) || error.status !== 400) throw error;
     // A pasted code can be pasted again; a sign-in the provider ended starts over.
     return connect.userCode === null
-      ? providerPage(authorize, connect, error.message)
-      : selectPage(approval, authorize, error.message, [endConnect]);
+      ? providerPage(flow, connect, error.message)
+      : selectPage(flow, error.message, [clearCookie(request, CONNECT_COOKIE)]);
   }
-  return connected === null
-    ? providerPage(authorize, connect)
-    : seeAuthorize(authorize, [userCookie(request, approval, connected.subject), endConnect]);
+  return connected === null ? providerPage(flow, connect) : await steps.added(connected);
 }
 
 /**
@@ -1511,6 +1553,8 @@ async function connectionsPage(approval: LinkApprovalPage, request: Request, err
       : page(title, `<form method="post" action="${CONNECTIONS_PATH}"><div class="body"><h1>${title}</h1><p>Sign in to see the apps you connected.</p></div>
 <div class="foot"><button class="btn primary" type="submit" name="decision" value="sign_in">Sign In</button></div></form>`);
   }
+  const adding = new URL(request.url).searchParams.get("grant");
+  if (adding !== null) return await addToGrant(approval, request, session, adding, null);
   const [connections, plans] = await Promise.all([
     approval.connections(session.subject),
     approval.subscriptions(session.subject),
@@ -1545,6 +1589,70 @@ ${plans.length === 0 ? "" : `<div class="app${shown(PLANS_PANE)}" id="${PLANS_PA
 
 const PLANS_PANE = "plans-and-keys";
 
+/**
+ * Adding to one of the user's apps (`?grant=<id>`), in the approval page's
+ * steps: the plans and keys they have that it does not share, each shared with
+ * a click, or a new one to connect, which joins it once connected. Back and
+ * Close return to the app's pane. `form` is a step's submission; null, a visit.
+ */
+async function addToGrant(
+  approval: LinkApprovalPage,
+  request: Request,
+  session: Session,
+  grantId: string,
+  form: URLSearchParams | null,
+): Promise<Response> {
+  const endConnect = clearCookie(request, CONNECT_COOKIE);
+  const flow = await grantFlow(approval, session, grantId);
+  if (flow === null) return seeOther(CONNECTIONS_PATH, [endConnect]);
+  const done = seeOther(`${CONNECTIONS_PATH}#${encodeURIComponent(grantId)}`, [endConnect]);
+  const steps: ConnectSteps = {
+    subject: session.subject,
+    grantId,
+    next: (cookies) => seeOther(`${CONNECTIONS_PATH}?${new URLSearchParams({ grant: grantId })}`, cookies),
+    added: async (plan) => {
+      await approval.share(session.subject, grantId, [plan.credentialId]);
+      return done;
+    },
+  };
+  if (form === null) {
+    const connect = connectFrom(request, approval.sessionSecret(), grantId);
+    if (connect === null) return selectPage(flow);
+    // A provider that gave the user a code to enter is asked whether they approved.
+    return connect.userCode === null ? providerPage(flow, connect) : await finishConnect(approval, request, flow, connect, "", steps);
+  }
+  const shared = form.get("share");
+  if (shared !== null) {
+    return flow.shareable.some((plan) => plan.id === shared)
+      ? await steps.added({ subject: session.subject, credentialId: shared })
+      : selectPage(flow, "Choose a plan or key to share.");
+  }
+  return await connectStep(approval, request, form, flow, steps) ?? done;
+}
+
+// What the user can add to one of their apps. An app gets one account per
+// provider here, as it does when it asks without pooling; an endpoint is the
+// user's own and takes several. A provider's key the user has is shared, not
+// added again, since a new one would replace it for every app.
+async function grantFlow(approval: LinkApprovalPage, session: Session, grantId: string): Promise<Flow | null> {
+  const [grant, plans] = await Promise.all([approval.grant(session.subject, grantId), approval.subscriptions(session.subject)]);
+  if (grant === null) return null;
+  const shared = plans.filter((plan) => grant.credentialIds.includes(plan.id));
+  const open = (kind: string) => grant.endpoint || !shared.some((plan) => pool(plan) === kind);
+  const name = `${grant.appName}${grant.endpoint ? " (Endpoint)" : ""}`;
+  return {
+    action: CONNECTIONS_PATH,
+    fields: `<input type="hidden" name="csrf" value="${session.csrf}">
+<input type="hidden" name="grant_id" value="${escapeHtml(grant.id)}">`,
+    appName: name,
+    title: `Add To ${name}`,
+    adding: true,
+    kinds: approval.connectable.filter(open),
+    keys: approval.keyProviders.filter((provider) => !plans.some((plan) => plan.apiKeyProvider === provider.id)),
+    shareable: plans.filter((plan) => !grant.credentialIds.includes(plan.id) && open(pool(plan))),
+  };
+}
+
 function connectionSummary(connection: LinkConnection): string {
   const limited = connection.spend.filter((entry) => entry.monthlyUsd !== null || entry.maxPercent !== null).length;
   const shared = connection.subscriptions.length;
@@ -1568,7 +1676,7 @@ function limitsFromForm(form: URLSearchParams, only?: readonly string[]): LinkLi
 }
 
 // One app's pane: each plan or key it shares, with its use and the most of it
-// the app may use, then Save and Disconnect.
+// the app may use, a way to share more, then Save and Disconnect.
 function connectionCard(connection: LinkConnection, csrf: string, back: string, shown: string, alert: string): string {
   const names = connection.subscriptions.map(planName);
   // A plan's account tells it apart only when the app shares two of the same name.
@@ -1594,7 +1702,8 @@ function connectionCard(connection: LinkConnection, csrf: string, back: string, 
 <input type="hidden" name="grant_id" value="${escapeHtml(connection.id)}">${back}
 <div class="body"><h1>${escapeHtml(connection.appName)}${connection.endpoint ? " (Endpoint)" : ""}</h1>${alert}
 ${shares ? `<div class="list"><div class="trow thead"><span></span><span class="grow">Plan Or Key</span><span class="mx">Used</span><span class="lh">Limit</span></div>
-${connection.subscriptions.map(row).join("\n")}</div>` : "<p>Shares nothing.</p>"}</div>
+${connection.subscriptions.map(row).join("\n")}</div>` : "<p>Shares nothing.</p>"}
+<div class="quiet"><a href="${CONNECTIONS_PATH}?${new URLSearchParams({ grant: connection.id })}">${ICONS.plus}Add Plan Or Key</a></div></div>
 <!-- Save first, so Enter in a limit field saves rather than disconnects. -->
 <div class="foot">${shares ? `<button class="btn primary" type="submit" name="decision" value="limits">Save</button>` : ""}<button class="${shares ? "link-alt" : "btn outline wide"}" type="submit" name="decision" value="disconnect">Disconnect</button></div>
 </form>`;
@@ -1622,8 +1731,9 @@ async function connectionsSubmit(approval: LinkApprovalPage, request: Request, f
     const limits = limitsFromForm(form);
     if (limits === null) return await connectionsPage(approval, request, LIMITS_ERROR, grantId);
     await approval.setLimits(session.subject, grantId, limits);
-    return new Response(null, { status: 303, headers: { Location: `${CONNECTIONS_PATH}#${encodeURIComponent(grantId)}`, "Cache-Control": "no-store" } });
+    return seeOther(`${CONNECTIONS_PATH}#${encodeURIComponent(grantId)}`);
   }
+  if (form.has("grant_id")) return await addToGrant(approval, request, session, grantId, form);
   const removing = form.get("remove_id");
   const plan = removing === null ? undefined : (await approval.subscriptions(session.subject)).find((candidate) => candidate.id === removing);
   if (plan !== undefined && decision === "remove") {
@@ -1654,7 +1764,11 @@ function planName(subscription: LinkSubscription): string {
 
 // Back to the approval page by GET, so no form is left to resubmit.
 function seeAuthorize(authorize: AuthorizeRequest, cookies: string[]): Response {
-  const headers = new Headers({ Location: `${AUTHORIZE_PATH}?${authorizeQuery(authorize)}`, "Cache-Control": "no-store" });
+  return seeOther(`${AUTHORIZE_PATH}?${authorizeQuery(authorize)}`, cookies);
+}
+
+function seeOther(location: string, cookies: string[] = []): Response {
+  const headers = new Headers({ Location: location, "Cache-Control": "no-store" });
   for (const cookie of cookies) headers.append("Set-Cookie", cookie);
   return new Response(null, { status: 303, headers });
 }
@@ -1708,11 +1822,13 @@ function sessionFrom(request: Request, approval: LinkApprovalPage): Session | nu
 // A provider sign-in under way.
 type Connect = { session: string; kind: SubscriptionKind; url: string; userCode: string | null };
 
-function connectFrom(request: Request, secret: string): Connect | null {
+// The sign-in under way for an app that asks (`grantId` null), or for one of
+// the user's apps on the connections page; null for none, or one for the other.
+function connectFrom(request: Request, secret: string, grantId: string | null): Connect | null {
   const value = readSigned(request, secret, CONNECT_COOKIE);
   if (
     value === null || typeof value.session !== "string" || typeof value.url !== "string"
-    || !(PLAN_KINDS as readonly unknown[]).includes(value.kind)
+    || !(PLAN_KINDS as readonly unknown[]).includes(value.kind) || (value.grant ?? null) !== grantId
   ) {
     return null;
   }
@@ -2009,7 +2125,7 @@ function introPage(
     const siteKey = sms.captchaSiteKey();
     const captcha = siteKey === null ? "" : `<div class="cf-turnstile" data-sitekey="${escapeHtml(siteKey)}" data-theme="dark" data-size="flexible"></div>`;
     if (phone.number !== undefined) {
-      return pane(authorize, {
+      return pane(approvalFlow(approval, authorize), {
         title: `Connect ${authorize.app.name}`,
         step: "connect_subscription",
         error: phone.error,
@@ -2026,7 +2142,7 @@ ${captcha}`,
 <div class="actions"><button class="btn ghost" type="submit" name="decision" value="resend" formnovalidate>Resend Code</button><button class="btn ghost" type="submit" name="decision" value="change_number" formnovalidate>Change Number</button></div>`,
       });
     }
-    return pane(authorize, {
+    return pane(approvalFlow(approval, authorize), {
       title: `Connect ${authorize.app.name}`,
       step: "connect_subscription",
       error: phone.error,
@@ -2042,7 +2158,7 @@ ${captcha}`,
 <button class="link-alt" type="submit" name="decision" value="sign_in" formnovalidate>Use Another Way</button>`,
     });
   }
-  return pane(authorize, {
+  return pane(approvalFlow(approval, authorize), {
     title: `Connect ${authorize.app.name}`,
     step: "connect_subscription",
     body: `<div class="pair"><span class="tile">${escapeHtml(authorize.app.name.trim().charAt(0).toUpperCase())}</span><span class="join"></span>${DARI_MARK}</div>
@@ -2058,38 +2174,45 @@ ${captcha}`,
 
 // What to connect: each kind of plan starts its provider's sign-in, and one
 // row below opens the providers that take an API key, as a step of its own.
-function selectPage(approval: LinkApprovalPage, authorize: AuthorizeRequest, error?: string, cookies: string[] = [], keysStep = false): Response {
-  const kinds = connectKinds(approval, authorize);
-  const keys = keyProviders(approval, authorize);
-  const row = (name: string, value: string, mark: string, label: string, detail = "") =>
-    `<button class="nrow" type="submit" name="${name}" value="${escapeHtml(value)}" formnovalidate>${mark}<strong class="grow">${escapeHtml(label)}</strong>${detail}${ICONS.right}</button>`;
-  if (kinds.length === 0 || keysStep) {
-    return pane(authorize, {
-      title: `Connect ${authorize.app.name}`,
+// Adding to one of the user's apps, the plans and keys they have that it does
+// not share come first, each shared with a click.
+function selectPage(flow: Flow, error?: string, cookies: string[] = [], keysStep = false): Response {
+  const { kinds, keys, shareable } = flow;
+  const row = (name: string, value: string, mark: string, label: string, detail = "", icon = ICONS.right) =>
+    `<button class="nrow" type="submit" name="${name}" value="${escapeHtml(value)}" formnovalidate>${mark}<strong class="grow">${escapeHtml(label)}</strong>${detail}${icon}</button>`;
+  if (keysStep || (kinds.length === 0 && shareable.length === 0 && keys.length > 0)) {
+    return pane(flow, {
+      title: flow.title,
       step: "connect_subscription",
-      back: kinds.length === 0 ? "home" : "select",
+      back: kinds.length === 0 && shareable.length === 0 ? "home" : "select",
       error,
       cookies,
       body: `<h1>Add An API Key</h1>
 <div class="list">${keys.map((provider) => row("key", provider.id, logo(provider.id, provider.name), provider.name)).join("")}</div>`,
     });
   }
-  return pane(authorize, {
-    title: `Connect ${authorize.app.name}`,
+  const heading = flow.adding ? flow.title : keys.length === 0 ? "Select Your Subscription" : "Choose What To Connect";
+  const more = kinds.length > 0 || keys.length > 0;
+  return pane(flow, {
+    title: flow.title,
     step: "connect_subscription",
     back: "home",
     error,
     cookies,
-    body: `<h1>${keys.length === 0 ? "Select Your Subscription" : "Choose What To Connect"}</h1>
-<div class="list">${kinds.map((kind) => row("connect", kind, logo(kind, KINDS[kind].name), KINDS[kind].name, `<small>${KINDS[kind].plan}</small>`)).join("")}</div>
-${keys.length === 0 ? "" : `<div class="list">${row("decision", "keys", ICONS.key.replace('class="icon"', 'class="logo"'), "Use An API Key", `<span class="stack">${keys.slice(0, 5).map((provider) => logo(provider.id, provider.name)).join("")}</span>`)}</div>`}`,
+    body: `<h1>${escapeHtml(heading)}</h1>
+${shareable.length === 0 ? "" : `<p class="label">Your Plans And Keys</p>
+<div class="list">${shareable.map((plan) => row("share", plan.id, logo(plan.apiKeyProvider ?? plan.provider, planName(plan)), planName(plan), `<small>${escapeHtml(plan.apiKeyProvider === undefined ? planLabel(plan) : redacted(plan))}</small>`, ICONS.plus)).join("")}</div>
+${more ? `<p class="label">Connect Another</p>` : ""}`}
+${kinds.length === 0 ? "" : `<div class="list">${kinds.map((kind) => row("connect", kind, logo(kind, KINDS[kind].name), KINDS[kind].name, `<small>${KINDS[kind].plan}</small>`)).join("")}</div>`}
+${keys.length === 0 ? "" : `<div class="list">${row("decision", "keys", ICONS.key.replace('class="icon"', 'class="logo"'), "Use An API Key", `<span class="stack">${keys.slice(0, 5).map((provider) => logo(provider.id, provider.name)).join("")}</span>`)}</div>`}
+${more || shareable.length > 0 ? "" : `<p>${escapeHtml(flow.appName)} already shares everything you can add.</p>`}`,
   });
 }
 
 // One provider's API key, pasted once.
-function keyPage(authorize: AuthorizeRequest, provider: LinkKeyProvider, error?: string, cookies: string[] = []): Response {
+function keyPage(flow: Flow, provider: LinkKeyProvider, error?: string, cookies: string[] = []): Response {
   const name = escapeHtml(provider.name);
-  return pane(authorize, {
+  return pane(flow, {
     title: `Add Your ${provider.name} API Key`,
     step: "connect_subscription",
     back: "keys",
@@ -2100,19 +2223,19 @@ function keyPage(authorize: AuthorizeRequest, provider: LinkKeyProvider, error?:
 <input type="hidden" name="key_provider" value="${escapeHtml(provider.id)}">
 <label class="field" for="api_key">API Key</label>
 <input id="api_key" type="password" name="api_key" autocomplete="off" spellcheck="false" placeholder="Paste Key" required>
-<p class="hint">Dari keeps the key and uses it only for the apps you allow. ${escapeHtml(authorize.app.name)} never sees it.</p>`,
+<p class="hint">Dari keeps the key and uses it only for the apps you allow. ${escapeHtml(flow.appName)} never sees it.</p>`,
     footer: `<button class="btn primary" type="submit" name="decision" value="add_key">Continue</button>`,
   });
 }
 
 // The provider's sign-in: a link to it, and the code to bring back or take
 // there; or, for a plan that is a key, where to create the key to paste back.
-function providerPage(authorize: AuthorizeRequest, connect: Connect, error?: string): Response {
+function providerPage(flow: Flow, connect: Connect, error?: string): Response {
   const { name, at, pastedKey } = KINDS[connect.kind];
   const open = (style: string) =>
     `<a class="btn ${style}" href="${escapeHtml(connect.url)}" target="_blank" rel="noopener noreferrer">Open ${pastedKey ? at : name}${ICONS.external}</a>`;
   if (pastedKey) {
-    return pane(authorize, {
+    return pane(flow, {
       title: `Add Your ${name} Key`,
       step: "connect_subscription",
       back: "select",
@@ -2127,7 +2250,7 @@ function providerPage(authorize: AuthorizeRequest, connect: Connect, error?: str
   const head = `<span class="who">${logo(connect.kind, name)}</span>
 <h1>Sign In To ${name}</h1>`;
   if (connect.userCode === null) {
-    return pane(authorize, {
+    return pane(flow, {
       title: `Sign In To ${name}`,
       step: "connect_subscription",
       back: "select",
@@ -2138,7 +2261,7 @@ function providerPage(authorize: AuthorizeRequest, connect: Connect, error?: str
       footer: `<button class="btn primary" type="submit" name="decision" value="complete">Continue</button>`,
     });
   }
-  return pane(authorize, {
+  return pane(flow, {
     title: `Sign In To ${name}`,
     step: "connect_subscription",
     back: "select",
@@ -2177,7 +2300,7 @@ async function choosePage(
   const ticked = new Set(candidates
     .filter((plan, index) => authorize.allowPooling || !candidates.slice(0, index).some((other) => pool(other) === pool(plan)))
     .map((plan) => plan.id));
-  return pane(authorize, {
+  return pane(approvalFlow(approval, authorize), {
     title: current === null ? `Connect ${authorize.app.name}` : `Update Plans For ${authorize.app.name}`,
     step: "choose_plans",
     error,
@@ -2294,12 +2417,45 @@ function hiddenFields(authorize: AuthorizeRequest): string {
 }
 
 /**
+ * Where the steps that connect a plan or key post, and what they offer: an
+ * app that asks, on the approval page, or one of the user's apps on the
+ * connections page (`adding`), where Back and Close return to its pane.
+ */
+type Flow = {
+  action: string;
+  // The hidden fields every step's form carries.
+  fields: string;
+  appName: string;
+  title: string;
+  adding: boolean;
+  kinds: readonly SubscriptionKind[];
+  keys: readonly LinkKeyProvider[];
+  // Plans and keys the user has that the app does not share.
+  shareable: readonly LinkSubscription[];
+  event?: (step: LinkStep) => PageEvent | undefined;
+};
+
+function approvalFlow(approval: LinkApprovalPage, authorize: AuthorizeRequest): Flow {
+  return {
+    action: AUTHORIZE_PATH,
+    fields: hiddenFields(authorize),
+    appName: authorize.app.name,
+    title: `Connect ${authorize.app.name}`,
+    adding: false,
+    kinds: connectKinds(approval, authorize),
+    keys: keyProviders(approval, authorize),
+    shareable: [],
+    event: (step) => eventFor(authorize, step),
+  };
+}
+
+/**
  * One step of the approval, as a form: its content, the button that moves on,
  * and Back and Close in the header. Back and Close come last in the form, so
  * Enter in a field presses the step's own button.
  */
 function pane(
-  authorize: AuthorizeRequest,
+  flow: Flow,
   options: {
     title: string;
     step: LinkStep;
@@ -2315,8 +2471,8 @@ function pane(
 ): Response {
   return page(
     options.title,
-    `<form method="post" action="${AUTHORIZE_PATH}">
-${hiddenFields(authorize)}
+    `<form method="post" action="${flow.action}">
+${flow.fields}
 <div class="body">
 ${options.body}
 ${options.error === undefined ? "" : `<p role="alert">${escapeHtml(options.error)}</p>`}
@@ -2325,7 +2481,7 @@ ${options.footer === undefined ? "" : `<div class="foot">${options.footer}</div>
 ${options.back === undefined ? "" : `<button class="nav back" type="submit" name="decision" value="${options.back}" formnovalidate aria-label="Back">${ICONS.back}</button>`}
 <button class="nav close" type="submit" name="decision" value="deny" formnovalidate aria-label="Close">${ICONS.close}</button>
 </form>`,
-    { cookies: options.cookies, event: eventFor(authorize, options.step), refresh: options.refresh, captcha: options.captcha },
+    { cookies: options.cookies, event: flow.event?.(options.step), refresh: options.refresh, captcha: options.captcha },
   );
 }
 
@@ -2475,7 +2631,8 @@ input[type=text]:focus-visible,input[type=password]:focus-visible,input[type=tel
 .bar{position:relative;display:block;width:100%;height:4px;border-radius:999px;background:rgba(237,237,237,.08)}.bar>span{display:block;height:100%;border-radius:999px;background:var(--mint)}.full .bar>span{background:#d64548}
 .link-alt{display:block;margin:12px auto 0;padding:4px 8px;border:0;background:none;font:inherit;font-size:13px;color:var(--muted);cursor:pointer}.link-alt:hover{color:var(--ink);text-decoration:underline;text-underline-offset:3px}
 .actions{display:flex;justify-content:space-between;margin:4px -8px 0}.actions .btn.ghost{margin:0}.actions span{display:flex}
-.quiet{display:flex;justify-content:space-between;margin:10px 2px 0}.quiet span{display:flex;gap:16px}
+.quiet{display:flex;justify-content:space-between;margin:10px 2px 0}
+.label{margin:20px 0 8px;color:var(--faint);font-size:12px}h1+.label{margin-top:0}.quiet span{display:flex;gap:16px}
 .quiet button,.quiet a{display:inline-flex;align-items:center;gap:6px;padding:0;border:0;background:none;color:var(--faint);font:inherit;font-size:13px;text-decoration:none;cursor:pointer;transition:color .15s}
 .quiet button:hover,.quiet a:hover{color:var(--ink)}.quiet .icon{width:13px;height:13px}
 .fine{max-width:300px;margin:10px auto 0;color:var(--faint);font-size:11px;line-height:1.45;text-align:center;text-wrap:balance}

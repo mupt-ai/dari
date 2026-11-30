@@ -222,6 +222,19 @@ export function linkPlatform(store: LinkStore, users: LinkUsers): LinkPlatform {
     return grant !== null && grant.clientId === LINK_PERSONAL_CLIENT_ID ? grant : null;
   };
 
+  // Give a grant these of its user's plans and keys. One it no longer shares
+  // keeps no limit.
+  // A grant's new plans, checked, with the limits of the plans it keeps.
+  const plansOf = async (grant: LinkGrantRecord, credentialIds: readonly string[]) => {
+    if (grant.subject === null) {
+      throw new HttpError(400, "This grant has no user whose plans it could share.", "invalid_request");
+    }
+    const granted = await ownedCredentials(grant.subject, credentialIds);
+    return { credentialIds: granted, limits: grant.limits.filter((limit) => granted.includes(limit.credentialId)) };
+  };
+  const setPlans = async (grant: LinkGrantRecord, credentialIds: readonly string[]) =>
+    await store.updateGrant(grant.id, await plansOf(grant, credentialIds));
+
   const newKey = (): { key: string; issue: LinkTokenIssue } => {
     const key = linkSecret(TOKEN_PREFIX.key);
     return { key, issue: { tokenHash: linkHash(key), kind: "key", expiresAt: null } };
@@ -258,9 +271,13 @@ export function linkPlatform(store: LinkStore, users: LinkUsers): LinkPlatform {
         }
         return await users.removePlan(subject, credentialId);
       },
-      async grant(subject, grantId, clientId) {
+      async grant(subject, grantId) {
         const grant = await ownGrant(subject, grantId);
-        return grant === null || grant.clientId !== clientId ? null : { credentialIds: grant.credentialIds, budget: grant.budget, limits: grant.limits };
+        return grant === null ? null : publicGrant(grant);
+      },
+      async share(subject, grantId, credentialIds) {
+        const grant = await ownGrant(subject, grantId);
+        return grant !== null && (await setPlans(grant, [...grant.credentialIds, ...credentialIds]));
       },
       async approve(request) {
         const plans = await users.plans(request.subject);
@@ -389,17 +406,16 @@ export function linkPlatform(store: LinkStore, users: LinkUsers): LinkPlatform {
       if (grant === null) throw new Error("A new endpoint's grant was not stored.");
       return { grant: await managedGrant(grant), key };
     },
-    async updateEndpoint({ apiKey, grantId, name, credentialIds }) {
-      const subject = await endpointOwner(apiKey);
-      const grant = await ownEndpoint(subject, grantId);
+    async updateGrant({ apiKey, grantId, name, credentialIds }) {
+      const grant = await ownGrant(await users.manager(apiKey), grantId);
       if (grant === null) return false;
-      const granted = credentialIds === undefined ? undefined : await ownedCredentials(subject, credentialIds);
+      if (name !== undefined && grant.clientId !== LINK_PERSONAL_CLIENT_ID) {
+        throw new HttpError(400, "Only an endpoint takes a name: an app's grant is named for its app.", "invalid_request");
+      }
+      // Checked in full before one write, so a refused plan list leaves the name as it was.
       return await store.updateGrant(grantId, {
         ...(name === undefined ? {} : { name: endpointName(name) }),
-        ...(granted === undefined
-          ? {}
-          // A plan or key the endpoint no longer shares keeps no limit.
-          : { credentialIds: granted, limits: grant.limits.filter((limit) => granted.includes(limit.credentialId)) }),
+        ...(credentialIds === undefined ? {} : await plansOf(grant, credentialIds)),
       });
     },
     async issueEndpointKey({ apiKey, grantId }) {

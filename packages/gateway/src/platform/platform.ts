@@ -194,8 +194,12 @@ export type LinkPlatform = {
     credentialIds: string[];
     limits: LinkLimit[];
   }): Promise<{ grant: LinkManagedGrant; key: string }>;
-  /** Rename one of the user's endpoints or change its plans; false when they have none by that id. */
-  updateEndpoint(request: { apiKey: string; grantId: string; name?: string; credentialIds?: string[] }): Promise<boolean>;
+  /**
+   * Change one of the user's grants' plans and keys, or rename one of their
+   * endpoints; false when they have none by that id. Throws HttpError(400) for
+   * a plan or key the grant's user does not have, or a name for an app's grant.
+   */
+  updateGrant(request: { apiKey: string; grantId: string; name?: string; credentialIds?: string[] }): Promise<boolean>;
   /** Another key for one of the user's endpoints, returned this once; null when they have none by that id. */
   issueEndpointKey(request: { apiKey: string; grantId: string }): Promise<string | null>;
   /**
@@ -259,10 +263,16 @@ export type LinkApprovalPage = {
    */
   remove(subject: string, credentialId: string): Promise<boolean>;
   /**
-   * One of the user's live grants for this app, which an update request edits
-   * in place; null when the user has none by that id.
+   * One of the user's live grants, which an update request edits in place;
+   * null when the user has none by that id.
    */
-  grant(subject: string, grantId: string, clientId: string): Promise<Pick<LinkGrant, "credentialIds" | "budget" | "limits"> | null>;
+  grant(subject: string, grantId: string): Promise<LinkGrant | null>;
+  /**
+   * Share more of the user's plans and keys with one of their grants; false
+   * when they have none by that id. Throws HttpError(400) for a plan or key
+   * they do not have.
+   */
+  share(subject: string, grantId: string, credentialIds: string[]): Promise<boolean>;
   /** Create a grant on the chosen subscriptions and return its one-time code. */
   approve(request: LinkApproval): Promise<{ code: string }>;
   /** The user's live grants, oldest first, as the connections page shows them. */

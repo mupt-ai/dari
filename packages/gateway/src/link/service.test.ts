@@ -96,8 +96,12 @@ test("a personal endpoint is a grant of its own, called with a key that does not
   expect((await linkGrants(store).authenticate(key))?.status).toBe("active");
 
   // Dropping a plan drops its limit; the name changes on its own.
-  expect(await link.updateEndpoint({ apiKey: KEY, grantId: grant.id, name: "Zed", credentialIds: ["key_openai"] })).toBe(true);
+  expect(await link.updateGrant({ apiKey: KEY, grantId: grant.id, name: "Zed", credentialIds: ["key_openai"] })).toBe(true);
   expect((await link.grants(KEY))[0]).toMatchObject({ appName: "Zed", credentialIds: ["key_openai"], limits: [] });
+  // A refused plan list leaves the name as it was.
+  expect(await codeOf(() => link.updateGrant({ apiKey: KEY, grantId: grant.id, name: "Vim", credentialIds: ["sub_someone_else"] })))
+    .toBe("invalid_request");
+  expect((await link.grants(KEY))[0]?.appName).toBe("Zed");
 
   // Revoking it stops every key.
   expect(await link.revokeGrant({ apiKey: KEY, grantId: grant.id })).toBe(true);

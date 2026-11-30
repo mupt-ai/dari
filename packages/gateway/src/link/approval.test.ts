@@ -97,6 +97,9 @@ function gateway(
     connections: async () => await (await send(new Request(`${BASE}/v1/link/connections`))).text(),
     manage: async (form: Record<string, string>) =>
       await send(new Request(`${BASE}/v1/link/connections`, { method: "POST", body: new URLSearchParams(form) })),
+    // The management API, with the gateway key.
+    api: async (path: string, method: string, body: unknown) =>
+      await send(new Request(`${BASE}${path}`, { method, headers: { authorization: "Bearer k", "content-type": "application/json" }, body: JSON.stringify(body) })),
   };
 }
 
@@ -310,6 +313,74 @@ test("the connections page sets a grant's spend limits, disconnects it, and remo
 
 // On a platform with accounts the user signs in first, and is that account:
 // the plans it already has are there to share, in any browser.
+// An app the user connected takes more from its pane on the connections page:
+// a plan or key they have, with a click, or a new one they connect for it.
+test("the connections page shares more with an app the user connected", async () => {
+  const browser = gateway([
+    jsonResponse({ access_token: "sk-ant-oat01-a", refresh_token: "r", expires_in: 3600, account: { email_address: "me@example.com" } }),
+    jsonResponse({ device_auth_id: "dev_1", user_code: "ABCD-1234" }),
+    jsonResponse({}, 403),
+    jsonResponse({ authorization_code: "code", code_verifier: "verifier" }),
+    jsonResponse({ access_token: codexAccessToken("acct_1"), refresh_token: "r2", expires_in: 3600 }),
+  ]);
+  await browser.submit({ connect: "anthropic_claude_code" });
+  const claude = await browser.page();
+  const state = new URL(/href="([^"]+)"/.exec(claude)![1]!.replaceAll("&amp;", "&")).searchParams.get("state")!;
+  await browser.submit({ decision: "complete", authorization_response: `code#${state}` });
+  await browser.submit({ connect: "vercel_token_pass" });
+  await browser.submit({ decision: "complete", authorization_response: "vck_pass" });
+  const choose = await browser.page();
+  const csrf = /name="csrf" value="([^"]+)"/.exec(choose)![1]!;
+  const [claudeId, passId] = [...choose.matchAll(/name="credential_id" value="([^"]+)"/g)].map((match) => match[1]!);
+  await browser.submit({ decision: "approve", csrf, credential_id: claudeId!, [`pct_${claudeId}`]: "25" });
+  const [grant] = browser.links.grants(null);
+  expect(grant!.credentialIds).toEqual([claudeId!]);
+
+  const adding = `/v1/link/connections?grant=${grant!.id}`;
+  expect(await browser.connections()).toContain(`href="${adding}"`);
+  const add = await (await browser.get(adding)).text();
+  expect(add).toContain(`Add To Notes App`);
+  // The plan it does not share is a click away. A second Claude account is not
+  // offered, as the app takes one per provider; ChatGPT and keys are.
+  expect(add).toContain(`name="share" value="${passId}"`);
+  expect(add).not.toContain('name="connect" value="anthropic_claude_code"');
+  expect(add).toContain('name="connect" value="openai_codex"');
+  expect(add).toContain('name="decision" value="keys"');
+
+  // A forged form shares nothing; the user's own adds the plan and keeps the limit.
+  await browser.manage({ csrf: "forged", grant_id: grant!.id, share: passId! });
+  expect(browser.links.grant(grant!.id)!.credentialIds).toEqual([claudeId!]);
+  const shared = await browser.manage({ csrf, grant_id: grant!.id, share: passId! });
+  expect(shared.headers.get("location")).toBe(`/v1/link/connections#${grant!.id}`);
+  expect(browser.links.grant(grant!.id)!.credentialIds.sort()).toEqual([claudeId!, passId!].sort());
+  expect(browser.links.grant(grant!.id)!.limits).toEqual([{ credentialId: claudeId!, maxPercent: 25 }]);
+
+  // A new ChatGPT plan joins the app once its sign-in finishes; the approval
+  // page does not pick up that sign-in.
+  const started = await browser.manage({ csrf, grant_id: grant!.id, connect: "openai_codex" });
+  expect(started.headers.get("location")).toBe(adding);
+  expect(await browser.page()).not.toContain("ABCD-1234");
+  const waiting = await (await browser.get(adding)).text();
+  expect(waiting).toContain("ABCD-1234");
+  expect(waiting).toContain('<meta http-equiv="refresh"');
+  const connected = await browser.get(adding);
+  expect(connected.headers.get("location")).toBe(`/v1/link/connections#${grant!.id}`);
+  expect(browser.links.grant(grant!.id)!.credentialIds).toHaveLength(3);
+  const after = await (await browser.get(adding)).text();
+  expect(after).not.toContain('name="share"');
+  expect(after).not.toContain('name="connect" value="openai_codex"');
+
+  // Close returns to the app's pane.
+  expect((await browser.manage({ csrf, grant_id: grant!.id, decision: "deny" })).headers.get("location"))
+    .toBe(`/v1/link/connections#${grant!.id}`);
+
+  // The API changes an app's plans too, but not its name.
+  const put = await browser.api(`/v1/link/grants/${grant!.id}`, "PUT", { credential_ids: [passId] });
+  expect(put.status).toBe(200);
+  expect(browser.links.grant(grant!.id)!).toMatchObject({ credentialIds: [passId!], limits: [] });
+  expect((await browser.api(`/v1/link/grants/${grant!.id}`, "PUT", { name: "Mine" })).status).toBe(400);
+});
+
 test("a user who signs in with their account finds the plans it has", async () => {
   const tickets = new Map<string, { subject: string; state: string; issuedAt: number }>();
   const browser = gateway([], {

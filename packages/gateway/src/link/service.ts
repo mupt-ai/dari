@@ -17,6 +17,7 @@ import type {
   LinkBudget,
   LinkBudgetStanding,
   LinkConnect,
+  LinkEvent,
   LinkGrant,
   LinkKeyProvider,
   LinkLimit,
@@ -157,9 +158,20 @@ export type LinkUsers = {
   completeConnect(subject: string | null, session: string, authorizationResponse: string): Promise<LinkPlanAdded | null>;
   /** Delete one of the user's plans or keys; false when they have none by that id. */
   removePlan(subject: string, credentialId: string): Promise<boolean>;
+  /** Optional. Receive each step of Link for product analytics (see LinkEvent). */
+  track?(event: LinkEvent): void;
 };
 
-export function linkPlatform(store: LinkStore, users: LinkUsers): LinkPlatform {
+export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatform {
+  // Analytics never fail a Link request.
+  const track = (event: LinkEvent) => {
+    try {
+      users.track?.(event);
+    } catch {
+      // Dropped.
+    }
+  };
+  const store = users.track === undefined ? linkStore : trackedStore(linkStore, track);
   const protocol = linkGrants(store);
 
   // A live grant of this user's; null for anyone else's.
@@ -246,6 +258,7 @@ export function linkPlatform(store: LinkStore, users: LinkUsers): LinkPlatform {
   return {
     httpRedirectHosts: users.httpRedirectHosts ?? [],
     approval: {
+      track,
       sessionSecret: () => users.sessionSecret(),
       ...(users.signIn === undefined ? {} : { signIn: users.signIn }),
       connectable: users.connectable,
@@ -260,7 +273,8 @@ export function linkPlatform(store: LinkStore, users: LinkUsers): LinkPlatform {
       startConnect: (kind) => users.startConnect(kind),
       completeConnect: (subject, session, response) => users.completeConnect(subject, session, response),
       async remove(subject, credentialId) {
-        if (!(await users.plans(subject)).some((plan) => plan.id === credentialId)) return false;
+        const plan = (await users.plans(subject)).find((candidate) => candidate.id === credentialId);
+        if (plan === undefined) return false;
         // Every app loses it first, and a grant left with nothing ends, so a
         // failure part way never leaves a grant on a deleted plan.
         for (const grant of await store.grants(subject)) {
@@ -269,7 +283,11 @@ export function linkPlatform(store: LinkStore, users: LinkUsers): LinkPlatform {
           if (left.length === 0) await revoke(grant.id);
           else await store.updateGrant(grant.id, { credentialIds: left });
         }
-        return await users.removePlan(subject, credentialId);
+        const removed = await users.removePlan(subject, credentialId);
+        if (removed) {
+          track({ name: "link.plan_removed", subject, clientId: null, session: null, properties: planProperties(plan) });
+        }
+        return removed;
       },
       async grant(subject, grantId) {
         const grant = await ownGrant(subject, grantId);
@@ -345,6 +363,13 @@ export function linkPlatform(store: LinkStore, users: LinkUsers): LinkPlatform {
       }
       const { record, clientSecret } = newLinkApp({ name, redirectUris, confidential: confidential === true });
       await users.registerApp(record, apiKey);
+      track({
+        name: "link.app_registered",
+        subject: null,
+        clientId: record.clientId,
+        session: null,
+        properties: { app_name: record.name, via: apiKey === undefined ? "open" : "api", confidential: record.confidential },
+      });
       const { clientSecretHash: _, ...app } = record;
       return { ...app, ...(clientSecret === undefined ? {} : { clientSecret }) };
     },
@@ -404,6 +429,7 @@ export function linkPlatform(store: LinkStore, users: LinkUsers): LinkPlatform {
       });
       const grant = await store.grant(grantId);
       if (grant === null) throw new Error("A new endpoint's grant was not stored.");
+      track(grantEvent("link.endpoint_created", grant));
       return { grant: await managedGrant(grant), key };
     },
     async updateGrant({ apiKey, grantId, name, credentialIds }) {
@@ -440,6 +466,52 @@ export function linkPlatform(store: LinkStore, users: LinkUsers): LinkPlatform {
     async revokeGrant({ apiKey, grantId }) {
       const subject = await users.manager(apiKey);
       return (await ownGrant(subject, grantId)) !== null && (await revoke(grantId));
+    },
+  };
+}
+
+/**
+ * The store, telling `track` of each grant its app's code exchange makes live
+ * and each grant that ends, by whichever rule ends it.
+ */
+function trackedStore(store: LinkStore, track: (event: LinkEvent) => void): LinkStore {
+  const tracked: LinkStore = Object.create(store);
+  tracked.redeemCode = async (request) => {
+    const grantId = await store.redeemCode(request);
+    if (grantId !== null) {
+      // Read after the tokens are stored, so the app is not kept waiting.
+      void Promise.resolve(store.grant(grantId))
+        .then((grant) => grant !== null && track(grantEvent("link.connected", grant)))
+        .catch(() => undefined);
+    }
+    return grantId;
+  };
+  tracked.revokeGrant = async (grantId, by, now) => {
+    const grant = await Promise.resolve(store.grant(grantId)).catch(() => null);
+    const revoked = await store.revokeGrant(grantId, by, now);
+    if (revoked && grant !== null) track(grantEvent("link.disconnected", grant, { by }));
+    return revoked;
+  };
+  return tracked;
+}
+
+/** How analytics name a plan or key: `plan` (its kind, or `api_key`) and `key_provider`. */
+export function planProperties(plan: Pick<LinkSubscription, "provider" | "apiKeyProvider">): LinkEvent["properties"] {
+  return { plan: plan.provider, key_provider: plan.apiKeyProvider ?? null };
+}
+
+function grantEvent(name: LinkEvent["name"], grant: LinkGrantRecord, properties: LinkEvent["properties"] = {}): LinkEvent {
+  return {
+    name,
+    subject: grant.subject,
+    clientId: grant.clientId,
+    session: null,
+    properties: {
+      grant_id: grant.id,
+      app_name: grant.appName,
+      endpoint: grant.clientId === LINK_PERSONAL_CLIENT_ID,
+      plan_count: grant.credentialIds.length,
+      ...properties,
     },
   };
 }

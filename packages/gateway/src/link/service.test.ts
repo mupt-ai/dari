@@ -2,10 +2,12 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 
 import { HttpError } from "../http/errors.js";
-import type { LinkLimit, LinkSubscription } from "../platform/platform.js";
+import type { LinkEvent, LinkLimit, LinkSubscription } from "../platform/platform.js";
 import { linkGrants } from "./grants.js";
 import { LINK_PERSONAL_CLIENT_ID, type LinkUsers, linkPlatform, linkTokenGrant } from "./service.js";
 import { SqliteLinkStore } from "./sqlite_store.js";
+import { pkceChallenge } from "./endpoints.js";
+import { addTestApp } from "./test_support.js";
 
 const USER = "lu_1";
 const KEY = "dak_personal";
@@ -21,8 +23,10 @@ const plan = (id: string, provider: string, apiKeyProvider?: string): LinkSubscr
   usage: [],
 });
 
-// A platform whose one user, behind `KEY`, has a ChatGPT plan and an OpenAI key.
+// A platform whose one user, behind `KEY`, has a ChatGPT plan and an OpenAI
+// key, and whose analytics receive `events`.
 function platform() {
+  const events: LinkEvent[] = [];
   const store = new SqliteLinkStore(new Database(":memory:"));
   const PLANS = [plan("sub_codex", "openai_codex"), plan("key_openai", "api_key", "openai")];
   const users = {
@@ -36,8 +40,11 @@ function platform() {
     async plansWithIds(ids: readonly string[]) {
       return PLANS.filter((entry) => ids.includes(entry.id));
     },
+    track(event: LinkEvent) {
+      events.push(event);
+    },
   } as unknown as LinkUsers;
-  return { store, users, codex: PLANS[0]!, link: linkPlatform(store, users) };
+  return { store, users, events, codex: PLANS[0]!, link: linkPlatform(store, users) };
 }
 
 function spent(store: SqliteLinkStore, grantId: string, credentialId: string, costUsd: number, at: Date) {
@@ -184,4 +191,22 @@ test("an endpoint with no limits still shows its plan's usage", async () => {
   codex.usage = [{ minutes: 300, utilization: 0.4, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }];
   const [standing] = (await link.grants(KEY)).find((entry) => entry.id === grant.id)!.spend;
   expect(standing).toMatchObject({ maxPercent: null, usedPercent: 40, reached: false });
+});
+
+test("analytics hear of a connection when its app exchanges the code, and of whoever ends it", async () => {
+  const { store, events, link } = platform();
+  const app = addTestApp(store, "Notes", ["https://notes.test/cb"]);
+  const request = { clientId: app.clientId, redirectUri: "https://notes.test/cb", codeChallenge: pkceChallenge("v".repeat(43)) };
+  const { code } = await link.approval.approve({ ...request, subject: USER, credentialIds: ["sub_codex"], budget: [], limits: [] });
+  expect(events).toEqual([]);
+
+  const { refreshToken } = await link.exchangeCode({ ...request, code });
+  await Bun.sleep(0);
+  await link.revokeToken({ clientId: app.clientId, token: refreshToken });
+
+  const grant = { subject: USER, clientId: app.clientId, session: null };
+  expect(events).toEqual([
+    { ...grant, name: "link.connected", properties: expect.objectContaining({ app_name: "Notes", endpoint: false, plan_count: 1 }) },
+    { ...grant, name: "link.disconnected", properties: expect.objectContaining({ by: "app" }) },
+  ]);
 });

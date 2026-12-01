@@ -522,6 +522,7 @@ export class RequestReporter {
       const link = a.credentials.link_grant_id
         ? {
             grantId: a.credentials.link_grant_id,
+            appId: a.credentials.link_app_id ?? null,
             thinking: outcome.providerExecution?.thinkingLevel ?? reasoningBucket,
             costUsd: costSource === null || !isRecord(usage?.cost) ? null : finiteNumber(usage.cost.total),
             credentialId: keySource === "subscription"

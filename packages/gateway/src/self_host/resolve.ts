@@ -183,6 +183,7 @@ export async function resolveSelfHostedRouter(
     provider_credentials: {},
     model_fallbacks: {},
     link_grant_id: grant?.id ?? null,
+    link_app_id: grant?.clientId ?? null,
     zdr: router?.zdr ?? false,
     speculative_routing: false,
     session_pinning: router?.sessionPinning ?? false,

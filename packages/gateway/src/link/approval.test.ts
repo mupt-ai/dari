@@ -14,7 +14,7 @@ import { SessionPinStore } from "../self_host/session_pin_store.js";
 import { SubscriptionStore } from "../self_host/subscriptions/index.js";
 import { codexAccessToken, fakeFetch, jsonResponse } from "../self_host/subscriptions/test_support.js";
 import { addTestApp, approveTestGrant } from "./test_support.js";
-import type { LinkSignIn } from "../platform/platform.js";
+import type { LinkEvent, LinkSignIn } from "../platform/platform.js";
 import { HttpError } from "../http/errors.js";
 import { ActivityStore } from "../self_host/activity_store.js";
 
@@ -48,9 +48,13 @@ function gateway(
     env: {},
     fetch: fakeFetch(responses),
   });
-  const withSignIn = (signIn: LinkSignIn | undefined) => signIn === undefined
-    ? selfHosted
-    : { ...selfHosted, link: { ...selfHosted.link!, approval: { ...selfHosted.link!.approval, signIn } } };
+  // The steps the pages report to analytics.
+  const events: LinkEvent[] = [];
+  const track = (event: LinkEvent) => { events.push(event); };
+  const withSignIn = (signIn: LinkSignIn | undefined) => ({
+    ...selfHosted,
+    link: { ...selfHosted.link!, approval: { ...selfHosted.link!.approval, track, ...(signIn === undefined ? {} : { signIn }) } },
+  });
   let platform = withSignIn(signIn);
   const app = addTestApp(links, "Notes App", [REDIRECT_URI], false);
   const params = {
@@ -78,6 +82,7 @@ function gateway(
     subscriptions,
     links,
     cookies,
+    events,
     // The same gateway with a sign-in added or taken away.
     setSignIn: (next: LinkSignIn | undefined) => { platform = withSignIn(next); },
     get: async (path: string) => await send(new Request(`${BASE}${path}`)),
@@ -183,6 +188,41 @@ test("a new user connects plans by signing in to their providers, then allows th
 
   browser.cookies.clear();
   expect(await browser.page()).toContain("Uses Dari To Connect");
+});
+
+// Analytics count one opening of Link as one funnel, however many steps and
+// redirects it takes.
+test("the page reports each step of one approval under one session", async () => {
+  const browser = gateway([
+    jsonResponse({ access_token: "sk-ant-oat01-a", refresh_token: "r", expires_in: 3600, account: { email_address: "me@example.com" } }),
+  ]);
+  await browser.page();
+  await browser.submit({ connect: "anthropic_claude_code" });
+  const state = new URL(/href="([^"]+)"/.exec(await browser.page())![1]!.replaceAll("&amp;", "&")).searchParams.get("state")!;
+  await browser.submit({ decision: "complete", authorization_response: `code#${state}` });
+  const choose = await browser.page();
+  const id = /name="credential_id" value="([^"]+)"/.exec(choose)![1]!;
+  await browser.submit({ decision: "approve", csrf: /name="csrf" value="([^"]+)"/.exec(choose)![1]!, credential_id: id });
+
+  expect(browser.events.map((event) => [event.name, event.properties.page ?? event.properties.plan ?? null])).toEqual([
+    ["link.page_viewed", "intro"],
+    ["link.plan_connect_started", "anthropic_claude_code"],
+    ["link.plan_connected", "anthropic_claude_code"],
+    ["link.page_viewed", "choose"],
+    ["link.approved", null],
+  ]);
+  expect(new Set(browser.events.map((event) => event.session)).size).toBe(1);
+  expect(browser.events[0]!.session).not.toBeNull();
+  // A user exists once their first plan makes them.
+  expect(browser.events[0]!.subject).toBeNull();
+  expect(browser.events.at(-1)).toMatchObject({
+    subject: expect.stringMatching(/^lu_/),
+    properties: { app_name: "Notes App", plans: ["anthropic_claude_code"], plan_count: 1, update: false },
+  });
+  // Another opening, with its own PKCE challenge, is another session.
+  const other = gateway([], undefined, { code_challenge: pkceChallenge("w".repeat(43)) });
+  await other.page();
+  expect(other.events[0]!.session).not.toBe(browser.events[0]!.session);
 });
 
 // A Token Pass is a key the user creates at Vercel, pasted on the page.

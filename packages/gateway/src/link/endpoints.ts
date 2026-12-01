@@ -73,6 +73,8 @@ import type {
   LinkClient,
   LinkConnect,
   LinkConnection,
+  LinkEvent,
+  LinkEventName,
   LinkPlanAdded,
   LinkGrantDetail,
   LinkSpend,
@@ -95,6 +97,7 @@ import { gatewayFor } from "../models/gateways.js";
 import { budgetBody, limitsBody, spendBody, validBudget, validLimits } from "./budget.js";
 import { catalogModelFor } from "./grant_access.js";
 import { registeredRedirect } from "./grants.js";
+import { planProperties } from "./service.js";
 import { requestTags } from "../runtime/request_tags.js";
 import type { ClientHarness, ResolvedRouter, SubscriptionKind } from "../types.js";
 import { CLIENT_HARNESSES } from "../harnesses/index.js";
@@ -1335,9 +1338,15 @@ async function authorizePage(link: LinkPlatform, request: Request, params: URLSe
 async function homePage(approval: LinkApprovalPage, authorize: AuthorizeRequest, session: Session | null): Promise<Response> {
   const current = await grantToUpdate(approval, authorize, session);
   if (current instanceof Response) return current;
-  if (session === null) return introPage(approval, authorize, approval.signIn?.phone === undefined ? undefined : {});
+  const track = approvalTrack(approval, authorize, session?.subject ?? null);
+  if (session === null) {
+    track("link.page_viewed", { page: "intro", signed_in: false });
+    return introPage(approval, authorize, approval.signIn?.phone === undefined ? undefined : {});
+  }
   const subscriptions = await approval.subscriptions(session.subject);
-  return shareable(authorize, subscriptions).length > 0
+  const choosing = shareable(authorize, subscriptions).length > 0;
+  track("link.page_viewed", { page: choosing ? "choose" : "intro", signed_in: true, plan_count: subscriptions.length });
+  return choosing
     ? await choosePage(approval, authorize, session, subscriptions, current)
     : introPage(approval, authorize);
 }
@@ -1373,15 +1382,19 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
   const back = { redirectUri: authorize.redirectUri, state: authorize.state, webMessage: authorize.webMessage };
   const secret = approval.sessionSecret();
   const session = sessionFrom(request, approval);
+  const track = approvalTrack(approval, authorize, session?.subject ?? null);
   if (session === null && approval.signIn !== undefined && !["deny", "sign_out"].includes(form.get("decision") ?? "")) {
     const phone = approval.signIn.phone;
-    return phone === undefined || form.get("decision") === "sign_in"
-      ? signIn(request, approval.signIn, secret, `${AUTHORIZE_PATH}?${authorizeQuery(authorize)}`)
-      : await phoneSignIn(request, approval, phone, authorize, form);
+    if (phone !== undefined && form.get("decision") !== "sign_in") return await phoneSignIn(request, approval, phone, authorize, form);
+    track("link.sign_in_started", { method: "dari" });
+    return signIn(request, approval.signIn, secret, `${AUTHORIZE_PATH}?${authorizeQuery(authorize)}`);
   }
   const endConnect = clearCookie(request, CONNECT_COOKIE);
   const decision = form.get("decision");
-  if (decision === "deny") return redirect(back, { error: "access_denied" }, [endConnect]);
+  if (decision === "deny") {
+    track("link.denied", {});
+    return redirect(back, { error: "access_denied" }, [endConnect]);
+  }
   if (decision === "sign_out") return signOut(request, approval, `${AUTHORIZE_PATH}?${authorizeQuery(authorize)}`);
   const step = await connectStep(approval, request, form, approvalFlow(approval, authorize), approvalSteps(approval, request, authorize, session));
   if (step !== null) return step;
@@ -1418,6 +1431,13 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
       budget: current?.budget ?? [],
       limits,
     });
+    const shared = subscriptions.filter((subscription) => credentialIds.includes(subscription.id)).map(planProperties);
+    track("link.approved", {
+      plans: [...new Set(shared.map((plan) => plan.plan as string))],
+      key_providers: shared.flatMap((plan) => (plan.key_provider === null ? [] : [plan.key_provider as string])),
+      plan_count: credentialIds.length,
+      limit_count: limits.length,
+    });
     return redirect(back, { code }, [endConnect]);
   } catch (error) {
     if (error instanceof HttpError && error.status === 400) {
@@ -1436,6 +1456,8 @@ type ConnectSteps = {
   grantId: string | null;
   next: (cookies: string[]) => Response;
   added: (plan: LinkPlanAdded) => Promise<Response>;
+  // Report a step to analytics; `subject` once a first plan makes the user.
+  track: (name: LinkEventName, properties: LinkEvent["properties"], subject?: string) => void;
 };
 
 function approvalSteps(approval: LinkApprovalPage, request: Request, authorize: AuthorizeRequest, session: Session | null): ConnectSteps {
@@ -1445,6 +1467,7 @@ function approvalSteps(approval: LinkApprovalPage, request: Request, authorize: 
     next: (cookies) => seeAuthorize(authorize, cookies),
     // The cookie remembers the user a first plan made.
     added: async (plan) => seeAuthorize(authorize, [userCookie(request, approval, plan.subject), clearCookie(request, CONNECT_COOKIE)]),
+    track: (name, properties, subject) => approvalTrack(approval, authorize, subject ?? session?.subject ?? null)(name, properties),
   };
 }
 
@@ -1463,9 +1486,9 @@ async function connectStep(
   const decision = form.get("decision");
   const keyProvider = flow.keys.find((provider) => provider.id === (form.get("key") ?? form.get("key_provider")));
   if (form.get("key") !== null && decision === null) {
-    return keyProvider === undefined
-      ? selectPage(flow, "Choose a provider to add a key for.", [endConnect], true)
-      : keyPage(flow, keyProvider, undefined, [endConnect]);
+    if (keyProvider === undefined) return selectPage(flow, "Choose a provider to add a key for.", [endConnect], true);
+    steps.track("link.plan_connect_started", { plan: API_KEY, key_provider: keyProvider.id });
+    return keyPage(flow, keyProvider, undefined, [endConnect]);
   }
   if (kind !== null) {
     if (!flow.kinds.includes(kind as SubscriptionKind)) return selectPage(flow, "Choose a subscription to connect.", [endConnect]);
@@ -1476,8 +1499,10 @@ async function connectStep(
       if (!(error instanceof HttpError)) throw error;
       // A gateway that cannot take subscriptions says why; anything else is the provider.
       const reason = error.code === "link_not_configured" ? error.message : `Could not reach ${KINDS[kind as SubscriptionKind].at}. Try again.`;
+      steps.track("link.plan_connect_failed", { plan: kind, key_provider: null, reason: error.code ?? "provider_unreachable" });
       return selectPage(flow, reason, [endConnect]);
     }
+    steps.track("link.plan_connect_started", { plan: kind, key_provider: null });
     return steps.next([
       signedCookie(
         request,
@@ -1505,8 +1530,10 @@ async function connectStep(
       added = await approval.addKey(steps.subject, keyProvider.id, apiKey);
     } catch (error) {
       if (!(error instanceof HttpError) || (error.status !== 400 && error.code !== "link_not_configured")) throw error;
+      steps.track("link.plan_connect_failed", { plan: API_KEY, key_provider: keyProvider.id, reason: error.code ?? "invalid_request" });
       return keyPage(flow, keyProvider, error.message);
     }
+    steps.track("link.plan_connected", { plan: API_KEY, key_provider: keyProvider.id }, added.subject);
     return await steps.added(added);
   }
   const connect = connectFrom(request, approval.sessionSecret(), steps.grantId);
@@ -1531,12 +1558,15 @@ async function finishConnect(
     connected = await approval.completeConnect(steps.subject, connect.session, authorizationResponse);
   } catch (error) {
     if (!(error instanceof HttpError) || error.status !== 400) throw error;
+    steps.track("link.plan_connect_failed", { plan: connect.kind, key_provider: null, reason: error.code ?? "invalid_request" });
     // A pasted code can be pasted again; a sign-in the provider ended starts over.
     return connect.userCode === null
       ? providerPage(flow, connect, error.message)
       : selectPage(flow, error.message, [clearCookie(request, CONNECT_COOKIE)]);
   }
-  return connected === null ? providerPage(flow, connect) : await steps.added(connected);
+  if (connected === null) return providerPage(flow, connect);
+  steps.track("link.plan_connected", { plan: connect.kind, key_provider: null }, connected.subject);
+  return await steps.added(connected);
 }
 
 /**
@@ -1614,6 +1644,8 @@ async function addToGrant(
       await approval.share(session.subject, grantId, [plan.credentialId]);
       return done;
     },
+    track: (name, properties) =>
+      approval.track({ name, subject: session.subject, clientId: null, session: null, properties: { ...properties, grant_id: grantId, page: "connections" } }),
   };
   if (form === null) {
     const connect = connectFrom(request, approval.sessionSecret(), grantId);
@@ -1867,6 +1899,15 @@ async function signedIn(approval: LinkApprovalPage, request: Request, params: UR
   if (signed === null || signed.state !== state || Date.now() - signed.issuedAt > TICKET_MS) {
     return page("Sign-In Expired", `<div class="body"><h1>Sign-In Expired</h1><p>Open Dari Link from the app again.</p></div>`, { status: 400 });
   }
+  const back = new URL(next, "http://link.invalid").searchParams;
+  const challenge = back.get("code_challenge");
+  approval.track({
+    name: "link.signed_in",
+    subject: signed.subject,
+    clientId: back.get("client_id"),
+    session: challenge === null ? null : linkSession(challenge, back.get("state")),
+    properties: { method: "dari" },
+  });
   const headers = new Headers({ Location: next, "Cache-Control": "no-store" });
   headers.append("Set-Cookie", userCookie(request, approval, signed.subject));
   headers.append("Set-Cookie", clearCookie(request, SIGN_IN_COOKIE));
@@ -2003,6 +2044,24 @@ function eventFor(authorize: AuthorizeRequest, step: LinkStep): PageEvent | unde
   };
 }
 
+// One opening of the approval page, for analytics: each of its steps carries
+// the request's PKCE challenge and state, which together name it.
+function linkSession(codeChallenge: string, state: string | null): string {
+  return createHash("sha256").update(`link_session\0${codeChallenge}\0${state ?? ""}`).digest("base64url").slice(0, 22);
+}
+
+// Report a step of one approval request to analytics.
+function approvalTrack(approval: LinkApprovalPage, authorize: AuthorizeRequest, subject: string | null) {
+  return (name: LinkEventName, properties: LinkEvent["properties"]) =>
+    approval.track({
+      name,
+      subject,
+      clientId: authorize.app.clientId,
+      session: linkSession(authorize.codeChallenge, authorize.state),
+      properties: { app_name: authorize.app.name, update: authorize.grantId !== null, ...properties },
+    });
+}
+
 // How a kind of plan reads on the page, and whose sign-in connects it. A
 // `pastedKey` plan connects with a key the user creates there instead.
 const KINDS: Record<SubscriptionKind, { name: string; plan: string; at: string; pastedKey?: true }> = {
@@ -2038,6 +2097,7 @@ async function phoneSignIn(
       if (!userFacing(error)) throw error;
       return introPage(approval, authorize, decision === "resend" ? { number, error: error.message } : { error: error.message });
     }
+    if (decision === "send_code") approvalTrack(approval, authorize, null)("link.sign_in_started", { method: "phone" });
     return introPage(approval, authorize, { number });
   }
   if (decision === "verify_code" && number !== null) {
@@ -2050,6 +2110,7 @@ async function phoneSignIn(
       if (!userFacing(error)) throw error;
       return introPage(approval, authorize, { number, error: error.message });
     }
+    approvalTrack(approval, authorize, subject)("link.signed_in", { method: "phone" });
     return seeAuthorize(authorize, [userCookie(request, approval, subject)]);
   }
   return introPage(approval, authorize, {});

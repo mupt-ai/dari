@@ -217,6 +217,47 @@ export type LinkPlatform = {
 };
 
 /**
+ * One step of Dari Link, for a platform's product analytics: what the
+ * approval pages showed and what the user chose there, and grants made live
+ * and ended. Never a token, key, secret, or what a user typed.
+ */
+export type LinkEvent = {
+  name: LinkEventName;
+  // The Link user, once known.
+  subject: string | null;
+  // The app the step is for; null for none (a plan removed on the connections page).
+  clientId: string | null;
+  // One opening of the approval page, the same across its steps and sign-in;
+  // null outside it.
+  session: string | null;
+  properties: Record<string, string | number | boolean | string[] | null>;
+};
+
+export type LinkEventName =
+  // The approval page shown: `page` is intro, choose, or provider.
+  | "link.page_viewed"
+  // Sign-in begun and done: `method` is dari or phone.
+  | "link.sign_in_started"
+  | "link.signed_in"
+  // Connecting one plan (`plan`) or API key (`key_provider`) begun, done, or refused (`reason`).
+  | "link.plan_connect_started"
+  | "link.plan_connected"
+  | "link.plan_connect_failed"
+  // The user approved the app (`plans`, `key_providers`, `update`) or denied it.
+  | "link.approved"
+  | "link.denied"
+  // A grant's code exchanged by its app: the connection is live.
+  | "link.connected"
+  // A grant ended: `by` is user, app, or reuse_detected.
+  | "link.disconnected"
+  // A user removed one of their plans or keys.
+  | "link.plan_removed"
+  // A user made a personal endpoint.
+  | "link.endpoint_created"
+  // An app registered through the gateway: `via` is api or open.
+  | "link.app_registered";
+
+/**
  * What the gateway's approval and connections pages need. The gateway
  * remembers the user in a signed cookie as a subject, so their plans are there
  * the next time an app asks and they manage their connections there. With
@@ -281,6 +322,8 @@ export type LinkApprovalPage = {
   disconnect(subject: string, grantId: string): Promise<boolean>;
   /** Replace one of the user's grants' monthly spend limits; false when they have none by that id. */
   setLimits(subject: string, grantId: string, limits: LinkLimit[]): Promise<boolean>;
+  /** Report one step of the pages to the platform's analytics (`LinkUsers.track`). Never throws. */
+  track(event: LinkEvent): void;
 };
 
 /**
@@ -641,7 +684,7 @@ export type RequestRecord = {
   tags: RequestTags;
   // Set for a Dari Link token's request: its grant, and the thinking the
   // provider was sent (as X-Dari-Thinking-Level reports it).
-  link?: { grantId: string; thinking: string | null; costUsd: number | null; credentialId: string | null };
+  link?: { grantId: string; appId: string | null; thinking: string | null; costUsd: number | null; credentialId: string | null };
   // The user's plan that served the request, when one did.
   subscriptionCredentialId?: string;
   // Hosted Dari served the request (as a provider), and logs it under this ID.

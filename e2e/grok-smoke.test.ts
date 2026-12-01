@@ -1,0 +1,11 @@
+import { expect, test } from "bun:test";
+import { DONE } from "./model.ts";
+import { DARI_ANTHROPIC_KEY, launch, ON_PLAN_CLAUDE } from "./stack.ts";
+
+test("Grok Build routes through saved CLI setup", async () => {
+  const result = await launch("grok", ["-p", "Say hello"], { model: ON_PLAN_CLAUDE, setUp: true });
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(result.stdout).toContain(DONE);
+  expect(result.calls.some((call) => call.token === DARI_ANTHROPIC_KEY)).toBe(true);
+  expect(result.dariRequests.some((headers) => headers["x-dari-client-harness"] === "grok_build")).toBe(true);
+}, 120_000);

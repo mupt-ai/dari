@@ -29,10 +29,10 @@ Install your preferred coding agent, then launch it through Dari:
 
 ```bash
 dari claude
-# Or: dari codex, dari opencode, dari pi, dari openclaw, dari hermes, dari agy
+# Or: dari codex, dari opencode, dari pi, dari agy
 ```
 
-The first launch asks where agents route, signs you in if needed, and offers to connect your Claude Code or ChatGPT subscription. No server setup is required for hosted Dari, the default.
+The first launch asks where agents route, signs you in if needed, and offers to connect a supported coding-agent subscription. No server setup is required for hosted Dari, the default. Grok Build, OpenClaw, and Hermes Agent use [saved setup](#use-your-agent) instead.
 
 ## How It Works
 
@@ -57,9 +57,11 @@ The agent must be on `PATH`, or set `DARI_<AGENT>_PATH`. Supported status lines 
 dari codex --org acme --router rtr_123 exec "Fix the failing tests"
 ```
 
-Without `--router` the launch uses that organization's router for the agent. `--org` uses your browser sign-in on hosted Dari, so it does not go with `DARI_API_KEY`, `DARI_ROUTING_API_KEY`, a gateway, or `--default`. OpenClaw and Hermes Agent route on their own setup, so they do not take it.
+Without `--router` the launch uses that organization's router for the agent. `--org` uses your browser sign-in on hosted Dari, so it does not go with `DARI_API_KEY`, `DARI_ROUTING_API_KEY`, a gateway, or `--default`. Grok Build, OpenClaw, and Hermes Agent route on their own setup, so they do not take it.
 
 **Running the agent directly.** A launch routes only its own session and leaves the agent's config alone. `dari setup <agent> --cli` (for `claude`, `codex`, `pi`, `opencode`, or `agy`) writes Dari into that agent's own config, so running it without `dari` routes the same way, then exits. The config follows `dari gateway setup` between routing modes and keeps your last `/model` choice while that model remains available; rerun it after changing the router's models. Codex 0.156 or newer is the exception on gateways new enough to serve it its own list: it reads its `/model` list from the router and keeps it current while it runs (after its next turn, or within five minutes). `dari setup codex --refresh` updates it at once, on any gateway. `dari setup <agent> --remove` undoes it and restores what was there. A local gateway must be running for direct runs: `dari gateway start`.
+
+**Grok Build CLI.** Run `dari setup grok --cli` first, then run `grok` or `dari grok`. Setup adds a single Dari model to `~/.grok/config.toml` (or `$GROK_HOME/config.toml`). Use `dari setup grok --cli --router <router>` to change the saved router and `dari setup grok --remove` to restore the previous default. This does not configure the desktop Agents Window.
 
 **Desktop apps.** `dari setup claude --desktop` writes Dari into the Claude app's config; pass `--cli --desktop` to set up `claude` and the app. The Codex app reads the same `config.toml` as `codex`, so either flag sets up both. OpenClaw and Hermes Agent route only through this setup, since their long-lived gateways read their own config: `dari openclaw` and `dari hermes` refuse to start until `dari setup <agent> --cli` has run. Muse Code has no setup: it fetches its model list from its endpoint's root, so it routes only through `dari muse`. Antigravity takes its model gateway only from its environment, so `dari setup agy --cli` saves it in `~/.gemini/dari-gateway.sh` and adds one line to your zsh or bash profile that reads it: new terminals give it to plain `agy`, and the Antigravity app reads it when it starts, so `--desktop` is the same setup.
 

@@ -427,7 +427,7 @@ func TestLaunchRunsThroughTheComputersGateway(t *testing.T) {
 func TestHostedLaunchListsModelsForEachHarness(t *testing.T) {
 	for _, tc := range []struct{ name, harness string }{
 		{"claude", "claude_code"}, {"codex", "codex"}, {"muse", "muse_code"},
-		{"opencode", "opencode"}, {"pi", "pi"}, {"openclaw", "openclaw"}, {"hermes", "hermes"}, {"agy", "antigravity"},
+		{"opencode", "opencode"}, {"pi", "pi"}, {"openclaw", "openclaw"}, {"hermes", "hermes"}, {"agy", "antigravity"}, {"grok", "grok_build"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			routing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

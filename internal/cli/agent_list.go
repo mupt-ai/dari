@@ -7,6 +7,7 @@ import (
 	"github.com/mupt-ai/dari/internal/cli/agents/antigravity"
 	"github.com/mupt-ai/dari/internal/cli/agents/claude"
 	"github.com/mupt-ai/dari/internal/cli/agents/codex"
+	"github.com/mupt-ai/dari/internal/cli/agents/grok"
 	"github.com/mupt-ai/dari/internal/cli/agents/hermes"
 	"github.com/mupt-ai/dari/internal/cli/agents/muse"
 	"github.com/mupt-ai/dari/internal/cli/agents/openclaw"
@@ -25,6 +26,7 @@ var agentList = []agents.Agent{
 	openclaw.Agent,
 	hermes.Agent,
 	antigravity.Agent,
+	grok.Agent,
 }
 
 // agentNamed is the agent `dari <name>` launches.

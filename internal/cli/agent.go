@@ -120,6 +120,10 @@ func runAgentLaunch(ctx context.Context, launch agentLaunch, stdin io.Reader, st
 			fmt.Fprintf(stderr, "%s routes on the setup in its own config, so --org does not apply to it; to move it, run `dari org switch` and then `dari setup %s --cli`\n", agent.Label, launch.name)
 			return 1
 		}
+		if agents.ArgsContainFlag(launch.args, "--router") || agents.ArgsContainFlag(launch.args, "--pay") || agents.ArgsContainFlag(launch.args, "--default") {
+			fmt.Fprintf(stderr, "%s routes on the setup in its own config; choose its router with `dari setup %s --cli --router <router>`\n", agent.Label, launch.name)
+			return 1
+		}
 		if cli, _ := agent.Setup.IsSetUp(ctx); !cli {
 			fmt.Fprintf(stderr, "%s routes through Dari only once it is set up; run `dari setup %s --cli` first\n", agent.Label, launch.name)
 			return 1

@@ -46,6 +46,7 @@ test("each resolve names the coding agent the request comes from", async () => {
   expect(await named("/v1/chat/completions", { "x-pi-session-id": "pi-session" }, CHAT)).toEqual(["pi"]);
   expect(await named("/v1/chat/completions", { "x-opencode-session-id": "ses_1" }, CHAT)).toEqual(["opencode"]);
   expect(await named("/v1/chat/completions", { "x-dari-client-harness": "hermes" }, CHAT)).toEqual(["hermes"]);
+  expect(await named("/v1/chat/completions", { "x-dari-client-harness": "grok_build" }, CHAT)).toEqual(["grok_build"]);
   expect(await named("/v1/messages", { "x-dari-client-harness": "openclaw", ...ANTHROPIC }, MESSAGES)).toEqual(["openclaw"]);
   expect(await named("/v1/chat/completions", {}, CHAT)).toEqual([undefined]);
 

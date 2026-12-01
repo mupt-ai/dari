@@ -626,7 +626,7 @@ func TestClaudeSetupWithoutDesktopLeavesTheApp(t *testing.T) {
 		t.Fatal("--setup-cli set up the Claude app")
 	}
 	err := runAgentSetup(context.Background(), agentLaunch{name: "pi", setupDesktop: true}, strings.NewReader(""), &stderr)
-	if err == nil || !strings.Contains(err.Error(), "Pi has no desktop app") {
+	if err == nil || !strings.Contains(err.Error(), "Dari does not configure a desktop app for Pi") {
 		t.Fatalf("pi --setup-desktop error = %v", err)
 	}
 }

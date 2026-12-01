@@ -49,7 +49,7 @@ func runAgentSetup(ctx context.Context, launch agentLaunch, stdin io.Reader, std
 		return errors.New("use either --remove or --cli/--desktop, not both")
 	}
 	if launch.setupDesktop && agent.Setup.Desktop == "" {
-		return fmt.Errorf("%s has no desktop app; use `dari setup %s --cli`", agent.Label, launch.name)
+		return fmt.Errorf("Dari does not configure a desktop app for %s; use `dari setup %s --cli`", agent.Label, launch.name)
 	}
 	// Setup takes the launch's router choice (--router, --pay, --default),
 	// which the routing step below reads, and no agent arguments.

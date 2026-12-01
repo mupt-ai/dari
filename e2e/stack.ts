@@ -65,7 +65,7 @@ const DARI_KEY = "dari_e2e_user_key";
 const ROOT = join(import.meta.dir, "..");
 const GATEWAY_MAIN = join(ROOT, "packages/gateway/src/self_host/main.ts");
 
-export type Agent = "claude" | "codex" | "opencode" | "pi" | "muse" | "agy" | "hermes" | "openclaw";
+export type Agent = "claude" | "codex" | "opencode" | "pi" | "muse" | "agy" | "hermes" | "openclaw" | "grok";
 
 /** One request as Activity shows it. */
 export type ActivityStep = {
@@ -321,6 +321,7 @@ export async function launch(agent: Agent, args: string[], options: {
     DISABLE_AUTOUPDATER: "1",
     OPENCODE_DISABLE_AUTOUPDATE: "1",
     MUSE_NO_AUTO_UPDATE: "1",
+    GROK_DISABLE_AUTOUPDATER: "1",
   };
   const run = async (command: string[], extra: Record<string, string> = {}, rpc?: "compact") => {
     const child = Bun.spawn(command, { cwd: work, env: { ...env, ...extra }, stdin: rpc ? "pipe" : "ignore", stdout: "pipe", stderr: "pipe" });

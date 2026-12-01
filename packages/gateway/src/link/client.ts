@@ -74,6 +74,12 @@ export type LinkPlan = {
   // Why the plan does or does not serve the app now, and when it will again.
   state: "ready" | "plan_limit" | "user_limit";
   available_at: string | null;
+  // What this app spent on it this calendar month (UTC): for a plan, at API prices.
+  spent_usd: number;
+  // The monthly dollar limit the user set on it for this app, and when the
+  // month renews; both null when it has none.
+  monthly_limit_usd: number | null;
+  limit_resets_at: string | null;
   // The models the plan serves its clients now: the name a request uses, and the display name.
   models: LinkModel[];
 };

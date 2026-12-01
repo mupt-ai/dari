@@ -94,7 +94,7 @@ import { DEFAULT_ROUTER_ALIAS } from "../platform/routing_contract.js";
 import { explicitModelId, explicitModelSlug } from "../protocol/input/router_model.js";
 import { CANONICAL_MODELS, canonicalModelName } from "../models/canonical.js";
 import { gatewayFor } from "../models/gateways.js";
-import { budgetBody, limitsBody, spendBody, validBudget, validLimits } from "./budget.js";
+import { budgetBody, limitsBody, nextMonthStart, spendBody, validBudget, validLimits } from "./budget.js";
 import { catalogModelFor } from "./grant_access.js";
 import { registeredRedirect } from "./grants.js";
 import { planProperties } from "./service.js";
@@ -988,8 +988,10 @@ async function grantBody(platform: GatewayPlatform, request: Request, accessToke
       const keyFor = subscription.apiKeyProvider;
       const kind = subscription.provider as SubscriptionKind;
       const client = keyFor === undefined ? subscriptionClient(kind) : undefined;
+      const spend = detail.spend.find((entry) => entry.credentialId === subscription.id);
+      const monthlyUsd = spend?.monthlyUsd ?? null;
       return {
-        ...planState(subscription, detail.spend.find((entry) => entry.credentialId === subscription.id), now),
+        ...planState(subscription, spend, now),
         id: subscription.id,
         kind: keyFor === undefined ? kind : API_KEY,
         // What to call it on screen: "Claude", "ChatGPT", "OpenRouter".
@@ -1008,6 +1010,11 @@ async function grantBody(platform: GatewayPlatform, request: Request, accessToke
           utilization: window.utilization,
           resets_at: window.resetsAt,
         })),
+        // The grant's spend on it this calendar month (UTC), and the monthly
+        // dollar limit the user set on it, which renews at the next month.
+        spent_usd: spend?.spentUsd ?? 0,
+        monthly_limit_usd: monthlyUsd,
+        limit_resets_at: monthlyUsd === null ? null : nextMonthStart(new Date(now)).toISOString(),
         // A key's provider's models; a plan's are the ones it has an offering
         // of, whoever makes them (every OpenCode Go model is another maker's).
         models: models(served.get(client))

@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 
+import type { LinkPlan } from "./client.js";
 import { pkceChallenge } from "./endpoints.js";
 import {
   authorizeUrl,
@@ -1400,6 +1401,11 @@ test("a plan or key at the limit the user set for the app reads user_limit until
     const { plans } = (await response.json()) as { plans: Array<{ id: string; state: string; available_at: string | null }> };
     return Object.fromEntries(plans.map((plan) => [plan.id, [plan.state, plan.available_at]]));
   };
+  const dollarLimits = async () => {
+    const response = await fetch(`${gateway.baseUrl}/v1/link/grant`, { headers: { authorization: `Bearer ${tokens.access_token!}` } });
+    const { plans } = (await response.json()) as { plans: Array<Pick<LinkPlan, "id" | "spent_usd" | "monthly_limit_usd" | "limit_resets_at">> };
+    return Object.fromEntries(plans.map((plan) => [plan.id, [plan.spent_usd, plan.monthly_limit_usd, plan.limit_resets_at]]));
+  };
   const limit = (limits: unknown[]) => fetch(`${gateway.baseUrl}/v1/link/grants/${tokens.grant_id}/limits`, {
     method: "PUT",
     headers: { authorization: `Bearer ${gateway.gatewayKey}`, "content-type": "application/json" },
@@ -1416,6 +1422,13 @@ test("a plan or key at the limit the user set for the app reads user_limit until
   const capped = await states();
   expect(capped[planId]).toEqual(["user_limit", expect.any(String)]);
   expect(capped[keyId]).toEqual(["user_limit", expect.any(String)]);
+  // Only the key has a dollar limit: the grant reports it, its spend, and the
+  // next month's start, when the key serves again.
+  const dollars = await dollarLimits();
+  expect(dollars[planId]).toEqual([expect.any(Number), null, null]);
+  expect(dollars[keyId]).toEqual([0, 0, capped[keyId]![1]]);
+  const now = new Date();
+  expect(capped[keyId]![1]).toBe(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString());
   const refused = await ask();
   expect(refused.status).toBe(424);
   const error = await errorOf(refused);

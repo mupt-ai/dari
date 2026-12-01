@@ -484,13 +484,17 @@ test("a child token serves its models, each at its pinned level, and nothing els
     .toMatchObject({ code: "invalid_grant" });
   expect(await refreshTokens({ ...client, refreshToken: child.accessToken }).catch((error: unknown) => error))
     .toMatchObject({ code: "invalid_grant" });
-  // Any model no granted plan could serve refuses the whole mint, and thinking
-  // is given once or once per model.
+  // Any model no granted plan could serve refuses the whole mint, saying why
+  // as a request would, and thinking is given once or once per model.
   expect(await childToken({
     ...client,
     accessToken: tokens.access_token!,
     models: [{ model: "openai/gpt-6.1-sol" }, { model: "anthropic/claude-sonnet-5-5" }],
-  }).catch((error: unknown) => error)).toMatchObject({ code: "invalid_target" });
+  }).catch((error: unknown) => error)).toMatchObject({
+    code: "model_not_granted",
+    status: 400,
+    message: "No plan or API key on this Dari Link grant serves 'anthropic/claude-sonnet-5-5'. GET /v1/link/grant lists the models it can use.",
+  });
   const mismatched = await token(gateway, {
     grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
     client_id: clientId,
@@ -980,11 +984,11 @@ test("a child token is minted from token storage, by the names a request uses", 
   expect(((await listed.json()) as { data: Array<{ id: string }> }).data.map((model) => model.id))
     .toEqual(["dari/model/anthropic/claude-haiku-4-5"]);
 
-  // A name the grant serves no model by, or a level the model lacks, is refused at mint.
-  for (const refused of [{ model: "gpt-nonexistent" }, { model: "anthropic/claude-sonnet-5-5", thinking: "minimal" }]) {
-    expect(await childToken({ ...client, ...storage, models: [refused] }).catch((error: unknown) => error))
-      .toMatchObject({ code: "invalid_target" });
-  }
+  // A name no catalog model has, or a level the model lacks, is refused at mint.
+  expect(await childToken({ ...client, ...storage, models: [{ model: "gpt-nonexistent" }] }).catch((error: unknown) => error))
+    .toMatchObject({ code: "model_not_granted", message: expect.stringContaining("No catalog model is named 'gpt-nonexistent'.") });
+  expect(await childToken({ ...client, ...storage, models: [{ model: "anthropic/claude-sonnet-5-5", thinking: "minimal" }] })
+    .catch((error: unknown) => error)).toMatchObject({ code: "invalid_target" });
 
   stored = null;
   expect(await childToken({ ...client, ...storage, models: [{ model: "gpt-6.1-sol" }] }).catch((error: unknown) => error))
@@ -1445,6 +1449,78 @@ test("a plan or key at the limit the user set for the app reads user_limit until
   expect((await limit([{ credential_id: planId, max_percent: 70 }])).status).toBe(200);
   gateway.setState({ limited: true });
   expect((await states())[planId]![0]).toBe("plan_limit");
+});
+
+// A model the grant cannot serve now says why, the same at mint as on a
+// request: never only that the grant has no such model.
+test("a model a grant cannot serve says why, at mint and on a request", async () => {
+  const gateway = await startStubGateway({ plans: ["openai_codex"], keys: ["anthropic", "openrouter"] });
+  stop = gateway.stop;
+  const [planId, keyId, openRouterId] = [gateway.planIds[0]!, gateway.keyIds[0]!, gateway.keyIds[1]!];
+  const { clientId, tokens } = await link(gateway, [planId, keyId, openRouterId]);
+  const client = { gatewayUrl: gateway.baseUrl, clientId, accessToken: tokens.access_token! };
+  const mint = (model: string) => childToken({ ...client, models: [{ model }] }).catch((error: unknown) => error as LinkError);
+  const claude = "anthropic/claude-sonnet-5-5";
+
+  // Keys at the limit the user set: their models say so, the plan's still serve.
+  await fetch(`${gateway.baseUrl}/v1/link/grants/${tokens.grant_id}/limits`, {
+    method: "PUT",
+    headers: { authorization: `Bearer ${gateway.gatewayKey}`, "content-type": "application/json" },
+    body: JSON.stringify({ limits: [{ credential_id: keyId, monthly_usd: 0 }, { credential_id: openRouterId, monthly_usd: 0 }] }),
+  });
+  const now = new Date();
+  const nextMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString();
+  const atLimit = `This Dari Link grant's Anthropic API key is at the $0 monthly limit the user set for this app. It is back at ${nextMonth}.`;
+  const refused = await chat(gateway, tokens.access_token!, `dari/model/${claude}`);
+  expect(refused.status).toBe(424);
+  expect(await errorOf(refused)).toMatchObject({ code: "grant_budget_exhausted", message: atLimit, resets_at: nextMonth });
+  expect(await mint(claude)).toMatchObject({ code: "grant_budget_exhausted", status: 400, message: atLimit, detail: { resets_at: nextMonth } });
+  // A gateway's model, which no catalog lists, says so too.
+  const viaGateway = "openrouter/openai/gpt-4o-mini";
+  const gatewayAtLimit = expect.stringContaining("OpenRouter API key is at the $0 monthly limit");
+  expect(await errorOf(await chat(gateway, tokens.access_token!, `dari/model/${viaGateway}`)))
+    .toMatchObject({ code: "grant_budget_exhausted", message: gatewayAtLimit });
+  expect(await mint(viaGateway)).toMatchObject({ code: "grant_budget_exhausted", message: gatewayAtLimit });
+  // A gateway's name alone names no model.
+  expect(await mint("openrouter")).toMatchObject({ code: "model_not_granted", status: 400 });
+  expect((await chat(gateway, tokens.access_token!, "dari/model/openai/gpt-6.1-sol")).status).toBe(200);
+
+  // The plan at its own usage limit.
+  gateway.setState({ limited: true });
+  expect(await mint("openai/gpt-6.1-sol")).toMatchObject({
+    code: "subscription_exhausted",
+    message: expect.stringContaining("The ChatGPT Plus/Pro subscriptions this Dari Link grant may use are at their usage limits."),
+    detail: { resets_at: expect.any(String) },
+  });
+  gateway.setState({});
+
+  // A revoked grant says who ended it.
+  await revokeToken({ gatewayUrl: gateway.baseUrl, clientId, token: tokens.refresh_token! });
+  const revoked = await mint("openai/gpt-6.1-sol");
+  expect(revoked).toMatchObject({ code: "grant_revoked", message: "The app revoked this Dari Link grant. The user must link again." });
+  expect((revoked as LinkError).unlinked).toBe(true);
+});
+
+// Of several reasons a model is not served, the most telling: a key at the
+// user's limit over a plan only another client may use, and a plan at its
+// own limit over that, whichever client asks.
+test("a refusal names the most telling reason", async () => {
+  const gateway = await startStubGateway({ plans: ["anthropic_claude_code"], keys: ["anthropic"] });
+  stop = gateway.stop;
+  const [planId, keyId] = [gateway.planIds[0]!, gateway.keyIds[0]!];
+  const { clientId, tokens } = await link(gateway, [planId, keyId], { client: "claude_code" });
+  const claude = "anthropic/claude-sonnet-5-5";
+  await fetch(`${gateway.baseUrl}/v1/link/grants/${tokens.grant_id}/limits`, {
+    method: "PUT",
+    headers: { authorization: `Bearer ${gateway.gatewayKey}`, "content-type": "application/json" },
+    body: JSON.stringify({ limits: [{ credential_id: keyId, monthly_usd: 0 }] }),
+  });
+  expect(await errorOf(await chat(gateway, tokens.access_token!, `dari/model/${claude}`)))
+    .toMatchObject({ code: "grant_budget_exhausted", message: expect.stringContaining("Anthropic API key is at the $0 monthly limit") });
+
+  gateway.setState({ limited: true });
+  expect(await childToken({ gatewayUrl: gateway.baseUrl, clientId, accessToken: tokens.access_token!, models: [{ model: claude }] })
+    .catch((error: unknown) => error)).toMatchObject({ code: "subscription_exhausted" });
 });
 
 // /v1/link/usage as the wire carries it.

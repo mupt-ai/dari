@@ -63,7 +63,7 @@ import { isReasoningEffort, providerForModel } from "@mupt-ai/dari-router/policy
 
 import { bearerToken } from "../http/auth.js";
 import { errorResponse, HttpError } from "../http/errors.js";
-import { SUBSCRIPTION_PLAN_LABELS } from "./errors.js";
+import { linkUnavailableError, modelNotGranted, mostTelling, noSuchModel, SUBSCRIPTION_PLAN_LABELS } from "./errors.js";
 import { modelSubscriptions, subscriptionClient } from "../models/subscriptions.js";
 import type {
   GatewayPlatform,
@@ -93,7 +93,7 @@ import type {
 import { DEFAULT_ROUTER_ALIAS } from "../platform/routing_contract.js";
 import { explicitModelId, explicitModelSlug } from "../protocol/input/router_model.js";
 import { CANONICAL_MODELS, canonicalModelName } from "../models/canonical.js";
-import { gatewayFor } from "../models/gateways.js";
+import { gatewayFor, isGatewayModel } from "../models/gateways.js";
 import { budgetBody, limitsBody, nextMonthStart, spendBody, validBudget, validLimits } from "./budget.js";
 import { catalogModelFor } from "./grant_access.js";
 import { registeredRedirect } from "./grants.js";
@@ -737,7 +737,9 @@ async function token(platform: GatewayPlatform, link: LinkPlatform, request: Req
  * is served at (see below); `expires_in` is 60 seconds to 12 hours (default
  * 1 hour); `tags` labels its requests like the X-Dari-Tags header. Every
  * model is checked at mint: one the grant cannot serve refuses the whole
- * mint with `invalid_target`.
+ * mint with `invalid_target`, and `error_code` (with `resets_at` when known)
+ * says why as a request would: `model_not_granted`, `subscription_exhausted`,
+ * `grant_budget_exhausted`, or `subscription_client_mismatch`.
  */
 async function childToken(
   platform: GatewayPlatform,
@@ -767,11 +769,9 @@ async function childToken(
     const level = levels.length === 0 ? undefined : levels.length === 1 ? levels[0] : levels[index];
     return level === "default" ? undefined : level;
   };
-  if (names.some((_, index) => {
-    const level = thinkingFor(index);
-    return level !== undefined && !isReasoningEffort(level);
-  })) {
-    return oauthError("invalid_request", "thinking must be a thinking level, such as low or high, or default.");
+  const badLevel = names.map((_, index) => thinkingFor(index)).find((level) => level !== undefined && !isReasoningEffort(level));
+  if (badLevel !== undefined) {
+    return oauthError("invalid_request", `thinking '${badLevel}' is not a thinking level: give one such as low or high, or default.`);
   }
   const expiresIn = body.has("expires_in") ? Number(body.get("expires_in")) : CHILD_TOKEN_DEFAULT_SECONDS;
   if (!Number.isInteger(expiresIn) || expiresIn < 60 || expiresIn > CHILD_TOKEN_MAX_SECONDS) {
@@ -785,17 +785,39 @@ async function childToken(
   }
   // The grant must hold a plan for the model's provider; whether that plan
   // can serve is decided on each request.
-  const detail = await grantOf(link, subjectToken);
-  if (detail === null) {
+  let detail: LinkGrantDetail;
+  try {
+    detail = await link.grant(subjectToken);
+  } catch (error) {
+    if (!(error instanceof HttpError) || (error.status !== 401 && error.status !== 403)) throw error;
+    // A grant that was revoked, or a token that expired, says which.
+    if (error.code === "grant_revoked" || error.code === "link_token_expired") return refusedWith("invalid_grant", error);
     return oauthError("invalid_grant", "subject_token must be a live access token of this client's grant.");
   }
   // The model must be one the grant serves some client now, by the names a
   // request may use (a catalog id, its bare form, or a dated snapshot), at a
   // level it offers.
-  const served = await Promise.all(
+  const resolved = await Promise.all(
     [undefined, ...detail.subscriptions.map((plan) => subscriptionClient(plan.provider as SubscriptionKind))]
-      .map(async (harness) => await servedRouter(platform, subjectToken, harness)),
+      .map(async (harness) => await servedRouterOrRefusal(platform, subjectToken, harness)),
   );
+  const served = resolved.filter((router): router is ResolvedRouter => !(router instanceof HttpError));
+  // Why a name the grant does not serve now is not served: no such model, the
+  // plans or keys serving it are at a limit, or the grant holds none.
+  const whyNot = (name: string): HttpError => {
+    // A catalog model, or a gateway's model by its full id.
+    const known = catalogModelFor(name, CANONICAL_MODELS.map((entry) => entry.id))
+      ?? (isGatewayModel(name) ? name : null);
+    if (known === null) return noSuchModel(name);
+    // Each client's reason, and a grant no client is served says why as a
+    // request would: the most telling of them, whichever client it is for.
+    const causes = served.flatMap((router) => {
+      const cause = router.link_unavailable?.[known] ?? router.link_unavailable?.[providerForModel(known)];
+      return cause === undefined ? [] : [linkUnavailableError(cause)];
+    });
+    if (served.length === 0) causes.push(...resolved.filter((router): router is HttpError => router instanceof HttpError));
+    return mostTelling(causes) ?? modelNotGranted(known);
+  };
   const servable = [...new Set(served.flatMap((router) => router?.link_models ?? []))];
   // A gateway the grant holds a key for serves any model of its own, by full id.
   const gateways = new Set(served.flatMap((router) => Object.keys(router?.link_key_gateways ?? {})));
@@ -807,9 +829,7 @@ async function childToken(
   const models: Array<{ model: string; thinking?: string }> = [];
   for (const [index, name] of names.entries()) {
     const model = catalogModelFor(name, servable) ?? gatewayModel(name);
-    if (model === null) {
-      return oauthError("invalid_target", `This grant serves no model '${name}' now. GET /v1/link/grant lists its models.`);
-    }
+    if (model === null) return refusedWith("invalid_target", whyNot(name));
     if (models.some((entry) => entry.model === model)) {
       return oauthError("invalid_target", `'${model}' is named twice.`);
     }
@@ -833,17 +853,6 @@ async function childToken(
     },
     { headers: { "Cache-Control": "no-store", Pragma: "no-cache" } },
   );
-}
-
-// The grant a subject token belongs to, or null when the token is dead or is
-// not a grant's access token.
-async function grantOf(link: LinkPlatform, accessToken: string): Promise<LinkGrantDetail | null> {
-  try {
-    return await link.grant(accessToken);
-  } catch (error) {
-    if (error instanceof HttpError && (error.status === 401 || error.status === 403)) return null;
-    throw error;
-  }
 }
 
 // RFC 7009: the app ends its own grant, as when its user disconnects there.
@@ -1078,6 +1087,16 @@ async function servedRouter(
   accessToken: string,
   clientHarness: ClientHarness | undefined,
 ): Promise<ResolvedRouter | null> {
+  const served = await servedRouterOrRefusal(platform, accessToken, clientHarness);
+  return served instanceof HttpError ? null : served;
+}
+
+// The same, or the 424 that says why the grant serves that client nothing now.
+async function servedRouterOrRefusal(
+  platform: GatewayPlatform,
+  accessToken: string,
+  clientHarness: ClientHarness | undefined,
+): Promise<ResolvedRouter | HttpError> {
   try {
     return await platform.resolveRouter({
       routerId: DEFAULT_ROUTER_ALIAS,
@@ -1086,9 +1105,15 @@ async function servedRouter(
       ...(clientHarness ? { clientHarness } : {}),
     });
   } catch (error) {
-    if (error instanceof HttpError && error.status === 424) return null;
+    if (error instanceof HttpError && error.status === 424) return error;
     throw error;
   }
+}
+
+// A Link refusal in the OAuth shape: its code as `error_code`, with its
+// fields (`resets_at`) and headers (Retry-After).
+function refusedWith(error: string, cause: HttpError): Response {
+  return oauthError(error, cause.message, 400, cause.headers ?? {}, cause.code, cause.body);
 }
 
 /**
@@ -1115,9 +1140,10 @@ function oauthError(
   status = 400,
   headers: Record<string, string> = {},
   errorCode?: string,
+  fields: Record<string, unknown> = {},
 ): Response {
   return Response.json(
-    { error, ...(errorCode === undefined ? {} : { error_code: errorCode }), error_description: description },
+    { error, ...(errorCode === undefined ? {} : { error_code: errorCode }), error_description: description, ...fields },
     { status, headers: { "Cache-Control": "no-store", ...headers } },
   );
 }

@@ -370,7 +370,10 @@ for (const [keySource, code] of [
       expect(response.status).toBe(502);
       const body = await response.text();
       expect(body).toContain(code);
-      if (keySource === "user") expect(body).toContain("Your openai API key was rejected (401)");
+      // The provider's own words, not its raw body.
+      expect(body).toContain(keySource === "user"
+        ? "OpenAI rejected your API key (401): Your API key has expired. Update it"
+        : "OpenAI returned an error: Your API key has expired.");
     } finally {
       globalThis.fetch = recording;
     }

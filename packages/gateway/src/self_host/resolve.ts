@@ -22,7 +22,7 @@ import {
 import { CANONICAL_MODELS, otherModelProviders, providerModel } from "../models/canonical.js";
 import { gatewayFor } from "../models/gateways.js";
 import { candidatesFor, DEFAULT_RESET_MIN_HOURS, SELF_HOSTED_DEFAULT_SOURCES, type PlanOption, type Source } from "../models/sources.js";
-import { linkNothingServed, plansExhausted, providersUnavailable } from "../link/errors.js";
+import { linkNothingServed, plansExhausted, providersUnavailable, withUserLimits } from "../link/errors.js";
 import { buildModel, pi, registeredModelPrice } from "../providers/pi.js";
 import type {
   LinkUnavailable,
@@ -42,7 +42,7 @@ import {
 import type { ActiveLinkGrant } from "../link/grants.js";
 import type { HostedConnection } from "./connected.js";
 import type { SqliteLinkStore } from "../link/sqlite_store.js";
-import { linkSubscription } from "../link/self_hosted.js";
+import { linkPlansWithIds } from "../link/self_hosted.js";
 import { linkTokenGrant } from "../link/service.js";
 import type { RouterModelStore } from "./router_models.js";
 import { servedRouter, type RouterSpecStore } from "./router_specs.js";
@@ -113,7 +113,7 @@ export async function resolveSelfHostedRouter(
   request: ResolveRouterRequest,
 ): Promise<ResolvedRouter> {
   const keyIndex = gatewayKeyIndex(deps.gatewayKeys, request.apiKey);
-  const grant = keyIndex === null ? await linkTokenGrant(deps.links, { plansWithIds: async (ids) => deps.subscriptions.withIds(new Set(ids)).map(linkSubscription) }, request.apiKey) : null;
+  const grant = keyIndex === null ? await linkTokenGrant(deps.links, { plansWithIds: async (ids) => linkPlansWithIds(deps, ids) }, request.apiKey) : null;
   if (keyIndex === null && grant === null) {
     throw new HttpError(401, "Missing or invalid gateway key or Dari Link access token.", "authentication_error");
   }
@@ -314,11 +314,14 @@ export async function resolveSelfHostedRouter(
   const linkUnavailable = grant === null
     ? {}
     : {
-        ...providersUnavailable(
-          granted.map((credential) => ({ kind: credential.provider, unavailableUntil: credential.unavailableUntil })),
-          unserved,
-          request.clientHarness,
-          now,
+        ...withUserLimits(
+          providersUnavailable(
+            granted.map((credential) => ({ kind: credential.provider, unavailableUntil: credential.unavailableUntil })),
+            unserved,
+            request.clientHarness,
+            now,
+          ),
+          grant.limited,
         ),
         ...modelsUnavailable,
       };

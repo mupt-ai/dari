@@ -305,14 +305,14 @@ A sandbox given a child token needs to reach only the gateway's host (for hosted
 | --- | --- | --- | --- |
 | 400 | `invalid_grant` | The code or refresh token is used, expired, or revoked | Send the user through approval again |
 | 400 | `invalid_grant` + `error_code: refresh_race` | Another request rotated this refresh token a moment ago | Use the tokens that request saved |
-| 400 | `invalid_target` | The grant serves no model by the child token's `model` now, or the model lacks its `thinking` level | Mint for a model in the grant's `models`, at a level it offers |
+| 400 | `invalid_target` | The grant serves no model by the child token's `model` now, or the model lacks its `thinking` level; `error_code` (and `resets_at`) says why a model is not served, as the 424 codes below do | Act on `error_code`, or mint for a model in the grant's `models`, at a level it offers |
 | 400 | `invalid_request`, `unsupported_grant_type` | A missing or malformed parameter | Fix the request |
 | 401 | `invalid_client` | Unknown client, or a missing or wrong client secret | Check the client id and secret |
 | 401 | `link_token_expired` | The access or child token passed its expiry | Refresh (or mint a new child token) and retry |
 | 401 | `grant_revoked` | The grant is gone; `revoked_by` is `user`, `app`, or `reuse_detected`, and `revoked_at` says when | Show the user Reconnect |
 | 403 | `permission_denied` | A child token read the grant or its usage | Use the access token |
 | 400 | `thinking_level_unavailable`, `unsupported_reasoning_effort` | The model does not offer the level the request names | Name a level the model supports |
-| 424 | `grant_budget_exhausted` | The plans that serve this client are at the budget the user set for this app; `resets_at` and `Retry-After` say when the first is back, when known | Wait for the window, or ask the user to raise the budget |
+| 424 | `grant_budget_exhausted` | The grant is at the token budget the user set for this app, or the plans and keys that serve the request are at the limits the user set for it; `resets_at` and `Retry-After` say when the first is back, when known | Wait for the window, or ask the user to raise the budget |
 | 424 | `subscription_exhausted` | The plans that serve this client are at their limits; `resets_at` and `Retry-After` say when the first is back, when known | Wait, or ask the user for another plan |
 | 424 | `subscription_client_mismatch` | The granted plans serve only another client | Ask the user to grant a plan that serves any app |
 | 424 | `model_not_granted` | The name is no catalog model, or no granted plan serves it, or any model the router lists | Name a model in the grant's `models` |

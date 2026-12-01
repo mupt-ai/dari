@@ -78,6 +78,39 @@ export function providerFailureMessage(message: Record<string, unknown>): string
   return detail ? scrubSecrets(detail) : "Provider request failed.";
 }
 
+const PROVIDER_STATUS = "provider_status";
+
+/** Mark a failure with the HTTP status the provider answered, when known. */
+export function failureWithStatus(failure: Record<string, unknown>, status: number | undefined): Record<string, unknown> {
+  return status === undefined ? failure : { ...failure, [PROVIDER_STATUS]: status };
+}
+
+/**
+ * A provider failure in the provider's own words: the message inside an
+ * SDK's `429 {"error":{"message":...}}`, and the status when it has one.
+ */
+export function providerRefusal(message: Record<string, unknown>): { status: number | null; text: string } {
+  const raw = providerFailureMessage(message).trim();
+  const leading = /^(\d{3})\b\s*/.exec(raw) ?? /\bstatus:? (\d{3})\b/i.exec(raw);
+  const marked = message[PROVIDER_STATUS];
+  let status = typeof marked === "number" ? marked : leading ? Number(leading[1]) : null;
+  let text = /^\d{3}\b/.test(raw) ? raw.slice(leading![0].length) : raw;
+  const at = text.search(/[[{]/);
+  if (at >= 0) {
+    try {
+      const parsed: unknown = JSON.parse(text.slice(at));
+      const body = Array.isArray(parsed) ? parsed[0] : parsed;
+      const error = isRecord(body) && isRecord(body.error) ? body.error : body;
+      const words = isRecord(error) ? stringValue(error.message) : undefined;
+      if (words) text = words;
+      if (status === null && isRecord(error) && typeof error.code === "number") status = error.code;
+    } catch {
+      // Not JSON: the text stays as the provider sent it.
+    }
+  }
+  return { status, text: text.trim() || "Provider request failed." };
+}
+
 function stringValue(value: unknown): string | undefined {
   return typeof value === "string" && value ? value : undefined;
 }

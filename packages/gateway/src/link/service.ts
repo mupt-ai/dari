@@ -36,7 +36,14 @@ import {
   overBudgetUntil,
   usesSince,
 } from "./budget.js";
-import { budgetExhausted, limitsReached, linkGrantRevoked, linkTokenExpired, linkUnavailableError } from "./errors.js";
+import {
+  budgetExhausted,
+  limitsReached,
+  linkGrantRevoked,
+  linkTokenExpired,
+  linkUnavailableError,
+  userLimitsReached,
+} from "./errors.js";
 import {
   type ActiveLinkGrant,
   LINK_CLIENT_SECRET_PREFIX,
@@ -561,7 +568,8 @@ export function newLinkClientSecret(): { secret: string; hash: string } {
 
 /**
  * The grant a link token serves a request for: null when the key is no link
- * token. Its plans and keys at their limit are left out. Throws the 401 a dead
+ * token. Its plans and keys at their limit are left out, and `limited` says
+ * why for the providers they serve. Throws the 401 a dead
  * token gets, and the 424 a grant at its budget, or with every plan and key at
  * its limit, gets until it serves again.
  */
@@ -590,7 +598,14 @@ export async function linkTokenGrant(
   if (credentialIds.size === 0) {
     throw linkUnavailableError(limitsReached(new Date(Math.min(...reached.map((entry) => Date.parse(entry.resetsAt!))))));
   }
-  return { ...grant, credentialIds };
+  // What the plans and keys left out serve, so a request for their models
+  // says why rather than that the grant has none.
+  const known = plans.length > 0 ? plans : await users.plansWithIds(reached.map((entry) => entry.credentialId));
+  const limited = userLimitsReached(reached.flatMap((spend) => {
+    const plan = known.find((candidate) => candidate.id === spend.credentialId);
+    return plan === undefined ? [] : [{ plan, spend }];
+  }));
+  return { ...grant, credentialIds, limited };
 }
 
 function endpointName(name: string): string {

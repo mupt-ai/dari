@@ -80,13 +80,7 @@ export function selfHostedLink(
     async plans(subject) {
       return [...deps.subscriptions.owned(subject).map(linkSubscription), ...deps.links.keys(subject).map(linkKey)];
     },
-    async plansWithIds(ids) {
-      const wanted = new Set(ids);
-      return [
-        ...deps.subscriptions.withIds(wanted).map(linkSubscription),
-        ...deps.links.keysWithIds(wanted).map(linkKey),
-      ];
-    },
+    plansWithIds: async (ids) => linkPlansWithIds(deps, ids),
     async addKey(subject, provider, apiKey) {
       requireEncryption();
       const name = keyProviders.find((candidate) => candidate.id === provider)!.name;
@@ -166,6 +160,18 @@ export function selfHostedLink(
         : deps.links.removeKey(subject, credentialId);
     },
   });
+}
+
+/** The user's plans and API keys with these ids, as Dari Link shows them. */
+export function linkPlansWithIds(
+  deps: Pick<SelfHostedResolverDeps, "subscriptions" | "links">,
+  ids: Iterable<string>,
+): LinkSubscription[] {
+  const wanted = new Set(ids);
+  return [
+    ...deps.subscriptions.withIds(wanted).map(linkSubscription),
+    ...deps.links.keysWithIds(wanted).map(linkKey),
+  ];
 }
 
 // An API key as the approval page and the app see it: never the key itself.

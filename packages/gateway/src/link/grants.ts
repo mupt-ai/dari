@@ -21,6 +21,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 import { HttpError } from "../http/errors.js";
 import { linkGrantRevoked, linkTokenExpired } from "./errors.js";
+import type { LinkUnavailable } from "../types.js";
 import type {
   LinkApp,
   LinkBudget,
@@ -67,6 +68,9 @@ export type ActiveLinkGrant = {
   // Set for a child token: the models it serves, each with its pinned thinking.
   pins?: LinkPin[];
   tags?: Record<string, string>;
+  // Why the plans and keys left out of `credentialIds` for being at the
+  // limits the user set are not served, by the model provider they serve.
+  limited?: Record<string, LinkUnavailable>;
 };
 
 /** What a presented link token is; null when it is not one the platform issued. */

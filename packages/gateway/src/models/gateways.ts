@@ -56,6 +56,12 @@ const GATEWAYS: Record<string, Gateway> = {
 /** The gateways a Dari Link user can add an API key for. */
 export const LINK_KEY_GATEWAYS: readonly string[] = Object.keys(GATEWAYS);
 
+/** A gateway's model by its full id, `<gateway>/<model>`. */
+export function isGatewayModel(name: string): boolean {
+  const slash = name.indexOf("/");
+  return slash > 0 && slash < name.length - 1 && gatewayFor(name.slice(0, slash)) !== undefined;
+}
+
 export function gatewayFor(provider: unknown): Gateway | undefined {
   return typeof provider === "string" ? GATEWAYS[provider.toLowerCase()] : undefined;
 }

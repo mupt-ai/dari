@@ -13,11 +13,14 @@ import {
 import {
   credentialRejectionFromFailure,
   failureWithCredentialRejection,
+  failureWithStatus,
   isProviderFailureMessage,
   providerFailureFromCaught,
   providerFailureFromTerminal,
   providerFailureMessage,
+  providerRefusal,
 } from "../runtime/provider_stream_outcome.js";
+import { providerLabel } from "../models/provider_defaults.js";
 import {
   reportedExecution,
   type ReportableProviderOutcome,
@@ -508,22 +511,28 @@ async function throwProviderFailure(args: {
   ) {
     throw new HttpError(400, providerFailureMessage(result.failure), "context_length_exceeded");
   }
+  const refusal = providerRefusal(result.failure);
   const rejected = credentialRejectionFromFailure(result.failure);
   if (rejected !== null) {
     const accountsUrl = gatewayPlatform().accountsUrl;
+    // A Dari Link app's user fixes the key in Dari, not with the CLI.
+    const viaLink = result.choice.execution.linkGrantId !== undefined;
+    const whose = viaLink ? "the API key this Dari Link grant uses" : "your API key";
+    const fix = viaLink
+      ? "The user must update it in Dari."
+      : accountsUrl ? `Update it at ${accountsUrl}.` : "Update it with `dari accounts`.";
     throw new HttpError(
       502,
-      `Your ${rejected.provider} API key was rejected (${rejected.status}): `
-        + `${providerFailureMessage(result.failure)} `
-        + (accountsUrl ? `Update it at ${accountsUrl}.` : "Update it with `dari accounts`."),
+      `${providerLabel(rejected.provider)} rejected ${whose} (${rejected.status}): ${sentence(refusal.text)} ${fix}`,
       "provider_credential_rejected",
     );
   }
   // Hosted Dari's refusal (a plan at its limit, a router it cannot serve)
   // reaches the client as hosted worded it.
+  const provider = providerLabel(result.choice.execution.provider);
   throw hostedRefusalError(result.failure) ?? new HttpError(
     502,
-    providerFailureMessage(result.failure),
+    `${provider} returned an error${refusal.status === null ? "" : ` (${refusal.status})`}: ${refusal.text}`,
     "provider_execution_failed",
   );
 }
@@ -821,7 +830,7 @@ async function providerFailedAttempt(
         ? failureWithCredentialRejection(message, { provider: execution.provider, status })
         : execution.provider === HOSTED_DARI_PROVIDER
           ? failureWithHostedRefusal(message, responseCapture?.last)
-          : message,
+          : failureWithStatus(message, status),
       latencyMs,
       retryable: !isPromptPolicyRejection(message),
       ...(planRefused || rejected || keyLimited ? { failover: true as const } : {}),
@@ -1045,4 +1054,8 @@ async function holdSubscription(hold: SubscriptionHold): Promise<boolean> {
     captureOperationalError(error, { code: "subscription_unavailable_ingest_failed" });
     return false;
   }
+}
+
+function sentence(text: string): string {
+  return /[.!?]$/.test(text) ? text : `${text}.`;
 }

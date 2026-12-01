@@ -16,9 +16,9 @@
      provider refused it; `resets_at` (ISO 8601, and Retry-After) says when the
      first one is back, when that is known.
    - `grant_budget_exhausted`: the grant used the most tokens the user
-     allowed it in a window (per five hours or per week), or every plan and
-     key it shares is at its monthly spend limit; `resets_at` (and
-     Retry-After) says when it serves again.
+     allowed it in a window (per five hours or per week), or the plans and
+     keys that serve the request are at the limits the user set for the app;
+     `resets_at` (and Retry-After) says when it serves again.
    - `subscription_client_mismatch`: the granted plans serve only another
      client (a Claude Code plan serves only Claude Code itself); the user must
      grant a plan that serves any app, such as a ChatGPT plan.
@@ -28,7 +28,9 @@
 import { providerForModel } from "@mupt-ai/dari-router/policy-engine";
 
 import { HttpError } from "../http/errors.js";
+import { providerLabel } from "../models/provider_defaults.js";
 import { subscriptionClient, subscriptionModelProvider } from "../models/subscriptions.js";
+import type { LinkSpend, LinkSubscription } from "../platform/platform.js";
 import type { ClientHarness, LinkUnavailable, ResolvedRouter, SubscriptionKind } from "../types.js";
 
 export const LINK_GRANT_ERROR_CODES = [
@@ -107,6 +109,40 @@ export function limitsReached(resetsAt: Date): LinkUnavailable {
   };
 }
 
+/**
+ * Why each model provider whose granted plans or keys are at the limits the
+ * user set for the app is not served: keyed by the provider whose models the
+ * plan or key serves, as `link_unavailable` is.
+ */
+export function userLimitsReached(
+  reached: readonly { plan: LinkSubscription; spend: LinkSpend }[],
+): Record<string, LinkUnavailable> {
+  const byProvider = new Map<string, { plan: LinkSubscription; spend: LinkSpend }[]>();
+  for (const entry of reached) {
+    const provider = entry.plan.apiKeyProvider ?? subscriptionModelProvider(entry.plan.provider as SubscriptionKind);
+    byProvider.set(provider, [...(byProvider.get(provider) ?? []), entry]);
+  }
+  return Object.fromEntries([...byProvider].map(([provider, entries]) => {
+    const resetsAt = new Date(Math.min(...entries.map(({ spend }) => Date.parse(spend.resetsAt!))));
+    const which = entries.map(({ plan, spend }) => {
+      const what = plan.apiKeyProvider === undefined
+        ? `${SUBSCRIPTION_PLAN_LABELS[plan.provider as SubscriptionKind] ?? plan.name} plan`
+        : `${providerLabel(plan.apiKeyProvider)} API key`;
+      const limit = spend.monthlyUsd !== null ? `${usd(spend.monthlyUsd)} monthly` : `${spend.maxPercent}% usage`;
+      return `${what} is at the ${limit} limit`;
+    });
+    return [provider, {
+      code: "grant_budget_exhausted",
+      message: `This Dari Link grant's ${which.join(" and its ")} the user set for this app. It is back at ${resetsAt.toISOString()}.`,
+      resets_at: resetsAt.toISOString(),
+    }];
+  }));
+}
+
+function usd(amount: number): string {
+  return `$${Number.isInteger(amount) ? amount : amount.toFixed(2)}`;
+}
+
 /** The granted plans for a provider serve only another client. */
 export function plansForAnotherClient(plans: readonly SubscriptionKind[]): LinkUnavailable {
   const only = [...new Set(plans.map((plan) => `${SUBSCRIPTION_PLAN_LABELS[plan]} plans serve only ${ONLY_CLIENT[plan] ?? "their own client"}`))];
@@ -167,14 +203,36 @@ export function linkNothingServed(
     : linkGrantUnavailableError(unavailable);
 }
 
+// Of several reasons, the one that says most: a plan at its own usage limit
+// is back soonest, a plan or key at the user's limit next, and a plan that
+// serves only another client never serves this one.
+const LINK_UNAVAILABLE_ORDER: readonly string[] = ["subscription_exhausted", "grant_budget_exhausted", "subscription_client_mismatch"];
+
+export function mostTelling<T extends { code?: string }>(causes: readonly T[]): T | undefined {
+  const rank = (cause: T) => {
+    const at = LINK_UNAVAILABLE_ORDER.indexOf(cause.code ?? "");
+    return at < 0 ? LINK_UNAVAILABLE_ORDER.length : at;
+  };
+  return [...causes].sort((a, b) => rank(a) - rank(b))[0];
+}
+
+/** The granted plans' reasons with the user's limits, each key's most telling. */
+export function withUserLimits(
+  unavailable: Record<string, LinkUnavailable>,
+  limited: Record<string, LinkUnavailable> = {},
+): Record<string, LinkUnavailable> {
+  return Object.fromEntries([...new Set([...Object.keys(limited), ...Object.keys(unavailable)])].map((key) => [
+    key,
+    mostTelling([unavailable[key], limited[key]].filter((cause) => cause !== undefined))!,
+  ]));
+}
+
 /**
- * Why a grant serves nothing at all: its plans are at their limits, serve
- * only another client, or serve no model.
+ * Why a grant serves nothing at all: its plans are at their limits (their own
+ * or the user's), serve only another client, or serve no model.
  */
 export function linkGrantUnavailableError(unavailable: Record<string, LinkUnavailable>): HttpError {
-  const entries = Object.values(unavailable);
-  const cause = entries.find((entry) => entry.code === "subscription_exhausted")
-    ?? entries.find((entry) => entry.code === "subscription_client_mismatch");
+  const cause = mostTelling(Object.values(unavailable));
   if (cause !== undefined) return linkUnavailableError(cause);
   return linkGrantError(
     "model_not_granted",
@@ -197,7 +255,15 @@ export function modelNotServed(
 export function modelNotGranted(modelId: string): HttpError {
   return linkGrantError(
     "model_not_granted",
-    `Model '${modelId}' is not available on this Dari Link grant. GET /v1/link/grant lists the models it can use.`,
+    `No plan or API key on this Dari Link grant serves '${modelId}'. GET /v1/link/grant lists the models it can use.`,
+  );
+}
+
+/** A name no catalog model has, and no granted gateway key serves. */
+export function noSuchModel(name: string): HttpError {
+  return linkGrantError(
+    "model_not_granted",
+    `No catalog model is named '${name}'. GET /v1/link/grant lists the models this Dari Link grant can use.`,
   );
 }
 

@@ -83,6 +83,8 @@ export type ProviderExecution = ProviderCallConfig & {
   subscriptionAccount?: string;
   // The Dari Link grant whose subscriptions alone may serve this call.
   subscriptionLinkGrantId?: string;
+  // The Dari Link grant that made the request, whatever plan or key serves it.
+  linkGrantId?: string;
   // The model's sources and the router's reset threshold, carried onto the
   // hold when the plan hits its limit.
   subscriptionSources?: Source[];
@@ -183,6 +185,7 @@ export function prepareProviderExecution(args: {
         }
       : {}),
     ...(providerKeySource === "subscription" && supplied?.account ? { subscriptionAccount: supplied.account } : {}),
+    ...(args.credentials.link_grant_id ? { linkGrantId: args.credentials.link_grant_id } : {}),
     thinkingLevel,
     ...(args.credentials.private === true ? { private: true } : {}),
     usageContext: usageContextFor({

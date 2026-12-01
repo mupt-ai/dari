@@ -1,6 +1,7 @@
 import type { InteractionRequest } from "../interaction/types.js";
-import { linkGrantError, modelNotServed } from "./errors.js";
+import { linkGrantError, modelNotServed, noSuchModel } from "./errors.js";
 import { CANONICAL_MODELS } from "../models/canonical.js";
+import { isGatewayModel } from "../models/gateways.js";
 import { explicitModelId, explicitModelSlug } from "../protocol/input/router_model.js";
 import { modelMetadataLookup } from "../providers/pi.js";
 import type { ResolvedRouter } from "../types.js";
@@ -35,10 +36,8 @@ export function linkGrantAccess(
       ?? catalogModelFor(name, CANONICAL_MODELS.map((model) => model.id))
       ?? (viaGateway ? name.toLowerCase() : null);
   if (name !== null && named === null) {
-    throw linkGrantError(
-      "model_not_granted",
-      `Model '${name}' is not a catalog model this Dari Link grant can use. GET /v1/link/grant lists them.`,
-    );
+    // A gateway's model whose key the grant cannot use now says why.
+    throw isGatewayModel(name) ? modelNotServed(credentials, name) : noSuchModel(name);
   }
   const pin = pins === null ? null : pins.find((candidate) => candidate.model === named) ?? null;
   if (pins !== null && pin === null) {

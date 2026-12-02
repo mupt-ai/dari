@@ -253,6 +253,7 @@ export type ResolvedRouter = {
   // Text appended to the end of the system prompt of each request from a
   // role, routed or fixed.
   role_prompts?: RouterRolePrompts;
+  subscription_limits?: Record<string, { levels: ReasoningEffort[]; resetsAt: number }>;
   model_thinking_levels?: Record<string, ReasoningEffort[]>;
   fast_models?: string[];
   model_prices?: Record<string, RouterModelPrice>;

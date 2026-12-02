@@ -265,3 +265,14 @@ function completionResponse(model: string, stream: boolean): Response {
     headers: { "content-type": "text/event-stream" },
   });
 }
+
+test("reports the subscription reset instead of blaming the requested effort", async () => {
+  const resetsAt = Date.now() + 3600_000;
+  router.subscription_limits = { "openai/held": { levels: ["low"], resetsAt } };
+  const response = await chat({ model: "dari/routing", reasoning_effort: "low" });
+  expect(response.status).toBe(429);
+  expect(await response.json()).toMatchObject({ error: {
+    code: "subscription_usage_limit", message: expect.stringContaining(new Date(resetsAt).toISOString()),
+  } });
+  expect((await chat({ model: "dari/routing", reasoning_effort: "medium" })).status).toBe(400);
+});

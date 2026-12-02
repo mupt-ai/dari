@@ -1,5 +1,6 @@
 import {
   prepareCandidates,
+  RouterCoreError,
   type ActiveLease,
   type PendingLease,
   type CandidateCostEstimate,
@@ -180,51 +181,71 @@ export async function buildRoutingContext(args: {
     (hit) => args.explicitConversationId === undefined
       || hit.conversation_id === args.explicitConversationId,
   );
-  const prepared = prepareCandidates({
-    candidateModels: nativeCompactionCandidates(
-      documentCapableModels,
-      args.interaction,
-      args.credentials.native_compaction === true,
-      (model) => modelSupportsNativeCompaction(metadataLookup(model)),
-    ),
-    metadataLookup: capabilityLookup,
-    requiredCapabilities: imageFilter.requiredCapabilities,
-    requestedReasoningEffort: args.interaction.reasoning?.effort,
-    thinkingEnabled: args.interaction.reasoning?.enabled === true,
-    toolChoice: args.interaction.toolChoice,
-    modelThinkingLevels: args.credentials.model_thinking_levels,
-    // Routing rules steer what the selector picks; an explicit model is
-    // served as requested, so they do not narrow its candidates.
-    strategy: args.credentials.routing_strategy === "custom"
-      && explicitModelId(args.interaction.model) === null ? "custom" : "dari",
-    customConfig: args.credentials.custom_config,
-    modelPrices: args.credentials.model_prices ?? {},
-    pricing,
-    promptTokenLimitFor: (model) => effectiveContextWindow(
-      args.credentials.model_configs?.[model],
-      args.credentials.allow_long_context === true,
-    ),
-    requiresPromptEstimateFor: (model) => args.credentials.allow_long_context !== true
-      && args.credentials.model_configs?.[model]?.standard_context_limit != null,
-    averageOutputTokensByModel: Object.fromEntries(
-      Object.entries(args.credentials.model_configs ?? {}).map(([model, config]) => [
-        model,
-        config.average_output_tokens ?? null,
-      ]),
-    ),
-    promptAccounting,
-    chainsByModel: prefix.chainByModel,
-    // Resolve returns hits up to the platform's conversation lookback;
-    // core narrows them to the warmth window for cost estimation and keeps the
-    // rest for conversation identity and the previous decision.
-    prefixHits,
-    nowMs: (args.receivedAt ?? new Date()).getTime(),
-    looseChain: prefix.looseChain,
-    conversationId: args.explicitConversationId,
-    toolChoiceFp: prefix.fingerprints.tool_choice_fp,
-    responseFormatFp: prefix.fingerprints.response_format_fp,
-    previousDecision: background ? undefined : args.previousDecision,
-  });
+  let prepared;
+  try {
+    prepared = prepareCandidates({
+      candidateModels: nativeCompactionCandidates(
+        documentCapableModels,
+        args.interaction,
+        args.credentials.native_compaction === true,
+        (model) => modelSupportsNativeCompaction(metadataLookup(model)),
+      ),
+      metadataLookup: capabilityLookup,
+      requiredCapabilities: imageFilter.requiredCapabilities,
+      requestedReasoningEffort: args.interaction.reasoning?.effort,
+      thinkingEnabled: args.interaction.reasoning?.enabled === true,
+      toolChoice: args.interaction.toolChoice,
+      modelThinkingLevels: args.credentials.model_thinking_levels,
+      // Routing rules steer what the selector picks; an explicit model is
+      // served as requested, so they do not narrow its candidates.
+      strategy: args.credentials.routing_strategy === "custom"
+        && explicitModelId(args.interaction.model) === null ? "custom" : "dari",
+      customConfig: args.credentials.custom_config,
+      modelPrices: args.credentials.model_prices ?? {},
+      pricing,
+      promptTokenLimitFor: (model) => effectiveContextWindow(
+        args.credentials.model_configs?.[model],
+        args.credentials.allow_long_context === true,
+      ),
+      requiresPromptEstimateFor: (model) => args.credentials.allow_long_context !== true
+        && args.credentials.model_configs?.[model]?.standard_context_limit != null,
+      averageOutputTokensByModel: Object.fromEntries(
+        Object.entries(args.credentials.model_configs ?? {}).map(([model, config]) => [
+          model,
+          config.average_output_tokens ?? null,
+        ]),
+      ),
+      promptAccounting,
+      chainsByModel: prefix.chainByModel,
+      // Resolve returns hits up to the platform's conversation lookback;
+      // core narrows them to the warmth window for cost estimation and keeps the
+      // rest for conversation identity and the previous decision.
+      prefixHits,
+      nowMs: (args.receivedAt ?? new Date()).getTime(),
+      looseChain: prefix.looseChain,
+      conversationId: args.explicitConversationId,
+      toolChoiceFp: prefix.fingerprints.tool_choice_fp,
+      responseFormatFp: prefix.fingerprints.response_format_fp,
+      previousDecision: background ? undefined : args.previousDecision,
+    });
+  } catch (error) {
+    // Holds carry reasoning levels, not other capabilities. Do not blame a
+    // hold if we cannot establish that the held model could serve the request.
+    if (error instanceof RouterCoreError && error.code === "unsupported_reasoning_effort"
+      && requiredCapabilitiesFor(args.interaction).length === 0 && !requestHasDocument(args.interaction)
+      && (args.interaction.toolChoice === undefined || args.interaction.toolChoice === "auto")
+      && !args.interaction.items.some(item => item.type === "compaction")) {
+      const named = explicitModelId(args.interaction.model);
+      const effort = args.interaction.reasoning?.effort;
+      const holds = Object.entries(args.credentials.subscription_limits ?? {}).filter(([model, hold]) =>
+        (!named || named === model) && hold.levels.some(level => effort !== undefined ? level === effort : !args.interaction.reasoning?.enabled || level !== "off"));
+      if (holds.length) {
+        const reset = Math.min(...holds.map(([, hold]) => hold.resetsAt));
+        throw new HttpError(429, `All subscriptions that can serve this request are at their usage limits. Retry at ${new Date(reset).toISOString()}.`, "subscription_usage_limit");
+      }
+    }
+    throw error;
+  }
   for (const warning of prepared.warnings) {
     console.error("cache cost estimation failed", warning.error);
   }

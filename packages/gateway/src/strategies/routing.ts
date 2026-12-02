@@ -67,6 +67,7 @@ export type SelectModelArgs = {
   costEstimates?: CandidateCostEstimate[];
   customRules?: CustomRouterRule[];
   defaultTarget?: CustomDefaultTarget | null;
+  routerId?: string;
   sessionId?: string;
   executionProviderForModel?: (model: string) => string;
   imputeEvalScores?: boolean;

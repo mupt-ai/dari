@@ -126,22 +126,12 @@ function resolveRawScore(args: ResolveScoreArgs): ResolvedRouterEvalScore | null
 
   // A measured current-generation score or a valid same-model level
   // estimate always wins. Borrow only for a still-missing candidate level.
-  const previous = PREVIOUS_GENERATION[args.modelId];
+  const previous = Object.hasOwn(PREVIOUS_GENERATION, args.modelId) ? PREVIOUS_GENERATION[args.modelId] : undefined;
   if (!previous) return null;
-  const previousScores = args.scores.filter((row) => row.model_id === previous);
-  const predecessor = previousScores.find((row) => row.thinking_level === args.thinkingLevel)
-    ?? previousScores.find((row) => row.thinking_level == null);
-  const borrowed = predecessor?.score ?? pairwiseRatioScore(
-    previousScores,
-    modelOwner(previous),
-    args.thinkingLevel,
-    args.minScore,
-    args.maxScore,
-    ratios,
-  );
-  return borrowed === null || borrowed === undefined
-    ? null
-    : { score: borrowed, imputed: true, sourceModelId: previous };
+  const borrowed = resolveRawScore({ ...args, modelId: previous });
+  return borrowed === null ? null : {
+    score: borrowed.score, imputed: true, sourceModelId: borrowed.sourceModelId ?? previous,
+  };
 }
 
 // Cost-per-task ratios between thinking levels, learned like score ratios. A

@@ -16,6 +16,7 @@ const AUTO_ROUTER_CONTEXT_WINDOW_CHARS = 32_000;
  */
 export function createAutoRoutingSelectorBackend(config: {
   apiKey: string;
+  connectedGatewayUrl?: string;
   endpoint?: string;
   fetch?: typeof fetch;
 }): SelectorBackend {
@@ -34,7 +35,9 @@ export function createAutoRoutingSelectorBackend(config: {
       try {
         outputText = await requestAutoRouterSelection({
           apiKey,
-          endpoint: config.endpoint ?? DARI_AUTO_ROUTING_ENDPOINT,
+          endpoint: config.connectedGatewayUrl && args.routerId
+            ? `${config.connectedGatewayUrl}/v1/gateway/routers/${encodeURIComponent(args.routerId)}`
+            : config.endpoint ?? DARI_AUTO_ROUTING_ENDPOINT,
           request: args.selectorRequest,
           fetch: config.fetch,
         });

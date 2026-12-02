@@ -211,7 +211,7 @@ export async function launch(agent: Agent, args: string[], options: {
           rejected: [],
         });
       }
-      if (url.pathname === "/v1/auto-router/select") {
+      if (url.pathname === "/v1/gateway/routers/default/select") {
         // The selector picks among the pairs it is offered: the model the
         // test wants, at the first thinking level this request may use.
         const body = await request.json() as { messages: Array<{ role: string; content: string }> };

@@ -84,6 +84,11 @@ export function startModel(atLimit: readonly string[] = []): Model {
       }
       const turn = api === "anthropic_messages" ? anthropicTurn(body) : responsesTurn(body);
       const { step, reply } = script(turn, calls);
+      // Hermes dispatches its child in the background. Its one-shot parent
+      // exits on our final reply, so let the worker reach the fixture first.
+      if (step === "answer" && turn.toolResults.some(result => result.includes("delegation_id") && result.includes("dispatched"))) {
+        for (let i = 0; i < 500 && !calls.some(call => call.step === "child"); i++) await Bun.sleep(10);
+      }
       calls.push({
         api,
         path: pathname,

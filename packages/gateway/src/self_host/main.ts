@@ -186,7 +186,7 @@ export async function startSelfHostedGateway(env: Record<string, string> = proce
     ? createAutoRoutingSelectorBackend({
         apiKey: autoRoutingKey,
         ...(hosted !== null
-          ? { endpoint: `${hosted.url}/v1/auto-router` }
+          ? { connectedGatewayUrl: hosted.url }
           : env.DARI_AUTO_ROUTING_URL ? { endpoint: env.DARI_AUTO_ROUTING_URL } : {}),
       })
     : createPrioritySelectorBackend();

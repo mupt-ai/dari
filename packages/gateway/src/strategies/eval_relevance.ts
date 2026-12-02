@@ -25,7 +25,7 @@ export type EvalRelevanceDetails =
 // those become the selector's evidence. A Jev outage degrades to the
 // organization's own cards rather than failing the request.
 export async function relevantEvals(args: {
-  credentials: ResolvedRouter;
+  credentials: Pick<ResolvedRouter, "evals" | "public_eval_catalog">;
   selectorMessages: ChatMessage[];
   config: ResolvedJevConfig;
 }): Promise<{ evals: RouterEval[]; details: EvalRelevanceDetails }> {

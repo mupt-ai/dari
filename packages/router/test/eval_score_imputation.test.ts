@@ -73,6 +73,15 @@ test("borrows only a named predecessor when the current generation has no measur
   })).toEqual({ score: 73, imputed: true, sourceModelId: "anthropic/claude-opus-5" });
 });
 
+test("Sol walks to the nearest scored generation and reports the actual source", () => {
+  const generations = ["openai/gpt-5.6-sol", "openai/gpt-6-sol", "openai/gpt-6.1-sol"];
+  for (const [index, source] of generations.entries()) {
+    const scores = generations.slice(0, index + 1).map((model_id, score) => ({ model_id, score }));
+    expect(resolveRouterEvalScore({ scores, modelId: "openai/gpt-6.2-sol", thinkingLevel: "medium",
+      minScore: 0, maxScore: 100, impute: true })).toEqual({ score: index, imputed: true, sourceModelId: source });
+  }
+});
+
 test("uses GPT-6 Sol scores for GPT-6.1 Sol only when its score is missing", () => {
   const scores = [
     { model_id: "openai/gpt-6-sol", thinking_level: "high" as const, score: 87 },

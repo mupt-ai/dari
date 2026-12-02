@@ -66,6 +66,7 @@ export async function routeDecision(
       : undefined,
     previousDecision: args.previousDecision,
     costEstimates: resolution.costEstimates,
+    routerId: credentials.router_id,
     sessionId: args.conversationId,
     ...(custom
       ? { customRules: custom.rules, defaultTarget: custom.defaultTarget }

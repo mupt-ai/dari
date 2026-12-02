@@ -977,6 +977,22 @@ test("Claude Code's tool additions reach Claude in place, leaving the tool list 
   expect((responses.tools as Array<{ name: string }>).map((tool) => tool.name)).toEqual(["Bash", "mcp__linear__list_issues"]);
 });
 
+test("a tool removal reaches Claude in place and removes the tool from a flattened tool list", async () => {
+  const removal = { type: "tool_removal", tool: { type: "tool_reference", name: "lookup" } };
+  const request = anthropicMessagesToInteraction({
+    model: "dari/routing", max_tokens: 64,
+    tools: ["lookup", "other"].map(name => ({ name, input_schema: { type: "object", properties: {} } })),
+    messages: [{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }, { role: "system", content: [removal] }, { role: "user", content: "again" }],
+  });
+  const haiku = modelConfig("anthropic", "claude-haiku-5-5", "anthropic-messages", 200_000, ["off", "low", "high"], "off");
+  const claude = await captureInteractionPayload(request, "anthropic/claude-haiku-5-5", haiku);
+  expect(claude.tools).toContainEqual(expect.objectContaining({ name: "lookup" }));
+  expect(claude.messages).toContainEqual(expect.objectContaining({ role: "system", content: [expect.objectContaining(removal)] }));
+  const gpt = modelConfig("openai", "gpt-5.5", "openai-responses", 1_000_000, ["low", "medium", "high"], "medium");
+  const responses = await captureInteractionPayload(request, "openai/gpt-5.5", gpt);
+  expect((responses.tools as Array<{ name: string }>).map(tool => tool.name)).toEqual(["other"]);
+});
+
 test("Claude Code's tool additions by reference reach Claude by value, leaving the tool list as it was", async () => {
   const turn = (messages: unknown[]) => anthropicMessagesToInteraction({
     model: "dari/routing",

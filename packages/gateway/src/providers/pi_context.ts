@@ -48,7 +48,10 @@ export function buildContext(
   target: ProviderIdentity,
 ): PiContext {
   const systemParts: string[] = request.instructions ? [request.instructions] : [];
-  const leadingTools: Array<Exclude<InteractionTool, { kind: "hosted" }>> = [];
+  const leadingTools = new Map(request.tools.filter(tool => isSentTool(tool, target)).map(tool => {
+    const definition = toolToPi(tool, target.api);
+    return [definition.name, definition];
+  }));
   const messages: Array<Record<string, unknown>> = [];
   const toolCalls = new Map<string, { id: string; name: string }>();
   const timestamp = Date.now();
@@ -94,7 +97,11 @@ export function buildContext(
         // Leading preamble is identical on every request, so folding it into
         // the system prompt keeps the provider payload prefix stable.
         if (text) systemParts.push(text);
-        leadingTools.push(...added);
+        for (const name of item.toolsRemoved ?? []) leadingTools.delete(name);
+        for (const tool of added) {
+          const definition = toolToPi(tool, target.api);
+          leadingTools.set(definition.name, definition);
+        }
         continue;
       }
       // Mid-conversation system/developer notes arrive between turns (Claude
@@ -104,8 +111,12 @@ export function buildContext(
       // conversation at cache-write prices. Keep them positional instead.
       if (text) appendPositionalNote(messages, text, timestamp);
       // Tools added mid-conversation stay in place, as Claude Code's `tool_addition` blocks do.
-      if (added.length > 0) {
-        messages.push({ role: "system", content: "", toolsAdded: added.map((tool) => toolToPi(tool, target.api)), timestamp });
+      if (added.length > 0 || item.toolsRemoved?.length) {
+        messages.push({
+          role: "system", content: "", timestamp,
+          ...(added.length ? { toolsAdded: added.map(tool => toolToPi(tool, target.api)) } : {}),
+          ...(item.toolsRemoved?.length ? { toolsRemoved: item.toolsRemoved.map(name => ({ name })) } : {}),
+        });
       }
       continue;
     }
@@ -286,8 +297,7 @@ export function buildContext(
 
   const context: PiContext = { messages };
   if (systemParts.length > 0) context.systemPrompt = systemParts.join("\n\n");
-  const clientTools = [...request.tools.filter((tool) => isSentTool(tool, target)), ...leadingTools];
-  if (clientTools.length > 0) context.tools = clientTools.map((tool) => toolToPi(tool, target.api));
+  if (leadingTools.size > 0) context.tools = [...leadingTools.values()];
   return context;
 }
 

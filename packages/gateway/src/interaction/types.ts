@@ -79,6 +79,7 @@ export type InteractionMessage = {
   // On a system message: tools that become available from this point on,
   // which Claude Code adds with `tool_addition` blocks.
   toolsAdded?: InteractionTool[];
+  toolsRemoved?: string[];
 };
 
 export type InteractionReasoning = {

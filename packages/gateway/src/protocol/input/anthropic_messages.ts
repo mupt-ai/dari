@@ -265,6 +265,17 @@ function appendAnthropicMessage(
       });
       continue;
     }
+    if (type === "tool_removal") {
+      if (role !== "system") throw invalidRequest("tool_removal blocks require the system role.", param);
+      if (!isRecord(rawBlock.tool) || rawBlock.tool.type !== "tool_reference") {
+        throw invalidRequest("tool_removal requires a tool_reference.", `${param}.tool`);
+      }
+      const name = requiredString(rawBlock.tool.name, `${param}.tool.name`);
+      // Keep removal separate so add/remove/re-add of one name replays in wire order.
+      flushMessage();
+      items.push({ type: "message", role, content: [], contentShape: "parts", toolsRemoved: [name] });
+      continue;
+    }
     if (type === "tool_addition") {
       if (role !== "system") throw invalidRequest("tool_addition blocks require the system role.", param);
       toolsAdded.push(anthropicToolAddition(rawBlock.tool, `${param}.tool`, declaredTools));

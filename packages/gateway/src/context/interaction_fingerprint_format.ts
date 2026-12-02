@@ -52,13 +52,14 @@ export type InteractionFingerprintStep = {
   reasoning?: ReasoningFingerprint[];
   // Tools a system message adds, which change the provider prompt as content does.
   toolsAdded?: InteractionTool[];
+  toolsRemoved?: string[];
 };
 
 export function interactionFingerprintHeadHash(
   routerId: string,
   request: InteractionRequest,
 ): string {
-  const systemItems: Array<{ actor: "system" | "developer"; content: FingerprintContent; toolsAdded?: InteractionTool[] }> = [];
+  const systemItems: Array<{ actor: "system" | "developer"; content: FingerprintContent; toolsAdded?: InteractionTool[]; toolsRemoved?: string[] }> = [];
   for (const item of request.items) {
     if (
       item.type !== "message"
@@ -70,6 +71,7 @@ export function interactionFingerprintHeadHash(
       actor: item.role,
       content: systemFingerprintContent(item.content, item.contentShape),
       ...(item.toolsAdded?.length ? { toolsAdded: item.toolsAdded } : {}),
+      ...(item.toolsRemoved?.length ? { toolsRemoved: item.toolsRemoved } : {}),
     });
   }
   return sha256(stableStringify({
@@ -127,6 +129,7 @@ export function canonicalInteractionFingerprintStep(
     ...(step.phase ? { phase: step.phase } : {}),
     ...(step.reasoning ? { reasoning: step.reasoning } : {}),
     ...(step.toolsAdded?.length ? { toolsAdded: step.toolsAdded } : {}),
+    ...(step.toolsRemoved?.length ? { toolsRemoved: step.toolsRemoved } : {}),
   });
 }
 

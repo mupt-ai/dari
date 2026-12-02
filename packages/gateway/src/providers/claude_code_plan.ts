@@ -43,31 +43,39 @@ export function payloadAsClaudeCode(
   });
 }
 
-// Claude Code marks its system prompt for caching and the gateway marks the
-// tools and conversation; past Anthropic's limit, the earliest marks go, in
-// prompt order (system, tools, then messages).
+// Anthropic reads tools, system, then messages. Keep the latest four usable
+// breakpoints. A short mark before a retained one-hour mark is redundant:
+// the longer-lived cached prefix already includes that block.
 function withinCacheBreakpoints(payload: Record<string, unknown>): Record<string, unknown> {
-  const marked = (block: unknown) => isRecord(block) && block.cache_control !== undefined;
-  const system = Array.isArray(payload.system) ? payload.system : [];
   const tools = Array.isArray(payload.tools) ? payload.tools : [];
+  const system = Array.isArray(payload.system) ? payload.system : [];
   const messages = Array.isArray(payload.messages) ? payload.messages : [];
-  const contents = messages.map((message) => isRecord(message) && Array.isArray(message.content) ? message.content : []);
-  let excess = [system, tools, ...contents].flat().filter(marked).length - MAX_CACHE_BREAKPOINTS;
-  if (excess <= 0) return payload;
-  const unmark = (blocks: unknown[]) => blocks.map((block) => {
-    if (excess <= 0 || !marked(block)) return block;
-    excess -= 1;
-    const { cache_control: _, ...rest } = block as Record<string, unknown>;
+  const contents = messages.map(message => isRecord(message) && Array.isArray(message.content) ? message.content : []);
+  const marked = (block: unknown): block is Record<string, unknown> => isRecord(block) && block.cache_control !== undefined;
+  const marks = [tools, system, ...contents].flat().filter(marked);
+  const keep = new Set<number>();
+  let sawLong = false;
+  for (let i = marks.length - 1; i >= 0 && keep.size < MAX_CACHE_BREAKPOINTS; i--) {
+    const control = marks[i]!.cache_control;
+    const long = isRecord(control) && control.ttl === "1h";
+    if (sawLong && !long) continue;
+    keep.add(i);
+    sawLong ||= long;
+  }
+  if (keep.size === marks.length) return payload;
+  let index = 0;
+  const prune = (blocks: unknown[]) => blocks.map(block => {
+    if (!marked(block) || keep.has(index++)) return block;
+    const { cache_control: _, ...rest } = block;
     return rest;
   });
   return {
     ...payload,
-    ...(Array.isArray(payload.system) ? { system: unmark(system) } : {}),
-    ...(Array.isArray(payload.tools) ? { tools: unmark(tools) } : {}),
+    ...(Array.isArray(payload.tools) ? { tools: prune(tools) } : {}),
+    ...(Array.isArray(payload.system) ? { system: prune(system) } : {}),
     ...(Array.isArray(payload.messages) ? {
-      messages: messages.map((message, index) =>
-        isRecord(message) && Array.isArray(message.content) ? { ...message, content: unmark(contents[index]!) } : message
-      ),
+      messages: messages.map((message, i) => isRecord(message) && Array.isArray(message.content)
+        ? { ...message, content: prune(contents[i]!) } : message),
     } : {}),
   };
 }

@@ -337,6 +337,7 @@ function fingerprintChatInputSteps(
           ? { reasoning: pendingReasoning }
           : {}),
         ...(item.toolsAdded?.length ? { toolsAdded: item.toolsAdded } : {}),
+        ...(item.toolsRemoved?.length ? { toolsRemoved: item.toolsRemoved } : {}),
       });
       pendingReasoning = [];
       pendingReasoningItemIndex = -1;
@@ -489,6 +490,7 @@ function fingerprintSteps(
       ...(policy.includeItemIds && item.id ? { itemId: item.id } : {}),
       ...(policy.includePhase && item.phase ? { phase: item.phase } : {}),
       ...(item.toolsAdded?.length ? { toolsAdded: item.toolsAdded } : {}),
+      ...(item.toolsRemoved?.length ? { toolsRemoved: item.toolsRemoved } : {}),
     });
   }
   return steps;
@@ -610,6 +612,11 @@ function conversationFingerprintSteps(
     const text = fingerprintReadableText(step.content);
     // Tools a system message adds stay where they were added, as Pi sends them.
     const added = step.toolsAdded ?? [];
+    if (step.toolsRemoved?.length) {
+      // Do not merge across this boundary: remove then add differs from add then remove.
+      positional.push({ ...step });
+      continue;
+    }
     if (!text && added.length === 0) continue;
     const previous = positional.at(-1);
     if (previous?.actor === "user" || previous?.actor === "tool") {

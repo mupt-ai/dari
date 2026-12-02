@@ -32,7 +32,7 @@ def fused(z, w, v, bank, slot, shape=(32, 128, 2, 4)):
             bank.scores,
             mx.array(slot, mx.uint32),
         ],
-        template=[("L", l), ("BM", bm), ("BN", bn), ("WM", wm), ("WN", wn)],
+        template=[("BM", bm), ("BN", bn), ("WM", wm), ("WN", wn)],
         grid=(32 * wm * wn * 4608 // bn, (l + bm - 1) // bm, 1),
         threadgroup=(32 * wm * wn, 1, 1),
         output_shapes=[v.shape],

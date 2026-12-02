@@ -12,7 +12,7 @@ import json
 import mlx.core as mx
 
 from .affine_rows import affine_rows, fits
-from .chunk_cache import append
+from .chunk_cache import append, reserve
 from .shared_decode import decode_rows
 
 WIDTH = 2304
@@ -75,6 +75,30 @@ def top(scores, n, block=32):
     values = mx.take_along_axis(blocks.reshape(rows, -1), ids, axis=-1)
     pick = mx.argpartition(-values, n - 1, axis=-1)[:, :n]
     return mx.take_along_axis(ids, pick, axis=-1)
+
+
+def ring(previous, rows, start, slots):
+    """A layer's context ring of *slots* with *rows* written at the slots of
+    their positions, the first being *start*."""
+    if previous is None:
+        previous = mx.zeros((1, rows.shape[1], slots, HEAD_DIM), rows.dtype)
+    at = start % slots
+    first = min(rows.shape[2], slots - at)
+    previous[:, :, at : at + first] = rows[:, :, :first]
+    if first < rows.shape[2]:
+        previous[:, :, : rows.shape[2] - first] = rows[:, :, first:]
+    return previous
+
+
+def recent(position, window, slots):
+    """The mask a block reads such a ring through: only the slots of the
+    *window* positions before *position*, a number or one still on the GPU.
+
+    What a ring holds past them is older rows, or rows written for drafts
+    that were then rejected.
+    """
+    age = (position + (slots - 1) - mx.arange(slots)) % slots
+    return mx.where(age < mx.minimum(position, window), 0.0, -mx.inf)
 
 
 def residual(x, update):
@@ -190,13 +214,17 @@ class Draft:
             sure.append(mx.softmax(mx.tanh(scores / SOFTCAP) * SOFTCAP)[best])
         return mx.concatenate(tokens), mx.stack(sure)
 
-    def extend(self, state, features):
-        """Append context rows for the next committed positions to *state*.
+    def extend(self, state, features, keep=None):
+        """Append context rows for the next committed positions to *state*:
+        one per row of *features*, or only the first *keep* of them, a count
+        that may still be on the GPU.
 
         ``state`` holds the committed position count, each layer's context keys
         (normed and rotated) and values, and the proposal head's latest feature.
-        Local layers keep only the trailing window; the global layer pages from
-        ``base``, the first position with context rows.
+        Local layers keep a ring of the trailing window and a block more; the
+        global layer pages from ``base``, the first position with context
+        rows. Rows past the committed count are never read and are written
+        over by the next positions.
         """
         n = features.shape[1]
         start = state.get("offset", 0)
@@ -210,13 +238,20 @@ class Draft:
             k = rope(heads(k, KV_HEADS, layer["ck_norm"]), start)
             v = heads(v, KV_HEADS)
             if i not in self.local:
-                kv[i] = append(kv[i], k, v, start - base)[2]
+                # Room for these rows and for the block drafted after them.
+                room = reserve(kv[i], start - base + n + self.BLOCK, k.dtype)
+                kv[i] = append(room, k, v, start - base)[2]
                 continue
-            if kv[i] is not None:
-                k, v = [mx.concatenate([a, b], axis=2) for a, b in zip(kv[i], (k, v))]
-            kv[i] = k[:, :, -self.window :], v[:, :, -self.window :]
-        state["feature"] = norm(mixed[:, -1:, 3], self.head_norm)[0]
-        state["offset"] = start + n
+            first = start + max(n - self.window, 0)
+            kv[i] = tuple(
+                ring(old, new[:, :, -self.window :], first, self.window + self.BLOCK)
+                for old, new in zip(kv[i] or (None, None), (k, v))
+            )
+        last = mx.array(n if keep is None else keep).reshape(1) - 1
+        state["feature"] = norm(mx.take(mixed[:, :, 3], last, axis=1), self.head_norm)[
+            0
+        ]
+        state["offset"] = start + (n if keep is None else keep)
 
     def propose(self, state, token, depth, temperature=0.0):
         """Draft *depth* tokens after *token*, the not-yet-consumed next token.
@@ -225,13 +260,18 @@ class Draft:
         a greedy draft returns each id's probability in its place.
         """
         position = state["offset"]
+        token = mx.array(token).reshape(1).astype(mx.int32)
         x = mx.concatenate(
             [
-                self.target.embed(mx.array([[token]])),
+                self.target.embed(token[None]),
                 mx.broadcast_to(self.mask, (1, self.BLOCK - 1, WIDTH)),
             ],
             axis=1,
         )
+        slots = self.window + self.BLOCK
+        mask = mx.concatenate(
+            [recent(position, self.window, slots), mx.zeros(self.BLOCK)]
+        ).astype(mx.bfloat16)
         for i, layer in enumerate(self.layers):
             h = norm(x, layer["input"])
             q, k, v = mx.split(
@@ -243,15 +283,23 @@ class Draft:
             if i in self.local:
                 ck, cv = state["kv"][i]
                 k, v = mx.concatenate([ck, k], axis=2), mx.concatenate([cv, v], axis=2)
-                a = mx.fast.scaled_dot_product_attention(q, k, v, scale=HEAD_DIM**-0.5)
+                a = mx.fast.scaled_dot_product_attention(
+                    q, k, v, scale=HEAD_DIM**-0.5, mask=mask
+                )
                 a = a.transpose(0, 2, 1, 3).reshape(1, self.BLOCK, HEADS * HEAD_DIM)
             else:
                 # Write the block past the committed rows instead of copying the
                 # whole context; the next extend overwrites it.
-                at = position - state["base"]
-                k, v, state["kv"][i] = append(state["kv"][i], k, v, at)
+                at = mx.array(position - state["base"]).reshape(1)
+                for z, new in zip(state["kv"][i], (k, v)):
+                    z[:, :, at + mx.arange(self.BLOCK)] = new
                 a = decode_rows(
-                    q.transpose(0, 2, 1, 3), k, v, NO_BIAS, NO_SINK, full=True
+                    q.transpose(0, 2, 1, 3),
+                    *state["kv"][i],
+                    NO_BIAS,
+                    NO_SINK,
+                    length=at + self.BLOCK,
+                    full=True,
                 )
             x = residual(x, apply(a, layer["o"]))
             g, u = mx.split(apply(norm(x, layer["post"]), layer["gate_up"]), 2, axis=-1)
@@ -270,9 +318,9 @@ class Draft:
         )
         context = context.astype(mx.float32) @ weight + bias
         if not temperature:
-            return self.greedy(mx.array([token]), context, base, candidates)
+            return self.greedy(token, context, base, candidates)
         s = mx.zeros((1, self.step.shape[0] // 2), mx.float32)
-        last = mx.array([token])
+        last = token
         tokens, probs = [], []
         for i in range(depth):
             s, latent = self.recur(s, self.previous[last], context[i])

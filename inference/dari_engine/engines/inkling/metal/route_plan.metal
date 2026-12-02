@@ -1,6 +1,7 @@
 // Route L tokens in one threadgroup: each simdgroup picks a token's eight experts exactly as
 // top8.metal does, then each of the first 128 threads lists one expert's routes in token order,
-// and the selected experts are listed first so a grid of S rows reaches all of them.
+// and the selected experts are listed first so a grid of S rows reaches all of them. Only the
+// first live[0] tokens are routed: a block's rows past them read no expert.
 
 threadgroup uint chosen[L * 8];
 threadgroup uint totals[4];
@@ -39,7 +40,7 @@ for (uint row = simd; row < L; row += 8) {
 threadgroup_barrier(mem_flags::mem_threadgroup);
 uint count = 0;
 if (t < 128) {
-    for (uint route = 0; route < L * 8; route++)
+    for (uint route = 0; route < min(uint(L), live[0]) * 8; route++)
         if (chosen[route] == t)
             slots[t * L + count++] = route;
     counts[t] = count;

@@ -1,6 +1,8 @@
 // Stage eight new token rows and three history rows as a single tile so adjacent four-tap filters
 // can share their inputs.
 
+// The row count comes from the input's shape: a new prompt length compiles nothing.
+const int L = int(res_shape[1]);
 uint lane = thread_position_in_threadgroup.x % 32, tile_row = thread_position_in_threadgroup.x / 32;
 uint col = threadgroup_position_in_grid.x * 32 + lane;
 int first_token = int(threadgroup_position_in_grid.y) * 8;

@@ -1,6 +1,8 @@
 // Adjacent matrix columns give the forget and incoming logits for one channel. Blend the hidden
 // state and message while both logits are still in registers.
 
+// The row count comes from the input's shape: a new prompt length compiles nothing.
+const int L = int(v_shape[1]);
 uint row = threadgroup_position_in_grid.y * BM, col = threadgroup_position_in_grid.x * BN;
 uint group_id = simdgroup_index_in_threadgroup, lane = thread_index_in_simdgroup;
 constexpr int BK = 32;

@@ -36,8 +36,7 @@ class RaggedMoE(PrefillMoE):
         ids, coeff = top8(x.astype(mx.float32) @ self.router.T, self.bias)
         n = ids.size
         b = (n + 255) // 256
-        opts = [("N", n), ("B", b)]
-        kw = {"template": opts, "threadgroup": (256, 1, 1)}
+        kw = {"threadgroup": (256, 1, 1)}
         counts = _hist(
             inputs=[ids],
             grid=(256 * b, 1, 1),

@@ -9,6 +9,7 @@ from . import dense_rows
 from .affine_rows import affine_rows, fits
 from .checkpoint import load_text_weights
 from .chunk_cache import reserve
+from .draft import top
 from .inkling_block import rms
 from .inkling_conv import dynamic_fir, fir_history, static_fir
 from .inkling_depth import depth
@@ -18,10 +19,12 @@ from .inkling_message import gate_input
 from .inkling_norm import rms_cast
 from .inkling_prefill import decode_mask, striped
 from .inkling_prefill_moe import PrefillMoE
-from .routed_experts import routed_fir
+from .routed_experts import EVERY, routed_fir
 
 
-def linear(w, p, x):
+def linear(w, p, x, live=None):
+    """``x`` through projection *p*. Of a verification block only the first
+    ``live[0]`` rows need be right."""
     if p + ".scales" in w:
         q = w[p + ".weight"], w[p + ".scales"], w[p + ".biases"]
         if fits(x.size // x.shape[-1], q[0]) and x.shape[-1] % 128 == 0:
@@ -29,6 +32,8 @@ def linear(w, p, x):
         return mx.quantized_matmul(x, *q, bits=4, group_size=64)
     if dense_rows.fits(x, w[p + ".weight"]):
         return dense_rows.dense_rows(x, w[p + ".weight"])
+    if live is not None and dense_rows.gated(x, w[p + ".weight"]):
+        return dense_rows.live_rows(x, w[p + ".weight"], live)
     return x @ w[p + ".weight"].T
 
 
@@ -110,6 +115,8 @@ def with_kept(state, dtype):
 ROUTED = (
     32  # Widest block whose experts read each selected expert once, fused with the FIR.
 )
+VOCABULARY = 200058  # Tokens the head scores; its rows past them are unused.
+SCREENED = 16  # Tokens a screened pick scores exactly, a row.
 # The layer each of a forward's 48 visits runs: the looped core three times.
 VISITS = (*range(6), *(3 * tuple(range(6, 18))), *range(18, 24))
 
@@ -173,8 +180,20 @@ class Model:
         journal=None,
         at=None,
         far=None,
+        live=EVERY,
+        mark=None,
     ):
         linear = self.project_linear
+        if journal is not None:
+            linear = partial(linear, live=live)
+        # A mark is (rows, state): *state* receives what this visit would
+        # hold had the forward ended after its first *rows* rows.
+        rows_marked, marked = mark or (0, None)
+
+        def remember(p, history, z):
+            if marked is not None:
+                marked[p] = fir_history(history, z[:, :rows_marked])
+
         w = self.layers[i]
         L = x.shape[1]
         local = i % 6 != 5
@@ -246,6 +265,7 @@ class Model:
 
         def conv(p, z, context=None):
             history = cache.get(p)
+            remember(p, history, z)
             if journal is not None:
                 journal["fir"][p] = history, z
             if context is None:
@@ -272,8 +292,9 @@ class Model:
         # The fused filter needs three rows; a journal keeps what it filtered.
         fused = L >= 128 or (journal is not None and L >= 3)
         if local and fused and self.local_prefill_heads is not None:
-            if journal is not None:
-                for p, z in (("self_attn.k_sconv", k0), ("self_attn.v_sconv", v0)):
+            for p, z in (("self_attn.k_sconv", k0), ("self_attn.v_sconv", v0)):
+                remember(p, cache.get(p), z)
+                if journal is not None:
                     journal["fir"][p] = cache.get(p), z
             q, r, k, v = self.local_prefill_heads(
                 q0,
@@ -296,6 +317,8 @@ class Model:
             )
         off = cache.get("offset", 0)
         cache["offset"] = off + L
+        if marked is not None:
+            marked["offset"] = off + rows_marked
         if journal is not None:
             journal["offset"] = off
         if at is None:
@@ -343,6 +366,13 @@ class Model:
             )
             d = mx.arange(L)[:, None] + off - mx.arange(off + L)
         elif local:
+            if marked is not None:
+                marked["storage"] = local_window(
+                    cache.get("storage"),
+                    off,
+                    k[:, :, :rows_marked],
+                    v[:, :, :rows_marked],
+                )[2]
             k, v, cache["storage"] = local_window(cache.get("storage"), off, k, v)
             d = mx.arange(L)[:, None] + k.shape[2] - L - mx.arange(k.shape[2])
         else:
@@ -356,7 +386,16 @@ class Model:
                 mx.pad(z, [(0, 0), (0, 0), (0, capacity - end), (0, 0)]) for z in (k, v)
             )
             d = mx.arange(L)[:, None] + k.shape[2] - L - mx.arange(k.shape[2])
-        use_strips = L >= 256
+        # The strip kernels read each key once and take the relative bias as
+        # they go. The general attention below wants the bias of every row for
+        # every key laid out, and a copy of the cache with the sink appended:
+        # after 6,000 tokens that made a 155-row tool result 23% slower on an
+        # M4 Pro. Eight rows are the fewest the strips take.
+        if marked is not None and not local:
+            # A global cache is chronological: the rows past the mark are
+            # simply not read from it.
+            marked["storage"] = cache["storage"]
+        use_strips = journal is None and L >= 8
         if last_only and use_strips:
             # The public forward returns only the final logit. All keys, values,
             # and key/value FIR history above must still cover the entire input.
@@ -382,7 +421,9 @@ class Model:
             h = self.long_decode_attention(q, k, v, rel, sinks, 256)
         elif journal is not None:
             # This read applies the output gate as it merges its partitions.
-            h = self.long_rows_attention(q, k, v, rel, sinks, rows, at + L, gate=gate)
+            h = self.long_rows_attention(
+                q, k, v, rel, sinks, rows, at + L, gate=gate, live=live
+            )
             gate = None
         else:
             if L == 1:
@@ -440,6 +481,7 @@ class Model:
         if i % 6 == 0:
             bank = bank + [norm]
         if mixing is not None and not last_only:
+            remember(key, cache.get(key), z)
             if journal is not None:
                 journal["fir"][key] = cache.get(key), z
             res, h, cache[key] = mixing.post_attention(
@@ -472,17 +514,98 @@ class Model:
                 cache.get(key),
                 w[key + ".conv1d.weight"],
                 res,
+                live,
             )
+            remember(key, cache.get(key), mixed)
             if journal is not None:
                 journal["fir"][key] = cache.get(key), mixed
             cache[key] = history
             return y, bank
         assert journal is None, "a journaled block verifies at most 32 rows"
         routed = self.experts[i](normalized, return_routed=True)
+        if marked is not None:
+            # The filter's input is the experts' mixture, which its kernel
+            # keeps to itself: mix the three rows before the mark again.
+            out, order, coeff = routed
+            at_mark = slice(8 * (rows_marked - 3), 8 * rows_marked)
+            three = out[order[at_mark]].reshape(1, 3, 8, -1).astype(mx.float32)
+            weights = coeff.reshape(1, -1, 8)[:, rows_marked - 3 : rows_marked]
+            marked[key] = (three * weights[..., None]).sum(axis=-2).astype(dtype)
         y, cache[key] = expert_fir(
             *routed, cache.get(key), w[key + ".conv1d.weight"], res
         )
         return y, bank
+
+    screen = None  # The head at 8 bits and how far a token's row is off there.
+
+    def pick(self, h):
+        """Each row's most likely next token and whether that is proven, from
+        the rows' final hidden states *h* ``[rows, 2304]``, reading half the
+        bytes the BF16 head has.
+
+        Greedy decoding needs only the largest logit, taken here as the
+        float32 dot product of a row with a token's BF16 head row. An 8-bit
+        copy of the head scores every token; a token's true logit lies within
+        ``|h| * |w - q(w)|`` of that score (Cauchy-Schwarz; the second factor
+        is fixed per token and tiny), so all but a handful are ruled out and
+        those are scored exactly. A row is proven when no token left out can
+        reach its winner, counting the screen's error, float32 accumulation in
+        both products and the BF16 rounding of the screen's scores. On 1,280
+        decoded rows the screen left a median of one token and at most twenty.
+        An unproven row is the caller's to settle with ``largest``. A row's
+        answer depends on that row alone. Returns None for a head that is
+        itself quantized.
+        """
+        if "lm_head.scales" in self.w:
+            return None
+        head = self.w["lm_head.weight"][:VOCABULARY]
+        if self.screen is None:
+            w, scales, biases = mx.quantize(head, group_size=64, bits=8)
+            worst = 0.0
+            # The kernel multiplies by scale * code + bias in float32: measure
+            # the head's distance from exactly that, a piece at a time.
+            for at in range(0, VOCABULARY, 16384):
+                rows = slice(at, at + 16384)
+                packed = w[rows][..., None] >> mx.array([0, 8, 16, 24], mx.uint32)
+                codes = (packed & 255).reshape(packed.shape[0], -1, 64)
+                near = (
+                    scales[rows].astype(mx.float32)[..., None]
+                    * codes.astype(mx.float32)
+                    + biases[rows].astype(mx.float32)[..., None]
+                )
+                off = head[rows].astype(mx.float32) - near.reshape(packed.shape[0], -1)
+                worst = max(worst, mx.sqrt((off**2).sum(axis=1)).max().item())
+            mx.eval(w, scales, biases)
+            self.screen = (w, scales, biases, worst)
+        w, scales, biases, worst = self.screen
+        x = h.astype(mx.float32)
+        scores = affine_rows(h, w, scales, biases, 8).astype(mx.float32)
+        ids = top(scores, SCREENED)
+        exact = (head[ids].astype(mx.float32) @ x[..., None])[..., 0]
+        best = exact.max(axis=-1, keepdims=True)
+        # Ties go to the lowest token, whatever order the screen listed them in.
+        choice = mx.where(exact == best, ids, VOCABULARY).min(axis=-1)
+        # No token left out scores above the lowest one kept. Its true logit
+        # exceeds its screened score by at most |h| times the head's error;
+        # 2,304 float32 additions lose at most 1.4e-4 of |h| |w| in each of
+        # the two products (|w| is one); and the kernel rounds its scores to
+        # BF16, a 256th of their size at each end of the comparison.
+        kept = mx.take_along_axis(scores, ids, axis=-1).min(axis=-1)
+        norm = mx.sqrt((x**2).sum(axis=-1))
+        slack = norm * (worst + 6e-4) + mx.abs(scores).max(axis=-1) / 128
+        return choice, kept + slack < best[:, 0]
+
+    def largest(self, h):
+        """The token with the largest float32 logit for one row *h*, from the
+        whole head: what ``pick`` could not prove."""
+        head = self.w["lm_head.weight"][:VOCABULARY]
+        x = h.astype(mx.float32)
+        # A piece at a time: a float32 copy of the head is 1.8 GiB.
+        scores = [
+            head[at : at + 16384].astype(mx.float32) @ x
+            for at in range(0, VOCABULARY, 16384)
+        ]
+        return mx.argmax(mx.concatenate(scores)).item()
 
     # What a visit keeps between forwards besides its position: the trailing
     # inputs of its four causal filters, and its keys and values.
@@ -493,9 +616,15 @@ class Model:
         "post_mlp_convolution": 2304,
     }
 
-    def verify(self, ids, cache):
+    def verify(self, ids, cache, live=None):
         """A journaled forward of a verification block, returning its logits,
         the draft head's features and the journal.
+
+        Only the first *live* rows (a one-element array, which may still be
+        on its way from the GPU) are verified: the rest read no expert and
+        attend to nothing, and their logits mean nothing. That lets a block
+        be built and started before anyone knows how much of it is worth
+        verifying.
 
         Building the forward's few thousand operations costs milliseconds of
         Python a round. A compiled graph replays them instead: it is traced
@@ -521,7 +650,8 @@ class Model:
         if far not in self.graphs:
             self.graphs[far] = mx.compile(partial(self.graph, far))
         at = mx.array([offset], mx.uint32)
-        logits, features, after, journal = self.graphs[far](ids, at, states)
+        live = EVERY if live is None else live.reshape(1).astype(mx.uint32)
+        logits, features, after, journal = self.graphs[far](ids, at, states, live)
 
         def commit():
             for state, before, new, entry in zip(cache, states, after, journal):
@@ -540,11 +670,13 @@ class Model:
 
         return logits, features, commit
 
-    def graph(self, far, ids, at, states):
+    def graph(self, far, ids, at, states, live):
         """The forward ``verify`` compiles: arrays in, arrays out."""
         cache = [dict(state) for state in states]
         journal = [{"fir": {}} for _ in cache]
-        logits, features = self(ids, cache, taps=True, journal=journal, at=at, far=far)
+        logits, features = self(
+            ids, cache, taps=True, journal=journal, at=at, far=far, live=live
+        )
         after = [
             {
                 key: state[key]
@@ -570,7 +702,18 @@ class Model:
             )
         return rms(x, self.w["model.language_model.embed_norm.weight"])
 
-    def __call__(self, ids, cache, *, taps=False, journal=None, at=None, far=None):
+    def __call__(
+        self,
+        ids,
+        cache,
+        *,
+        taps=False,
+        journal=None,
+        at=None,
+        far=None,
+        live=EVERY,
+        mark=None,
+    ):
         """Logits for the last row, or for every row of a journaled forward.
 
         A journal (one dict per visit) records what ``rewind`` needs to keep a
@@ -578,6 +721,12 @@ class Model:
         forward. With ``taps``, also return
         the draft head's features for every row: the residual entering visits
         5, 23 and 41, then the normalized final hidden state.
+
+        *mark* (``{"rows": n}``, at least three rows and fewer than the
+        forward's, with ``taps``) asks for a checkpoint inside the forward: it
+        gains ``layers``, the state every visit would hold had the forward
+        ended after its first n rows, and ``logits`` for the row after them.
+        A checkpoint then costs no forward of its own.
         """
         p = "model.language_model."
         assert journal is None or ids.shape[1] <= 32, (
@@ -586,6 +735,10 @@ class Model:
         x = self.embed(ids)
         features = []
         visit = 0
+        early = journal is None and ids.shape[1] >= 128
+        if mark:
+            assert taps and journal is None and 3 <= mark["rows"] < ids.shape[1]
+            mark["layers"] = [{} for _ in cache]
 
         def run(i, x, bank, msg, **kw):
             nonlocal visit
@@ -593,9 +746,24 @@ class Model:
                 features.append(x)
             entry = None if journal is None else journal[visit]
             out = self.block(
-                i, x, bank, cache[visit], msg, journal=entry, at=at, far=far, **kw
+                i,
+                x,
+                bank,
+                cache[visit],
+                msg,
+                journal=entry,
+                at=at,
+                far=far,
+                live=live,
+                mark=mark and (mark["rows"], mark["layers"][visit]),
+                **kw,
             )
             visit += 1
+            if early and visit % 6 == 0:
+                # A prompt chunk is thousands of operations to build and
+                # hundreds of milliseconds of GPU work: start the GPU on
+                # what is built so far instead of when all of it is.
+                mx.async_eval(out[0])
             return out
 
         bank = []
@@ -636,8 +804,14 @@ class Model:
             ..., 0, :
         ]
         h = rms(h, self.w[p + "norm.weight"]).astype(x.dtype)
-        logits = linear(self.w, "lm_head", h if journal is not None else h[:, -1:])
-        logits = logits[..., :200058]
+        if journal is not None:
+            logits = linear(self.w, "lm_head", h, live)
+        else:
+            logits = linear(self.w, "lm_head", h[:, -1:])
+        logits = logits[..., :VOCABULARY]
+        if mark:
+            at_mark = h[:, mark["rows"] - 1 : mark["rows"]]
+            mark["logits"] = linear(self.w, "lm_head", at_mark)[..., :VOCABULARY]
         if taps:
             return logits, mx.concatenate([*features, h], axis=-1)
         return logits

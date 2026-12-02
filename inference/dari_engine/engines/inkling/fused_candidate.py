@@ -20,6 +20,16 @@ class FusedModel(DirectModel):
 
     @staticmethod
     def prefill_attention(q, k, v, rel, sinks, local):
+        from .matrix_device import matrix_accelerator
+
+        # From 512 rows the accelerator's attention beats the strips on an
+        # M5 Pro (700 new rows after 5,800: 548 -> 490 ms to the first
+        # token). It rounds differently, by about as much as two chunkings of
+        # one prompt differ. Below 512 it changed the logits more than that.
+        if matrix_accelerator() and q.shape[1] >= 512:
+            from .nax_attention import attention
+
+            return attention(q, k, v, rel, sinks, local)
         from .sparse_prefill import attention
 
         return attention(q, k, v, rel, sinks, local, 32, 64, whole=True)

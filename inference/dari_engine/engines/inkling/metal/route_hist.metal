@@ -1,5 +1,11 @@
 // Count routes per expert in threadgroup memory; write one histogram column per input block.
 
+// The route count comes from the input's shape, not the kernel's source: a prompt chunk of a new
+// length would otherwise compile a kernel of its own.
+int N = 1;
+for (int i = 0; i < ids_ndim; i++)
+    N *= ids_shape[i];
+int B = (N + 255) / 256;
 uint thread_id = thread_position_in_threadgroup.x, block = threadgroup_position_in_grid.x;
 threadgroup atomic_uint histogram[128];
 if (thread_id < 128)

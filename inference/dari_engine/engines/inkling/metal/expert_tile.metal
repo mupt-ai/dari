@@ -2,11 +2,13 @@
 // neighboring gate and up values before storing the activation.
 
 /* SETUP */
-using MMA = mlx::steel::BlockMMA<bfloat, bfloat, BM, BN, BK, WM, WN, false, true, BK + 8, BK + 8>;
 /* SCRATCH */
 threadgroup bfloat A[BM * (BK + 8)], B[BN * (BK + 8)];
 /* END SCRATCH */
+/* PRODUCT */
+using MMA = mlx::steel::BlockMMA<bfloat, bfloat, BM, BN, BK, WM, WN, false, true, BK + 8, BK + 8>;
 MMA mma(sg, lane);
+/* END PRODUCT */
 /* INPUT_LOADER */
 mlx::steel::BlockLoader<bfloat, BM, BK, BK + 8, 1, WM * WN * 32>
     al(a + /* INPUT_OFFSET */ row * K /* END INPUT_OFFSET */, K, A, sg, lane);
@@ -31,7 +33,9 @@ for (uint k = 0; k < K; k += BK) {
     bl.load_unsafe();
     /* END WEIGHT_LOAD */
     threadgroup_barrier(mem_flags::mem_threadgroup);
+    /* MULTIPLY */
     mma.mma(A, B);
+    /* END MULTIPLY */
     /* NEXT_INPUT */
     al.next();
     /* END NEXT_INPUT */
@@ -41,6 +45,7 @@ for (uint k = 0; k < K; k += BK) {
     /* END NEXT_WEIGHT */
 }
 /* END REDUCTION_LOOP */
+/* STORE */
 if constexpr (!ACT) {
     /* STORE_TILE */
     mma.store_result_safe(y + row * N + col, N, short2(BN, min(uint(BM), stop - row)));
@@ -57,3 +62,4 @@ for (short i = 0; i < MMA::TM; i++)
                 bfloat((4.f * tanh(g * .25f) / (1.f + exp(-g))) * (25.f * tanh(u / 25.f)));
         }
     }
+/* END STORE */

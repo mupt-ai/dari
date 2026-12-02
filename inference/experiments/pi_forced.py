@@ -27,7 +27,13 @@ refs_path, *args = sys.argv[1:]
 weights = "official"
 if args[0] == "--weights":
     weights, args = args[1], args[2:]
-rt = Runtime(Path(os.environ["INKLING_ENGINE_SNAPSHOT"]), 50000, weights)
+# DRAFT=<DFlash 2 snapshot directory> drafts with that model.
+rt = Runtime(
+    Path(os.environ["INKLING_ENGINE_SNAPSHOT"]),
+    50000,
+    weights,
+    draft=os.environ.get("DRAFT"),
+)
 refs = json.loads(Path(refs_path).read_text()) if Path(refs_path).exists() else {}
 # Round costs are timed at startup and steer the depth policy; fixed ones make
 # every run take the same rounds, so runs differ only in speed.

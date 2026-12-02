@@ -1,4 +1,5 @@
-// Consecutive query rows, as in verification. Row r sits at position length - L + r and sees keys
+// Consecutive query rows, as in verification; extent holds the position after the last row and
+// how many of the rows are read at all (the rest score nothing). Row r sits at position length - L + r and sees keys
 // up to it: a global layer's whole chronological cache, or a local layer's last 1024 positions,
 // read from the ring of earlier keys and the block's own new rows. A threadgroup owns one KV head
 // and the key blocks congruent to its partition; it stages four blocks of keys and values in
@@ -12,7 +13,7 @@ uint lane = thread_index_in_simdgroup, row = simdgroup_index_in_threadgroup,
      group = threadgroup_position_in_grid.y;
 // FULL rows (a draft block) see every key, without a relative bias.
 uint length = extent[0], position = FULL ? length - 1 : length - L + row, component = lane * 4,
-     first = length - L, lo = LOCAL && first > 1023 ? first - 1023 : 0;
+     first = length - L, lo = LOCAL && first > 1023 ? (first - 1023) & ~7u : 0;
 float4 query[3], value[3];
 float peak[3], weight[3];
 uint bias_row[3];
@@ -32,8 +33,11 @@ const device uint4 *key_words = (const device uint4 *)(k + group * k_strides[1])
 const device uint4 *value_words = (const device uint4 *)(v + group * v_strides[1]);
 const device uint4 *new_keys = (const device uint4 *)(nk + group * L * 128);
 const device uint4 *new_values = (const device uint4 *)(nv + group * L * 128);
+// Key blocks start at multiples of eight and a partition owns the blocks congruent to it, by
+// position, not by where this round's window starts: a row then sums its keys in the same order
+// whichever rounds verified the rows before it, and decoding in blocks keeps a row's bits.
 uint blocks = (length - lo + 7) / 8;
-for (uint batch = shard; batch < blocks; batch += 4 * PARTS) {
+for (uint batch = (shard + PARTS - lo / 8 % PARTS) % PARTS; batch < blocks; batch += 4 * PARTS) {
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint c = tid; c < 32 * 16; c += 32 * L) {
         uint staged = c / 16;
@@ -50,7 +54,7 @@ for (uint batch = shard; batch < blocks; batch += 4 * PARTS) {
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint sub = 0; sub < 4; sub++) {
         uint start = lo + (batch + sub * PARTS) * 8;
-        if (start > position || (LOCAL && start + 1031 <= position))
+        if (row >= extent[1] || start > position || (LOCAL && start + 1031 <= position))
             continue;
         const threadgroup bfloat4 *keys = (const threadgroup bfloat4 *)staged_keys + sub * 8 * 32;
         const threadgroup bfloat4 *values =

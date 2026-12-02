@@ -21,10 +21,8 @@ _scatter = mx.fast.metal_kernel(
 def group_routes(selected):
     n = selected.size
     b = (n + 255) // 256
-    opts = [("N", n), ("B", b)]
     counts = _hist(
         inputs=[selected],
-        template=opts,
         grid=(256 * b, 1, 1),
         threadgroup=(256, 1, 1),
         output_shapes=[(128 * b,)],
@@ -32,7 +30,6 @@ def group_routes(selected):
     )[0]
     return _scatter(
         inputs=[selected, mx.cumsum(counts), counts],
-        template=opts,
         grid=(256 * b, 128, 1),
         threadgroup=(256, 1, 1),
         output_shapes=[(n,)] * 3,

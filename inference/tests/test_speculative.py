@@ -20,12 +20,53 @@ class Speculative(unittest.TestCase):
             Path(os.environ["INKLING_ENGINE_SNAPSHOT"]), context_window=50_000
         )
 
+    @classmethod
+    def tearDownClass(cls):
+        # One engine in memory at a time: the weights are 19 GiB, and the
+        # other model test builds its own.
+        import mlx.core as mx
+
+        del cls.runtime
+        mx.clear_cache()
+
     def cold(self):
         from dari_engine.engines.inkling.prefix_cache import PrefixCache
 
         self.runtime.cache = PrefixCache()
 
-    def test_rewind_matches_a_shorter_forward(self):
+    def drafts_only(self):
+        """No copied rounds: their blocks are wider and round differently."""
+        runtime = type(self.runtime)
+        self.addCleanup(setattr, runtime, "COPY", runtime.COPY)
+        runtime.COPY = 0
+
+    def test_a_proven_pick_is_the_whole_head_argmax(self):
+        import mlx.core as mx
+
+        from dari_engine.engines.inkling.inkling_model import VOCABULARY
+
+        model = self.runtime.model
+        ids = self.runtime.tokenizer.encode("The quick brown fox. " * 30)[:96]
+        _, features = model(mx.array([ids]), [{} for _ in range(48)], taps=True)
+        head = model.w["lm_head.weight"][:VOCABULARY]
+        # A row that scores every token alike rules none of them out.
+        level = mx.zeros((1, 2304), mx.bfloat16)
+        h = mx.concatenate([features[0, :, -2304:], level])
+        choice, proven = model.pick(h)
+        scores = [
+            h.astype(mx.float32) @ head[at : at + 16384].astype(mx.float32).T
+            for at in range(0, VOCABULARY, 16384)
+        ]
+        largest = mx.argmax(mx.concatenate(scores, axis=1), axis=1)
+        choice, proven, largest = choice.tolist(), proven.tolist(), largest.tolist()
+        for row, sure in enumerate(proven):
+            if sure:
+                self.assertEqual(choice[row], largest[row])
+        self.assertGreater(sum(proven[:-1]), 0.9 * len(ids))
+        self.assertFalse(proven[-1])
+        self.assertEqual(model.largest(h[5]), largest[5])
+
+    def test_rewind_leaves_only_the_kept_rows(self):
         import mlx.core as mx
 
         from dari_engine.engines.inkling.inkling_model import rewind
@@ -38,37 +79,63 @@ class Speculative(unittest.TestCase):
         for start in range(0, len(prompt), 1024):
             model(mx.array([prompt[start : start + 1024]]), cursor.layers)
         block = mx.array([[11, 22, 33, 44, 55, 66]])
-        # Compare with a batched forward of the kept rows. Batches of different
-        # lengths round differently, so bound the difference by how much one
-        # row's logits move between the long and the short batch.
 
         def journal():
             return [{"fir": {}} for _ in range(48)]
 
+        probe = mx.array([[77, 88]])
         for keep in (2, 4, 6):
-            long = model(block, cursor.checkpoint().layers, journal=journal())
-            short = model(
-                block[:, :keep], cursor.checkpoint().layers, journal=journal()
-            )
-            noise = mx.abs(long[0, keep - 1] - short[0, keep - 1]).max().item()
             spec = cursor.checkpoint()
             record = journal()
             model(block, spec.layers, journal=record)
             # A client that stops mid-block rewinds twice, to fewer rows.
             rewind(spec.layers, record, block.shape[1])
             rewind(spec.layers, record, keep)
-            plain = cursor.checkpoint()
-            record = journal()
-            model(block[:, :keep], plain.layers, journal=record)
-            rewind(plain.layers, record, keep)
             self.assertEqual(spec.layers[0]["offset"], len(prompt) + keep)
-            probe = mx.array([[77, 88]])
             got = model(probe, spec.layers)[0, -1]
-            want = model(probe, plain.layers)[0, -1]
-            self.assertLessEqual(mx.abs(got - want).max().item(), noise + 0.05, keep)
-            # The same prediction, up to that noise: near-ties may swap.
-            gap = (got.max() - got[want.argmax()]).item()
-            self.assertLessEqual(gap, noise + 0.05, keep)
+            # The same block with only the kept rows verified: the others
+            # read no expert and attend to nothing, and must leave no trace.
+            only = cursor.checkpoint()
+            record = journal()
+            model(block, only.layers, journal=record, live=mx.array([keep], mx.uint32))
+            rewind(only.layers, record, keep)
+            want = model(probe, only.layers)[0, -1]
+            self.assertTrue(mx.array_equal(got, want).item(), keep)
+
+    def test_a_row_keeps_its_bits_however_rounds_split(self):
+        import mlx.core as mx
+
+        from dari_engine.engines.inkling.inkling_model import rewind
+        from dari_engine.engines.inkling.prefix_cache import Cursor
+
+        model = self.runtime.model
+        # Past the 1024-token local window: a round's rows then read a
+        # window that starts somewhere else for every round.
+        prompt = self.runtime.tokenizer.encode("Count: " + " one" * 1100)
+        cursor = Cursor([], [{} for _ in range(48)])
+        for start in range(0, len(prompt), 1024):
+            model(mx.array([prompt[start : start + 1024]]), cursor.layers)
+        tokens = [11, 22, 33, 44, 55, 66, 77, 88]
+
+        def verified(rounds):
+            """Every token's logits when rounds verify that many each."""
+            spec = cursor.checkpoint()
+            rows, at = [], 0
+            for live in rounds:
+                block = tokens[at : at + live] + [0] * (len(tokens) - live)
+                logits, _, commit = model.verify(
+                    mx.array([block]), spec.layers, mx.array([live])
+                )
+                rewind(spec.layers, commit(), live)
+                rows.append(logits[0, :live])
+                at += live
+            return mx.concatenate(rows)
+
+        # One block, or the same tokens one at a time, or anything between:
+        # which rounds verified the rows before a row changes none of its bits.
+        whole = verified([8])
+        for rounds in ([1] * 8, [3, 5], [2, 2, 4]):
+            self.assertTrue(mx.array_equal(verified(rounds), whole).item(), rounds)
 
     def test_compiled_verification_matches_the_forward_it_replays(self):
         import mlx.core as mx
@@ -112,11 +179,12 @@ class Speculative(unittest.TestCase):
         commit()
         self.assertTrue(mx.array_equal(again, after).item())
 
-    def test_greedy_output_matches_plain_decoding(self):
+    def test_greedy_output_is_one_token_at_a_time_decoding(self):
         runtime = self.runtime
         ids = runtime.prompt(
             [{"role": "user", "content": "List the first twenty prime numbers."}], []
         )
+        self.drafts_only()
 
         def generate(depth):
             runtime.depth = depth
@@ -125,14 +193,52 @@ class Speculative(unittest.TestCase):
 
         plain = generate(0)
         runtime.drafted = runtime.accepted = 0
-        speculative = generate(7)
+        speculative = generate(None)
         self.assertGreater(runtime.accepted, 0)
-        # Batched verification and single-token decode round differently, so
-        # allow a late near-tie; the prefix must agree.
-        same = next(
-            (i for i, (a, b) in enumerate(zip(plain, speculative)) if a != b), 96
+        # Not close: the same tokens, past the end of the answer too. Whatever
+        # a round drafts and however much of it the round verifies, a row is
+        # computed the same way.
+        self.assertEqual(speculative, plain)
+
+    @unittest.skipUnless(
+        os.getenv("INKLING_DFLASH_SNAPSHOT"), "requires the DFlash 2 draft model"
+    )
+    def test_dflash_drafts_keep_the_target_output(self):
+        import mlx.core as mx
+
+        from dari_engine.engines.inkling.dflash import DFlash
+
+        runtime = self.runtime
+        bundled = runtime.draft
+        runtime.draft = DFlash(os.environ["INKLING_DFLASH_SNAPSHOT"], runtime.model)
+        self.addCleanup(setattr, runtime, "draft", bundled)
+        # Past the draft's window, so its context has dropped the oldest rows.
+        text = "\n".join(f"{i} squared is {i * i}." for i in range(1, 400))
+        ids = runtime.prompt(
+            [{"role": "user", "content": text + "\nContinue the list to 420."}], []
         )
-        self.assertGreaterEqual(same, 64)
+        self.assertGreater(len(ids), runtime.draft.context)
+
+        def generate(depth, temperature=0):
+            runtime.depth = depth
+            self.cold()
+            return list(runtime.generate(ids, 96, temperature))
+
+        self.drafts_only()
+        plain = generate(0)
+        runtime.drafted = runtime.accepted = 0
+        speculative = generate(None)
+        # A draft wired wrongly (its context, its embedding) is accepted
+        # almost never; a working one about half the time on this text.
+        self.assertGreater(runtime.accepted, runtime.drafted // 4)
+        self.assertEqual(speculative, plain)
+        tip = runtime.cache.tip
+        self.assertEqual(tip.draft["offset"], len(tip.tokens))
+        ring = runtime.draft.context + runtime.draft.BLOCK
+        self.assertEqual(tip.draft["kv"][0][0].shape[2], ring)
+        # Sampling verifies against the distribution the selector drew from.
+        mx.random.seed(0)
+        self.assertEqual(len(generate(7, 0.7)), 96)
 
     def test_stopping_mid_block_publishes_a_consistent_tip(self):
         runtime = self.runtime

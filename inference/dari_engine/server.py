@@ -198,8 +198,23 @@ class ChatHandler(BaseHTTPRequestHandler):
             pass  # The last completed prefix remains reusable.
 
 
+class Server(HTTPServer):
+    served = False  # Whether a request was handled since the last poll.
+
+    def process_request(self, request, client_address):
+        super().process_request(request, client_address)
+        self.served = True
+
+    def service_actions(self):
+        # serve_forever calls this after every request and every half second
+        # without one: only then is the engine resting.
+        if not self.served:
+            self.runtime.rest()
+        self.served = False
+
+
 def serve(name, model, snapshot, port, context_window, weights="official"):
-    with HTTPServer(("127.0.0.1", port), ChatHandler) as server:
+    with Server(("127.0.0.1", port), ChatHandler) as server:
         server.model_name = name
         server.model = model
         server.runtime = model.backend.load(snapshot, context_window, weights)

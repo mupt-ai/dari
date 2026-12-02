@@ -11,12 +11,20 @@ from .inkling_partial_steel import headers
 from .shaders import load_shader
 
 RPL, SIMDGROUPS = 2, 2  # Rows per lane group, simdgroups per threadgroup.
+WALKED = 32  # Grid rows walking the list of selected experts.
 LANES = None
 ONE = mx.ones((128,), mx.float32)
 
+score = mx.fast.metal_kernel(
+    name="inkling_route_scores",
+    input_names=["x", "router"],
+    output_names=["logits"],
+    source=load_shader("route_scores.metal"),
+)
+
 route = mx.fast.metal_kernel(
     name="inkling_route_plan",
-    input_names=["logits", "bias"],
+    input_names=["logits", "bias", "live"],
     output_names=["coeff", "slots", "counts", "experts"],
     source=load_shader("route_plan.metal"),
 )
@@ -31,20 +39,37 @@ project = mx.fast.metal_kernel(
 
 _fir = mx.fast.metal_kernel(
     name="inkling_rows_expert_fir",
-    input_names=["expert", "coeff", "prior", "w", "res"],
+    input_names=["expert", "coeff", "prior", "w", "res", "live"],
     output_names=["out", "history", "mixed"],
     source=load_shader("rows_expert_fir.metal"),
 )
 
 
-def experts(moe, x):
-    """Each route's expert output, rows ordered token * 8 + rank, and coefficients."""
+EVERY = mx.array([1 << 16], mx.uint32)
+
+
+def experts(moe, x, live=EVERY):
+    """Each route's expert output, rows ordered token * 8 + rank, and coefficients.
+
+    Only the first ``live[0]`` rows read their experts; the rest come back
+    unwritten, for a block whose later rows nobody will read.
+    """
     l = x.shape[1]
     assert 1 <= l <= 32 and moe.mode in ("nvfp4", "mxfp8")
-    # Selected experts are listed first; at most 8 * l of them are distinct.
+    # Selected experts are listed first; at most 8 * l of them are distinct,
+    # and seldom more than WALKED: the grid has that many rows to walk them.
     s = min(128, 8 * l)
+    walked = min(s, WALKED)
+    logits = score(
+        inputs=[x, moe.router],
+        template=[("T", x.dtype), ("WIDE", x.dtype == mx.bfloat16)],
+        grid=(128 * 32, l, 1),
+        threadgroup=(256, 1, 1),
+        output_shapes=[(l, 128)],
+        output_dtypes=[mx.float32],
+    )[0]
     coeff, slots, counts, selected = route(
-        inputs=[x.astype(mx.float32) @ moe.router.T, moe.bias],
+        inputs=[logits, moe.bias, live],
         template=[("L", l), ("S", s)],
         grid=(256, 1, 1),
         threadgroup=(256, 1, 1),
@@ -72,8 +97,10 @@ def experts(moe, x):
                 ("RPL", RPL),
                 ("SIMDGROUPS", SIMDGROUPS),
                 ("FP8", fp8),
+                ("S", s),
+                ("ROWS", walked),
             ],
-            grid=(32 * SIMDGROUPS * (n // rows), s, 1),
+            grid=(32 * SIMDGROUPS * (n // rows), walked, 1),
             threadgroup=(32 * SIMDGROUPS, 1, 1),
             output_shapes=[(l * 8, n // 2 if act else n)],
             output_dtypes=[mx.bfloat16],
@@ -95,19 +122,19 @@ def routed(moe, x, *, return_routed=False):
     )
 
 
-def routed_fir(moe, x, prior, weight, res):
+def routed_fir(moe, x, prior, weight, res, live=EVERY):
     """Experts, their mixture, the causal FIR after them and the residual.
 
     Returns the block's output, the FIR's next history and the mixture (the
     FIR's input, which a journal keeps to rewind the history).
     """
-    v, coeff = experts(moe, x)
+    v, coeff = experts(moe, x, live)
     _, l, d = res.shape
     if prior is None:
         prior = mx.zeros((1, 3, d), mx.bfloat16)
     assert d % 4 == 0 and res.dtype == mx.float32
     return _fir(
-        inputs=[v, coeff, prior, weight, res],
+        inputs=[v, coeff, prior, weight, res, live],
         template=[("DV", d // 4), ("L", l)],
         grid=(d // 4, 1, 1),
         threadgroup=(64, 1, 1),

@@ -9,6 +9,7 @@ import mlx.core as mx
 class DenseRows(unittest.TestCase):
     def test_matches_the_matmul_at_every_width(self):
         from dari_engine.engines.inkling.dense_rows import dense_rows, fits
+        from dari_engine.engines.inkling.matrix_device import matrix_accelerator
 
         mx.random.seed(0)
         # The second weight has a channel count no tile of eight divides.
@@ -16,7 +17,8 @@ class DenseRows(unittest.TestCase):
             w = (mx.random.normal((n, k)) * 0.02).astype(mx.bfloat16)
             for rows in (9, 16, 17, 32):
                 x = mx.random.normal((1, rows, k)).astype(mx.bfloat16)
-                self.assertTrue(fits(x, w))
+                # A GPU with the matrix accelerator keeps MLX's product.
+                self.assertEqual(fits(x, w), not matrix_accelerator())
                 got = dense_rows(x, w).astype(mx.float32)
                 exact = x.astype(mx.float32) @ w.astype(mx.float32).T
                 # Both round a float sum to BF16: half a unit in the last place.

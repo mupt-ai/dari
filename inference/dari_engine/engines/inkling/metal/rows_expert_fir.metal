@@ -12,8 +12,9 @@ for (uint j = 0; j < 4; j++)
     for (uint c = 0; c < 4; c++)
         tap[j][c] = float(w[(col * 4 + c) * 4 + j]);
 for (uint token = 0; token < L; token++) {
+    // A row past the live ones read no expert: its routes hold nothing to mix.
     float4 acc(0);
-    for (uint i = 0; i < 8; i++)
+    for (uint i = 0; i < 8 && token < live[0]; i++)
         acc += float4(rows[(token * 8 + i) * DV + col]) * coeff[token * 8 + i];
     bfloat4 z = bfloat4(acc);
     ((device bfloat4 *)mixed)[token * DV + col] = z;

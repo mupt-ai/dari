@@ -1,6 +1,12 @@
 // Each (expert, block) owns a contiguous output span. Count earlier matching lanes and SIMD groups
 // to preserve the original route order.
 
+// The route count comes from the input's shape, not the kernel's source: a prompt chunk of a new
+// length would otherwise compile a kernel of its own.
+int N = 1;
+for (int i = 0; i < ids_ndim; i++)
+    N *= ids_shape[i];
+int B = (N + 255) / 256;
 uint thread_id = thread_position_in_threadgroup.x, block = threadgroup_position_in_grid.x,
      expert = threadgroup_position_in_grid.y;
 uint bucket = expert * B + block;

@@ -46,9 +46,9 @@ def _projection_kernel():
     )
 
 
-def _project(w, p, x):
+def _project(w, p, x, live=None):
     if x.shape[1] < 256 or not p.startswith("self_attn.") or p + ".scales" not in w:
-        return linear(w, p, x)
+        return linear(w, p, x, live)
     weight = w[p + ".weight"]
     n = weight.shape[0]
     m, k = x.shape[1:]

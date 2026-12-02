@@ -37,12 +37,13 @@ def expand_headers(*names: str) -> str:
 
 
 @cache
-def expert_headers() -> str:
+def expert_headers(*, nax=False) -> str:
     return (
         expand_headers(
             KERNELS + "steel/gemm/loader.h",
             KERNELS + "steel/gemm/mma.h",
             KERNELS + "fp_quantized.h",
+            *((KERNELS + "steel/gemm/nax.h",) if nax else ()),
         )
         + "\n"
     )

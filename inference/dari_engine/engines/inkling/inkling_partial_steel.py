@@ -9,7 +9,14 @@ headers = expert_headers()
 prefix = load_shader("expert_tile_coordinates.metal")
 
 
-def tile_body(mode="nvfp4", *, direct=False, hoist=False, bounded=False, **overrides):
+def tile_body(
+    mode="nvfp4",
+    *,
+    direct=False,
+    hoist=False,
+    bounded=False,
+    **overrides,
+):
     """The .metal file contains the complete default GEMM. Replace only variant-specific stages."""
     sections = {}
     if mode == "mxfp8":

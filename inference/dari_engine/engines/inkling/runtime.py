@@ -10,21 +10,56 @@ from mlx_lm.utils import load_tokenizer
 from .chat_protocol import assistant_events
 from .copy import Copy
 from .decode_message_gate import GatedModel
+from .dflash import DFlash
 from .draft import Draft
 from .inkling_model import rewind
 from .prefix_cache import Cursor, PrefixCache
 from .speculation import Depth, Sure
 
+TOUCHED = 24  # Buffers one dispatch of ``touch`` reads; a kernel binds 31.
+# Reads the first element of each of its inputs, wherever they lie in their
+# buffers: enough for Metal to count the buffers as used.
+touch = mx.fast.metal_kernel(
+    name="inkling_touch",
+    input_names=[f"a{i}" for i in range(TOUCHED)],
+    output_names=["out"],
+    ensure_row_contiguous=False,
+    source="out[0] = " + " + ".join(f"float(a{i}[0])" for i in range(TOUCHED)) + ";",
+)
+
+
+def arrays(holder):
+    """Every array *holder* reaches through the engine's objects, lists,
+    tuples and dicts."""
+    found, seen, pending = [], set(), [holder]
+    while pending:
+        item = pending.pop()
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        if isinstance(item, mx.array):
+            if item.size:
+                found.append(item)
+        elif isinstance(item, dict):
+            pending.extend(item.values())
+        elif isinstance(item, list | tuple):
+            pending.extend(item)
+        elif type(item).__module__.startswith("dari_engine"):
+            pending.extend(vars(item).values())
+    return found
+
 
 class Runtime:
-    CHUNK = 2048  # Prompt tokens per prefill forward.
-    BLOCK = 1024  # Most prompt tokens after the last prefix checkpoint.
+    CHUNK = 2048  # Most prompt tokens a prefill forward takes.
     COPY = 31  # Most copied tokens verified in one round.
     PREAMBLE = 256  # Fewest shared prompt tokens worth their own checkpoint.
     DRAFTS = Draft.BLOCK - 1  # Most tokens the draft head proposes.
+    START = 5  # The visit a verification is started up to before it is submitted whole.
     COPIES = (0.6, 0.6, 0.9)  # Acceptance first assumed of a copy, by its grade.
+    AWAKE = 600  # Seconds after a request that its memory is kept resident.
+    PRICE = 0.1  # Weight of the latest round in the round costs.
 
-    def __init__(self, snapshot, context_window, weights="official"):
+    def __init__(self, snapshot, context_window, weights="official", draft=None):
         self.cache = PrefixCache()
         config = json.loads((snapshot / "config.json").read_text())
         maximum = config["text_config"]["model_max_length"]
@@ -46,18 +81,25 @@ class Runtime:
         self.answer = {marker("<|content_text|>"), self.invoke}
         self.previous = []  # The last prompt.
         self.model = GatedModel(snapshot, quantize=weights == "4bit")
-        self.draft = Draft(snapshot, self.model)
+        # The checkpoint's own draft head, or a DFlash 2 draft model's snapshot.
+        self.draft = DFlash(draft, self.model) if draft else Draft(snapshot, self.model)
         self.depth = None  # Fixed draft depth without copying, or None to adapt.
         self.warm()
+        self.weights = arrays([self.model, self.draft])
+        self.served = time.monotonic()
 
     def warm(self):
-        """Compile every block shape, then time each round depth once warm.
+        """Pick this GPU's expert tile, compile every block shape, then time
+        each round depth once warm.
 
         First-use compiles never reach a client, and the timings price depths.
+        They are taken after a prompt chunk: a round's rows read the context,
+        so each further row costs more there than after a few tokens.
         """
+        self.model.experts[0].calibrate()
         cursor = Cursor([], [{} for _ in range(48)])
         _, features = self.model(
-            mx.array([list(range(1000, 1016))]), cursor.layers, taps=True
+            mx.array([list(range(1000, 1000 + self.CHUNK))]), cursor.layers, taps=True
         )
         self.draft.extend(cursor.draft, features)
 
@@ -72,11 +114,14 @@ class Runtime:
                 ]
             )
             start = time.perf_counter()
-            ids = mx.array([list(range(2000, 2000 + rows))])
-            if rows > 1:
-                out = self.model.verify(ids, state.layers)[:2]
-            else:
-                out = self.model(ids, state.layers, taps=True)
+            # A drafted round verifies a whole block, *rows* of it for real,
+            # and so does a round of one token.
+            width = Draft.BLOCK if draft or rows == 1 else rows
+            ids = mx.array([list(range(2000, 2000 + width))])
+            logits, features, _ = self.model.verify(ids, state.layers, mx.array([rows]))
+            # What a greedy round evaluates: the picks, not the logits.
+            picked = self.choose(logits, features, 0)
+            out = [z for z in picked if z is not None], features
             if draft:
                 out = out, self.draft.propose(cursor.draft, 2000, rows - 1)[0]
             mx.eval(out)
@@ -89,9 +134,8 @@ class Runtime:
         self.copy_costs = costs(range(1, self.COPY + 2), False)
         self.graded()
         self.drafted = self.accepted = 0
-        # How the head's probabilities have held up, those of the last draft,
-        # and the depths the last drafts were verified to.
-        self.sure, self.unsure, self.likely = Sure(), [], [self.DRAFTS, 3]
+        # How the head's probabilities have held up, and those of the last draft.
+        self.sure, self.unsure = Sure(), []
 
     def graded(self):
         """Start afresh how far copies hold, by the grade of their match."""
@@ -118,6 +162,28 @@ class Runtime:
         text = json.dumps(self.tokenizer.decode(tokens), ensure_ascii=False)
         return self.tokenizer.encode(text[1:-1], add_special_tokens=False)
 
+    def choose(self, logits, features, temperature):
+        """A block's sampled token for every row, the rows' distributions when
+        sampling, and when greedy whether each pick is proven: the model then
+        finds the largest logit without reading the whole head (``Model.pick``)
+        and *logits* stay uncomputed; ``settled`` decides the rows left unproven.
+        """
+        picked = None if temperature else self.model.pick(features[0, :, -2304:])
+        if picked is None:
+            return *self.sample(logits[0], temperature), None
+        return picked[0], None, picked[1]
+
+    def settled(self, choice, proven, features, live):
+        """*choice* with every live row the screen left unproven decided from
+        the whole head; *choice* itself when there was none."""
+        if proven is None or all(proven.tolist()[:live]):
+            return choice
+        picks = choice.tolist()
+        for row, sure in enumerate(proven.tolist()[:live]):
+            if not sure:
+                picks[row] = self.model.largest(features[0, row, -2304:])
+        return mx.array(picks)
+
     def sample(self, logits, temperature):
         """Sample each row of *logits*; also return their distributions."""
         if not temperature:
@@ -127,7 +193,53 @@ class Runtime:
         )
         return mx.random.categorical(scores), mx.softmax(scores, axis=-1)
 
+    def rest(self):
+        """Keep what the next request reads resident; call it every half
+        second between requests.
+
+        Metal lets go of buffers no command used for a second or two, and the
+        first forward after that waits for them: 50 ms on an M4 Pro and 90 on
+        an M5 Pro for a new prompt, and twice the whole wait for a turn that
+        resumes a cached conversation. Reading one element of each buffer
+        counts as using it. After AWAKE seconds without a request the memory
+        is the system's to reclaim again.
+        """
+        if time.monotonic() - self.served < self.AWAKE:
+            held = self.weights + arrays(self.cache)
+            held += held[: -len(held) % TOUCHED]
+            mx.async_eval(
+                [
+                    touch(
+                        inputs=held[at : at + TOUCHED],
+                        grid=(1, 1, 1),
+                        threadgroup=(1, 1, 1),
+                        output_shapes=[(1,)],
+                        output_dtypes=[mx.float32],
+                    )[0]
+                    for at in range(0, len(held), TOUCHED)
+                ]
+            )
+
+    def forwards(self, cached, end, opening):
+        """Where a prompt's tokens past the *cached* ones split into forwards.
+
+        A forward reads every weight once however few its rows, a tenth of a
+        second on an M5 Pro, so a prompt takes as few forwards as CHUNK rows
+        each allow, of even length: a short one costs nearly what a long one
+        does. The checkpoint at *opening* is taken inside whichever forward
+        passes it; only within three rows of a forward's start, where the
+        filters' histories reach back before it, does a forward end there.
+        """
+        if end == cached:
+            return []
+        count = -(-(end - cached) // self.CHUNK)
+        bounds = [cached + (end - cached) * i // count for i in range(count + 1)]
+        if any(start < opening < start + 3 for start in bounds[:-1]):
+            bounds = sorted({*bounds, opening})
+        return bounds
+
     def generate(self, ids, limit, temperature):
+        self.served = time.monotonic()
         cursor = self.cache.resume(ids)
         self.cached_tokens = len(cursor.tokens)
         # Where the next new conversation will likely diverge: at its first user
@@ -139,30 +251,45 @@ class Runtime:
         if not self.PREAMBLE <= opening < first:
             opening = first
         self.previous = ids
-        # Large chunks prefill faster, but the last one stays within a block so
-        # an edit near the end of the prompt can resume from the checkpoint.
-        bounds = []
-        if self.cached_tokens < len(ids):
-            tail = len(ids) - (len(ids) - self.cached_tokens - 1) % self.BLOCK - 1
-            bounds = [*range(self.cached_tokens, tail, self.CHUNK), tail, len(ids)]
-            if self.PREAMBLE <= opening and self.cached_tokens < opening < len(ids):
-                bounds = sorted({*bounds, opening})
-        for offset, end in pairwise(bounds):
-            if offset >= end:
-                continue
+        for offset, end in pairwise(
+            self.forwards(len(cursor.tokens), len(ids), opening)
+        ):
             chunk = ids[offset:end]
+            # Where the next conversation will resume, when this forward
+            # passes it: the forward hands back the state it had there.
+            mark = None
+            if self.PREAMBLE <= opening and offset < opening < end:
+                mark = {"rows": opening - offset}
             # The draft head sees the whole prompt: what it copies from is
             # often far back, and the taps cost almost nothing.
             cursor.logits, features = self.model(
-                mx.array([chunk]), cursor.layers, taps=True
+                mx.array([chunk]), cursor.layers, taps=True, mark=mark
             )
+            preamble = None
+            if mark:
+                context = dict(cursor.draft)
+                self.draft.extend(context, features[:, : mark["rows"]])
+                preamble = Cursor(
+                    ids[:opening], mark["layers"], mark["logits"], context
+                ).checkpoint()
             self.draft.extend(cursor.draft, features)
-            mx.eval(cursor.logits, cursor.draft["kv"], cursor.draft["feature"])
+            # Nothing waits for a chunk here: the next one is built while
+            # the GPU works on this one, and the first token waits for all.
+            mx.async_eval(
+                cursor.logits,
+                cursor.draft,
+                arrays([preamble.layers, preamble.draft]) if preamble else [],
+            )
+            if preamble:
+                self.cache.preamble = preamble
+            self.cache.dropped = None
             cursor.tokens.extend(chunk)
-            if 0 < len(ids) - len(cursor.tokens) <= self.BLOCK:
+            if len(cursor.tokens) < len(ids):
+                # Where an edit further on in this prompt resumes.
                 self.cache.block = cursor.checkpoint()
             if len(cursor.tokens) == opening >= self.PREAMBLE:
                 self.cache.preamble = cursor.checkpoint()
+        self.cache.dropped = None
         self.cache.prompt = cursor.checkpoint()
         token = self.sample(cursor.logits[0, -1], temperature)[0].item()
         produced, rounds, proposal = 0, [], None
@@ -177,36 +304,78 @@ class Runtime:
             if produced == limit:
                 self.cache.tip = cursor
                 return
-            depth, drafted, q, ready = proposal or self.plan(
-                cursor, token, limit - produced, temperature, rounds, copy
-            )
-            proposal = None
-            if not depth:
-                logits, features = self.model(
-                    mx.array([[token]]), cursor.layers, taps=True
+            if proposal is None:
+                began = time.perf_counter()
+                proposal = self.plan(
+                    cursor, token, limit - produced, temperature, rounds, copy
                 )
-                self.draft.extend(cursor.draft, features)
-                cursor.tokens.append(token)
-                cursor.logits = logits
-                token = self.sample(logits[0, -1], temperature)[0].item()
+                planning = time.perf_counter() - began
+            (depth, drafted, q, ready, gate), proposal = proposal, None
+            ahead = None
+            if not depth:
+                # One token, through the forward that verifies blocks with
+                # only its first row live: a token is computed the same way
+                # whether or not a round drafted beside it.
+                block = [token] + [0] * self.DRAFTS
+                logits, features, commit = self.model.verify(
+                    mx.array([block]), cursor.layers, mx.array([1])
+                )
+                self.settle(cursor, commit(), block, logits, features, 1)
+                choice, _, proven = self.choose(logits, features, temperature)
+                token = self.settled(choice, proven, features, 1)[0].item()
                 continue
             # Verify the drafted block in one forward, then keep the agreed
             # prefix and the target's next token.
-            block = mx.concatenate([mx.array([token]), drafted])
+            began = time.perf_counter()
             logits, features, commit = ready or self.model.verify(
-                block[None], cursor.layers
+                mx.concatenate([mx.array([token]), drafted])[None], cursor.layers
             )
             journal = commit()
-            accepted, token = self.verify(logits[0], drafted, q, temperature)
-            block = block.tolist()
+            choice, p, proven = self.choose(logits, features, temperature)
+            if gate:
+                # The draft, the count of rows worth verifying and the
+                # verification itself are all still on the GPU: start the
+                # verification, which the GPU is about to need. So is what
+                # follows from it: how many drafts hold, the token after
+                # them, and the next round's draft, which the GPU then starts
+                # without waiting to be told this round's outcome. That
+                # draft is a second evaluation: one finishes as a whole, and
+                # the outcome must not wait for it.
+                # MLX walks a whole evaluation before the GPU sees any of
+                # it, and this one is thousands of operations. Its first
+                # visits take no time to walk: with them started, the GPU
+                # has work while the host walks the rest.
+                mx.async_eval(cursor.layers[self.START]["post_mlp_convolution"])
+                mx.async_eval(choice, features, [] if proven is None else proven)
+                live, sure = gate
+                held = (choice[:-1] == drafted) & (mx.arange(self.DRAFTS) < live - 1)
+                kept = mx.cumprod(held.astype(mx.int32)).sum() + 1
+                ahead = dict(cursor.draft)
+                self.draft.extend(ahead, features, kept)
+                ahead = ahead, *self.draft.propose(ahead, choice[kept - 1], self.DRAFTS)
+                mx.async_eval(*ahead[1:])
+                # Read back how much of the block this round verified. The
+                # GPU is on to the next draft by then: anything new asked of
+                # it, were it a slice, would wait for that draft.
+                depth = live.item() - 1
+                self.unsure = sure.tolist()[:depth]
+                rounds[-1][0], drafted = depth, mx.array(drafted.tolist()[:depth])
+            block = [token, *drafted.tolist()]
+            settled = self.settled(choice, proven, features, depth + 1)
+            if settled is not choice:
+                # A draft started from a pick that was not proven goes too.
+                choice, ahead = settled, None
+            accepted, token = self.verify(choice, p, drafted, q, temperature)
+            self.price(rounds[-1][2], depth, planning + time.perf_counter() - began)
             self.drafted += depth
             self.accepted += accepted
             rounds[-1][1] = accepted
             # Settle and start drafting the next round before handing out this
             # round's tokens, so the GPU works while the client consumes them.
             undo = dict(cursor.draft), len(cursor.tokens)
-            self.settle(cursor, journal, block, logits, features, accepted + 1)
+            self.settle(cursor, journal, block, logits, features, accepted + 1, ahead)
             if produced + accepted + 1 < limit:
+                began = time.perf_counter()
                 proposal = self.plan(
                     cursor,
                     token,
@@ -214,7 +383,9 @@ class Runtime:
                     temperature,
                     rounds,
                     copy,
+                    ahead,
                 )
+                planning = time.perf_counter() - began
             for i in range(1, accepted + 1):
                 try:
                     yield block[i]
@@ -229,8 +400,20 @@ class Runtime:
                 produced += 1
         self.cache.tip = cursor
 
-    def plan(self, cursor, token, budget, temperature, rounds, copy):
-        """Choose this round's proposal and start drafting it on the GPU.
+    def price(self, copied, depth, seconds):
+        """Move the round costs toward what a round just took.
+
+        A round deep in a long context costs more than the ones timed at
+        start, by about as much at every depth, so the whole table shifts.
+        """
+        costs = self.copy_costs if copied else self.depths.costs
+        step = self.PRICE * (1000 * seconds - costs[depth])
+        for i in range(len(costs)):
+            costs[i] += step
+
+    def plan(self, cursor, token, budget, temperature, rounds, copy, ahead=None):
+        """Choose this round's proposal and start drafting it on the GPU,
+        unless the round before already did (*ahead*).
 
         Copying from the context wins when its tail occurred before and copies
         have paid off; otherwise the draft head proposes, and a copy may extend
@@ -248,7 +431,7 @@ class Runtime:
             # Only the end of the turn follows an answer's or a call's end: a
             # block drafted past it would be verified for nothing.
             rounds.append([0, 0, False])
-            return 0, None, None, None
+            return 0, None, None, None, None
         depth = self.depths.next() if self.depth is None else self.depth
         depth = min(depth, budget)
         # Copy when the context's tail occurred before and copies of matches
@@ -260,16 +443,14 @@ class Runtime:
         if copied and holding.rate_of(len(copied)) >= self.depths.rate_of(depth):
             self.copied = holding
             rounds.append([len(copied), 0, True])
-            return len(copied), mx.array(copied), None, None
+            return len(copied), mx.array(copied), None, None, None
         if not depth:
             rounds.append([0, 0, False])
-            return 0, None, None, None
-        ready = None
+            return 0, None, None, None, None
+        ready = gate = None
         if self.depth is None and not temperature:
-            depth, drafted, ready = self.gauge(cursor, token, min(self.DRAFTS, budget))
-            if not depth:
-                rounds.append([0, 0, False])
-                return 0, None, None, None
+            depth = self.DRAFTS
+            drafted, ready, gate = self.gauge(cursor, token, budget, ahead)
             q = None
         else:
             drafted, q = self.draft.propose(cursor.draft, token, depth, temperature)
@@ -278,16 +459,16 @@ class Runtime:
         # A copy the draft head agrees with usually holds for another block.
         # Taking it also shows how copies fare when the head is hard to beat.
         copied = found[: 2 * Draft.BLOCK]
-        if (
-            len(copied) > depth >= Draft.BLOCK // 2
-            and not temperature
-            and copied[:depth] == drafted.tolist()
-        ):
-            self.copied = holding
-            rounds.append([len(copied), 0, True])
-            return len(copied), mx.array(copied), None, None
+        if copied and not temperature:
+            sure = gate[0].item() - 1 if gate else depth
+            if len(copied) > sure >= Draft.BLOCK // 2 and (
+                copied[:sure] == drafted.tolist()[:sure]
+            ):
+                self.copied = holding
+                rounds.append([len(copied), 0, True])
+                return len(copied), mx.array(copied), None, None, None
         rounds.append([depth, 0, False])
-        return depth, drafted, q, ready
+        return depth, drafted, q, ready, gate
 
     def closing(self, tokens):
         """Whether the message being written is an answer or a call, not thinking."""
@@ -296,38 +477,47 @@ class Runtime:
                 return token != self.thinking
         return False
 
-    def gauge(self, cursor, token, depth):
-        """Draft a whole block and verify as much as the head is sure of.
+    def gauge(self, cursor, token, budget, ahead):
+        """Draft a whole block, unless *ahead* holds it, and build its
+        verification, as much of it as the head is sure of and at most
+        *budget* drafts.
 
         The head's blocks mostly hold entirely or fail early, and its own
-        probabilities tell which far better than a running average. Returns
-        how many drafts to verify, those drafts, and their verification when
-        one of the forwards built while the draft ran has that width.
+        probabilities tell which far better than a running average. Nothing
+        waits for them here: the draft, the count of rows they make worth
+        verifying and the verification of the whole block go to the GPU
+        together, and the block's rows past that count read no expert and
+        attend to nothing. The block is always whole, so a row is computed
+        the same way however many of its rows a round verifies. Returns the
+        drafts, the verification, and what the round reads back: that count
+        and the head's probabilities.
         """
-        drafted, sure = self.draft.propose(cursor.draft, token, depth)
-        mx.async_eval(drafted, sure)
-        block = mx.concatenate([mx.array([token]), drafted])[None]
-        ready = {
-            d: self.model.verify(block[:, : d + 1], cursor.layers)
-            for d in self.likely
-            if d <= depth
-        }
-        self.unsure = sure.tolist()
+        if ahead:
+            drafted, sure = ahead[1:]
+        else:
+            drafted, sure = self.draft.propose(cursor.draft, token, self.DRAFTS)
         # Verifying none still paid for the draft.
         costs = [self.depths.costs[0] + self.depths.costs[1] - self.copy_costs[1]]
-        depth = self.sure.depth(self.unsure, costs + self.depths.costs[1:])
-        self.likely = [depth, *(d for d in self.likely if d != depth)][:2]
-        return depth, drafted[:depth], ready.get(depth)
+        live = self.sure.live(sure, costs + self.depths.costs[1:])
+        live = mx.minimum(live, budget + 1)
+        mx.async_eval(drafted, sure, live)
+        block = mx.concatenate([mx.array([token]), drafted])[None]
+        return drafted, self.model.verify(block, cursor.layers, live), (live, sure)
 
-    def settle(self, cursor, journal, block, logits, features, keep):
-        """Consume the first *keep* rows of a verified block."""
+    def settle(self, cursor, journal, block, logits, features, keep, ahead=None):
+        """Consume the first *keep* rows of a verified block. A draft started
+        *ahead* already extended the draft's context by them."""
         rewind(cursor.layers, journal, keep)
-        self.draft.extend(cursor.draft, features[:, :keep])
         cursor.tokens.extend(block[:keep])
         cursor.logits = logits[:, keep - 1 : keep]
+        if ahead:
+            cursor.draft.update(ahead[0], offset=len(cursor.tokens))
+        else:
+            self.draft.extend(cursor.draft, features[:, :keep])
 
-    def verify(self, logits, drafted, q, temperature):
-        """Count the accepted drafts and choose the token after them.
+    def verify(self, choice, p, drafted, q, temperature):
+        """Count the accepted drafts and choose the token after them, given
+        the target's sample of each row and, when sampling, its distribution.
 
         Greedy decoding accepts a draft equal to the target's argmax. Sampling
         accepts with probability min(1, p/q) and corrects a rejection from the
@@ -335,7 +525,6 @@ class Runtime:
         A copied token is certain (q is one there), so it is accepted with p.
         """
         depth = drafted.shape[0]
-        choice, p = self.sample(logits, temperature)
         if not temperature:
             choice = choice.tolist()
             drafted = drafted.tolist()

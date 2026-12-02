@@ -19,7 +19,7 @@ def expert_fir(expert, inv, coeff, prior, weight, res):
     assert d % 128 == 0 and l >= 3 and res.dtype == mx.float32
     return _fir(
         inputs=[expert, inv, coeff, prior, weight, res],
-        template=[("DV", d // 4), ("L", l)],
+        template=[("DV", d // 4)],
         grid=(256 * (d // 128), (l + 7) // 8, 1),
         threadgroup=(256, 1, 1),
         output_shapes=[res.shape, prior.shape],

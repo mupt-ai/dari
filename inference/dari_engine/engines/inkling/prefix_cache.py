@@ -31,6 +31,9 @@ class Cursor:
 class PrefixCache:
     def __init__(self):
         self.block = self.prompt = self.tip = self.preamble = None
+        # What the last ``resume`` dropped. Freeing a conversation's buffers
+        # takes milliseconds: its caller lets go once the GPU has work.
+        self.dropped = None
 
     def resume(self, tokens):
         # Prefer decoded history, fall back to the original prompt (tool calls
@@ -46,6 +49,7 @@ class PrefixCache:
         # The preamble stays: every new conversation resumes a copy of it.
         if cursor is self.preamble:
             cursor = cursor.checkpoint()
+        self.dropped = self.tip, self.prompt, self.block
         if cursor is self.block or not cursor.tokens:
             self.block = None
         self.tip = self.prompt = None

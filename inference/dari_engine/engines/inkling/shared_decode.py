@@ -55,7 +55,9 @@ rows_merge = mx.fast.metal_kernel(
 )
 
 
-def decode_rows(q, k, v, rel, sinks, new=None, length=None, full=False, gate=None):
+def decode_rows(
+    q, k, v, rel, sinks, new=None, length=None, full=False, gate=None, live=None
+):
     """Attention for a few consecutive query rows, reading each KV block once.
 
     Global layers pass their chronological cache, new rows included. Local
@@ -63,7 +65,8 @@ def decode_rows(q, k, v, rel, sinks, new=None, length=None, full=False, gate=Non
     *length* is the position after the last row (every key a global cache
     holds, unless given), as a number or a one-element array. *full* rows see every key with
     no relative bias, as a bidirectional draft block does. With *gate*
-    ``[1, rows, 3072]``, the rows leave times its sigmoid.
+    ``[1, rows, 3072]``, the rows leave times its sigmoid. Only the first
+    ``live[0]`` rows are scored; the others leave as garbage nobody reads.
     """
     rows = q.shape[1]
     local = new is not None
@@ -73,6 +76,9 @@ def decode_rows(q, k, v, rel, sinks, new=None, length=None, full=False, gate=Non
         length = k.shape[2]
     if not isinstance(length, mx.array):
         length = mx.array([length], mx.uint32)
+    if live is None:
+        live = mx.array([rows], mx.uint32)
+    extent = mx.concatenate([length.astype(mx.uint32), live])
     # A local layer's 1024 keys split eight ways; more partitions only add output to merge.
     parts = 8 if local else 64
     out = rows_partial(
@@ -82,7 +88,7 @@ def decode_rows(q, k, v, rel, sinks, new=None, length=None, full=False, gate=Non
             v,
             *(mx.contiguous(z) for z in new),
             rel,
-            length,
+            extent,
         ],
         template=[("PARTS", parts), ("L", rows), ("LOCAL", local), ("FULL", full)],
         grid=(32 * rows * parts, 8, 1),

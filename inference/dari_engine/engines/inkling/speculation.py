@@ -14,6 +14,8 @@ to verify.
 
 from math import log10
 
+import mlx.core as mx
+
 PRIOR = 0.6  # Acceptance assumed at a position before any evidence.
 RATE = 0.15  # Weight of the latest round in each position's acceptance.
 PROBE_EVERY = 8
@@ -90,10 +92,6 @@ class Sure:
     def bin(self, p):
         return min(self.BINS - 1, int(-4 * log10(max(1 - p, 1e-3))))
 
-    def chance(self, p):
-        b = self.bin(p)
-        return (self.held[b] + self.PRIOR * p) / (self.seen[b] + self.PRIOR)
-
     def observe(self, sure, accepted):
         """*sure* of a round's verified drafts, the first *accepted* of which held."""
         for i, p in enumerate(sure[: accepted + 1]):
@@ -101,13 +99,22 @@ class Sure:
             self.held[b] = self.KEEP * self.held[b] + (i < accepted)
             self.seen[b] = self.KEEP * self.seen[b] + 1
 
-    def depth(self, sure, costs):
-        """How many of a block's drafts to verify: the most expected tokens per
-        millisecond, costs[d] being a round that verifies d of them."""
-        tokens, alive, rates = 1.0, 1.0, [1 / costs[0]]
-        for p, cost in zip(sure, costs[1:]):
-            alive *= self.chance(p)
-            tokens += alive
-            rates.append(tokens / cost)
-        best = max(rates)
-        return next(d for d, rate in enumerate(rates) if rate >= best * (1 - self.TIE))
+    def live(self, sure, costs):
+        """How many of a block's rows to verify, its first (the token the
+        drafts follow) included: the drafts that make the most expected
+        tokens per millisecond, costs[d] being a round that verifies d of
+        them.
+
+        *sure* is the head's probability of each draft, which may still be on
+        its way from the GPU; the count is computed there too, as a
+        one-element array, so a round need not wait for either.
+        """
+        bins = (-4 * mx.log10(mx.maximum(1 - sure, 1e-3))).astype(mx.int32)
+        bins = mx.minimum(bins, self.BINS - 1)
+        held, seen = mx.array(self.held)[bins], mx.array(self.seen)[bins]
+        # A draft counts only if every draft before it held.
+        alive = mx.cumprod((held + self.PRIOR * sure) / (seen + self.PRIOR))
+        tokens = mx.concatenate([mx.array([1.0]), 1 + mx.cumsum(alive)])
+        rates = tokens / mx.array(costs[: sure.shape[0] + 1])
+        depth = mx.argmax(rates >= rates.max() * (1 - self.TIE))
+        return depth.astype(mx.uint32).reshape(1) + 1

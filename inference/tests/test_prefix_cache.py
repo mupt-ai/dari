@@ -25,10 +25,11 @@ class PrefixReuse(unittest.TestCase):
             }
         ]
         messages = [
-            {"role": "user", "content": "Record: violet.\n" * 320 + "Read the note."}
+            {"role": "user", "content": "Record: violet.\n" * 640 + "Read the note."}
         ]
         prompt = runtime.prompt(messages, tools)
-        self.assertGreater(len(prompt), 1024)
+        # More than one forward: a checkpoint lies where the first one ends.
+        self.assertGreater(len(prompt), runtime.CHUNK)
         messages.extend(
             [
                 {

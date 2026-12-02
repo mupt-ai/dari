@@ -9,7 +9,6 @@ import type { LinkPlatform, LinkSubscription } from "../platform/platform.js";
 import { checkProviderKey } from "../providers/key_check.js";
 import { gatewayKeyIndex, type SelfHostedResolverDeps } from "../self_host/resolve.js";
 import {
-  CODEX_APPROVAL_PENDING,
   META_APPROVAL_PENDING,
   OPENCODE_APPROVAL_PENDING,
   XAI_APPROVAL_PENDING,
@@ -98,6 +97,11 @@ export function selfHostedLink(
     },
     async startConnect(kind) {
       requireEncryption();
+      // A ChatGPT plan signs in with Sign in with ChatGPT, whose callback only
+      // the Dari CLI on the user's computer receives.
+      if (kind === "openai_codex") {
+        throw new HttpError(400, "Connect a ChatGPT plan with `dari accounts` on your computer.", "invalid_request");
+      }
       let authorization;
       try {
         authorization = await startOAuth(kind, { fetch: deps.fetch });
@@ -130,7 +134,6 @@ export function selfHostedLink(
       } catch (error) {
         if (error instanceof SubscriptionOAuthInputError) {
           if ([
-            CODEX_APPROVAL_PENDING,
             META_APPROVAL_PENDING,
             OPENCODE_APPROVAL_PENDING,
             XAI_APPROVAL_PENDING,

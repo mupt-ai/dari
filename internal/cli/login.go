@@ -52,12 +52,21 @@ func reportLogin(stderr io.Writer, s *state.CliState) {
 	}
 }
 
-// browserLoginUI renders the login page.
+// browserLoginUI renders the login page: Dari's, or a provider's sign-in
+// with title and an optional note under it.
 type browserLoginUI struct {
-	stdin    io.Reader
-	stderr   io.Writer
-	subtitle string
-	session  *agentTUISession
+	stdin       io.Reader
+	stderr      io.Writer
+	subtitle    string
+	title, note string
+	session     *agentTUISession
+}
+
+func (ui *browserLoginUI) pageTitle() string {
+	if ui.title == "" {
+		return "Sign in to Dari"
+	}
+	return ui.title
 }
 
 func (ui *browserLoginUI) pageSubtitle() string {
@@ -102,7 +111,7 @@ func (ui *browserLoginUI) wait(
 	received := func(res auth.CallbackResult) (auth.CallbackResult, error) {
 		// An error redirect fails the login next, so don't claim success.
 		if res.Error == "" {
-			session.renderPage(header, loginCompletingLines())
+			session.renderPage(header, loginCompletingLines(ui.pageTitle()))
 		}
 		return res, nil
 	}
@@ -112,7 +121,7 @@ func (ui *browserLoginUI) wait(
 	tick := 0
 	for {
 		spinner := loginSpinnerFrames[(tick/4)%len(loginSpinnerFrames)]
-		session.renderPage(header, loginPageLines(loginURL, opened, input.value, inputErr, spinner, session.cols()))
+		session.renderPage(header, loginPageLines(ui.pageTitle(), ui.note, loginURL, opened, input.value, inputErr, spinner, session.cols()))
 		select {
 		case res := <-results:
 			return received(res)
@@ -158,8 +167,8 @@ func (ui *browserLoginUI) close() {
 	ui.session = nil
 }
 
-func loginPageLines(loginURL string, opened bool, input string, inputErr error, spinner string, width int) []string {
-	lines := []string{agentPromptLine("Sign in to Dari")}
+func loginPageLines(title, note, loginURL string, opened bool, input string, inputErr error, spinner string, width int) []string {
+	lines := []string{agentPromptLine(title)}
 	if opened {
 		lines = append(lines, "  "+ansiGray+"Opened in your browser. If it didn't open:"+ansiReset)
 	} else {
@@ -169,6 +178,11 @@ func loginPageLines(loginURL string, opened bool, input string, inputErr error, 
 	lines = append(lines,
 		"",
 		"  "+ansiCoral+spinner+ansiReset+" "+ansiGray+"Waiting for your browser…"+ansiReset,
+	)
+	if note != "" {
+		lines = append(lines, "  "+ansiGray+note+ansiReset)
+	}
+	lines = append(lines,
 		"",
 		agentCursor(true)+inputDisplay(input, width, "on another machine? paste the callback URL"),
 	)
@@ -180,9 +194,9 @@ func loginPageLines(loginURL string, opened bool, input string, inputErr error, 
 
 // loginCompletingLines replaces the wait once the code arrives; the exchange
 // and organization setup run while this stays on screen.
-func loginCompletingLines() []string {
+func loginCompletingLines(title string) []string {
 	return []string{
-		agentPromptLine("Sign in to Dari"),
+		agentPromptLine(title),
 		"",
 		"  " + ansiCoral + "⠸" + ansiReset + " " + ansiGray + "Signing you in…" + ansiReset,
 	}

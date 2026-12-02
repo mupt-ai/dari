@@ -275,13 +275,20 @@ export type AnthropicContextManagement = {
   betas: string[];
 };
 
+export type ClaudeCodeRequest = {
+  headers: Record<string, string>;
+  betas: string[];
+  system?: unknown;
+};
+
 export type InteractionRequest = {
   activitySourceProtocol?: SourceProtocol;
   sourceProtocol: SourceProtocol;
   requestPurpose?: InteractionRequestPurpose;
   agentContext?: AgentRequestContext;
-  // Claude Code's own user agent; Anthropic gates subscription models on it.
-  claudeCodeUserAgent?: string;
+  // Claude Code's own headers, betas, and system prompt, which a Claude plan
+  // sends upstream as Claude Code sent them (providers/claude_code_plan.ts).
+  claudeCode?: ClaudeCodeRequest;
   // Muse Code's own x-client-id, which Meta attributes its requests by.
   museCodeClientId?: string;
   anthropicSafeguards?: AnthropicSafeguards;

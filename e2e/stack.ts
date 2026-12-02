@@ -288,7 +288,8 @@ export async function launch(agent: Agent, args: string[], options: {
   plans.connect({
     provider: "openai_codex",
     accessToken: CHATGPT_PLAN_TOKEN,
-    refreshToken: "refresh",
+    // Sign in with ChatGPT's stored form: the issued client, then the token.
+    refreshToken: "siwc:oaiapp_e2e:refresh",
     expiresAt,
     accountId: "acct_e2e",
     accountEmail: "e2e@example.com",
@@ -297,7 +298,7 @@ export async function launch(agent: Agent, args: string[], options: {
     routers: { default: { models: [ON_PLAN_CLAUDE] } },
     providers: {
       anthropic: { baseUrl: `${model.url}/anthropic`, api: "anthropic-messages" },
-      "openai-codex": { baseUrl: `${model.url}/backend-api` },
+      chatgpt: { baseUrl: `${model.url}/chatgpt` },
     },
   }));
   const hostedURL = `http://127.0.0.1:${hosted.port}`;

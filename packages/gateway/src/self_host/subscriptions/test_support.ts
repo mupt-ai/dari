@@ -32,7 +32,8 @@ export function tokens(overrides: Partial<OAuthTokens> = {}): OAuthTokens {
   return {
     provider: "anthropic_claude_code",
     accessToken: "sk-ant-oat01-access",
-    refreshToken: "sk-ant-ort01-refresh",
+    // A ChatGPT plan here signed in with Sign in with ChatGPT.
+    refreshToken: overrides.provider === "openai_codex" ? "siwc:oaiapp_1:refresh" : "sk-ant-ort01-refresh",
     expiresAt: new Date("2026-10-20T13:00:00Z"),
     accountId: null,
     accountEmail: "one@example.com",

@@ -65,3 +65,15 @@ test("a failed refresh does not wedge later attempts", async () => {
     .rejects.toThrow("Anthropic subscription token refresh failed with provider status 400.");
   expect(await freshAccessToken(store, credential, { fetch, now })).toBe("second");
 });
+
+test("a ChatGPT plan this computer connected with the Codex sign-in must connect again", async () => {
+  const store = new SubscriptionStore(new Database(":memory:"));
+  const credential = store.connect(
+    tokens({ provider: "openai_codex", refreshToken: "codex-refresh", accountId: "acct-1", expiresAt: new Date(now.getTime() + 3_600_000) }),
+    null,
+    now,
+  )!;
+  const fetch = fakeFetch([]);
+  await expect(freshAccessToken(store, credential, { fetch, now })).rejects.toThrow("Connect it again with `dari accounts`.");
+  expect(fetch.calls).toHaveLength(0);
+});

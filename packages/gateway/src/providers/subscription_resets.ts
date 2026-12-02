@@ -6,8 +6,9 @@ import { subscriptionUsageFromWindows, type SubscriptionUsage } from "./subscrip
 /**
  * The provider endpoints behind banked limit resets and Claude Code's plan
  * usage report: the ChatGPT backend the Codex CLI uses and the claude.ai
- * OAuth endpoints Claude Code's `/limit-reset` uses. Hosted Dari and the
- * self-hosted gateway both spend resets through these.
+ * OAuth endpoints Claude Code's `/limit-reset` uses. Hosted Dari spends both
+ * through these; the self-hosted gateway only Claude Code's, since its ChatGPT
+ * plans sign in with Sign in with ChatGPT, which has no resets.
  */
 
 export const CODEX_BACKEND_URL = "https://chatgpt.com/backend-api";

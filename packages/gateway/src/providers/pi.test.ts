@@ -93,28 +93,16 @@ test("passes Bedrock bearer authentication through Pi options", () => {
   expect(options.env).toBeUndefined();
 });
 
-test("sends the current Claude Code identity for Anthropic OAuth", () => {
+test("a Claude plan serves only Claude Code's own requests", () => {
   const request = anthropicMessagesToInteraction({
     model: "dari/routing",
     max_tokens: 1024,
     messages: [{ role: "user", content: "Use my subscription." }],
   });
   const model = modelFixtures["anthropic/claude-fable-5"];
-
-  const oauth = buildOptions(request, "sk-ant-oat-test", "anthropic/claude-fable-5", model, piFixture);
-  expect(oauth.headers).toEqual({ "user-agent": "claude-cli/2.1.280" });
-
-  const apiKey = buildOptions(request, "sk-ant-api-test", "anthropic/claude-fable-5", model, piFixture);
-  expect(apiKey.headers).toBeUndefined();
-
-  const forwarded = buildOptions(
-    { ...request, claudeCodeUserAgent: "claude-cli/2.1.299 (external, cli)" },
-    "sk-ant-oat-test",
-    "anthropic/claude-fable-5",
-    model,
-    piFixture,
-  );
-  expect(forwarded.headers).toEqual({ "user-agent": "claude-cli/2.1.299 (external, cli)" });
+  expect(() => buildOptions(request, "sk-ant-oat-test", "anthropic/claude-fable-5", model, piFixture))
+    .toThrow("A Claude plan serves only Claude Code's own requests.");
+  expect(buildOptions(request, "sk-ant-api-test", "anthropic/claude-fable-5", model, piFixture).headers).toBeUndefined();
 });
 
 test("allows a caller to shorten the Pi timeout", () => {
@@ -1340,4 +1328,49 @@ test("anthropic strict tools patch preserves Pi's defer_loading placement", () =
       { name: "deferred_tool", input_schema: parameters, defer_loading: true },
     ],
   });
+});
+
+// A ChatGPT plan's model takes only what Sign in with ChatGPT's plan usage
+// accepts; an API key's request is left as it is.
+test("a ChatGPT plan's payload keeps to Sign in with ChatGPT's preview limits", () => {
+  const payload = {
+    model: "gpt-4.1-mini",
+    input: [
+      { role: "system", content: "Be brief." },
+      { role: "user", content: [{ type: "input_text", text: "hi" }] },
+      { type: "configuration_update", reasoning: { effort: "low" } },
+      { type: "configuration_update", reasoning: { effort: "high" } },
+    ],
+    reasoning: { effort: "medium", summary: "detailed" },
+    tools: [{ type: "function", name: "read" }, { type: "image_generation" }, { type: "tool_search" }],
+    temperature: 0.2,
+    max_output_tokens: 1000,
+    top_p: 0.9,
+    service_tier: "priority",
+    prompt_cache_retention: "24h",
+    prompt_cache_key: "session",
+    store: true,
+    stream: true,
+  };
+  const patch = (plan: boolean) => (buildOptions(
+    chatCompletionsToInteraction({ model: "dari/routing", messages: [{ role: "user", content: "hi" }] }),
+    plan ? "chatgpt-plan-token" : "sk-test",
+    "openai/gpt-4.1-mini",
+    { ...modelFixtures["openai/gpt-4.1-mini"]!, ...(plan ? { chatgptPlan: true } : {}) },
+    piFixture,
+  ).onPayload as ((payload: unknown) => unknown) | undefined)?.(payload);
+
+  expect(patch(true)).toEqual({
+    model: "gpt-4.1-mini",
+    input: [
+      { role: "developer", content: "Be brief." },
+      { role: "user", content: [{ type: "input_text", text: "hi" }] },
+    ],
+    reasoning: { effort: "high", summary: "detailed" },
+    tools: [{ type: "function", name: "read" }],
+    prompt_cache_key: "session",
+    store: false,
+    stream: true,
+  });
+  expect(patch(false) ?? payload).toMatchObject({ input: payload.input, temperature: 0.2, service_tier: "priority", store: true });
 });

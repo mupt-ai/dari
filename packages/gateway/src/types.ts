@@ -46,8 +46,9 @@ export type ResolvedProviderAuth = BearerProviderAuth | AwsSigV4ProviderAuth;
 
 // A personal plan whose access token serves its provider's models in place of
 // an API key:
-// - "openai_codex": a ChatGPT plan; the token is Codex's auth.json
-//   `tokens.access_token`, served through the Codex backend.
+// - "openai_codex": a ChatGPT plan; on a self-hosted gateway the token is the
+//   one Sign in with ChatGPT issues, served on OpenAI's Responses API, and on
+//   hosted Dari a Codex sign-in's, served through the Codex backend.
 // - "anthropic_claude_code": a Claude Code plan; the token is the OAuth token
 //   `claude setup-token` prints. It serves Claude Code clients only.
 // - "meta_muse": a Meta (Muse) sign-in; the token is the Model API key the
@@ -129,6 +130,9 @@ export type ResolvedRouterModelConfig = {
   fast_mode_cost?: RouterModelPrice | null;
   // Copied from the router at execution time, like allow_long_context.
   zdr?: boolean;
+  // Served on a ChatGPT plan's Sign in with ChatGPT token, which takes only
+  // part of OpenAI's Responses API.
+  chatgpt_plan?: boolean;
 };
 
 // Another way to serve a model when the one before it fails within a request:

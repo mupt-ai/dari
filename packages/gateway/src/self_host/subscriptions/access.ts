@@ -1,4 +1,4 @@
-import { refreshOAuth, type OAuthFetch } from "./oauth.js";
+import { isChatGPTSignIn, refreshOAuth, SubscriptionOAuthProviderError, type OAuthFetch } from "./oauth.js";
 import type { SubscriptionCredential, SubscriptionStore } from "./store.js";
 
 const REFRESH_MARGIN_MS = 5 * 60_000;
@@ -27,6 +27,10 @@ export async function refreshedAccessToken(
   options: { fetch: OAuthFetch; now?: Date },
 ): Promise<string> {
   const now = options.now ?? new Date();
+  // This computer's ChatGPT plans run on Sign in with ChatGPT's token.
+  if (credential.provider === "openai_codex" && !isChatGPTSignIn(credential.refreshToken)) {
+    throw new SubscriptionOAuthProviderError("This ChatGPT plan uses an old sign-in. Connect it again with `dari accounts`.");
+  }
   if (!expiresSoon(credential, now)) return credential.accessToken;
 
   const pending = inFlight.get(credential.id);

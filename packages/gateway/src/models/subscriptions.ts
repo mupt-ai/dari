@@ -3,11 +3,13 @@ import { nativeModelId, providerForModel, type RouterModelPrice } from "@mupt-ai
 import { providerModel } from "./canonical.js";
 import type { ClientHarness, ResolvedRouterModelConfig, SubscriptionKind } from "../types.js";
 
+// A ChatGPT plan's token (Sign in with ChatGPT) calls OpenAI's public API.
+const CHATGPT_PLAN_URL = "https://api.openai.com/v1";
 const CODEX_BACKEND_URL = "https://chatgpt.com/backend-api";
 
-// The execution providers whose models each kind of plan serves; a ChatGPT
-// plan's OpenAI models execute as `openai-codex` once resolve points them at
-// the Codex backend.
+// The execution providers whose models each kind of plan serves. A ChatGPT
+// plan's OpenAI models execute as `openai` on its own token; hosted Dari's
+// Cloud plans execute them as `openai-codex` on the Codex backend.
 //
 // The order is the order a model's plans serve it in, maker plans first, then
 // the router's API credential. It matches the control plane's
@@ -46,8 +48,8 @@ export function modelSubscriptions(modelId: string): SubscriptionKind[] {
 }
 
 /**
- * The only client a plan may serve, or undefined when it serves any client:
- * ChatGPT plans serve any client through the Codex backend.
+ * The only client a plan may serve, or undefined when it serves any client,
+ * as ChatGPT plans do.
  */
 export function subscriptionClient(kind: SubscriptionKind): ClientHarness | undefined {
   return SUBSCRIPTION_CLIENTS[kind];
@@ -68,20 +70,35 @@ export function subscriptionServes(
   return client === undefined || clientHarness === client;
 }
 
-// A ChatGPT plan serves OpenAI models as the `openai-codex` provider through
-// the Codex backend.
-export function codexModelConfig(
-  modelId: string,
-  price: RouterModelPrice | null,
-  baseUrl = CODEX_BACKEND_URL,
-): ResolvedRouterModelConfig {
+// Hosted Dari's Cloud ChatGPT plans (Codex sign-in) serve OpenAI models as the
+// `openai-codex` provider through the Codex backend.
+export function codexModelConfig(modelId: string, price: RouterModelPrice | null): ResolvedRouterModelConfig {
   return {
     provider: "openai-codex",
     native_model_id: nativeModelId(modelId),
     api: "openai-codex-responses",
+    base_url: CODEX_BACKEND_URL,
+    // A plan bills no tokens; the catalog price only feeds cost estimates.
+    cost: price ?? { input: 0, output: 0 },
+    fast_mode: false,
+  };
+}
+
+// A ChatGPT plan on this computer serves OpenAI models on OpenAI's Responses API with its own
+// token, at `baseUrl` when the gateway's config points OpenAI elsewhere.
+export function chatgptPlanModelConfig(
+  modelId: string,
+  price: RouterModelPrice | null,
+  baseUrl = CHATGPT_PLAN_URL,
+): ResolvedRouterModelConfig {
+  return {
+    provider: "openai",
+    native_model_id: nativeModelId(modelId),
+    api: "openai-responses",
     base_url: baseUrl,
     // A plan bills no tokens; the catalog price only feeds cost estimates.
     cost: price ?? { input: 0, output: 0 },
     fast_mode: false,
+    chatgpt_plan: true,
   };
 }

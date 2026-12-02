@@ -151,7 +151,7 @@ describe("resolveSelfHostedRouter", () => {
     expect(exhausted.message).toContain("Every connected Muse Code subscription is at its usage limit");
   });
 
-  test("a ChatGPT plan serves OpenAI models through the Codex backend", async () => {
+  test("a ChatGPT plan serves OpenAI models on OpenAI's API with its own token", async () => {
     const resolver = deps({ apiKeys: { anthropic: "sk-ant", openai: "sk-openai" } });
     const accessToken = codexAccessToken("acct_1");
     const plan = resolver.subscriptions.connect(
@@ -170,10 +170,10 @@ describe("resolveSelfHostedRouter", () => {
       { config: expect.objectContaining({ provider: "openai", native_model_id: "gpt-5.5" }) },
     ]);
     expect(resolved.model_configs?.["openai/gpt-5.5"]).toMatchObject({
-      provider: "openai-codex",
+      provider: "openai",
       native_model_id: "gpt-5.5",
-      api: "openai-codex-responses",
-      base_url: "https://chatgpt.com/backend-api",
+      api: "openai-responses",
+      base_url: "https://api.openai.com/v1",
       fast_mode: false,
     });
   });

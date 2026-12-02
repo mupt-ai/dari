@@ -31,7 +31,7 @@ import { refreshStaleUsage } from "./usage.js";
 export type SubscriptionHttpDeps = {
   store: SubscriptionStore;
   fetch: OAuthFetch;
-  // Where Claude and ChatGPT are reached for usage and banked resets.
+  // Where Claude is reached for usage and banked resets.
   baseUrls?: ProviderBaseUrls;
   now?: () => Date;
   // The user's plans hosted Dari holds (on Dari and on other computers), read
@@ -159,7 +159,11 @@ async function startSession(deps: SubscriptionHttpDeps, body: Record<string, unk
   if (movingFrom !== null && (typeof movingFrom !== "string" || !movingFrom.trim())) {
     throw new HttpError(400, "moving_from must be a non-empty string.");
   }
-  const authorization = await startOAuth(provider as SubscriptionProvider, { fetch: deps.fetch, now });
+  const authorization = await startOAuth(provider as SubscriptionProvider, {
+    fetch: deps.fetch,
+    now,
+    agentHostId: deps.store.agentHostId(),
+  });
   const session = deps.store.createSession(
     {
       provider: provider as SubscriptionProvider,
@@ -325,7 +329,7 @@ function credentialBody(credential: SubscriptionCredential, active: boolean, now
 }
 
 function resettable(credential: SubscriptionCredential): SubscriptionCredential {
-  if (!hasBankedResets(credential)) throw new HttpError(400, "Only ChatGPT and Claude Code plans have banked resets.");
+  if (!hasBankedResets(credential)) throw new HttpError(400, "Only Claude Code plans have banked resets.");
   return credential;
 }
 

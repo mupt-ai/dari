@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 
 import {
-  CODEX_APPROVAL_PENDING,
   META_APPROVAL_PENDING,
   XAI_APPROVAL_PENDING,
   SubscriptionOAuthInputError,
@@ -12,7 +11,7 @@ import {
   refreshOAuth,
   startOAuth,
 } from "./oauth.js";
-import { codexAccessToken, fakeFetch, jsonResponse, jwt } from "./test_support.js";
+import { fakeFetch, jsonResponse, jwt } from "./test_support.js";
 
 const now = new Date("2026-10-20T12:00:00Z");
 
@@ -131,91 +130,123 @@ describe("parseAuthorizationResponse", () => {
   });
 });
 
-describe("ChatGPT device code", () => {
-  test("start requests a user code", async () => {
-    const fetch = fakeFetch([jsonResponse({ device_auth_id: "dev-1", usercode: "ABCD-EFGH" })]);
+describe("Sign in with ChatGPT", () => {
+  const hostId = "urn:uuid:4f1c2b8e-9d3a-4e6f-8a1b-2c3d4e5f6a7b";
+  const callback = (query: Record<string, string>) =>
+    `http://127.0.0.1:1455/auth/callback?${new URLSearchParams(query)}`;
+  const planScopes = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
+
+  test("start registers a client of its own to a 127.0.0.1 callback, without any request", async () => {
+    const fetch = fakeFetch([]);
+    const started = await startOAuth("openai_codex", { fetch, now, agentHostId: hostId });
+    const url = new URL(started.authorizationUrl);
+    expect(url.origin + url.pathname).toBe("https://auth.openai.com/api/accounts/authorize");
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      client_id: "dynamic_agent_client",
+      agent_name_hint: "Dari",
+      ext_agent_host_id: hostId,
+      response_type: "code",
+      redirect_uri: "http://127.0.0.1:1455/auth/callback",
+      resource: "https://api.openai.com/v1",
+      scope: planScopes,
+      state: started.flow.state!,
+      code_challenge: createHash("sha256").update(started.flow.code_verifier!).digest("base64url"),
+      code_challenge_method: "S256",
+      nonce: expect.any(String),
+    });
+    expect(started.userCode).toBeNull();
+    expect(fetch.calls).toHaveLength(0);
+  });
+
+  test("without a host, as on hosted Dari, start runs the Codex device code", async () => {
+    const fetch = fakeFetch([jsonResponse({ device_auth_id: "dev-1", user_code: "ABCD-EFGH" })]);
     const started = await startOAuth("openai_codex", { fetch, now });
     expect(fetch.calls[0]!.url).toBe("https://auth.openai.com/api/accounts/deviceauth/usercode");
-    expect(JSON.parse(fetch.calls[0]!.body)).toEqual({ client_id: "app_EMoamEEZ73f0CkXaXp7hrann" });
-    expect(started).toEqual({
-      authorizationUrl: "https://auth.openai.com/codex/device",
-      expiresAt: new Date("2026-10-20T12:15:00Z"),
-      userCode: "ABCD-EFGH",
-      flow: { device_auth_id: "dev-1", user_code: "ABCD-EFGH" },
-    });
+    expect(started).toMatchObject({ userCode: "ABCD-EFGH", flow: { device_auth_id: "dev-1", user_code: "ABCD-EFGH" } });
   });
 
-  test("an unapproved device reports pending", async () => {
-    for (const status of [403, 404]) {
-      const fetch = fakeFetch([jsonResponse({ error: "pending" }, status)]);
-      const pending = completeOAuth("openai_codex", { device_auth_id: "d", user_code: "u" }, "", { fetch, now });
-      await expect(pending).rejects.toThrow(new SubscriptionOAuthInputError(CODEX_APPROVAL_PENDING));
-    }
-    expect(CODEX_APPROVAL_PENDING.startsWith("OpenAI approval is still pending.")).toBe(true);
-  });
-
-  test("an approved device exchanges its code with a form post", async () => {
-    const idToken = jwt({
-      email: "me@example.com",
-      "https://api.openai.com/auth": { chatgpt_account_id: "acct-id-token" },
-    });
-    const fetch = fakeFetch([
-      jsonResponse({ authorization_code: "auth-code", code_verifier: "provider-verifier" }),
-      jsonResponse({
-        access_token: codexAccessToken("acct-access"),
-        refresh_token: "rt",
-        id_token: idToken,
-        expires_in: 864000,
-      }),
-    ]);
-    const result = await completeOAuth("openai_codex", { device_auth_id: "dev-1", user_code: "ABCD" }, "", {
-      fetch,
-      now,
-    });
-    expect(fetch.calls[0]!.url).toBe("https://auth.openai.com/api/accounts/deviceauth/token");
-    expect(JSON.parse(fetch.calls[0]!.body)).toEqual({ device_auth_id: "dev-1", user_code: "ABCD" });
-    expect(fetch.calls[1]!.url).toBe("https://auth.openai.com/oauth/token");
-    expect(new Headers(fetch.calls[1]!.init.headers).get("content-type")).toBe("application/x-www-form-urlencoded");
-    expect(Object.fromEntries(new URLSearchParams(fetch.calls[1]!.body))).toEqual({
+  test("complete exchanges the callback's code with the client it registered", async () => {
+    const fetch = fakeFetch([jsonResponse({
+      access_token: "chatgpt-access",
+      refresh_token: "chatgpt-refresh",
+      id_token: jwt({ email: "me@example.com", "https://api.openai.com/auth": { chatgpt_account_id: "acct-1" } }),
+      expires_in: 3600,
+      scope: planScopes,
+    })]);
+    const result = await completeOAuth(
+      "openai_codex",
+      { code_verifier: "verifier", state: "s1" },
+      ` ${callback({ code: "c1", state: "s1", client_id: "oaiapp_1" })} `,
+      { fetch, now },
+    );
+    expect(fetch.calls[0]!.url).toBe("https://auth.openai.com/api/accounts/oauth/token");
+    expect(Object.fromEntries(new URLSearchParams(fetch.calls[0]!.body))).toEqual({
       grant_type: "authorization_code",
-      client_id: "app_EMoamEEZ73f0CkXaXp7hrann",
-      code: "auth-code",
-      code_verifier: "provider-verifier",
-      redirect_uri: "https://auth.openai.com/deviceauth/callback",
+      client_id: "oaiapp_1",
+      code: "c1",
+      code_verifier: "verifier",
+      redirect_uri: "http://127.0.0.1:1455/auth/callback",
+      resource: "https://api.openai.com/v1",
     });
-    expect(result).toMatchObject({
+    expect(result).toEqual({
       provider: "openai_codex",
-      refreshToken: "rt",
-      accountId: "acct-id-token",
-      accountEmail: "me@example.com",
-      expiresAt: new Date("2026-10-30T12:00:00Z"),
-    });
-  });
-
-  test("refresh falls back to the JWT expiry, stored account id, and old refresh token", async () => {
-    const exp = Date.parse("2026-10-21T00:00:00Z") / 1000;
-    const fetch = fakeFetch([jsonResponse({ access_token: jwt({ exp }) })]);
-    const result = await refreshOAuth({ provider: "openai_codex", refreshToken: "old", accountId: "acct-1" }, {
-      fetch,
-      now,
-    });
-    expect(JSON.parse(fetch.calls[0]!.body)).toEqual({
-      grant_type: "refresh_token",
-      refresh_token: "old",
-      client_id: "app_EMoamEEZ73f0CkXaXp7hrann",
-    });
-    expect(result).toMatchObject({
-      refreshToken: "old",
+      accessToken: "chatgpt-access",
+      refreshToken: "siwc:oaiapp_1:chatgpt-refresh",
+      expiresAt: new Date("2026-10-20T13:00:00Z"),
       accountId: "acct-1",
-      accountEmail: null,
-      expiresAt: new Date("2026-10-21T00:00:00Z"),
+      accountEmail: "me@example.com",
     });
   });
 
-  test("a token without any account id is rejected", async () => {
-    const fetch = fakeFetch([jsonResponse({ access_token: "opaque", refresh_token: "r", expires_in: 60 })]);
-    await expect(refreshOAuth({ provider: "openai_codex", refreshToken: "r", accountId: null }, { fetch, now }))
-      .rejects.toThrow("OpenAI subscription token is missing its account identifier.");
+  test.each([
+    ["another sign-in's state", callback({ code: "c", state: "other", client_id: "oaiapp_1" })],
+    ["a declined sign-in", callback({ error: "access_denied", state: "s1" })],
+    ["no registered client", callback({ code: "c", state: "s1" })],
+    ["a bare code", "c1"],
+  ])("complete refuses %s without calling OpenAI", async (_, response) => {
+    const fetch = fakeFetch([]);
+    await expect(completeOAuth("openai_codex", { code_verifier: "v", state: "s1" }, response, { fetch, now }))
+      .rejects.toBeInstanceOf(SubscriptionOAuthInputError);
+    expect(fetch.calls).toHaveLength(0);
+  });
+
+  test("a sign-in that did not grant plan usage is refused", async () => {
+    const fetch = fakeFetch([jsonResponse({
+      access_token: "a", refresh_token: "r", id_token: jwt({}), expires_in: 3600, scope: "openid profile email",
+    })]);
+    const pending = completeOAuth(
+      "openai_codex",
+      { code_verifier: "v", state: "s1" },
+      callback({ code: "c", state: "s1", client_id: "oaiapp_1" }),
+      { fetch, now },
+    );
+    await expect(pending).rejects.toThrow("ChatGPT did not allow Dari to use your plan.");
+  });
+
+  test("refresh names the registered client and keeps what the response leaves out", async () => {
+    const fetch = fakeFetch([jsonResponse({ access_token: "new-access", expires_in: 3600 })]);
+    const result = await refreshOAuth(
+      { provider: "openai_codex", refreshToken: "siwc:oaiapp_1:old-refresh", accountId: "acct-1" },
+      { fetch, now },
+    );
+    expect(Object.fromEntries(new URLSearchParams(fetch.calls[0]!.body))).toEqual({
+      grant_type: "refresh_token",
+      client_id: "oaiapp_1",
+      refresh_token: "old-refresh",
+      resource: "https://api.openai.com/v1",
+    });
+    expect(result).toMatchObject({ accessToken: "new-access", refreshToken: "siwc:oaiapp_1:old-refresh", accountId: "acct-1" });
+  });
+
+  test("a plan connected with the Codex sign-in refreshes with the Codex client", async () => {
+    const fetch = fakeFetch([jsonResponse({
+      access_token: jwt({ exp: 2_000_000_000, "https://api.openai.com/auth": { chatgpt_account_id: "acct-1" } }),
+      refresh_token: "codex-refresh-2",
+    })]);
+    const refreshed = await refreshOAuth({ provider: "openai_codex", refreshToken: "codex-refresh", accountId: "acct-1" }, { fetch, now });
+    expect(fetch.calls[0]!.url).toBe("https://auth.openai.com/oauth/token");
+    expect(JSON.parse(fetch.calls[0]!.body)).toMatchObject({ client_id: "app_EMoamEEZ73f0CkXaXp7hrann", refresh_token: "codex-refresh" });
+    expect(refreshed).toMatchObject({ refreshToken: "codex-refresh-2", accountId: "acct-1" });
   });
 });
 
@@ -329,17 +360,17 @@ describe("Muse Code device code", () => {
 
 test("provider failures carry the status; network failures do not", async () => {
   const failing = fakeFetch([jsonResponse({ error: "boom" }, 500)]);
-  const error = await startOAuth("openai_codex", { fetch: failing, now }).catch((caught: unknown) => caught);
+  const error = await startOAuth("xai_grok", { fetch: failing, now }).catch((caught: unknown) => caught);
   expect(error).toBeInstanceOf(SubscriptionOAuthProviderError);
   expect(error).toMatchObject({
     status: 500,
     errorCode: "boom",
-    message: "OpenAI device code request failed with provider status 500.",
+    message: "xAI device code request failed with provider status 500.",
   });
 
   const offline = fakeFetch([() => { throw new TypeError("network down"); }]);
-  await expect(startOAuth("openai_codex", { fetch: offline, now }))
-    .rejects.toThrow("OpenAI device code request could not reach the provider.");
+  await expect(startOAuth("xai_grok", { fetch: offline, now }))
+    .rejects.toThrow("xAI device code request could not reach the provider.");
 });
 
 test("an OpenCode Go plan signs in with OpenCode's console device flow", async () => {

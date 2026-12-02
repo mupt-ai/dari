@@ -156,6 +156,44 @@ describe("detectSubscriptionUsageLimit", () => {
     })).toBeNull();
   });
 
+  // Sign in with ChatGPT names no reset, before the stream or in it.
+  test("holds a ChatGPT plan on Sign in with ChatGPT's limit codes for the default window", () => {
+    const held = {
+      oauthProvider: "openai_codex" as const,
+      resetsAt: new Date(NOW.getTime() + DEFAULT_USAGE_LIMIT_WINDOW_MS),
+      reason: "ChatGPT usage limit reached.",
+    };
+    for (const [status, code] of [
+      [429, "subscription_sharing_usage_limit_exceeded"],
+      [429, "subscription_sharing_workplace_individual_usage_limit_exceeded"],
+      [503, "subscription_sharing_usage_unavailable"],
+    ] as const) {
+      // A short Retry-After is a retry hint, not the plan's reset.
+      expect(detectLimit({
+        provider: "openai",
+        keySource: "subscription",
+        captured: captured(status, { "retry-after": "5" }, JSON.stringify({ error: { code, message: "limit" } })),
+        failure: FAILURE,
+        now: NOW,
+      })).toEqual(held);
+    }
+    expect(detectLimit({
+      provider: "openai",
+      keySource: "subscription",
+      captured: undefined,
+      failure: { stopReason: "error", errorMessage: "OpenAI API error: subscription_sharing_usage_limit_exceeded" },
+      now: NOW,
+    })).toEqual(held);
+    // A plain 503 is not a limit.
+    expect(detectLimit({
+      provider: "openai",
+      keySource: "subscription",
+      captured: captured(503, {}, JSON.stringify({ error: { code: "server_error" } })),
+      failure: FAILURE,
+      now: NOW,
+    })).toBeNull();
+  });
+
   test("holds a Muse Code plan on a 429 until Meta's reset, or for the default window", () => {
     const withReset = detectLimit({
       provider: "meta",

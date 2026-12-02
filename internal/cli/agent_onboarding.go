@@ -719,6 +719,12 @@ func connectSubscription(
 	movingFrom string,
 	done string,
 ) (subscriptionCredential, error) {
+	if note := subscriptionTerms[provider.id]; note != "" {
+		if agentInputIsTerminal(stderr) {
+			note = ansiGray + note + ansiReset
+		}
+		agentPrintln(stderr, note)
+	}
 	body := map[string]any{"provider": provider.id}
 	if credentialName != "" {
 		body["credential_name"] = credentialName
@@ -742,11 +748,14 @@ func connectSubscription(
 		return subscriptionCredential{}, fmt.Errorf("Dari returned an incomplete %s authorization session", provider.name)
 	}
 
-	if provider.deviceCode {
-		if strings.TrimSpace(started.UserCode) == "" {
-			return subscriptionCredential{}, fmt.Errorf("Dari returned a %s authorization session without a device code", provider.name)
-		}
+	if strings.TrimSpace(started.UserCode) != "" {
 		return connectAgentDeviceCodeSubscription(ctx, provider, client, stdin, stderr, started, done)
+	}
+	if provider.deviceCode {
+		return subscriptionCredential{}, fmt.Errorf("Dari returned a %s authorization session without a device code", provider.name)
+	}
+	if redirect, ok := loopbackRedirect(started.AuthorizationURL); ok {
+		return connectLoopbackSubscription(ctx, provider, client, stdin, stderr, started, redirect, done)
 	}
 
 	opened := openAgentBrowser(started.AuthorizationURL)
@@ -784,7 +793,10 @@ func connectAgentDeviceCodeSubscription(
 	var connected subscriptionCredential
 	complete := func() error {
 		var err error
-		connected, err = completeAgentPersonalSubscription(ctx, provider, client, stderr, started.SessionToken, "", done)
+		connected, err = completeAgentPersonalSubscriptionQuietly(ctx, client, started.SessionToken, "")
+		if err == nil && done != "" {
+			agentStep(stderr, done)
+		}
 		return err
 	}
 	pending := func(err error) bool {
@@ -841,6 +853,81 @@ func connectAgentDeviceCodeSubscription(
 	}
 }
 
+// loopbackRedirect is the 127.0.0.1 address a sign-in returns to, as its
+// authorization URL names it: the CLI listens there for the provider's
+// redirect, as for ChatGPT.
+func loopbackRedirect(authorizationURL string) (string, bool) {
+	parsed, err := url.Parse(authorizationURL)
+	if err != nil {
+		return "", false
+	}
+	redirect, err := url.Parse(parsed.Query().Get("redirect_uri"))
+	if err != nil || redirect.Scheme != "http" || redirect.Hostname() != "127.0.0.1" || redirect.Port() == "" {
+		return "", false
+	}
+	return redirect.String(), true
+}
+
+// connectLoopbackSubscription opens the provider's sign-in and listens on its
+// loopback redirect, and hands the address the browser lands on to Dari. A
+// browser on another machine, or a port another sign-in holds, falls back to
+// the user pasting that address.
+func connectLoopbackSubscription(
+	ctx context.Context,
+	provider agentSubscriptionProvider,
+	client *api.Client,
+	stdin io.Reader,
+	stderr io.Writer,
+	started agentSubscriptionOAuthStart,
+	redirect string,
+	done string,
+) (subscriptionCredential, error) {
+	listener, listenErr := auth.ListenCallback(redirect, "Connected "+provider.name)
+	if listener != nil {
+		defer listener.Close()
+	}
+	note := ""
+	if listenErr != nil {
+		// Codex CLI's own sign-in, for one, listens on ChatGPT's port.
+		note = "Another sign-in is using " + redirect + ". Finish or cancel it, or paste the address the browser ends on."
+	}
+	opened := openAgentBrowser(started.AuthorizationURL)
+	var result auth.CallbackResult
+	var err error
+	if agentInputIsTerminal(stdin) && agentInputIsTerminal(stderr) && loginInputPolling {
+		ui := &browserLoginUI{stdin: stdin, stderr: stderr, subtitle: "Connect " + provider.name, title: "Continue with " + provider.name, note: note}
+		result, err = ui.wait(ctx, started.AuthorizationURL, opened, func(waitCtx context.Context) (auth.CallbackResult, error) {
+			if listener == nil {
+				<-waitCtx.Done()
+				return auth.CallbackResult{}, waitCtx.Err()
+			}
+			return listener.Wait(waitCtx, agentApprovalWait)
+		})
+		ui.close()
+	} else {
+		writeAgentOAuthInstructions(provider, stderr, started.AuthorizationURL, opened)
+		if note != "" {
+			fmt.Fprintln(stderr, note)
+		}
+		fmt.Fprintf(stderr, "Continue with %s in your browser. If it can't reach this computer, paste the address it ends on.\n", provider.name)
+		if listener != nil {
+			result, err = listener.WaitOrInput(ctx, stdin, agentApprovalWait)
+		} else {
+			var line string
+			if line, err = readAgentLine(stdin); err == nil {
+				result, err = auth.ParseCallbackURL(line)
+			}
+		}
+	}
+	if err != nil {
+		return subscriptionCredential{}, fmt.Errorf("connect %s: %w", provider.name, err)
+	}
+	if result.Error != "" {
+		return subscriptionCredential{}, fmt.Errorf("%s did not connect: %s", provider.name, result.Error)
+	}
+	return completeAgentPersonalSubscription(ctx, provider, client, stderr, started.SessionToken, result.URL, done)
+}
+
 func completeAgentPersonalSubscription(
 	ctx context.Context,
 	provider agentSubscriptionProvider,
@@ -850,7 +937,7 @@ func completeAgentPersonalSubscription(
 	authorizationResponse string,
 	done string,
 ) (subscriptionCredential, error) {
-	if strings.TrimSpace(authorizationResponse) == "" && !provider.deviceCode {
+	if strings.TrimSpace(authorizationResponse) == "" {
 		return subscriptionCredential{}, fmt.Errorf("%s authorization was not completed", provider.name)
 	}
 	connected, err := completeAgentPersonalSubscriptionQuietly(ctx, client, sessionToken, authorizationResponse)

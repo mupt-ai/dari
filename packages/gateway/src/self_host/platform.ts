@@ -71,11 +71,10 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
       }
       const another = deps.subscriptions.markUnavailable(credentialId, limit.resetsAt, limit.reason);
       if (linkGrantId === undefined) {
-        // The owner's plans may come back early: from the provider's own
-        // report, or by spending a banked reset (resets.ts).
+        // With no other plan left, the owner's Claude Code plans may come
+        // back early by spending a banked reset (resets.ts).
         const held = deps.subscriptions.get(credentialId);
-        if (held === null || held.owner !== null || !hasBankedResets(held)) return another;
-        if (held.provider === "anthropic_claude_code" && another) return another;
+        if (held === null || held.owner !== null || !hasBankedResets(held) || another) return another;
         return await recoverHeldPlans({
           store: deps.subscriptions,
           fetch: deps.fetch,

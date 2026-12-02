@@ -17,6 +17,7 @@ import {
   payloadWithSafeguards,
 } from "./anthropic_safeguards.js";
 import { anthropicWebSearchFor, payloadWithWebSearchTool } from "./anthropic_web_search.js";
+import { payloadAsClaudeCode } from "./claude_code_plan.js";
 
 type PiOptionsSupport = {
   getSupportedThinkingLevels?: (model: Record<string, unknown>) => string[];
@@ -30,9 +31,6 @@ type ImageDetail = "auto" | "low" | "high" | "original";
 
 const ANTHROPIC_FAST_MODE_BETA = "fast-mode-2026-02-01";
 const ANTHROPIC_BINDING_CONTROLS_BETA = "thinking-binding-controls-2026-08-01";
-// Anthropic rejects newer models from older Claude Code versions, so forward
-// the client's own user agent and keep this fallback current for other clients.
-const CLAUDE_CODE_USER_AGENT = "claude-cli/2.1.280";
 const IMAGE_DETAILS: readonly unknown[] = ["auto", "low", "high", "original"];
 
 const isAnthropic = (api: unknown) => api === "anthropic-messages";
@@ -73,9 +71,12 @@ export function buildOptions(
   };
   const patches: PayloadPatch[] = [];
 
-  if (isClaudeCodeOAuth(providerAuth, api)) {
-    headers["user-agent"] = request.claudeCodeUserAgent ?? CLAUDE_CODE_USER_AGENT;
+  // A Claude plan goes upstream as the Claude Code request it serves.
+  const claudeCode = isClaudeCodeOAuth(providerAuth, api) ? request.claudeCode : undefined;
+  if (isClaudeCodeOAuth(providerAuth, api) && claudeCode === undefined) {
+    throw new Error("A Claude plan serves only Claude Code's own requests.");
   }
+  if (claudeCode !== undefined) Object.assign(headers, claudeCode.headers);
   if (model.provider === "meta" && request.museCodeClientId !== undefined) {
     headers["x-client-id"] = request.museCodeClientId;
   }
@@ -200,6 +201,9 @@ export function buildOptions(
   if (isOpenAIResponsesApi(api)) patches.push(payloadWithDetailedReasoningSummary);
   if (isGoogle(api)) patches.push(payloadWithGoogleThoughtSignatures);
 
+  if (model.chatgptPlan === true) patches.push(payloadForChatGPTPlan);
+  if (claudeCode !== undefined) patches.push((payload) => payloadAsClaudeCode(payload, claudeCode));
+
   // Some clients send the default tool_choice even after omitting tools for
   // a turn. OpenAI rejects every tool_choice value when the lowered payload
   // has no tools, so enforce that provider invariant after all tool patches.
@@ -278,6 +282,43 @@ function sendsBearerToMessages(
 
 function isClaudeCodeOAuth(auth: ResolvedProviderAuth, api: unknown): boolean {
   return auth.type === "bearer" && isAnthropic(api) && auth.apiKey.includes("sk-ant-oat");
+}
+
+// A ChatGPT plan's model (`chatgpt_plan`) runs on Sign in with ChatGPT, whose
+// plan usage takes part of the Responses API: every request unstored and
+// streamed, no system-role items, and none of these fields or hosted tools.
+// https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations
+const CHATGPT_PLAN_REJECTED_FIELDS = [
+  "background", "conversation", "max_output_tokens", "max_tool_calls", "metadata", "moderation",
+  "multi_agent", "prompt", "prompt_cache_retention", "prompt_cache_options", "previous_response_id",
+  "safety_identifier", "service_tier", "temperature", "top_logprobs", "top_p", "truncation", "user",
+];
+const CHATGPT_PLAN_REJECTED_TOOLS: ReadonlySet<unknown> = new Set([
+  "image_generation", "file_search", "code_interpreter", "computer_use", "computer_use_preview", "mcp", "tool_search",
+]);
+
+// Pi carries a mid-conversation effort in `configuration_update` items, which
+// plan usage also rejects: the last one's effort is the request's.
+function payloadForChatGPTPlan(payload: Payload): Payload {
+  const kept = Object.fromEntries(
+    Object.entries(payload).filter(([field]) => !CHATGPT_PLAN_REJECTED_FIELDS.includes(field)),
+  );
+  const items = asArray(kept.input);
+  const update = items.filter((item) => isRecord(item) && item.type === "configuration_update").at(-1);
+  const effort = isRecord(update) ? asRecord(update.reasoning).effort : undefined;
+  const input = items
+    .filter((item) => !(isRecord(item) && item.type === "configuration_update"))
+    .map((item) => isRecord(item) && item.role === "system" ? { ...item, role: "developer" } : item);
+  const { tools, ...rest } = kept;
+  const served = asArray(tools).filter((tool) => !(isRecord(tool) && CHATGPT_PLAN_REJECTED_TOOLS.has(tool.type)));
+  return {
+    ...rest,
+    ...(Array.isArray(kept.input) ? { input } : {}),
+    ...(effort === undefined ? {} : { reasoning: { ...asRecord(rest.reasoning), effort } }),
+    ...(served.length > 0 ? { tools: served } : {}),
+    store: false,
+    stream: true,
+  };
 }
 
 // Chains patches, preserving the "undefined means unchanged" contract for the

@@ -429,6 +429,7 @@ export function buildModel(
     ...(config?.headers ? { headers: config.headers } : {}),
     fastMode: config?.fast_mode ?? false,
     zeroDataRetention: config?.zdr ?? false,
+    ...(config?.chatgpt_plan === true ? { chatgptPlan: true } : {}),
   };
 }
 

@@ -9,6 +9,7 @@ import { anthropicMessagesToInteraction } from "../protocol/input/anthropic_mess
 import { CANONICAL_ROUTER_MODEL, explicitModelId, isLinkToken, linkTokenModel } from "../protocol/input/router_model.js";
 import { handleRoutedCompletion } from "../runtime/routed_completion.js";
 import type { SelectorBackend } from "../strategies/routing.js";
+import { claudeCodeRequest } from "../providers/claude_code_plan.js";
 import { harnessRequest } from "./harness_request.js";
 import { parseJsonRequest } from "./json.js";
 import { anthropicWebSearchTool } from "../interaction/capabilities.js";
@@ -70,7 +71,7 @@ export async function handleAnthropicMessages(
           // Preserve their structural continuation semantics, not prompt inference.
           ...(latestMessageHasToolResult(rawPayload.messages)
             ? { requestPurpose: "tool_continuation" as const } : {}),
-          claudeCodeUserAgent: request.headers.get("user-agent")!.trim(),
+          claudeCode: claudeCodeRequest(request.headers, rawPayload),
         }
       : {
           ...forwarded,

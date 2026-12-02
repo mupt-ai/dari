@@ -1300,7 +1300,7 @@ test("the stub gateway runs as a process and reports the calls it served", async
   const response = await chat({ baseUrl: started.app.gatewayUrl }, tokens.accessToken, "dari/model/openai/gpt-6.1-sol");
   expect(response.status).toBe(200);
   const served = (await (await fetch(`${started.controlUrl}/served`)).json()) as { calls: Array<Record<string, unknown>> };
-  expect(served.calls).toEqual([expect.objectContaining({ kind: "openai_codex", model: "gpt-6.1-sol", path: "/backend-api/codex/responses" })]);
+  expect(served.calls).toEqual([expect.objectContaining({ kind: "openai_codex", model: "gpt-6.1-sol", path: "/chatgpt/responses" })]);
 });
 
 test("a browser app calls the model endpoints from its own origin", async () => {

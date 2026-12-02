@@ -339,8 +339,8 @@ async function withProviderCredentials(
     if (plan !== undefined && !subscriptionServes(plan, executionProviderForModel(credentials, model), clientHarness)) continue;
     provider_credentials[model] = credential;
     if (plan === "openai_codex") {
-      // Keep the catalog's limits and thinking levels; only the serving
-      // endpoint changes.
+      // A plan hosted Dari holds runs on the Codex backend. Keep the catalog's
+      // limits and thinking levels; only the serving endpoint changes.
       model_configs[model] = {
         ...model_configs[model],
         ...codexModelConfig(model, credentials.model_prices?.[model] ?? null),

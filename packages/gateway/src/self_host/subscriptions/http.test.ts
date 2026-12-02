@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 
 import { handleSubscriptionRequest } from "./http.js";
 import { SubscriptionStore, type ConnectedAccount } from "./store.js";
-import { codexAccessToken, fakeFetch, jsonResponse, tokens, type RecordedCall } from "./test_support.js";
+import { fakeFetch, jsonResponse, jwt, tokens, type RecordedCall } from "./test_support.js";
 
 const BASE = "http://gateway.test/v1/organizations/current/credentials";
 const CLAUDE_USAGE = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1";
@@ -106,33 +106,35 @@ describe("connecting", () => {
     expect(replay).toEqual({ status: 400, body: { detail: "Invalid subscription authorization session." } });
   });
 
-  test("ChatGPT device flow reports pending until approved, then connects", async () => {
-    const g = gateway([
-      jsonResponse({ device_auth_id: "dev-1", user_code: "ABCD-1234" }),
-      jsonResponse({}, 403),
-      jsonResponse({ authorization_code: "code", code_verifier: "verifier" }),
-      jsonResponse({ access_token: codexAccessToken("acct-1"), refresh_token: "rt", expires_in: 3600 }),
-    ]);
+  test("a ChatGPT sign-in returns to the CLI's loopback, which hands back where it landed", async () => {
+    const idToken = jwt({ email: "me@example.com", "https://api.openai.com/auth": { chatgpt_account_id: "acct-1" } });
+    const g = gateway([jsonResponse({
+      access_token: "chatgpt-access",
+      refresh_token: "rt",
+      id_token: idToken,
+      expires_in: 3600,
+      scope: "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
+    })]);
     const started = await g.call("POST", "/oauth/sessions", { provider: "openai_codex" });
-    expect(started!.body).toMatchObject({
-      authorization_url: "https://auth.openai.com/codex/device",
-      user_code: "ABCD-1234",
+    const authorize = new URL(started!.body.authorization_url);
+    expect(authorize.searchParams.get("redirect_uri")).toBe("http://127.0.0.1:1455/auth/callback");
+    expect(started!.body.user_code).toBeNull();
+    // Each sign-in names this gateway the same way.
+    const again = await g.call("POST", "/oauth/sessions", { provider: "openai_codex" });
+    expect(new URL(again!.body.authorization_url).searchParams.get("ext_agent_host_id"))
+      .toBe(authorize.searchParams.get("ext_agent_host_id"));
+
+    const landed = `http://127.0.0.1:1455/auth/callback?code=c&state=${authorize.searchParams.get("state")}&client_id=oaiapp_1`;
+    const connected = await g.call("POST", "/oauth/sessions/complete", {
+      session_token: started!.body.session_token,
+      authorization_response: landed,
     });
-
-    const complete = { session_token: started!.body.session_token, authorization_response: "" };
-    const pending = await g.call("POST", "/oauth/sessions/complete", complete);
-    expect(pending!.status).toBe(400);
-    // The CLI retries on exactly this prefix.
-    expect(pending!.body.detail.startsWith("OpenAI approval is still pending.")).toBe(true);
-
-    const approved = await g.call("POST", "/oauth/sessions/complete", complete);
-    expect(approved!.body).toMatchObject({
+    expect(connected!.body).toMatchObject({
       name: "OPENAI_CODEX_OAUTH_TOKEN",
       oauth_provider: "openai_codex",
-      safe_metadata: {},
+      safe_metadata: { account_email: "me@example.com", account_id: "acct-1" },
       subscription_active: true,
     });
-    expect(g.store.list("openai_codex")[0]!.accountId).toBe("acct-1");
   });
 
   test("a sign-in whose account hosted Dari already holds is refused with a 409 that says where it lives", async () => {
@@ -217,9 +219,9 @@ describe("connecting", () => {
 
   test("provider failures are 502s with a detail", async () => {
     const g = gateway([jsonResponse({}, 503)]);
-    expect(await g.call("POST", "/oauth/sessions", { provider: "openai_codex" })).toEqual({
+    expect(await g.call("POST", "/oauth/sessions", { provider: "xai_grok" })).toEqual({
       status: 502,
-      body: { detail: "OpenAI device code request failed with provider status 503." },
+      body: { detail: "xAI device code request failed with provider status 503." },
     });
   });
 });
@@ -466,29 +468,10 @@ describe("banked resets", () => {
     expect(released.usage?.utilization).toBe(0.1);
   });
 
-  test("a ChatGPT plan spends a credit", async () => {
-    const codex = "https://chatgpt.com/backend-api";
-    const g = resetGateway({
-      [`GET ${codex}/wham/rate-limit-reset-credits`]: () => Response.json({
-        credits: [
-          { id: "credit_1", reset_type: "codex_rate_limits", status: "available", expires_at: "2026-11-01T00:00:00Z" },
-          { id: "credit_used", reset_type: "codex_rate_limits", status: "redeemed" },
-        ],
-      }),
-      [`POST ${codex}/wham/rate-limit-reset-credits/consume`]: () => Response.json({ code: "reset" }),
-      [`GET ${codex}/wham/usage`]: () => Response.json({ rate_limit: { allowed: true } }),
-    });
-    const plan = g.store.connect(tokens({ provider: "openai_codex", accessToken: codexAccessToken("acct_1"), accountId: "acct_1", expiresAt }), null, now)!;
-
-    expect((await g.call("GET", `/${plan.name}/resets`)).body.resets.map((r: any) => r.id)).toEqual(["credit_1"]);
-    expect((await g.call("POST", `/${plan.name}/resets/credit_1/use`)).body).toEqual({ result: "reset" });
-    expect(g.calls.find((c) => c.key.startsWith("POST"))!.body).toMatchObject({ credit_id: "credit_1" });
-  });
-
-  test("only ChatGPT and Claude Code plans have banked resets", async () => {
+  test("only Claude Code plans have banked resets", async () => {
     const g = resetGateway({});
-    const muse = g.store.connect(tokens({ provider: "meta_muse", accountEmail: "muse@example.com", expiresAt }), null, now)!;
-    expect((await g.call("GET", `/${muse.name}/resets`)).status).toBe(400);
+    const chatgpt = g.store.connect(tokens({ provider: "openai_codex", accountEmail: "me@example.com", expiresAt }), null, now)!;
+    expect((await g.call("GET", `/${chatgpt.name}/resets`)).status).toBe(400);
   });
 
   test("a provider that fails to list resets is a bad gateway", async () => {

@@ -12,7 +12,7 @@ import { RouterSpecStore } from "../self_host/router_specs.js";
 import { SecretBox } from "../self_host/secret_box.js";
 import { SessionPinStore } from "../self_host/session_pin_store.js";
 import { SubscriptionStore } from "../self_host/subscriptions/index.js";
-import { codexAccessToken, fakeFetch, jsonResponse } from "../self_host/subscriptions/test_support.js";
+import { fakeFetch, jsonResponse, jwt } from "../self_host/subscriptions/test_support.js";
 import { addTestApp, approveTestGrant } from "./test_support.js";
 import type { LinkEvent, LinkSignIn } from "../platform/platform.js";
 import { HttpError } from "../http/errors.js";
@@ -125,16 +125,15 @@ test("an app that asks for supported plans offers ChatGPT, Grok, OpenCode Go, Ve
 test("a new user connects plans by signing in to their providers, then allows the app", async () => {
   const browser = gateway([
     jsonResponse({ access_token: "sk-ant-oat01-a", refresh_token: "r", expires_in: 3600, account: { email_address: "me@example.com" } }),
-    jsonResponse({ device_auth_id: "dev_1", user_code: "ABCD-1234" }),
-    jsonResponse({}, 403),
-    jsonResponse({ authorization_code: "code", code_verifier: "verifier" }),
-    jsonResponse({ access_token: codexAccessToken("acct_1"), refresh_token: "r2", expires_in: 3600 }),
+    jsonResponse({ device_code: "dev_1", user_code: "ABCD-1234", verification_uri: "https://accounts.x.ai/device" }),
+    jsonResponse({ error: "authorization_pending" }, 400),
+    jsonResponse({ access_token: "xai-a", refresh_token: "r2", id_token: jwt({ email: "grok@example.com" }), expires_in: 3600 }),
   ]);
 
   expect(await browser.page()).toContain("Notes App Uses Dari To Connect Your AI Subscriptions");
   const select = await (await browser.submit({ decision: "select" })).text();
   expect(select).toContain('name="connect" value="anthropic_claude_code"');
-  expect(select).toContain('name="connect" value="openai_codex"');
+  expect(select).toContain('name="connect" value="xai_grok"');
 
   // Claude shows the user a code to bring back.
   expect((await browser.submit({ connect: "anthropic_claude_code" })).status).toBe(303);
@@ -155,8 +154,8 @@ test("a new user connects plans by signing in to their providers, then allows th
   expect(first).toContain("me@example.com");
   expect(first).toMatch(/name="credential_id" value="cred_[0-9a-f]+" checked/);
 
-  // ChatGPT gives the user a code to enter there; the page asks until they have.
-  expect((await browser.submit({ connect: "openai_codex" })).status).toBe(303);
+  // Grok gives the user a code to enter there; the page asks until they have.
+  expect((await browser.submit({ connect: "xai_grok" })).status).toBe(303);
   const waiting = await browser.page();
   expect(waiting).toContain("ABCD-1234");
   expect(waiting).toContain('<meta http-equiv="refresh"');
@@ -358,10 +357,9 @@ test("the connections page sets a grant's spend limits, disconnects it, and remo
 test("the connections page shares more with an app the user connected", async () => {
   const browser = gateway([
     jsonResponse({ access_token: "sk-ant-oat01-a", refresh_token: "r", expires_in: 3600, account: { email_address: "me@example.com" } }),
-    jsonResponse({ device_auth_id: "dev_1", user_code: "ABCD-1234" }),
-    jsonResponse({}, 403),
-    jsonResponse({ authorization_code: "code", code_verifier: "verifier" }),
-    jsonResponse({ access_token: codexAccessToken("acct_1"), refresh_token: "r2", expires_in: 3600 }),
+    jsonResponse({ device_code: "dev_1", user_code: "ABCD-1234", verification_uri: "https://accounts.x.ai/device" }),
+    jsonResponse({ error: "authorization_pending" }, 400),
+    jsonResponse({ access_token: "xai-a", refresh_token: "r2", id_token: jwt({ email: "grok@example.com" }), expires_in: 3600 }),
   ]);
   await browser.submit({ connect: "anthropic_claude_code" });
   const claude = await browser.page();
@@ -381,10 +379,10 @@ test("the connections page shares more with an app the user connected", async ()
   const add = await (await browser.get(adding)).text();
   expect(add).toContain(`Add To Notes App`);
   // The plan it does not share is a click away. A second Claude account is not
-  // offered, as the app takes one per provider; ChatGPT and keys are.
+  // offered, as the app takes one per provider; Grok and keys are.
   expect(add).toContain(`name="share" value="${passId}"`);
   expect(add).not.toContain('name="connect" value="anthropic_claude_code"');
-  expect(add).toContain('name="connect" value="openai_codex"');
+  expect(add).toContain('name="connect" value="xai_grok"');
   expect(add).toContain('name="decision" value="keys"');
 
   // A forged form shares nothing; the user's own adds the plan and keeps the limit.
@@ -395,9 +393,9 @@ test("the connections page shares more with an app the user connected", async ()
   expect(browser.links.grant(grant!.id)!.credentialIds.sort()).toEqual([claudeId!, passId!].sort());
   expect(browser.links.grant(grant!.id)!.limits).toEqual([{ credentialId: claudeId!, maxPercent: 25 }]);
 
-  // A new ChatGPT plan joins the app once its sign-in finishes; the approval
+  // A new Grok plan joins the app once its sign-in finishes; the approval
   // page does not pick up that sign-in.
-  const started = await browser.manage({ csrf, grant_id: grant!.id, connect: "openai_codex" });
+  const started = await browser.manage({ csrf, grant_id: grant!.id, connect: "xai_grok" });
   expect(started.headers.get("location")).toBe(adding);
   expect(await browser.page()).not.toContain("ABCD-1234");
   const waiting = await (await browser.get(adding)).text();
@@ -408,7 +406,7 @@ test("the connections page shares more with an app the user connected", async ()
   expect(browser.links.grant(grant!.id)!.credentialIds).toHaveLength(3);
   const after = await (await browser.get(adding)).text();
   expect(after).not.toContain('name="share"');
-  expect(after).not.toContain('name="connect" value="openai_codex"');
+  expect(after).not.toContain('name="connect" value="xai_grok"');
 
   // Close returns to the app's pane.
   expect((await browser.manage({ csrf, grant_id: grant!.id, decision: "deny" })).headers.get("location"))
@@ -555,11 +553,11 @@ test("a user signs in with a code texted to their phone, on the same card", asyn
 
 test("a browser Link remembered before it had accounts signs in", async () => {
   const signIn: LinkSignIn = { url: () => "https://app.test/link/sign-in", signOutUrl: () => "https://app.test/link/sign-out", redeem: async () => null };
-  const browser = gateway([jsonResponse({ data: [] }), jsonResponse({ device_auth_id: "dev_1", user_code: "ABCD-1234" })]);
+  const browser = gateway([jsonResponse({ data: [] }), jsonResponse({ device_code: "dev_1", user_code: "ABCD-1234", verification_uri: "https://accounts.x.ai/device" })]);
   await browser.page();
   expect((await browser.submit({ decision: "add_key", key_provider: "openrouter", api_key: "sk-or-before" })).status).toBe(303);
   expect(await browser.connections()).toContain("\u2022\u2022\u2022\u2022fore");
-  expect((await browser.submit({ connect: "openai_codex" })).status).toBe(303);
+  expect((await browser.submit({ connect: "xai_grok" })).status).toBe(303);
 
   // Neither that user nor their provider sign-in under way carries over.
   browser.setSignIn(signIn);
@@ -571,14 +569,13 @@ test("a browser Link remembered before it had accounts signs in", async () => {
 // One account per provider unless the app allows pooling: the page ticks the
 // first of each, ticking another unticks it, and the server holds to it.
 test("a user shares one account per provider unless the app allows pooling", async () => {
-  const twoChatGpts = async (request: Record<string, string> = {}) => {
+  const twoGroks = async (request: Record<string, string> = {}) => {
     const browser = gateway([1, 2].flatMap((account) => [
-      jsonResponse({ device_auth_id: `dev_${account}`, user_code: "ABCD-1234" }),
-      jsonResponse({ authorization_code: "code", code_verifier: "verifier" }),
-      jsonResponse({ access_token: codexAccessToken(`acct_${account}`), refresh_token: "r", expires_in: 3600 }),
+      jsonResponse({ device_code: `dev_${account}`, user_code: "ABCD-1234", verification_uri: "https://accounts.x.ai/device" }),
+      jsonResponse({ access_token: `xai-${account}`, refresh_token: "r", id_token: jwt({ email: `grok${account}@example.com` }), expires_in: 3600 }),
     ]), undefined, request);
     for (let account = 0; account < 2; account++) {
-      expect((await browser.submit({ connect: "openai_codex" })).status).toBe(303);
+      expect((await browser.submit({ connect: "xai_grok" })).status).toBe(303);
       await browser.page();
     }
     const page = await browser.page();
@@ -589,16 +586,16 @@ test("a user shares one account per provider unless the app allows pooling", asy
     return { page, ids, approve };
   };
 
-  const single = await twoChatGpts();
+  const single = await twoGroks();
   expect(single.ids).toHaveLength(2);
-  expect(single.page).toContain(`data-pool="openai_codex" name="credential_id" value="${single.ids[0]}" checked>`);
-  expect(single.page).toContain(`data-pool="openai_codex" name="credential_id" value="${single.ids[1]}">`);
+  expect(single.page).toContain(`data-pool="xai_grok" name="credential_id" value="${single.ids[0]}" checked>`);
+  expect(single.page).toContain(`data-pool="xai_grok" name="credential_id" value="${single.ids[1]}">`);
   const refused = await single.approve(single.ids);
   expect(refused.status).toBe(200);
-  expect(await refused.text()).toContain("Notes App uses one account per provider: choose one ChatGPT account.");
+  expect(await refused.text()).toContain("Notes App uses one account per provider: choose one Grok account.");
   expect((await single.approve([single.ids[1]!])).status).toBe(303);
 
-  const pooled = await twoChatGpts({ allow_pooling: "true" });
+  const pooled = await twoGroks({ allow_pooling: "true" });
   expect(pooled.page).not.toContain("data-pool=");
   expect(pooled.page).toContain(`value="${pooled.ids[1]}" checked>`);
   expect((await pooled.approve(pooled.ids)).status).toBe(303);

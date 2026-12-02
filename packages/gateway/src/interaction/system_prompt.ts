@@ -22,5 +22,16 @@ export function withSystemPromptSuffix(
   return {
     ...interaction,
     items: [...interaction.items.slice(0, index), message, ...interaction.items.slice(index)],
+    // A Claude plan sends Claude Code's own system prompt, so the text goes after it there too.
+    ...(interaction.claudeCode === undefined ? {} : {
+      claudeCode: { ...interaction.claudeCode, system: withSystemBlock(interaction.claudeCode.system, suffix) },
+    }),
   };
+}
+
+// Anthropic's `system` is a string or a list of text blocks.
+function withSystemBlock(system: unknown, text: string): unknown[] {
+  const block = { type: "text", text };
+  if (Array.isArray(system)) return [...system, block];
+  return typeof system === "string" && system ? [{ type: "text", text: system }, block] : [block];
 }

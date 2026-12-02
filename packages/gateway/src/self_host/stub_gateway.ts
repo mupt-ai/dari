@@ -50,7 +50,7 @@
  * The gateway runs through its own entrypoint as a separate process, with
  * connected plans whose provider calls go to a local stand-in: Claude Code
  * plans (access tokens `sk-ant-oat01-a`, `-b`, ...) to a stand-in Anthropic,
- * and ChatGPT plans to a stand-in Codex backend. `upstream` answers each
+ * and ChatGPT plans to a stand-in OpenAI Responses API. `upstream` answers each
  * provider call; by default every call gets a short streamed "hi". `calls`
  * records what each provider call carried, and `served` just its plan token.
  */
@@ -262,10 +262,6 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
       }
       // A provider key check (list models): the operator's stand-in keys are good.
       if (pathname.endsWith("/models") && request.method === "GET") return Response.json({ data: [] });
-      // The Codex usage report: a fresh plan, nothing used.
-      if (pathname.endsWith("/wham/usage")) {
-        return Response.json({ rate_limit: { primary_window: { used_percent: 0, reset_at: null } } });
-      }
       // Only streamed HTTP calls: a WebSocket attempt falls back to them.
       if (request.method !== "POST") return new Response(null, { status: 404 });
       const bearer = (request.headers.get("authorization") ?? "").replace(/^Bearer /, "");
@@ -285,7 +281,8 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
         output_config?: { effort?: unknown };
         messages?: unknown;
       };
-      const kind: StubUpstreamCall["kind"] = pathname.includes("/codex/")
+      // A ChatGPT plan calls OpenAI's Responses API on its own token.
+      const kind: StubUpstreamCall["kind"] = pathname.startsWith("/chatgpt/")
         ? "openai_codex"
         : chat || bearer === ""
           ? "api_key"
@@ -326,7 +323,8 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
     return store.connect({
       provider: kind,
       accessToken,
-      refreshToken: `refresh-${letter}`,
+      // A ChatGPT plan's is Sign in with ChatGPT's stored form.
+      refreshToken: kind === "openai_codex" ? `siwc:oaiapp_${letter}:refresh-${letter}` : `refresh-${letter}`,
       expiresAt,
       accountId: kind === "openai_codex" ? `acct_${letter}` : null,
       accountEmail: `${letter}@example.com`,
@@ -355,8 +353,8 @@ providers:
   openai:
     baseUrl: ${stubUrl}/openai
     apiKeyEnv: STUB_OPENAI_API_KEY
-  openai-codex:
-    baseUrl: ${stubUrl}/backend-api
+  chatgpt:
+    baseUrl: ${stubUrl}/chatgpt
 ${keys.filter((key) => key === "openrouter").map((key) => `  ${key}:\n    baseUrl: ${stubUrl}/${key}\n    apiKeyEnv: STUB_${key.toUpperCase().replaceAll("-", "_")}_API_KEY\n`).join("")}${options.allowHttpRedirectHosts?.length ? `link:\n  allowHttpRedirectHosts: [${options.allowHttpRedirectHosts.map((host) => JSON.stringify(host)).join(", ")}]\n` : ""}`);
   // 0, like none, is a free one.
   const port = options.port || await freePort();
@@ -498,8 +496,8 @@ function limitRefusal(kind: SubscriptionKind, until: Date): Response {
   const reset = String(Math.floor(until.getTime() / 1000));
   if (kind === "openai_codex") {
     return Response.json(
-      { error: { type: "usage_limit_reached", code: "usage_limit_reached", message: "The usage limit has been reached", resets_at: Number(reset) } },
-      { status: 429 },
+      { error: { type: "rate_limit_error", code: "subscription_sharing_usage_limit_exceeded", message: "You've reached your ChatGPT usage limit." } },
+      { status: 429, headers: { "retry-after": String(Math.max(1, Math.ceil((until.getTime() - Date.now()) / 1000))) } },
     );
   }
   return Response.json(
@@ -567,7 +565,7 @@ export function chatReply(model: string): Response {
   return new Response(text, { headers: { "content-type": "text/event-stream" } });
 }
 
-/** A streamed Codex backend (OpenAI Responses) reply. */
+/** A streamed OpenAI Responses reply, as a ChatGPT plan gets. */
 export function codexReply(model: string, headers: Record<string, string> = {}): Response {
   const message = {
     id: "msg_1",

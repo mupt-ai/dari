@@ -2,8 +2,9 @@ import { createHash, randomBytes } from "node:crypto";
 
 /**
  * OAuth protocols for personal subscriptions: Claude Code (PKCE, the user
- * pastes back the `code#state` Anthropic shows), ChatGPT/Codex (device code,
- * the gateway polls for approval), Muse Code (Meta's device code, then the
+ * pastes back the `code#state` Anthropic shows), ChatGPT (Sign in with
+ * ChatGPT's plan usage for locally hosted apps: PKCE to a 127.0.0.1 loopback
+ * the Dari CLI listens on, which hands the callback URL back), Muse Code (Meta's device code, then the
  * subscription's Model API key minted from the sign-in token), OpenCode Go
  * (the OpenCode Console device sign-in `opencode auth login` runs, scoped to
  * the workspace that holds the plan), Grok (xAI's device sign-in, as its
@@ -38,7 +39,13 @@ export const OPENCODE_APPROVAL_PENDING =
 
 export type OAuthFetch = (url: string, init: RequestInit) => Promise<Response>;
 
-export type OAuthOptions = { fetch: OAuthFetch; now?: Date };
+export type OAuthOptions = {
+  fetch: OAuthFetch;
+  now?: Date;
+  // This gateway's stable, opaque id for Sign in with ChatGPT
+  // (`ext_agent_host_id`); a ChatGPT sign-in needs it.
+  agentHostId?: string;
+};
 
 /** The provider refused or could not be reached (HTTP 502 at the edge). */
 export class SubscriptionOAuthProviderError extends Error {
@@ -73,7 +80,8 @@ export type OAuthTokens = {
   accessToken: string;
   refreshToken: string;
   expiresAt: Date;
-  // The ChatGPT account the token acts for; null for Claude Code.
+  // The ChatGPT workspace the token acts for, when its ID token names one;
+  // null for Claude Code.
   accountId: string | null;
   accountEmail: string | null;
 };
@@ -90,16 +98,41 @@ const CLAUDE_REDIRECT_URI = "https://platform.claude.com/oauth/code/callback";
 const CLAUDE_CODE_SCOPES =
   "user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload";
 
-export const CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
-const OPENAI_AUTH_BASE_URL = "https://auth.openai.com";
-const CODEX_AUTHORIZE_URL = `${OPENAI_AUTH_BASE_URL}/codex/device`;
-const CODEX_DEVICE_AUTH_URL = `${OPENAI_AUTH_BASE_URL}/api/accounts/deviceauth`;
-const CODEX_TOKEN_URL = `${OPENAI_AUTH_BASE_URL}/oauth/token`;
-const CODEX_REDIRECT_URI = `${OPENAI_AUTH_BASE_URL}/deviceauth/callback`;
-const CODEX_ACCOUNT_CLAIM = "https://api.openai.com/auth";
+// ChatGPT plans use Sign in with ChatGPT's plan usage for locally hosted apps
+// (https://developers.openai.com/siwc/token-sharing-open-source): each sign-in
+// registers a client of its own, whose id OpenAI returns on the callback, and
+// the plan's token calls the public Responses API.
+const CHATGPT_DYNAMIC_CLIENT_ID = "dynamic_agent_client";
+const CHATGPT_AGENT_NAME = "Dari";
+const CHATGPT_AUTHORIZE_URL = "https://auth.openai.com/api/accounts/authorize";
+const CHATGPT_TOKEN_URL = "https://auth.openai.com/api/accounts/oauth/token";
+const CHATGPT_RESOURCE = "https://api.openai.com/v1";
+// OpenAI takes only a 127.0.0.1 loopback callback. The Dari CLI listens on the
+// one in the authorization URL and hands back the URL the browser lands on.
+const CHATGPT_REDIRECT_URI = "http://127.0.0.1:1455/auth/callback";
+const CHATGPT_PLAN_SCOPE = "chatgpt.tokens.use.direct";
+const CHATGPT_SCOPES = `openid profile email offline_access resource.invoke ${CHATGPT_PLAN_SCOPE}`;
+const CHATGPT_ACCOUNT_CLAIM = "https://api.openai.com/auth";
+// A ChatGPT plan's stored refresh token names the client its sign-in
+// registered, which every refresh must send: `siwc:<client id>:<token>`.
+const CHATGPT_REFRESH_PREFIX = "siwc:";
+
+// Hosted Dari's Cloud ChatGPT plans (and Dari Link's) still sign in with the
+// Codex CLI's device code and run on the Codex backend, until Link reaches the
+// plans on users' own computers. A sign-in with no agent host is one of those.
+const CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
+const CODEX_AUTHORIZE_URL = "https://auth.openai.com/codex/device";
+const CODEX_DEVICE_AUTH_URL = "https://auth.openai.com/api/accounts/deviceauth";
+const CODEX_TOKEN_URL = "https://auth.openai.com/oauth/token";
+const CODEX_REDIRECT_URI = "https://auth.openai.com/deviceauth/callback";
 
 export const CODEX_APPROVAL_PENDING =
   "OpenAI approval is still pending. Enter the code at OpenAI, finish approval, then try again.";
+
+/** Whether a ChatGPT plan signed in with Sign in with ChatGPT, by its stored refresh token. */
+export function isChatGPTSignIn(refreshToken: string): boolean {
+  return refreshToken.startsWith(CHATGPT_REFRESH_PREFIX);
+}
 
 // Muse Code's own device sign-in (`muse login`), as its public launcher runs it.
 export const MUSE_CODE_CLIENT_ID = "1031625952748946";
@@ -243,24 +276,48 @@ export async function startOAuth(
       flow: { device_code: requiredString(payload, "device_code") },
     };
   }
-  const payload = await postJson(
-    options.fetch,
-    `${CODEX_DEVICE_AUTH_URL}/usercode`,
-    { client_id: CODEX_CLIENT_ID },
-    "OpenAI device code request",
-  );
-  const userCode = requiredString({ user_code: payload.user_code || payload.usercode }, "user_code");
+  if (options.agentHostId === undefined) {
+    const payload = await postJson(
+      options.fetch,
+      `${CODEX_DEVICE_AUTH_URL}/usercode`,
+      { client_id: CODEX_CLIENT_ID },
+      "OpenAI device code request",
+    );
+    const userCode = requiredString({ user_code: payload.user_code || payload.usercode }, "user_code");
+    return {
+      authorizationUrl: CODEX_AUTHORIZE_URL,
+      expiresAt,
+      userCode,
+      flow: { device_auth_id: requiredString(payload, "device_auth_id"), user_code: userCode },
+    };
+  }
+  const verifier = randomUrlSafe(32);
+  const state = randomUrlSafe(32);
+  const query = new URLSearchParams({
+    client_id: CHATGPT_DYNAMIC_CLIENT_ID,
+    agent_name_hint: CHATGPT_AGENT_NAME,
+    ext_agent_host_id: options.agentHostId,
+    response_type: "code",
+    redirect_uri: CHATGPT_REDIRECT_URI,
+    resource: CHATGPT_RESOURCE,
+    scope: CHATGPT_SCOPES,
+    state,
+    code_challenge: base64Url(createHash("sha256").update(verifier).digest()),
+    code_challenge_method: "S256",
+    nonce: randomUrlSafe(32),
+  });
   return {
-    authorizationUrl: CODEX_AUTHORIZE_URL,
+    authorizationUrl: `${CHATGPT_AUTHORIZE_URL}?${query}`,
     expiresAt,
-    userCode,
-    flow: { device_auth_id: requiredString(payload, "device_auth_id"), user_code: userCode },
+    userCode: null,
+    flow: { code_verifier: verifier, state },
   };
 }
 
 /**
- * Finish a flow. Claude Code needs the pasted authorization response; the
- * device-code flows ignore it and ask the provider whether the user approved.
+ * Finish a flow. Claude Code needs the pasted authorization response and
+ * ChatGPT the URL its callback landed on; the device-code flows ignore it and
+ * ask the provider whether the user approved.
  */
 export async function completeOAuth(
   provider: SubscriptionProvider,
@@ -358,37 +415,22 @@ export async function completeOAuth(
     return await museTokens(requiredString(token, "access_token"), museRefreshToken(token), options.fetch, now);
   }
 
-  // The provider, not user-supplied input, supplies the authorization code.
-  let approval: Record<string, unknown>;
-  try {
-    approval = await postJson(
-      options.fetch,
-      `${CODEX_DEVICE_AUTH_URL}/token`,
-      {
-        device_auth_id: requiredString(flow, "device_auth_id"),
-        user_code: requiredString(flow, "user_code"),
-      },
-      "OpenAI device approval check",
-    );
-  } catch (error) {
-    if (error instanceof SubscriptionOAuthProviderError && (error.status === 403 || error.status === 404)) {
-      throw new SubscriptionOAuthInputError(CODEX_APPROVAL_PENDING);
-    }
-    throw error;
-  }
+  if (flow.device_auth_id !== undefined) return await completeCodexDevice(flow, options.fetch, now);
+  const { code, clientId } = chatgptCallback(authorizationResponse, requiredString(flow, "state"));
   const token = await postForm(
     options.fetch,
-    CODEX_TOKEN_URL,
+    CHATGPT_TOKEN_URL,
     {
       grant_type: "authorization_code",
-      client_id: CODEX_CLIENT_ID,
-      code: requiredString(approval, "authorization_code"),
-      code_verifier: requiredString(approval, "code_verifier"),
-      redirect_uri: CODEX_REDIRECT_URI,
+      client_id: clientId,
+      code,
+      code_verifier: requiredString(flow, "code_verifier"),
+      redirect_uri: CHATGPT_REDIRECT_URI,
+      resource: CHATGPT_RESOURCE,
     },
     "OpenAI subscription token exchange",
   );
-  return codexTokens(token, now, null, null);
+  return chatgptTokens(token, now, clientId, null, null);
 }
 
 export async function refreshOAuth(
@@ -452,17 +494,30 @@ export async function refreshOAuth(
       throw error instanceof SubscriptionOAuthInputError ? new SubscriptionOAuthProviderError(error.message) : error;
     });
   }
-  const token = await postJson(
+  if (!isChatGPTSignIn(credential.refreshToken)) {
+    const token = await postJson(
+      options.fetch,
+      CODEX_TOKEN_URL,
+      { grant_type: "refresh_token", refresh_token: credential.refreshToken, client_id: CODEX_CLIENT_ID },
+      "OpenAI subscription token refresh",
+    );
+    return codexTokens(token, now, credential.refreshToken, credential.accountId);
+  }
+  const stored = credential.refreshToken.slice(CHATGPT_REFRESH_PREFIX.length);
+  const split = stored.indexOf(":");
+  const clientId = stored.slice(0, split);
+  const token = await postForm(
     options.fetch,
-    CODEX_TOKEN_URL,
+    CHATGPT_TOKEN_URL,
     {
       grant_type: "refresh_token",
-      refresh_token: credential.refreshToken,
-      client_id: CODEX_CLIENT_ID,
+      client_id: clientId,
+      refresh_token: stored.slice(split + 1),
+      resource: CHATGPT_RESOURCE,
     },
     "OpenAI subscription token refresh",
   );
-  return codexTokens(token, now, credential.refreshToken, credential.accountId);
+  return chatgptTokens(token, now, clientId, stored.slice(split + 1), credential.accountId);
 }
 
 /** Accepts the full callback URL, `code#state`, a `code=...&state=...` query, or a bare code. */
@@ -540,6 +595,56 @@ async function museTokens(
   };
 }
 
+// The callback URL the browser landed on carries the code, the state, and the
+// client id the sign-in registered.
+function chatgptCallback(authorizationResponse: string, expectedState: string): { code: string; clientId: string } {
+  const value = authorizationResponse.trim();
+  if (!URL.canParse(value)) {
+    throw new SubscriptionOAuthInputError(`Paste the whole address the browser ends on, starting ${CHATGPT_REDIRECT_URI}.`);
+  }
+  const query = new URL(value).searchParams;
+  const error = query.get("error_description") || query.get("error");
+  if (error) throw new SubscriptionOAuthInputError(`ChatGPT did not connect: ${error}. Start again.`);
+  if (query.get("state") !== expectedState) {
+    throw new SubscriptionOAuthInputError("ChatGPT sign-in state does not match. Start again.");
+  }
+  const code = query.get("code");
+  const clientId = query.get("client_id")?.trim();
+  if (!code || !clientId) throw new SubscriptionOAuthInputError("ChatGPT sign-in returned no code. Start again.");
+  return { code, clientId };
+}
+
+async function completeCodexDevice(flow: Record<string, string>, fetch: OAuthFetch, now: Date): Promise<OAuthTokens> {
+  // The provider, not user-supplied input, supplies the authorization code.
+  let approval: Record<string, unknown>;
+  try {
+    approval = await postJson(
+      fetch,
+      `${CODEX_DEVICE_AUTH_URL}/token`,
+      { device_auth_id: requiredString(flow, "device_auth_id"), user_code: requiredString(flow, "user_code") },
+      "OpenAI device approval check",
+    );
+  } catch (error) {
+    if (error instanceof SubscriptionOAuthProviderError && (error.status === 403 || error.status === 404)) {
+      throw new SubscriptionOAuthInputError(CODEX_APPROVAL_PENDING);
+    }
+    throw error;
+  }
+  const token = await postForm(
+    fetch,
+    CODEX_TOKEN_URL,
+    {
+      grant_type: "authorization_code",
+      client_id: CODEX_CLIENT_ID,
+      code: requiredString(approval, "authorization_code"),
+      code_verifier: requiredString(approval, "code_verifier"),
+      redirect_uri: CODEX_REDIRECT_URI,
+    },
+    "OpenAI subscription token exchange",
+  );
+  return codexTokens(token, now, null, null);
+}
+
 function codexTokens(
   payload: Record<string, unknown>,
   now: Date,
@@ -547,11 +652,8 @@ function codexTokens(
   fallbackAccountId: string | null,
 ): OAuthTokens {
   const accessToken = requiredString(payload, "access_token");
-  const refreshToken = refreshTokenFrom(payload, fallbackRefreshToken);
   const idToken = typeof payload.id_token === "string" ? payload.id_token : null;
-  const accountId = (idToken === null ? null : codexAccountId(idToken))
-    ?? codexAccountId(accessToken)
-    ?? fallbackAccountId;
+  const accountId = (idToken === null ? null : chatgptAccountId(idToken)) ?? chatgptAccountId(accessToken) ?? fallbackAccountId;
   if (accountId === null) {
     throw new SubscriptionOAuthProviderError("OpenAI subscription token is missing its account identifier.");
   }
@@ -559,15 +661,15 @@ function codexTokens(
   return {
     provider: "openai_codex",
     accessToken,
-    refreshToken,
+    refreshToken: refreshTokenFrom(payload, fallbackRefreshToken),
     expiresAt: codexExpiration(payload, accessToken, now),
     accountId,
     accountEmail: typeof email === "string" && email ? email : null,
   };
 }
 
-function codexAccountId(token: string): string | null {
-  const auth = jwtPayload(token)?.[CODEX_ACCOUNT_CLAIM];
+function chatgptAccountId(token: string): string | null {
+  const auth = jwtPayload(token)?.[CHATGPT_ACCOUNT_CLAIM];
   const accountId = isRecord(auth) ? auth.chatgpt_account_id : undefined;
   return typeof accountId === "string" && accountId ? accountId : null;
 }
@@ -579,6 +681,35 @@ function codexExpiration(payload: Record<string, unknown>, accessToken: string, 
   const exp = jwtPayload(accessToken)?.exp;
   if (typeof exp === "number" && Number.isFinite(exp)) return new Date(exp * 1000);
   throw new SubscriptionOAuthProviderError("OpenAI subscription token is missing its expiration.");
+}
+
+function chatgptTokens(
+  payload: Record<string, unknown>,
+  now: Date,
+  clientId: string,
+  fallbackRefreshToken: string | null,
+  fallbackAccountId: string | null,
+): OAuthTokens {
+  // A refresh may leave the granted scopes unstated; the sign-in must grant plan usage.
+  const scope = payload.scope;
+  if ((fallbackRefreshToken === null || scope !== undefined)
+    && !(typeof scope === "string" && scope.split(/\s+/).includes(CHATGPT_PLAN_SCOPE))) {
+    throw new SubscriptionOAuthInputError("ChatGPT did not allow Dari to use your plan. Start again and allow it.");
+  }
+  const idToken = typeof payload.id_token === "string" ? jwtPayload(payload.id_token) : null;
+  const auth = idToken?.[CHATGPT_ACCOUNT_CLAIM];
+  const accountId = isRecord(auth) && typeof auth.chatgpt_account_id === "string" && auth.chatgpt_account_id
+    ? auth.chatgpt_account_id
+    : fallbackAccountId;
+  const email = idToken?.email;
+  return {
+    provider: "openai_codex",
+    accessToken: requiredString(payload, "access_token"),
+    refreshToken: `${CHATGPT_REFRESH_PREFIX}${clientId}:${refreshTokenFrom(payload, fallbackRefreshToken)}`,
+    expiresAt: new Date(now.getTime() + positiveInt(payload.expires_in) * 1000),
+    accountId,
+    accountEmail: typeof email === "string" && email ? email : null,
+  };
 }
 
 function refreshTokenFrom(payload: Record<string, unknown>, fallback: string | null): string {

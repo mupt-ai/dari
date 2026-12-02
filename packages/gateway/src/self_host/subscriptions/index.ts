@@ -4,10 +4,12 @@
  * connected over OAuth, and Vercel Token Pass keys, used in place of API keys.
  *
  * - `oauth.ts`: the providers' OAuth protocols (Claude Code PKCE with a
- *   pasted `code#state`, the others' device codes, a pasted Token Pass key)
- *   and token refresh.
- * - `store.ts`: SQLite storage. Tokens are plaintext in the gateway's own
- *   database file; protect that file like a secret.
+ *   pasted `code#state`, Sign in with ChatGPT to a loopback the Dari CLI
+ *   listens on, the others' device codes, a pasted Token Pass key) and token
+ *   refresh.
+ * - `store.ts`: SQLite storage. Tokens are sealed with the gateway's
+ *   encryption key when it has one, and plaintext otherwise; protect the
+ *   database file like a secret either way.
  * - `access.ts`: `freshAccessToken` refreshes a token expiring within five
  *   minutes before handing it out, one refresh per credential at a time.
  * - `usage.ts`: `refreshStaleUsage` reads OpenCode Go and Vercel Token Pass
@@ -27,7 +29,6 @@
 export { freshAccessToken } from "./access.js";
 export { handleSubscriptionRequest, type SubscriptionHttpDeps } from "./http.js";
 export {
-  CODEX_APPROVAL_PENDING,
   META_APPROVAL_PENDING,
   OPENCODE_APPROVAL_PENDING,
   XAI_APPROVAL_PENDING,

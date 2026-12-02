@@ -40,8 +40,8 @@ import type { ClientHarness, RouterRole, RouterRoleModels, RouterRolePrompts } f
  *   local:
  *     baseUrl: http://localhost:8000/v1
  *     apiKeyEnv: LOCAL_API_KEY
- *   openai-codex:            # optional: where ChatGPT plan requests go (a proxy)
- *     baseUrl: https://chatgpt.com/backend-api
+ *   chatgpt:                 # optional: where ChatGPT plan requests go (a proxy of OpenAI's API)
+ *     baseUrl: https://api.openai.com/v1
  * ```
  *
  * Secrets never live here: gateway keys come from `DARI_GATEWAY_KEYS`,

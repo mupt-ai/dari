@@ -275,8 +275,19 @@ function anthropicUsageLimit(
   };
 }
 
-const CODEX_LIMIT_CODES = new Set(["usage_limit_reached", "usage_not_included"]);
-const CODEX_LIMIT_MESSAGE = /usage_limit_reached|usage_not_included|hit your ChatGPT usage limit|the usage limit has been reached/i;
+// The Codex backend's codes, then Sign in with ChatGPT's: the plan's limit
+// (shared with the user's other apps, or the one a workspace admin sets) and
+// plan usage unavailable to this account. Sign in with ChatGPT says not to
+// read a reset time from them, so the hold is the default one.
+// https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery
+const CODEX_LIMIT_CODES = new Set([
+  "usage_limit_reached",
+  "usage_not_included",
+  "subscription_sharing_usage_limit_exceeded",
+  "subscription_sharing_workplace_individual_usage_limit_exceeded",
+  "subscription_sharing_usage_unavailable",
+]);
+const CODEX_LIMIT_MESSAGE = /usage_limit_reached|usage_not_included|subscription_sharing_(?:workplace_individual_)?usage_(?:limit_exceeded|unavailable)|hit your ChatGPT usage limit|the usage limit has been reached/i;
 
 function codexUsageLimit(
   captured: CapturedProviderResponse | undefined,
@@ -284,12 +295,15 @@ function codexUsageLimit(
   model: string,
   now: Date,
 ): SubscriptionUsageLimit | null {
-  if (captured !== undefined && captured.status === 429) {
+  if (captured !== undefined && (captured.status === 429 || captured.status === 503)) {
     const error = codexErrorBody(captured.bodyText);
     const code = typeof error?.code === "string" ? error.code : "";
     if (error !== null && (CODEX_LIMIT_CODES.has(code) || failureMessage.match(CODEX_LIMIT_MESSAGE))) {
       const plan = typeof error.plan_type === "string" ? ` (${error.plan_type.toLowerCase()} plan)` : "";
-      const resetsAt = laterReset(error.resets_at, captured.headers, now);
+      // Sign in with ChatGPT names no reset, and a Retry-After is no plan reset.
+      const resetsAt = code.startsWith("subscription_sharing_")
+        ? new Date(now.getTime() + DEFAULT_USAGE_LIMIT_WINDOW_MS)
+        : laterReset(error.resets_at, captured.headers, now);
       return codexModelLimitExhausted(captured.headers)
         ? { oauthProvider: "openai_codex", resetsAt, reason: `ChatGPT usage limit for ${model} reached${plan}.`, model }
         : { oauthProvider: "openai_codex", resetsAt, reason: `ChatGPT usage limit reached${plan}.` };

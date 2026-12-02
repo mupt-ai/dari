@@ -3,8 +3,11 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -202,36 +205,66 @@ func TestDefaultAgentSubscriptionDoesNotEnableRouterWhenAlreadyConnected(t *test
 	}
 }
 
-func TestCodexDeviceCodeSubscriptionUsesCodeAndEmptyCompletion(t *testing.T) {
-	useTestAPIKey(t)
-	var completed map[string]any
-	server := newAgentTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method + " " + r.URL.Path {
-		case "POST /v1/organizations/current/credentials/oauth/sessions":
-			_ = json.NewEncoder(w).Encode(agentSubscriptionOAuthStart{SessionToken: "session", AuthorizationURL: "https://auth.openai.com/codex/device", UserCode: "ABCD-EFGH"})
-		case "POST /v1/organizations/current/credentials/oauth/sessions/complete":
-			_ = json.NewDecoder(r.Body).Decode(&completed)
-			w.WriteHeader(http.StatusOK)
-		default:
-			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
-		}
-	}))
-	defer server.Close()
-	var output strings.Builder
-	original := openAgentBrowser
-	openAgentBrowser = func(string) bool { return false }
-	t.Cleanup(func() { openAgentBrowser = original })
-	err := connectAgentPersonalSubscription(context.Background(), codexSubscription, api.New(server.URL), strings.NewReader("\n"), &output, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if completed["session_token"] != "session" || completed["authorization_response"] != "" {
-		t.Fatalf("completion = %#v", completed)
-	}
-	for _, want := range []string{"ABCD-EFGH", "auth.openai.com/codex/device"} {
-		if !strings.Contains(output.String(), want) {
-			t.Errorf("output missing %q: %s", want, output.String())
-		}
+// A ChatGPT sign-in returns to a 127.0.0.1 address: the CLI listens there,
+// or takes the address pasted when another sign-in holds its port, and hands
+// Dari the whole address the browser landed on.
+func TestChatGPTSubscriptionHandsDariTheAddressItsSignInLandsOn(t *testing.T) {
+	for _, portBusy := range []bool{false, true} {
+		t.Run(map[bool]string{false: "listens", true: "pasted"}[portBusy], func(t *testing.T) {
+			useTestAPIKey(t)
+			held, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			redirect := fmt.Sprintf("http://%s/auth/callback", held.Addr())
+			if portBusy {
+				defer held.Close()
+			} else {
+				held.Close()
+			}
+			landed := redirect + "?code=c&state=s&client_id=oaiapp_1"
+			var completed map[string]any
+			server := newAgentTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "POST /v1/organizations/current/credentials/oauth/sessions":
+					authorize := "https://auth.openai.com/api/accounts/authorize?" + url.Values{"redirect_uri": {redirect}, "state": {"s"}}.Encode()
+					_ = json.NewEncoder(w).Encode(agentSubscriptionOAuthStart{SessionToken: "session", AuthorizationURL: authorize})
+				case "POST /v1/organizations/current/credentials/oauth/sessions/complete":
+					_ = json.NewDecoder(r.Body).Decode(&completed)
+					w.WriteHeader(http.StatusOK)
+				default:
+					t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+			}))
+			defer server.Close()
+			original := openAgentBrowser
+			openAgentBrowser = func(string) bool {
+				if !portBusy {
+					// The user continues and the browser lands on the CLI.
+					go func() {
+						if response, err := http.Get(landed); err == nil {
+							response.Body.Close()
+						}
+					}()
+				}
+				return true
+			}
+			t.Cleanup(func() { openAgentBrowser = original })
+			stdin := ""
+			if portBusy {
+				stdin = landed + "\n"
+			}
+			var output strings.Builder
+			if err := connectAgentPersonalSubscription(context.Background(), codexSubscription, api.New(server.URL), strings.NewReader(stdin), &output, ""); err != nil {
+				t.Fatal(err)
+			}
+			if completed["session_token"] != "session" || completed["authorization_response"] != landed {
+				t.Fatalf("completion = %#v", completed)
+			}
+			if !strings.Contains(output.String(), "Continue with ChatGPT in your browser") {
+				t.Errorf("output = %s", output.String())
+			}
+		})
 	}
 }
 

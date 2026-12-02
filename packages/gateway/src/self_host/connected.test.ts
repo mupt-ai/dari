@@ -58,12 +58,10 @@ beforeAll(async () => {
         providerBodies.push(await request.text());
         return anthropicReply();
       }
-      if (pathname === "/backend-api/codex/responses") {
+      if (pathname === "/chatgpt/responses") {
         providerTokens.push((request.headers.get("authorization") ?? "").replace(/^Bearer /, ""));
         return codexReply("gpt-6.2-astra");
       }
-      // The plan's usage, which it reports none of.
-      if (pathname.startsWith("/backend-api/")) return Response.json({});
       hostedCalls.push({
         method: request.method,
         path: pathname,
@@ -128,7 +126,7 @@ beforeAll(async () => {
   store.connect({
     provider: "openai_codex",
     accessToken: CODEX_TOKEN,
-    refreshToken: "r",
+    refreshToken: "siwc:oaiapp_1:r",
     expiresAt,
     accountId: "acct",
     accountEmail: "me@example.com",
@@ -142,8 +140,8 @@ providers:
   anthropic:
     baseUrl: http://127.0.0.1:${stub.port}/anthropic
     api: anthropic-messages
-  openai-codex:
-    baseUrl: http://127.0.0.1:${stub.port}/backend-api
+  chatgpt:
+    baseUrl: http://127.0.0.1:${stub.port}/chatgpt
 `);
   const port = await freePort();
   gateway = Bun.spawn(["bun", join(import.meta.dir, "main.ts")], {

@@ -261,7 +261,22 @@ export class SubscriptionStore {
     for (const [column, type] of [["owner", "TEXT"], ["moving_from", "TEXT"]] as const) {
       if (!sessionColumns.has(column)) db.run(`ALTER TABLE subscription_oauth_sessions ADD COLUMN ${column} ${type}`);
     }
+    // Shared with private mode (private_mode.ts).
+    db.run("CREATE TABLE IF NOT EXISTS gateway_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
     this.encryptStored();
+  }
+
+  /**
+   * This gateway's own id for Sign in with ChatGPT (`ext_agent_host_id`):
+   * opaque, made on first use, and the same for every later sign-in.
+   */
+  agentHostId(): string {
+    this.db.run("INSERT OR IGNORE INTO gateway_settings (key, value) VALUES ('chatgpt_agent_host_id', ?)", [
+      `urn:uuid:${randomUUID()}`,
+    ]);
+    return this.db
+      .query<{ value: string }, []>("SELECT value FROM gateway_settings WHERE key = 'chatgpt_agent_host_id'")
+      .get()!.value;
   }
 
   /** Whether stored tokens are encrypted. */

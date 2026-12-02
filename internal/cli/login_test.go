@@ -12,7 +12,7 @@ import (
 const testLoginURL = "https://app.dari.dev/login?cli_callback=http%3A%2F%2F127.0.0.1%3A52141%2Fcallback&cli_code_challenge=challenge123&cli_state=state123"
 
 func TestLoginPageShowsTheBrowserURLAndPasteFallback(t *testing.T) {
-	page := stripANSI(strings.Join(loginPageLines(testLoginURL, true, "", nil, "⠸", 80), "\n"))
+	page := stripANSI(strings.Join(loginPageLines("Sign in to Dari", "", testLoginURL, true, "", nil, "⠸", 80), "\n"))
 	for _, want := range []string{
 		"Sign in to Dari",
 		"Opened in your browser. If it didn't open:",
@@ -28,7 +28,7 @@ func TestLoginPageShowsTheBrowserURLAndPasteFallback(t *testing.T) {
 }
 
 func TestLoginPageAsksForTheURLWhenTheBrowserDidNotOpen(t *testing.T) {
-	page := strings.Join(loginPageLines(testLoginURL, false, "", nil, "⠸", 80), "\n")
+	page := strings.Join(loginPageLines("Sign in to Dari", "", testLoginURL, false, "", nil, "⠸", 80), "\n")
 	if !strings.Contains(page, "Sign in at:") {
 		t.Fatalf("login page is missing the manual URL instruction:\n%s", page)
 	}
@@ -38,7 +38,7 @@ func TestLoginPageAsksForTheURLWhenTheBrowserDidNotOpen(t *testing.T) {
 }
 
 func TestLoginPageShowsPastedURLAndInputError(t *testing.T) {
-	page := strings.Join(loginPageLines(testLoginURL, true, "http://127.0.0.1:1/callback", errors.New("callback URL did not include state"), "⠸", 80), "\n")
+	page := strings.Join(loginPageLines("Sign in to Dari", "", testLoginURL, true, "http://127.0.0.1:1/callback", errors.New("callback URL did not include state"), "⠸", 80), "\n")
 	if !strings.Contains(page, ansiCyan+"http://127.0.0.1:1/callback"+ansiReset) {
 		t.Fatalf("login page hides the pasted URL:\n%s", page)
 	}
@@ -51,8 +51,8 @@ func TestLoginPageFitsTheTerminalWidth(t *testing.T) {
 	// Fixed prose lines set the floor; the existing onboarding pages share it.
 	for _, width := range []int{60, 80, 120} {
 		for _, lines := range [][]string{
-			loginPageLines(testLoginURL, true, "", nil, "⠸", width),
-			loginPageLines(testLoginURL, false, "http://127.0.0.1:52141/callback?code=abc&state=state123", errors.New("callback URL did not include state"), "⠸", width),
+			loginPageLines("Sign in to Dari", "", testLoginURL, true, "", nil, "⠸", width),
+			loginPageLines("Sign in to Dari", "", testLoginURL, false, "http://127.0.0.1:52141/callback?code=abc&state=state123", errors.New("callback URL did not include state"), "⠸", width),
 		} {
 			for _, line := range append(pageHeader(width, "Sign in to the Dari CLI"), lines...) {
 				if got := ansiVisibleWidth(line); got > width {

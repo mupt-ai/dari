@@ -22,6 +22,8 @@ type CallbackResult struct {
 	Code  string
 	State string
 	Error string
+	// URL is the whole redirect, for a flow whose other parameters matter.
+	URL string
 }
 
 // check rejects a redirect that carried neither a code nor an error.
@@ -56,22 +58,49 @@ func startCallbackServer() (*callbackServer, error) {
 		return nil, fmt.Errorf("bind local callback listener: %w", err)
 	}
 	addr := lis.Addr().(*net.TCPAddr)
+	return serveCallback(lis, fmt.Sprintf("http://127.0.0.1:%d/callback", addr.Port), "Signed in to Dari"), nil
+}
+
+// CallbackListener receives one OAuth redirect on a loopback address another
+// party chose, such as a provider's required redirect URI.
+type CallbackListener struct{ *callbackServer }
+
+// ListenCallback listens on redirectURL, an http URL on 127.0.0.1, for one
+// redirect. The browser tab shows title once it lands.
+func ListenCallback(redirectURL, title string) (*CallbackListener, error) {
+	u, err := url.Parse(redirectURL)
+	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" {
+		return nil, fmt.Errorf("callback URL %q is not an http URL on 127.0.0.1", redirectURL)
+	}
+	lis, err := net.Listen("tcp", u.Host)
+	if err != nil {
+		return nil, fmt.Errorf("listen for the sign-in on %s: %w", u.Host, err)
+	}
+	return &CallbackListener{serveCallback(lis, redirectURL, title)}, nil
+}
+
+// serveCallback answers the redirect at redirectURL's path on lis.
+func serveCallback(lis net.Listener, redirectURL, title string) *callbackServer {
 	cb := &callbackServer{
-		RedirectURL: fmt.Sprintf("http://127.0.0.1:%d/callback", addr.Port),
+		RedirectURL: redirectURL,
 		result:      make(chan CallbackResult, 1),
 	}
+	base, _ := url.Parse(redirectURL)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc(cmp.Or(base.Path, "/"), func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
+		landed := *base
+		landed.RawQuery = r.URL.RawQuery
 		res := CallbackResult{
 			Code:  q.Get("code"),
 			State: q.Get("state"),
 			Error: cmp.Or(q.Get("error_description"), q.Get("error")),
+			URL:   landed.String(),
 		}
 		status := http.StatusOK
 		page := callbackPage{
-			title:   "Signed in to Dari",
+			title:   title,
 			message: "You can close this tab and return to your terminal.",
 		}
 		if res.Error != "" {
@@ -84,13 +113,15 @@ func startCallbackServer() (*callbackServer, error) {
 
 		cb.once.Do(func() { cb.result <- res })
 	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		http.NotFound(w, r)
-	})
+	if base.Path != "" && base.Path != "/" {
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			http.NotFound(w, r)
+		})
+	}
 
 	cb.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = cb.srv.Serve(lis) }()
-	return cb, nil
+	return cb
 }
 
 // Close tears down the callback listener. Safe to call multiple times.
@@ -185,6 +216,7 @@ func ParseCallbackURL(raw string) (CallbackResult, error) {
 		Code:  q.Get("code"),
 		State: q.Get("state"),
 		Error: cmp.Or(q.Get("error_description"), q.Get("error")),
+		URL:   raw,
 	}
 	if res.Code == "" && res.Error == "" {
 		return res, errors.New("callback URL did not include a code")

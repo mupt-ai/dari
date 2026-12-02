@@ -62,14 +62,8 @@ export function startModel(atLimit: readonly string[] = []): Model {
     maxRequestBodySize: 64 * 1024 * 1024,
     async fetch(request) {
       const { pathname } = new URL(request.url);
-      if (request.method === "GET") {
-        // The Codex backend's usage report: a fresh plan.
-        if (pathname.endsWith("/wham/usage")) {
-          return Response.json({ rate_limit: { primary_window: { used_percent: 0, reset_at: null } } });
-        }
-        // A key check (list models) and anything else an agent reads.
-        return Response.json({ data: [] });
-      }
+      // A key check (list models) and anything else an agent reads.
+      if (request.method === "GET") return Response.json({ data: [] });
       if (request.method !== "POST") return new Response(null, { status: 404 });
       const api = pathname.endsWith("/messages") ? "anthropic_messages"
         : pathname.endsWith("/responses") ? "openai_responses"
@@ -228,8 +222,9 @@ function filled(tool: Tool, value: (name: string) => unknown): Record<string, un
 function limitRefusal(api: ModelCall["api"]): Response {
   const reset = Math.floor(Date.now() / 1000) + 3600;
   if (api === "openai_responses") {
+    // Sign in with ChatGPT's plan limit, which names no reset.
     return Response.json(
-      { error: { type: "usage_limit_reached", code: "usage_limit_reached", message: "The usage limit has been reached", resets_at: reset } },
+      { error: { type: "rate_limit_error", code: "subscription_sharing_usage_limit_exceeded", message: "You've reached your ChatGPT usage limit." } },
       { status: 429 },
     );
   }

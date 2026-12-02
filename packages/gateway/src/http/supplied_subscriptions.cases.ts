@@ -11,6 +11,8 @@ import { createRequestHandler } from "./handler.js";
 type ProviderCall = { url: string; authorization: string | null; apiKey: string | null; model: unknown; clientId?: string; contextManagement?: unknown; beta?: string | null };
 
 const calls: ProviderCall[] = [];
+// Each provider request's headers and body, for what a plan sends upstream.
+const upstream: Array<{ headers: Headers; body: Record<string, unknown> }> = [];
 const records: RequestRecord[] = [];
 const holds: SubscriptionHold[] = [];
 const credentialRequests: ProviderCredentialRequest[] = [];
@@ -35,6 +37,7 @@ beforeAll(() => {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
     const body = await jsonBody(request);
+    upstream.push({ headers: request.headers, body });
     calls.push({
       url: request.url,
       authorization: request.headers.get("authorization"),
@@ -78,6 +81,7 @@ afterAll(() => {
 
 beforeEach(() => {
   calls.length = 0;
+  upstream.length = 0;
   records.length = 0;
   holds.length = 0;
   credentialRequests.length = 0;
@@ -125,7 +129,7 @@ test("a supplied API key stays gated once the org's credits are exhausted", asyn
   expect(calls).toEqual([]);
 });
 
-test("a supplied ChatGPT plan serves OpenAI models through the Codex backend", async () => {
+test("a supplied ChatGPT plan (hosted Dari's) serves OpenAI models through the Codex backend", async () => {
   supplied = { [GPT]: { apiKey: CODEX_TOKEN, subscription: "openai_codex" } };
   const response = await chat(GPT);
   expect(response.status).toBe(200);
@@ -165,6 +169,39 @@ test("a supplied Claude Code plan serves Claude Code clients", async () => {
   expect(credentialRequests[0]!.clientHarness).toBe("claude_code");
   expect(calls).toHaveLength(1);
   expect(calls[0]).toMatchObject({ authorization: "Bearer sk-ant-oat01-plan", apiKey: null });
+});
+
+test("a Claude Code plan sends Claude Code's own identity, betas, and system prompt upstream", async () => {
+  supplied = { [CLAUDE]: { apiKey: "sk-ant-oat01-plan", subscription: "anthropic_claude_code" } };
+  const response = await messages(CLAUDE, { claudeCode: true });
+  expect(response.status).toBe(200);
+  await response.text();
+  const { headers, body } = upstream[0]!;
+  expect(headers.get("user-agent")).toBe("claude-cli/2.1.300 (external, cli)");
+  expect(headers.get("x-app")).toBe("cli");
+  expect(headers.get("x-claude-code-session-id")).toBe("8f0c2a4e-1b3d-4c5e-9f60-7a8b9c0d1e2f");
+  expect(headers.get("x-stainless-package-version")).toBe("0.70.0");
+  expect(headers.get("anthropic-beta")?.split(",")).toEqual(
+    expect.arrayContaining(["claude-code-20250219", "oauth-2025-04-20", "effort-2025-11-24"]),
+  );
+  // No stand-in identity: the system prompt is Claude Code's, billing header first.
+  expect(body.system).toEqual(CLAUDE_CODE_SYSTEM);
+});
+
+test("a Claude Code plan request stays within Anthropic's cache breakpoint limit", async () => {
+  supplied = { [CLAUDE]: { apiKey: "sk-ant-oat01-plan", subscription: "anthropic_claude_code" } };
+  const marked = { cache_control: { type: "ephemeral" } };
+  const system = ["billing", "prompt", "more", "rules"].map((text) => ({ type: "text", text, ...marked }));
+  const response = await messages(CLAUDE, { claudeCode: true, system });
+  expect(response.status).toBe(200);
+  await response.text();
+  const { body } = upstream[0]!;
+  const marks = [body.system, body.tools, ...(body.messages as Array<{ content: unknown }>).map((message) => message.content)]
+    .flatMap((blocks) => Array.isArray(blocks) ? blocks : [])
+    .filter((block) => (block as Record<string, unknown>).cache_control !== undefined);
+  expect(marks.length).toBeLessThanOrEqual(4);
+  // The latest system marks stay.
+  expect((body.system as Array<Record<string, unknown>>).at(-1)!.cache_control).toBeDefined();
 });
 
 test("headers a Claude Code session exported never reach the provider", async () => {
@@ -431,15 +468,25 @@ async function chat(model: string, args: { museCode?: boolean } = {}): Promise<R
   }));
 }
 
+const CLAUDE_CODE_SYSTEM = [
+  { type: "text", text: "x-anthropic-billing-header: cc_version=2.1.300; cc_entrypoint=cli;" },
+  { type: "text", text: "You are a coding agent.", cache_control: { type: "ephemeral" } },
+];
+
 async function messages(
   model: string,
-  args: { claudeCode: boolean; contextManagement?: Record<string, unknown> },
+  args: { claudeCode: boolean; contextManagement?: Record<string, unknown>; system?: unknown[] },
 ): Promise<Response> {
   const claudeCodeHeaders = {
     "user-agent": "claude-cli/2.1.300 (external, cli)",
     "x-app": "cli",
     "x-claude-code-session-id": "8f0c2a4e-1b3d-4c5e-9f60-7a8b9c0d1e2f",
+    "x-stainless-package-version": "0.70.0",
   };
+  const betas = [
+    ...(args.claudeCode ? ["claude-code-20250219", "oauth-2025-04-20", "effort-2025-11-24"] : []),
+    ...(args.contextManagement ? ["context-management-2025-06-27"] : []),
+  ];
   return await handler(new Request("http://gateway.test/v1/messages", {
     method: "POST",
     headers: {
@@ -447,12 +494,13 @@ async function messages(
       "anthropic-version": "2023-06-01",
       "content-type": "application/json",
       ...(args.claudeCode ? claudeCodeHeaders : {}),
-      ...(args.contextManagement ? { "anthropic-beta": "context-management-2025-06-27" } : {}),
+      ...(betas.length > 0 ? { "anthropic-beta": betas.join(",") } : {}),
     },
     body: JSON.stringify({
       model: `dari/model/${model}`,
       max_tokens: 64,
       stream: true,
+      system: args.system ?? CLAUDE_CODE_SYSTEM,
       messages: [{ role: "user", content: "hello" }],
       ...(args.contextManagement ? { context_management: args.contextManagement } : {}),
     }),

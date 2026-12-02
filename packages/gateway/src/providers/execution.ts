@@ -836,7 +836,7 @@ async function providerFailedAttempt(
       ...(planRefused || rejected || keyLimited ? { failover: true as const } : {}),
     };
   }
-  const limit = detected.oauthProvider === "openai_codex" && detected.model === undefined
+  const limit = servedByCodexBackend(execution) && detected.model === undefined
       && execution.subscriptionUserId !== undefined
     ? await withCodexModelLimit(detected, execution)
     : detected;
@@ -919,6 +919,12 @@ function usageHasTokens(usage: unknown): boolean {
 // Codex's WebSocket transport carries no headers, and a refusal over HTTP may
 // carry none of the per-limit families, so the usage report tells whether the
 // plan or only this model's own cap is spent. Unknown keeps the plan hold.
+// A ChatGPT plan on the Codex backend (hosted Dari's), whose usage report
+// names each limit; a plan on Sign in with ChatGPT has no such report.
+function servedByCodexBackend(execution: ProviderExecution): boolean {
+  return execution.providerKeySource === "subscription" && execution.config?.api === "openai-codex-responses";
+}
+
 async function withCodexModelLimit(
   limit: SubscriptionUsageLimit,
   execution: ProviderExecution,
@@ -1023,7 +1029,7 @@ function noteSubscriptionUsage(
   // Muse Code's usage is the last event of its stream.
   const usage = fromHeaders !== null
     ? Promise.resolve(fromHeaders)
-    : oauthProvider === "openai_codex"
+    : servedByCodexBackend(execution)
       ? readCodexUsage({
         credentialId,
         accessToken: execution.apiKey,

@@ -44,8 +44,8 @@ export function payloadAsClaudeCode(
 }
 
 // Anthropic reads tools, system, then messages. Keep the latest four usable
-// breakpoints. A short mark before a retained one-hour mark is redundant:
-// the longer-lived cached prefix already includes that block.
+// breakpoints, with long TTLs before short ones and Claude Code’s global
+// marks before org marks. Drop incompatible marks rather than widening them.
 function withinCacheBreakpoints(payload: Record<string, unknown>): Record<string, unknown> {
   const tools = Array.isArray(payload.tools) ? payload.tools : [];
   const system = Array.isArray(payload.system) ? payload.system : [];
@@ -55,12 +55,15 @@ function withinCacheBreakpoints(payload: Record<string, unknown>): Record<string
   const marks = [tools, system, ...contents].flat().filter(marked);
   const keep = new Set<number>();
   let sawLong = false;
+  let sawGlobal = false;
   for (let i = marks.length - 1; i >= 0 && keep.size < MAX_CACHE_BREAKPOINTS; i--) {
     const control = marks[i]!.cache_control;
     const long = isRecord(control) && control.ttl === "1h";
-    if (sawLong && !long) continue;
+    const global = isRecord(control) && control.scope === "global";
+    if ((sawLong && !long) || (sawGlobal && !global)) continue;
     keep.add(i);
     sawLong ||= long;
+    sawGlobal ||= global;
   }
   if (keep.size === marks.length) return payload;
   let index = 0;

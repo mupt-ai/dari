@@ -221,6 +221,24 @@ test("a Claude plan keeps its one-hour system breakpoint without an earlier five
   expect((body.tools as Array<Record<string, unknown>>).some(tool => tool.cache_control !== undefined)).toBe(false);
 });
 
+test("a five-minute global system breakpoint drops only the earlier org tool mark", async () => {
+  supplied = { [CLAUDE]: { apiKey: "sk-ant-oat01-plan", subscription: "anthropic_claude_code" } };
+  const system = [
+    { type: "text", text: "static rules", cache_control: { type: "ephemeral", scope: "global" } },
+    { type: "text", text: "local rules", cache_control: { type: "ephemeral" } },
+  ];
+  const response = await messages(CLAUDE, { claudeCode: true, system, tools: [
+    { name: "lookup", input_schema: { type: "object", properties: {} } },
+  ] });
+  expect(response.status).toBe(200);
+  await response.text();
+  const { body } = upstream[0]!;
+  expect(body.system).toEqual(system);
+  const tools = body.tools as Array<Record<string, unknown>>;
+  expect(tools).toContainEqual(expect.objectContaining({ name: "lookup" }));
+  expect(tools.filter(tool => tool.cache_control !== undefined)).toEqual([]);
+});
+
 test("headers a Claude Code session exported never reach the provider", async () => {
   // `dari claude` puts Dari's own key here for the Claude Code process.
   process.env.ANTHROPIC_CUSTOM_HEADERS = "Authorization: Bearer dari_session\nX-Team: core";

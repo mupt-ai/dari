@@ -40,7 +40,7 @@ func installInferenceBridge(ctx context.Context, version string) error {
 
 // Translate Responses and Messages using the existing gateway, never the user's
 // running gateway: no saved routes, subscriptions, provider keys or proxy env.
-func (s *localSession) bridge(ctx context.Context, base, model string, window, output int, stderr io.Writer) (string, string, error) {
+func (s *localSession) bridge(ctx context.Context, base, model string, window, output int, input []string, stderr io.Writer) (string, string, error) {
 	binary, err := bridgePath(cliVersion)
 	if err != nil {
 		return "", "", err
@@ -52,7 +52,7 @@ func (s *localSession) bridge(ctx context.Context, base, model string, window, o
 		return "", "", fmt.Errorf("local protocol bridge missing; run dari pull %s", model)
 	}
 	route := map[string]any{"models": []any{map[string]any{"id": "local/" + model, "thinking": []string{"off"}}}, "subscriptions": false, "retries": 0}
-	endpoint := map[string]any{"baseUrl": base + "/v1", "contextWindow": window, "maxOutputTokens": output}
+	endpoint := map[string]any{"baseUrl": base + "/v1", "contextWindow": window, "maxOutputTokens": output, "input": input}
 	config, err := s.config("gateway.json", map[string]any{
 		"routers": map[string]any{"default": route}, "providers": map[string]any{"local": endpoint},
 	})
@@ -76,15 +76,20 @@ func (s *localSession) harness(ctx context.Context, path string, l agentLaunch, 
 		return cmd, errors.New("unsupported local harness")
 	}
 	output := max(1, min(8192, window/4))
+	input := []string{"text"}
+	if spec, err := localModel(l.localModel); err == nil && len(spec.Input) > 0 {
+		input = spec.Input
+	}
 	return agent.Local(ctx, cmd, agents.Local{
 		Model:    l.localModel,
 		Endpoint: base + "/v1",
 		Window:   window,
 		Output:   output,
+		Input:    input,
 		Dir:      s.dir,
 		Config:   s.config,
 		Bridge: func() (string, string, error) {
-			return s.bridge(ctx, base, l.localModel, window, output, stderr)
+			return s.bridge(ctx, base, l.localModel, window, output, input, stderr)
 		},
 	})
 }

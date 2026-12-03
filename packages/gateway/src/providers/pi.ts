@@ -409,7 +409,7 @@ export function buildModel(
     api,
     baseUrl,
     reasoning: configuredThinking?.reasoning ?? registered?.reasoning ?? false,
-    input: registered?.input ?? inputModalitiesOverride(modelId) ?? ["text"],
+    input: config?.input ?? registered?.input ?? inputModalitiesOverride(modelId) ?? ["text"],
     cost: price ?? registered?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow,
     maxTokens: config?.max_output_tokens ?? registered?.maxTokens ?? contextWindow,

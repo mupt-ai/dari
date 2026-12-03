@@ -254,7 +254,7 @@ On the separate, existing held-out corpus the combined candidate matched the ref
 
 ## Official Thinking Machines weights
 
-The independent text engine also accepts `thinkingmachines/Inkling-2-Mini` (tested revision `c9d028302cd0f035fdf8e7e91f089a4ce94d2195`). Pass the local snapshot directory to `GatedModel`; the index selects the layout. `dari_engine/engines/inkling/checkpoint.py` maps the publisher's tensor names, convolution axes, cross-pass queries and packed expert metadata at load time. Dense embeddings, attention and output matrices stay dense; they are not requantized to the community checkpoint's affine 4-bit format. Expert kernels consume the original NVFP4/MXFP8 blocks. This is text inference only, not vision or DSpark.
+The independent text engine also accepts `thinkingmachines/Inkling-2-Mini` (tested revision `c9d028302cd0f035fdf8e7e91f089a4ce94d2195`). Pass the local snapshot directory to `GatedModel`; the index selects the layout. `dari_engine/engines/inkling/checkpoint.py` maps the publisher's tensor names, convolution axes, cross-pass queries and packed expert metadata at load time. Dense embeddings, attention and output matrices stay dense; they are not requantized to the community checkpoint's affine 4-bit format. Expert kernels consume the original NVFP4/MXFP8 blocks. Images go through the checkpoint's vision tower (`dari_engine/engines/inkling/vision.py`), checked against the publisher's transformers reference; DSpark is not implemented.
 
 Run the same quality check on both backends with a locally available snapshot:
 

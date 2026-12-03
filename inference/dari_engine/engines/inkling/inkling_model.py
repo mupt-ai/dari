@@ -713,6 +713,7 @@ class Model:
         far=None,
         live=EVERY,
         mark=None,
+        pictures=None,
     ):
         """Logits for the last row, or for every row of a journaled forward.
 
@@ -727,12 +728,18 @@ class Model:
         gains ``layers``, the state every visit would hold had the forward
         ended after its first n rows, and ``logits`` for the row after them.
         A checkpoint then costs no forward of its own.
+
+        *pictures* (row positions, embeddings) puts image cells, as the vision
+        tower encoded them, in place of those rows' embedded placeholders.
         """
         p = "model.language_model."
         assert journal is None or ids.shape[1] <= 32, (
             "journals cover verification blocks"
         )
         x = self.embed(ids)
+        if pictures is not None:
+            rows, cells = pictures
+            x[:, rows] = cells.astype(x.dtype)[None]
         features = []
         visit = 0
         early = journal is None and ids.shape[1] >= 128

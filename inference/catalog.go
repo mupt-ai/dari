@@ -18,8 +18,10 @@ type Model struct {
 	Name       string
 	Repository string
 	Revision   string
-	DownloadGB float64   `json:"download_gb"`
-	Settings   []Setting `json:"settings"`
+	DownloadGB float64 `json:"download_gb"`
+	// Input is what the model reads: "text", and "image" when it sees images.
+	Input    []string  `json:"input"`
+	Settings []Setting `json:"settings"`
 }
 
 // Setting is what a Mac with at least MemoryGB of memory runs. The engine

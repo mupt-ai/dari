@@ -35,12 +35,18 @@ def prepare(request):
             isinstance(content, list)
             and all(
                 isinstance(p, dict)
-                and p.get("type") == "text"
-                and isinstance(p.get("text"), str)
+                and (
+                    p.get("type") == "text"
+                    and isinstance(p.get("text"), str)
+                    or msg["role"] in ("user", "tool")
+                    and image(p) is not None
+                )
                 for p in content
             )
         ):
-            raise ValueError("Only text message parts are supported")
+            raise ValueError(
+                "Expected text parts, and image parts in user and tool messages"
+            )
         if msg["role"] == "assistant":
             for call in msg.get("tool_calls") or []:
                 fn = call["function"]
@@ -57,6 +63,15 @@ def prepare(request):
             # Resolve names from the original call, not from untrusted result text.
             msg["name"] = calls[msg["tool_call_id"]]
     return messages, tools
+
+
+def image(part):
+    """The URL of an OpenAI ``image_url`` content part, or None."""
+    if part.get("type") != "image_url":
+        return None
+    url = part.get("image_url")
+    url = url.get("url") if isinstance(url, dict) else url
+    return url if isinstance(url, str) else None
 
 
 class InvalidGeneration(ValueError):

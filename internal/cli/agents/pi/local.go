@@ -11,10 +11,12 @@ import (
 //go:embed local.ts
 var localExtension string
 
-// LocalCommand registers only this session's engine and advertised context size.
-func LocalCommand(path string, args []string, id, base string, window int) (agents.Command, error) {
+// LocalCommand registers only this session's engine, its advertised context
+// size and what it reads.
+func LocalCommand(path string, args []string, local agents.Local) (agents.Command, error) {
 	var zero agents.Command
-	config, err := json.Marshal(map[string]any{"id": id, "contextWindow": window, "baseUrl": base})
+	id := local.Model
+	config, err := json.Marshal(map[string]any{"id": id, "contextWindow": local.Window, "baseUrl": local.Endpoint, "input": local.Input})
 	if err != nil {
 		return zero, err
 	}

@@ -11,6 +11,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from dari_engine.protocol import InvalidGeneration, prepare
 
+# Requests carry images as base64; a few full-resolution screenshots fit.
+LARGEST_REQUEST = 64_000_000
+
 
 class ChatHandler(BaseHTTPRequestHandler):
     def reply(self, status, body):
@@ -56,7 +59,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         if self.server.load_error:
             # Drain the body first: closing on unread data resets the connection
             # and the client would never see why.
-            self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 4_000_000))
+            self.rfile.read(min(int(self.headers.get("Content-Length", 0)), LARGEST_REQUEST))
             error = self.server.load_error
             return self.reply(
                 503,
@@ -67,7 +70,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         runtime = self.server.runtime
         try:
             size = int(self.headers.get("Content-Length", 0))
-            if not 0 < size <= 4_000_000:
+            if not 0 < size <= LARGEST_REQUEST:
                 raise ValueError("Invalid request size")
             request = json.loads(self.rfile.read(size))
             if self.path == "/api/show":
@@ -101,7 +104,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             limit = int(
                 request.get("max_completion_tokens", request.get("max_tokens", 512))
             )
-            temperature = float(request.get("temperature", 0))
+            temperature = float(request.get("temperature", runtime.temperature))
             ids = runtime.prompt(messages, tools)
             if limit < 1 or not 0 <= temperature <= 2:
                 raise ValueError(

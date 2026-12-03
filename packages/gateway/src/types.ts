@@ -121,6 +121,8 @@ export type ResolvedRouterModelConfig = {
   standard_context_limit?: number | null;
   allow_long_context?: boolean;
   max_output_tokens?: number | null;
+  // What a configured endpoint's model reads, in place of the catalog's.
+  input?: ("text" | "image")[];
   supported_thinking_levels?: ReasoningEffort[] | null;
   default_thinking_level?: ReasoningEffort | null;
   average_output_tokens?: Partial<Record<ReasoningEffort, number>> | null;

@@ -47,7 +47,7 @@ var Agent = agents.Agent{
 		},
 	},
 	Local: func(_ context.Context, command agents.Command, local agents.Local) (agents.Command, error) {
-		return LocalCommand(command.Path, command.Args, local.Model, local.Endpoint, local.Window)
+		return LocalCommand(command.Path, command.Args, local)
 	},
 	Traces: &agents.Traces{
 		Path: func() (string, error) {

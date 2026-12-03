@@ -105,6 +105,8 @@ type Local struct {
 	// Window is the model's context window, and Output the most it writes
 	// in one response.
 	Window, Output int
+	// Input is what the model reads: "text", and "image" when it sees images.
+	Input []string
 	// Dir is the launch's own directory, removed when it ends.
 	Dir string
 	// Config writes one of the launch's config files into Dir and returns its

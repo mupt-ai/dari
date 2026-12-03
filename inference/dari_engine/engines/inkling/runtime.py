@@ -1,11 +1,14 @@
 """Single-request Inkling runtime with prefix reuse across requests."""
 
+import hashlib
 import json
 import time
-from itertools import pairwise
+from itertools import groupby, pairwise, takewhile
 
 import mlx.core as mx
 from mlx_lm.utils import load_tokenizer
+
+from dari_engine.protocol import image
 
 from .chat_protocol import assistant_events
 from .copy import Copy
@@ -15,6 +18,13 @@ from .draft import Draft
 from .inkling_model import rewind
 from .prefix_cache import Cursor, PrefixCache
 from .speculation import Depth, Sure
+from .vision import Vision, decode
+
+# A prompt stands for an image's cells with ids no token has: IMAGE + key *
+# CELLS + cell, the key a digest of the image. Different images then never
+# share a cached prefix, and the same image resumes from one.
+IMAGE = 1 << 32
+CELLS = 1 << 14  # More cells than a 4096px image has (103 x 103).
 
 TOUCHED = 24  # Buffers one dispatch of ``touch`` reads; a kernel binds 31.
 # Reads the first element of each of its inputs, wherever they lie in their
@@ -70,6 +80,10 @@ class Runtime:
         self.model_max_length = maximum
         self.context_window = context_window
         self.softcap = config["text_config"]["final_logit_softcapping"]
+        # A request without a temperature samples as the publisher does.
+        # Greedy decoding falls into repeating itself on long agent turns.
+        generation = json.loads((snapshot / "generation_config.json").read_text())
+        self.temperature = generation["temperature"] if generation["do_sample"] else 0
         self.tokenizer = load_tokenizer(
             snapshot, eos_token_ids=[config["eos_token_id"]]
         )
@@ -79,13 +93,16 @@ class Runtime:
         self.end = marker("<|end_message|>")
         self.thinking = marker("<|content_thinking|>")
         self.answer = {marker("<|content_text|>"), self.invoke}
+        self.placeholder = marker("<|unused_200054|>")  # An image cell.
         self.previous = []  # The last prompt.
+        self.pictures = {}  # The last prompt's images' pixels, by key.
         self.model = GatedModel(snapshot, quantize=weights == "4bit")
+        self.vision = Vision(snapshot)
         # The checkpoint's own draft head, or a DFlash 2 draft model's snapshot.
         self.draft = DFlash(draft, self.model) if draft else Draft(snapshot, self.model)
         self.depth = None  # Fixed draft depth without copying, or None to adapt.
         self.warm()
-        self.weights = arrays([self.model, self.draft])
+        self.weights = arrays([self.model, self.draft, self.vision])
         self.served = time.monotonic()
 
     def warm(self):
@@ -143,6 +160,35 @@ class Runtime:
         self.copied = self.copies[0]  # The record of the last copied round.
 
     def prompt(self, messages, tools):
+        """The prompt's ids, one per image cell for each image part. The
+        images' pixels stay in ``pictures`` for the generation that follows;
+        an image the last prompt had is not decoded again."""
+        urls = [
+            url
+            for message in messages
+            if isinstance(message.get("content"), list)
+            for part in message["content"]
+            if (url := image(part)) is not None
+        ]
+        last, self.pictures, keys = self.pictures, {}, []
+        for url in urls:
+            key = int.from_bytes(hashlib.blake2b(url.encode(), digest_size=8).digest())
+            if key not in self.pictures:
+                self.pictures[key] = (
+                    last[key] if key in last else decode(url, self.context_window // 4)
+                )
+            keys.append(key)
+        ids = []
+        for token in self.template(messages, tools):
+            if token != self.placeholder:
+                ids.append(token)
+                continue
+            key = keys.pop(0)
+            rows, columns = Vision.grid(self.pictures[key])
+            ids.extend(IMAGE + key * CELLS + cell for cell in range(rows * columns))
+        return ids
+
+    def template(self, messages, tools):
         ids = self.tokenizer.apply_chat_template(
             messages,
             tools=tools or None,
@@ -159,7 +205,8 @@ class Runtime:
 
     def escaped(self, tokens):
         """The tokens of the same text as it reads inside a JSON string."""
-        text = json.dumps(self.tokenizer.decode(tokens), ensure_ascii=False)
+        text = [token for token in tokens if token < IMAGE]
+        text = json.dumps(self.tokenizer.decode(text), ensure_ascii=False)
         return self.tokenizer.encode(text[1:-1], add_special_tokens=False)
 
     def choose(self, logits, features, temperature):
@@ -238,6 +285,31 @@ class Runtime:
             bounds = sorted({*bounds, opening})
         return bounds
 
+    def inputs(self, chunk, encoded):
+        """A prompt chunk's token ids for the model, and the rows and
+        embeddings of its image cells. Each image is encoded once per
+        prompt, into *encoded*, and only when a forward reads its cells."""
+        tokens = [self.placeholder if token >= IMAGE else token for token in chunk]
+        tokens = mx.array([tokens])
+        rows = [row for row, token in enumerate(chunk) if token >= IMAGE]
+        if not rows:
+            return tokens, None
+        cells = []
+
+        def occurrence(row):
+            # An image's key, and where its first cell's row would be: the
+            # same image sent twice is two runs.
+            key, cell = divmod(chunk[row] - IMAGE, CELLS)
+            return key, row - cell
+
+        for (key, _), run in groupby(rows, occurrence):
+            run = list(run)
+            if key not in encoded:
+                encoded[key] = self.vision(self.pictures[key])
+            first = (chunk[run[0]] - IMAGE) % CELLS
+            cells.append(encoded[key][first : first + len(run)])
+        return tokens, (mx.array(rows), mx.concatenate(cells))
+
     def generate(self, ids, limit, temperature):
         self.served = time.monotonic()
         cursor = self.cache.resume(ids)
@@ -251,10 +323,12 @@ class Runtime:
         if not self.PREAMBLE <= opening < first:
             opening = first
         self.previous = ids
+        encoded = {}
         for offset, end in pairwise(
             self.forwards(len(cursor.tokens), len(ids), opening)
         ):
             chunk = ids[offset:end]
+            tokens, pictures = self.inputs(chunk, encoded)
             # Where the next conversation will resume, when this forward
             # passes it: the forward hands back the state it had there.
             mark = None
@@ -263,7 +337,7 @@ class Runtime:
             # The draft head sees the whole prompt: what it copies from is
             # often far back, and the taps cost almost nothing.
             cursor.logits, features = self.model(
-                mx.array([chunk]), cursor.layers, taps=True, mark=mark
+                tokens, cursor.layers, taps=True, mark=mark, pictures=pictures
             )
             preamble = None
             if mark:
@@ -438,6 +512,8 @@ class Runtime:
         # this good have been paying off at least as well as the draft head.
         most = min(self.COPY, budget)
         found = copy.propose(cursor.tokens, token, most) if self.depth is None else []
+        # Image cells are prompt rows, not tokens the model could write.
+        found = list(takewhile(lambda proposed: proposed < IMAGE, found))
         holding = self.copies[copy.grade]
         copied = found[: holding.next()] if found else []
         if copied and holding.rate_of(len(copied)) >= self.depths.rate_of(depth):

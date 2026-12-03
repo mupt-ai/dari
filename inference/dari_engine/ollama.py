@@ -69,7 +69,7 @@ def generate(handler, request):
         if type(predict) is not int or (predict < 1 and predict != -1):
             raise ValueError("num_predict must be positive or -1")
         limit = remaining if predict == -1 else min(remaining, predict)
-        temperature = float(options.get("temperature", 0))
+        temperature = float(options.get("temperature", runtime.temperature))
         if not 0 <= temperature <= 2:
             raise ValueError("temperature must be between 0 and 2")
     except (KeyError, TypeError, ValueError) as error:

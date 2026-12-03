@@ -1,4 +1,4 @@
-"""Official Inkling text shards and optimized runtime. List/show never load Metal."""
+"""Official Inkling shards and optimized runtime. List/show never load Metal."""
 
 import json
 import os
@@ -73,9 +73,10 @@ def resolve_snapshot(model, install):
             )
         )
 
-    # The engine needs the text shards and the draft head, not vision weights.
+    # The engine needs the text and vision shards and the draft head.
     metadata = [
         "config.json",
+        "generation_config.json",
         "model.safetensors.index.json",
         "tokenizer.json",
         "tokenizer_config.json",
@@ -90,7 +91,9 @@ def resolve_snapshot(model, install):
     ]
     if "model.llm.embed.weight" not in weights:
         raise ValueError("Expected the official Inkling text checkpoint")
-    shards = sorted({v for k, v in weights.items() if k.startswith("model.llm.")})
+    shards = sorted(
+        {v for k, v in weights.items() if k.startswith(("model.llm.", "model.visual."))}
+    )
     # The official draft head enables speculative decoding.
     files = [*shards, "mtp.safetensors"]
     if install:

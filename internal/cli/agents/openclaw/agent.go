@@ -47,7 +47,7 @@ func local(_ context.Context, command agents.Command, local agents.Local) (agent
 	if err != nil {
 		return command, err
 	}
-	entry := map[string]any{"id": local.Model, "name": local.Model, "contextWindow": local.Window, "maxTokens": local.Output}
+	entry := map[string]any{"id": local.Model, "name": local.Model, "contextWindow": local.Window, "maxTokens": local.Output, "input": local.Input}
 	provider := map[string]any{"api": "openai-completions", "baseUrl": local.Endpoint, "apiKey": "local", "models": []any{entry}}
 	defaults := map[string]any{"workspace": workspace, "skipBootstrap": true, "model": map[string]string{"primary": "dari/" + local.Model}}
 	cfg := map[string]any{

@@ -12,6 +12,8 @@ import type { CanonicalModel } from "../models/canonical.js";
 type UpstreamCall = { model: string; authorization: string | null; stream: boolean };
 
 const upstreamCalls: UpstreamCall[] = [];
+// Image parts in each request's messages, by upstream model.
+const upstreamImages: Record<string, number> = {};
 const failingModels = new Set<string>();
 let upstream: ReturnType<typeof Bun.serve>;
 let gateway: ReturnType<typeof Bun.spawn>;
@@ -29,7 +31,10 @@ beforeAll(async () => {
           ? Response.json({ data: [] })
           : Response.json({ error: { message: "invalid key" } }, { status: 401 });
       }
-      const body = await request.json() as { model: string; stream?: boolean };
+      const body = await request.json() as { model: string; stream?: boolean; messages?: { content?: unknown }[] };
+      upstreamImages[body.model] = (body.messages ?? [])
+        .flatMap((message) => Array.isArray(message.content) ? message.content : [])
+        .filter((part: { type?: string }) => part.type === "image_url").length;
       upstreamCalls.push({
         model: body.model,
         authorization: request.headers.get("authorization"),
@@ -58,6 +63,7 @@ providers:
   local:
     baseUrl: http://127.0.0.1:${upstream.port}/v1
     apiKeyEnv: LOCAL_API_KEY
+    input: [text, image]
   # Stands in for OpenCode Go, for router specs that serve a model through it.
   opencode-go:
     baseUrl: http://127.0.0.1:${upstream.port}/v1
@@ -141,6 +147,28 @@ test("the next turn of a conversation keeps its conversation id", async () => {
   });
   expect(second.status).toBe(200);
   expect(second.headers.get("x-dari-conversation-id")).toBe(conversationId);
+});
+
+// Pi leaves images out for models it does not know read them; a local engine
+// that sees images says so in its endpoint's `input`.
+test("images reach an endpoint whose models read them", async () => {
+  const response = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: "POST",
+    headers: authorized(),
+    body: JSON.stringify({
+      model: "dari/model/local/model-b",
+      messages: [{
+        role: "user",
+        content: [
+          { type: "text", text: "what is this?" },
+          { type: "image_url", image_url: { url: "data:image/png;base64,aGVsbG8=" } },
+        ],
+      }],
+    }),
+  });
+  expect(response.status).toBe(200);
+  await response.text();
+  expect(upstreamImages["model-b"]).toBe(1);
 });
 
 test("anthropic messages and openai responses share the router", async () => {

@@ -76,7 +76,11 @@ export type ProviderEndpointConfig = {
   apiKeyEnv?: string;
   contextWindow?: number;
   maxOutputTokens?: number;
+  // What the endpoint's models read: `text`, and `image` when they see images.
+  input?: ModelInput[];
 };
+
+export type ModelInput = "text" | "image";
 
 export type RouterConfig = {
   models: RouterModelConfig[];
@@ -227,8 +231,15 @@ function parseProvider(id: string, raw: unknown): ProviderEndpointConfig {
   if (limits.contextWindow && limits.maxOutputTokens && limits.maxOutputTokens > limits.contextWindow) {
     throw new Error(`providers.${id}.maxOutputTokens exceeds the context window.`);
   }
+  if (
+    raw.input !== undefined &&
+    (!Array.isArray(raw.input) || !raw.input.includes("text") || !raw.input.every((kind) => kind === "text" || kind === "image"))
+  ) {
+    throw new Error(`providers.${id}.input must list text, and image if the models read images.`);
+  }
   return {
     ...limits,
+    ...(raw.input !== undefined ? { input: [...new Set(raw.input as ModelInput[])] } : {}),
     baseUrl: raw.baseUrl.replace(/\/+$/, ""),
     api: typeof raw.api === "string" ? raw.api.trim() : "openai-completions",
     ...(typeof raw.apiKeyEnv === "string" ? { apiKeyEnv: raw.apiKeyEnv.trim() } : {}),

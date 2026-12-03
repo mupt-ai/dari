@@ -14,6 +14,7 @@ class Model:
     repository: str
     revision: str
     download_gb: float
+    input: list  # What the model reads: "text", and "image" when it sees images.
     # Ascending by memory_gb: the last row a Mac's memory reaches is its
     # setting. The Dari CLI reads the same rows to show and pass them.
     settings: list

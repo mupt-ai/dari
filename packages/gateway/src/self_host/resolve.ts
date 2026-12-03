@@ -438,6 +438,7 @@ function candidateConfig(
   const limits = {
     ...(endpoint?.contextWindow !== undefined ? { context_window: endpoint.contextWindow } : {}),
     ...(endpoint?.maxOutputTokens !== undefined ? { max_output_tokens: endpoint.maxOutputTokens } : {}),
+    ...(endpoint?.input !== undefined ? { input: endpoint.input } : {}),
   };
   if (served !== undefined) {
     return {

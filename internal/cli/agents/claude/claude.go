@@ -190,7 +190,8 @@ func SignedInToClaudeAI(executable string) bool {
 }
 
 // Configure points Claude Code at the router at baseURL, starts it on
-// StartModel and, unless the user passed their own --settings,
+// StartModel unless the user passed their own --model and, unless they passed
+// their own --settings,
 // adds Dari's status line and lists the router's models in /model.
 // ownKey is a launch whose key is not the hosted routing key `dari setup
 // claude --cli` saves, such as one through this computer's gateway.
@@ -207,7 +208,10 @@ func Configure(command *agents.Command, key, baseURL string, models agents.Model
 			return err
 		}
 	}
-	command.Args = agents.InsertBeforeDoubleDash(command.Args, []string{"--model", StartModel(models)})
+	// A --model the user passed is theirs; Claude Code takes the last one.
+	if !agents.ArgsContainFlag(command.Args, "--model") {
+		command.Args = agents.InsertBeforeDoubleDash(command.Args, []string{"--model", StartModel(models)})
+	}
 	return nil
 }
 

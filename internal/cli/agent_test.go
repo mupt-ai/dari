@@ -126,7 +126,7 @@ func TestBuildAgentCommandKeepsDariSettingsLast(t *testing.T) {
 			name: "claude",
 			launch: agentLaunch{
 				name: "claude",
-				args: []string{"--model", "opus", "--print", "hello"},
+				args: []string{"--print", "hello"},
 			},
 			wantSuffix: []string{"--model", agents.RoutingModel},
 			wantEnv: map[string]string{

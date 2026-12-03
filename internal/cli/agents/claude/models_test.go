@@ -186,3 +186,16 @@ func TestCLISetupThroughAPlanLapse(t *testing.T) {
 		t.Fatalf("after removal %s = %v, want the user's own", subagentModelEnv, got)
 	}
 }
+
+// `dari claude --model X` starts on X, not on Dari's start model.
+func TestConfigureKeepsTheUsersModel(t *testing.T) {
+	for _, args := range [][]string{{"--model", "opus"}, {"--model=opus"}} {
+		command := agents.Command{Path: "/claude", Args: args}
+		if err := Configure(&command, "dak", "https://routing.dari.dev", agents.Models{Enabled: claudeRouter}, false); err != nil {
+			t.Fatal(err)
+		}
+		if n := len(command.Args) - len(slices.DeleteFunc(slices.Clone(command.Args), func(a string) bool { return strings.HasPrefix(a, "--model") })); n != 1 {
+			t.Fatalf("args = %q, want only the user's --model", command.Args)
+		}
+	}
+}

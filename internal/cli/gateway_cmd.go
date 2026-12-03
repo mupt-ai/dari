@@ -19,8 +19,9 @@ func init() {
 			Long: "Launches run through a gateway on this computer. Hosted, it serves your plans here\n" +
 				"and hands the rest to Dari; Fully local, it calls providers directly. Self-hosted\n" +
 				"launches use your team's gateway instead. Choose with `dari gateway setup`.\n\n" +
-				"Launches start this computer's gateway on their own. In Fully local mode, `start` it\n" +
-				"for agents run directly after `dari setup <agent> --cli`. Use `dari accounts` for\n" +
+				"Launches start this computer's gateway on their own. Agents run directly after\n" +
+				"`dari setup <agent> --cli` route through it too: on macOS it then starts when you\n" +
+				"log in, and elsewhere `start` it after a restart. Use `dari accounts` for\n" +
 				"accounts and keys supported by the selected mode. Activity and team analytics\n" +
 				"require Hosted mode.",
 		}

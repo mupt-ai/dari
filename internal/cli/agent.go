@@ -299,16 +299,15 @@ func resolveAgentRouting(ctx context.Context, launch *agentLaunch, stdin io.Read
 	}
 	baseURL := agentRoutingBaseURL(routerID)
 	// The launch runs through this computer's gateway, which serves its plans
-	// here and sends the rest on to the same router at Dari. A launch in
-	// another organization (--org), or one only setting up, goes straight to
-	// Dari.
+	// here and sends the rest on to the same router at Dari. Setup writes the
+	// same route, so the agent run directly reaches a plan kept on this
+	// computer as a launch does. A launch in another organization (--org)
+	// goes straight to Dari.
 	key, url := access.key, baseURL
-	if choice.org == "" && !launch.setup() {
-		gw, err := launchGateway(ctx, access.key, stderr)
-		if err != nil {
+	if choice.org == "" {
+		if key, url, err = onComputerRouting(ctx, access.key, baseURL, stderr); err != nil {
 			return "", "", agents.Models{}, err
 		}
-		key, url = gw.key, gw.url+strings.TrimPrefix(baseURL, routingBaseURL)
 		launch.onComputer = true
 	}
 	// Discovery must use the same agent identity as the requests it will make.
@@ -327,9 +326,20 @@ func resolveAgentRouting(ctx context.Context, launch *agentLaunch, stdin io.Read
 	// follows, where it is set up. A launch in another organization (--org)
 	// leaves that setup on the organization it was made in.
 	if !launch.setup() && choice.org == "" && (launch.reconfigure || choice.makeDefault || (choice.name != "" && agentUsesRouter(ctx, client, launch.name, routerID, stderr))) {
-		syncAgentSetup(ctx, launch.name, access.key, baseURL, models, stderr)
+		syncAgentSetup(ctx, launch.name, key, url, models, stderr)
 	}
 	return key, url, models, nil
+}
+
+// onComputerRouting is the key and URL that reach the hosted router at
+// baseURL through this computer's gateway, started and connected with
+// hostedKey.
+func onComputerRouting(ctx context.Context, hostedKey, baseURL string, stderr io.Writer) (string, string, error) {
+	gw, err := launchGateway(ctx, hostedKey, stderr)
+	if err != nil {
+		return "", "", err
+	}
+	return gw.key, gw.url + strings.TrimPrefix(baseURL, routingBaseURL), nil
 }
 
 // useLaunchOrg makes the launch run in the organization `--org` names, one

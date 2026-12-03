@@ -120,13 +120,13 @@ func init() {
 		var fromClaude bool
 		agentHook := &cobra.Command{
 			Use:    "agent-hook",
-			Short:  "Note a coding agent's session in its repository",
+			Short:  "Handle the hooks Dari gives a coding agent",
 			Hidden: true,
 			Args:   cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
 				// A prompt hook must never block or print: its output joins the prompt.
 				if fromClaude {
-					_ = noteClaudeSession(cmd.Context(), cmd.InOrStdin(), time.Now())
+					_ = claudeHook(cmd.Context(), cmd.InOrStdin(), time.Now())
 				}
 				return nil
 			},
@@ -252,15 +252,41 @@ func keyDigest(key string) string {
 }
 
 // noteClaudeSession records the session behind a Claude Code prompt in its
-// worktree's git directory, when it routes through Dari from a repository.
-func noteClaudeSession(ctx context.Context, input io.Reader, now time.Time) error {
-	var hook struct {
-		SessionID string `json:"session_id"`
-		Cwd       string `json:"cwd"`
-	}
+// claudeHook handles Claude Code's hooks: a session starting where `dari
+// setup claude --cli` set plain `claude` up starts this computer's gateway,
+// and each prompt of a launch notes the session in its repository.
+func claudeHook(ctx context.Context, input io.Reader, now time.Time) error {
+	var hook claudeHookInput
 	if err := json.NewDecoder(io.LimitReader(input, 1<<20)).Decode(&hook); err != nil {
 		return err
 	}
+	if hook.Event == "SessionStart" {
+		return startComputerGateway(ctx)
+	}
+	return noteClaudeSession(ctx, hook, now)
+}
+
+type claudeHookInput struct {
+	Event     string `json:"hook_event_name"`
+	SessionID string `json:"session_id"`
+	Cwd       string `json:"cwd"`
+}
+
+// startComputerGateway starts this computer's gateway if it is not running,
+// as `dari gateway start` does, without a word: an agent run directly routes
+// through it and no launcher has started it. Tests replace it so none starts.
+var startComputerGateway = func(ctx context.Context) error {
+	if selfHosted, err := selfHostedGateway(); err != nil || selfHosted {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	_, err := computerGateway(ctx, strings.NewReader(""), io.Discard, false)
+	return err
+}
+
+// worktree's git directory, when it routes through Dari from a repository.
+func noteClaudeSession(ctx context.Context, hook claudeHookInput, now time.Time) error {
 	key, baseURL := os.Getenv(agents.RoutingAPIKeyEnv), os.Getenv(agents.RoutingBaseURLEnv)
 	if hook.SessionID == "" || hook.Cwd == "" || key == "" || baseURL == "" {
 		return nil

@@ -414,6 +414,18 @@ func TestLaunchRunsThroughTheComputersGateway(t *testing.T) {
 		t.Fatalf("key = %q, baseURL = %q, onComputer = %v, connected = %v", key, baseURL, launch.onComputer, connected)
 	}
 
+	// Setup writes the same route, so the agent run directly reaches a plan
+	// kept on this computer.
+	launch = agentLaunch{name: "codex", setupCLI: true, args: []string{"--router", "rtr_a"}}
+	key, baseURL, _, err = resolveAgentRouting(context.Background(), &launch, strings.NewReader(""), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key != "gateway-key" || baseURL != gw.URL+"/rtr_a" {
+		t.Fatalf("setup: key = %q, baseURL = %q", key, baseURL)
+	}
+	connected = connected[:1]
+
 	launch = agentLaunch{name: "codex", args: []string{"--org", "b", "--router", "rtr_b", "exec", "hi"}}
 	key, baseURL, _, err = resolveAgentRouting(context.Background(), &launch, strings.NewReader(""), io.Discard)
 	if err != nil {

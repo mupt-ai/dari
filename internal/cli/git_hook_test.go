@@ -33,6 +33,8 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("DARI_CONFIG_DIR", configDir)
 	launchGateway = passThroughGateway
+	installLoginItem = func(string) (bool, error) { return false, nil }
+	removeLoginItem = func() (bool, error) { return false, nil }
 	computerClient = func(context.Context, io.Reader, io.Writer, bool) (*api.Client, error) {
 		return nil, errors.New("tests never start this computer's gateway")
 	}
@@ -188,7 +190,7 @@ func TestACommitByHandIsReportedForTheSessionsNotedInItsWorktree(t *testing.T) {
 	t.Setenv("DARI_ROUTING_API_KEY", "dgw_cached")
 	t.Setenv("DARI_ROUTING_BASE_URL", server.URL)
 	hookInput := `{"session_id":"8f0c2a4e-1b3d-4c5e-9f60-7a8b9c0d1e2f","cwd":"` + dir + `","hook_event_name":"UserPromptSubmit"}`
-	if err := noteClaudeSession(context.Background(), strings.NewReader(hookInput), noted); err != nil {
+	if err := claudeHook(context.Background(), strings.NewReader(hookInput), noted); err != nil {
 		t.Fatal(err)
 	}
 	// A commit in a terminal: no agent environment.
@@ -261,4 +263,21 @@ func jsonEqual(a, b any) bool {
 	left, _ := json.Marshal(a)
 	right, _ := json.Marshal(b)
 	return string(left) == string(right)
+}
+
+// A plain `claude` session that Dari set up starts this computer's gateway.
+func TestClaudeSessionStartStartsTheGateway(t *testing.T) {
+	started := 0
+	real := startComputerGateway
+	startComputerGateway = func(context.Context) error { started++; return nil }
+	t.Cleanup(func() { startComputerGateway = real })
+	for _, event := range []string{"SessionStart", "UserPromptSubmit"} {
+		input := `{"session_id":"s1","cwd":"/nowhere","hook_event_name":"` + event + `"}`
+		if err := claudeHook(context.Background(), strings.NewReader(input), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if started != 1 {
+		t.Fatalf("gateway starts = %d, want only the session start", started)
+	}
 }

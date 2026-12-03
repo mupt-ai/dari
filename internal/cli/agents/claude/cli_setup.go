@@ -21,6 +21,10 @@ const (
 	statusLineKey  = "statusLine"
 )
 
+// gatewayHookSuffix ends the command of the session-start hook setup adds,
+// which is how setup and removal find it among the user's own hooks.
+const gatewayHookSuffix = " agent-hook --claude"
+
 // SavedModel is the model Claude Code saved as the user's default, which its
 // /model sets, or "" when there is none.
 func SavedModel(settingsPath string) string {
@@ -91,6 +95,9 @@ func CLISetup(settingsPath, executable, baseURL, key string, models agents.Model
 		delete(env, subagentModelEnv)
 	}
 	settings["env"] = env
+	if err := setGatewayHook(settings); err != nil {
+		return err
+	}
 
 	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o700); err != nil {
 		return fmt.Errorf("create Claude Code settings directory: %w", err)
@@ -133,6 +140,7 @@ func RemoveCLISetup(settingsPath string) (bool, error) {
 	} else {
 		settings["env"] = env
 	}
+	removeGatewayHook(settings)
 	if err := writeJSON(settingsPath, settings); err != nil {
 		return false, err
 	}
@@ -174,4 +182,57 @@ func restore(values map[string]any, replaced map[string]any) {
 func IsCLISetUp(settingsPath string) bool {
 	_, err := os.Stat(filepath.Join(filepath.Dir(settingsPath), cliSetupFile))
 	return err == nil
+}
+
+// setGatewayHook adds a session-start hook that starts this computer's
+// gateway, which plain `claude` routes through and no launcher has started.
+// The user's own hooks are kept, so it is one entry among them, not a
+// recorded value.
+func setGatewayHook(settings map[string]any) error {
+	executable, err := agents.StatusExecutable()
+	if err != nil {
+		return err
+	}
+	removeGatewayHook(settings)
+	hooks, _ := settings["hooks"].(map[string]any)
+	if hooks == nil {
+		hooks = map[string]any{}
+	}
+	entries, _ := hooks["SessionStart"].([]any)
+	hooks["SessionStart"] = append(entries, map[string]any{"hooks": []any{map[string]any{
+		"type":    "command",
+		"command": agents.ShellQuote(executable) + gatewayHookSuffix,
+		"timeout": 30,
+	}}})
+	settings["hooks"] = hooks
+	return nil
+}
+
+func removeGatewayHook(settings map[string]any) {
+	hooks, _ := settings["hooks"].(map[string]any)
+	entries, _ := hooks["SessionStart"].([]any)
+	kept := []any{}
+	for _, entry := range entries {
+		fields, _ := entry.(map[string]any)
+		commands, _ := fields["hooks"].([]any)
+		own := len(commands) == 1
+		for _, command := range commands {
+			text, _ := command.(map[string]any)["command"].(string)
+			own = own && strings.HasSuffix(text, gatewayHookSuffix)
+		}
+		if !own {
+			kept = append(kept, entry)
+		}
+	}
+	if len(kept) == len(entries) {
+		return
+	}
+	if len(kept) > 0 {
+		hooks["SessionStart"] = kept
+		return
+	}
+	delete(hooks, "SessionStart")
+	if len(hooks) == 0 {
+		delete(settings, "hooks")
+	}
 }

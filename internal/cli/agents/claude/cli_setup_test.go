@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/mupt-ai/dari/internal/cli/agents"
@@ -154,5 +155,55 @@ func TestCLISetupKeepsTheClaudeAILogin(t *testing.T) {
 	settings, _ = readJSON(path)
 	if got := settings["env"].(map[string]any)["ANTHROPIC_CUSTOM_HEADERS"]; got != "X-Team: core\nAuthorization: Bearer theirs" {
 		t.Fatalf("custom headers after remove = %q", got)
+	}
+}
+
+// Setup adds a session-start hook that starts this computer's gateway, beside
+// the user's own hooks, once however often it reruns; removal takes only it.
+func TestCLISetupAddsTheGatewayHookAmongTheUsersHooks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	writeSettings(t, path, `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"mine"}]}],"Stop":[{"hooks":[{"type":"command","command":"bell"}]}]}}`)
+	for range 2 {
+		if err := CLISetup(path, "", "http://127.0.0.1:7340/rtr_1", "dgw_local", agents.Models{Routing: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commands := func() []string {
+		settings, _ := readJSON(path)
+		hooks, _ := settings["hooks"].(map[string]any)
+		var found []string
+		for _, entry := range hooks["SessionStart"].([]any) {
+			for _, hook := range entry.(map[string]any)["hooks"].([]any) {
+				found = append(found, hook.(map[string]any)["command"].(string))
+			}
+		}
+		if hooks["Stop"] == nil {
+			t.Fatalf("the user's Stop hook is gone: %v", hooks)
+		}
+		return found
+	}
+	if got := commands(); len(got) != 2 || got[0] != "mine" || !strings.HasSuffix(got[1], " agent-hook --claude") {
+		t.Fatalf("SessionStart commands after setup = %q", got)
+	}
+	if _, err := RemoveCLISetup(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := commands(); len(got) != 1 || got[0] != "mine" {
+		t.Fatalf("SessionStart commands after removal = %q", got)
+	}
+}
+
+// With no hooks of the user's, removal leaves none behind.
+func TestRemoveCLISetupLeavesNoEmptyHooks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	writeSettings(t, path, `{"theme":"dark"}`)
+	if err := CLISetup(path, "", "https://routing.dari.dev", "dak_1", agents.Models{Routing: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RemoveCLISetup(path); err != nil {
+		t.Fatal(err)
+	}
+	if settings, _ := readJSON(path); settings["hooks"] != nil {
+		t.Fatalf("hooks after removal = %v", settings["hooks"])
 	}
 }

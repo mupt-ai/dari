@@ -11,6 +11,7 @@ import (
 	"github.com/mupt-ai/dari/internal/auth"
 	"github.com/mupt-ai/dari/internal/cli/agents"
 	"github.com/mupt-ai/dari/internal/cli/agents/codex"
+	"github.com/mupt-ai/dari/internal/gateway"
 )
 
 // agentSetupTarget names what a setup of the agent run directly (cli) and of
@@ -73,6 +74,7 @@ func runAgentSetup(ctx context.Context, launch agentLaunch, stdin io.Reader, std
 			return nil
 		}
 		agentStep(stderr, "Removed Dari from "+target+"; "+applies)
+		syncLoginItem(ctx, stderr)
 		return nil
 	}
 	key, baseURL, models, err := resolveAgentRouting(ctx, &launch, stdin, stderr)
@@ -86,6 +88,7 @@ func runAgentSetup(ctx context.Context, launch agentLaunch, stdin io.Reader, std
 	}
 	target, applies := agentSetupTarget(agent, launch.setupCLI, launch.setupDesktop)
 	agentStep(stderr, fmt.Sprintf("Dari is set up in %s, starting on %s; %s", target, startModel(launch.name, models), applies))
+	syncLoginItem(ctx, stderr)
 	if hadCopy && codexReadsLiveCatalog(launch.name) {
 		agentStep(stderr, codexBackgroundRestartNote)
 	}
@@ -165,6 +168,7 @@ func syncAgentSetup(ctx context.Context, name, key, baseURL string, models agent
 		return
 	}
 	agentStep(stderr, capitalized(target)+" now uses it too")
+	syncLoginItem(ctx, stderr)
 }
 
 // moveAgentSetups rewrites every set-up agent's own config for the current
@@ -192,6 +196,43 @@ func moveAgentSetups(ctx context.Context, stdin io.Reader, stderr io.Writer) {
 			continue
 		}
 		agentStep(stderr, capitalized(target)+" moved; "+applies)
+	}
+	syncLoginItem(ctx, stderr)
+}
+
+// The login item's install and removal. Tests replace them so none touches
+// this computer's login items.
+var (
+	installLoginItem = gateway.InstallLoginItem
+	removeLoginItem  = gateway.RemoveLoginItem
+)
+
+// syncLoginItem keeps this computer's gateway starting at login while an
+// agent set up to run directly routes through it, and stops that once none
+// does: after a removal, or a switch to a self-hosted gateway, which runs
+// elsewhere. A set-up agent has no launcher to start the gateway.
+func syncLoginItem(ctx context.Context, stderr io.Writer) {
+	selfHosted, err := selfHostedGateway()
+	if err != nil {
+		return
+	}
+	if selfHosted || len(setUpAgents(ctx)) == 0 {
+		if removed, _ := removeLoginItem(); removed {
+			agentStep(stderr, "This computer's gateway no longer starts when you log in")
+		}
+		return
+	}
+	executable, err := agents.StatusExecutable()
+	if err != nil {
+		return
+	}
+	added, err := installLoginItem(executable)
+	if err != nil {
+		agentPrintln(stderr, fmt.Sprintf("Could not make this computer's gateway start when you log in (%v); run `dari gateway start` after a restart", err))
+		return
+	}
+	if added {
+		agentStep(stderr, "This computer's gateway now starts when you log in, so agents run directly find it running")
 	}
 }
 
@@ -257,9 +298,13 @@ func existingAgentRouting(ctx context.Context, name string, stdin io.Reader, std
 	if !ok || len(router.EnabledModels) == 0 {
 		return "", "", agents.Models{}, errors.New("it has no hosted router yet")
 	}
-	baseURL := agentRoutingBaseURL(router.ID)
-	models, err := routerModels(ctx, baseURL, access.key, name)
-	return access.key, baseURL, models, err
+	// Through this computer's gateway, as a launch and `dari setup` route.
+	key, url, err := onComputerRouting(ctx, access.key, agentRoutingBaseURL(router.ID), stderr)
+	if err != nil {
+		return "", "", agents.Models{}, err
+	}
+	models, err := routerModels(ctx, url, key, name)
+	return key, url, models, err
 }
 
 // codexBackgroundRestartNote is for a Codex whose setup moved from a copy of

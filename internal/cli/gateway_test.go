@@ -777,3 +777,42 @@ func TestAccountsCommand(t *testing.T) {
 		}
 	}
 }
+
+// The gateway starts at login while an agent set up to run directly routes
+// through this computer's gateway, and stops once none does or the gateway
+// is a self-hosted one.
+func TestLoginItemFollowsAgentSetups(t *testing.T) {
+	setGatewayEnv(t, "")
+	var installed, removed int
+	installLoginItem = func(string) (bool, error) { installed++; return true, nil }
+	removeLoginItem = func() (bool, error) { removed++; return true, nil }
+	t.Cleanup(func() {
+		installLoginItem = func(string) (bool, error) { return false, nil }
+		removeLoginItem = func() (bool, error) { return false, nil }
+	})
+	settings := filepath.Join(os.Getenv("HOME"), ".claude", "settings.json")
+	var stderr strings.Builder
+
+	syncLoginItem(context.Background(), &stderr)
+	if installed != 0 || removed != 1 {
+		t.Fatalf("nothing set up: installed %d, removed %d", installed, removed)
+	}
+	if err := claude.CLISetup(settings, "", "http://127.0.0.1:7340/rtr_1", "dgw_local", agents.Models{Routing: true}); err != nil {
+		t.Fatal(err)
+	}
+	syncLoginItem(context.Background(), &stderr)
+	if installed != 1 || removed != 1 || !strings.Contains(stderr.String(), "now starts when you log in") {
+		t.Fatalf("Claude Code set up: installed %d, removed %d, %q", installed, removed, stderr.String())
+	}
+	// A launch that moves an agent set up earlier installs it too.
+	syncAgentSetup(context.Background(), "claude", "dgw_local", "http://127.0.0.1:7340/rtr_2", agents.Models{Routing: true}, &stderr)
+	if installed != 2 || removed != 1 {
+		t.Fatalf("launch moved the setup: installed %d, removed %d, %q", installed, removed, stderr.String())
+	}
+	installed = 1
+	t.Setenv("DARI_GATEWAY_URL", "https://gateway.example.com")
+	syncLoginItem(context.Background(), &stderr)
+	if installed != 1 || removed != 2 {
+		t.Fatalf("self-hosted gateway: installed %d, removed %d", installed, removed)
+	}
+}

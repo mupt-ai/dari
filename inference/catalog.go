@@ -30,6 +30,8 @@ type Setting struct {
 	MemoryGB      int    `json:"memory_gb"`
 	ContextWindow int    `json:"context_window"`
 	Weights       string `json:"weights"`
+	// Warning is shown wherever this setting is: the model fits, barely.
+	Warning string `json:"warning"`
 }
 
 // For returns the setting for this much memory; false below the first row.

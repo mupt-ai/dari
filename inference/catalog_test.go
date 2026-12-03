@@ -10,10 +10,13 @@ func TestSettingsFollowMemory(t *testing.T) {
 		t.Fatal(models, err)
 	}
 	m := models[0]
-	if _, ok := m.For(24 << 30); ok {
-		t.Fatal("24 GB should not run", m.Name)
+	if _, ok := m.For(16 << 30); ok {
+		t.Fatal("16 GB should not run", m.Name)
 	}
-	if s, _ := m.For(32 << 30); s.ContextWindow != 32768 {
+	if s, _ := m.For(24 << 30); s.ContextWindow != 16384 || s.Warning == "" {
+		t.Fatalf("24 GB: %+v", s)
+	}
+	if s, _ := m.For(32 << 30); s.ContextWindow != 32768 || s.Warning != "" {
 		t.Fatalf("32 GB: %+v", s)
 	}
 	if s, _ := m.For(48 << 30); s.ContextWindow != 65536 {

@@ -68,6 +68,9 @@ func pullLocalModel(ctx context.Context, in io.Reader, stderr io.Writer, model i
 func downloadLines(model inference.Model, plan localPlan, have, total int64, first time.Time, frame int) []string {
 	lines := []string{agentPromptLine("Downloading " + strings.TrimPrefix(model.Repository, "thinkingmachines/")), ""}
 	lines = append(lines, agentDetailLines([]string{plan.describe(), "Downloads once; later launches start from your disk."})...)
+	if plan.setting.Warning != "" {
+		lines = append(lines, "", "  "+ansiCoral+plan.setting.Warning+ansiReset)
+	}
 	lines = append(lines, "")
 	if have == 0 {
 		return append(lines, "  "+ansiCoral+agentSpinnerFrames[frame%len(agentSpinnerFrames)]+ansiReset+" "+ansiGray+"Getting the engine ready…"+ansiReset)

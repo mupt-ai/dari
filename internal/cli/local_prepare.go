@@ -53,9 +53,16 @@ func prepareLocal(ctx context.Context, l *agentLaunch, in io.Reader, stderr io.W
 	if localInstalled(model) {
 		return pullLocalModel(ctx, in, stderr, model, plan)
 	}
-	if plan, err = chooseLocalSettings(in, stderr, model, plan); err != nil {
+	suggested, current := plan.setting, plan
+	if saved, ok := loadSavedLocal(model.Name); ok {
+		current.setting.ContextWindow, current.setting.Weights = saved.ContextWindow, saved.Weights
+	}
+	if plan, err = chooseLocalSettings(in, stderr, model, current, suggested); err != nil {
 		return err
 	}
 	l.localWindow, l.localWeights = plan.setting.ContextWindow, plan.setting.Weights
+	if err := saveLocal(model.Name, savedLocal{l.localWindow, l.localWeights}); err != nil {
+		return err
+	}
 	return pullLocalModel(ctx, in, stderr, model, plan)
 }

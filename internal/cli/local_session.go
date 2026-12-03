@@ -158,20 +158,31 @@ func (s *localSession) engine(ctx context.Context, l agentLaunch, stderr io.Writ
 			return "", 0, err
 		}
 	}
+	saved, _ := loadSavedLocal(model)
 	// This Mac's setting, unless the user set one; an agent that needs a
 	// larger window than the setting gets it.
 	if os.Getenv("DARI_CONTEXT_LENGTH") == "" && plan.setting.ContextWindow > 0 {
 		window := plan.setting.ContextWindow
+		if saved.ContextWindow > 0 {
+			window = saved.ContextWindow
+		}
 		if l.localWindow > 0 {
 			window = l.localWindow
 		}
 		if agent, _ := agentNamed(l.name); agent.LocalContextWindow > window {
+			// A Mac the model barely fits has no memory for a larger window.
+			if plan.setting.Warning != "" {
+				return "", 0, fmt.Errorf("%s needs a context window of %d tokens, more than this Mac's %d GB of memory holds", agent.Label, agent.LocalContextWindow, plan.memory>>30)
+			}
 			window = agent.LocalContextWindow
 		}
 		child.Args = append(child.Args, "--context-window", strconv.Itoa(window))
 	}
-	if weights := cmp.Or(l.localWeights, plan.setting.Weights); os.Getenv("DARI_INFERENCE_WEIGHTS") == "" && weights != "" {
+	if weights := cmp.Or(l.localWeights, saved.Weights, plan.setting.Weights); os.Getenv("DARI_INFERENCE_WEIGHTS") == "" && weights != "" {
 		child.Args = append(child.Args, "--weights", weights)
+	}
+	if plan.setting.Warning != "" {
+		fmt.Fprintln(stderr, plan.setting.Warning)
 	}
 	base, err = s.start(ctx, child, stderr)
 	// Cancelling startup or a slow load says nothing about missing weights.

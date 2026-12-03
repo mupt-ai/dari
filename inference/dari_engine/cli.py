@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import sys
 from pathlib import Path
 
 from huggingface_hub.errors import LocalEntryNotFoundError
@@ -83,19 +84,24 @@ def main():
             print(
                 f"On this Mac: {setting['context_window']:,} tokens, {setting['weights']} weights"
             )
+            if "warning" in setting:
+                print(setting["warning"])
     else:
         from dari_engine.server import serve
 
         window, weights = args.context_window, args.weights
-        if window is None or weights is None:
-            memory = memory_bytes()
-            setting = model.setting(memory)
-            if setting is None:
-                parser.exit(
-                    1,
-                    f"{name} needs a Mac with at least {model.settings[0]['memory_gb']} GB "
-                    f"of memory; this one has {memory / 1024**3:.0f} GB.\n",
-                )
+        memory = memory_bytes()
+        setting = model.setting(memory)
+        if setting is None and (window is None or weights is None):
+            parser.exit(
+                1,
+                f"{name} needs a Mac with at least {model.settings[0]['memory_gb']} GB "
+                f"of memory; this one has {memory / 1024**3:.0f} GB.\n",
+            )
+        # Said at every start, whether this Mac's setting or a saved one is used.
+        if setting and "warning" in setting:
+            print(setting["warning"], file=sys.stderr)
+        if setting:
             window = setting["context_window"] if window is None else window
             weights = setting["weights"] if weights is None else weights
         serve(name, model, snapshot, args.port, window, weights)

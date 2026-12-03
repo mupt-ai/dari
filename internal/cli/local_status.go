@@ -1,0 +1,179 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/mupt-ai/dari/inference"
+)
+
+func init() {
+	commandRegistrars = append(commandRegistrars, func(root *cobra.Command, _ *globalFlags) {
+		root.AddCommand(&cobra.Command{
+			Use:     "local",
+			Short:   "Show local inference on this Mac, and change its setup.",
+			Args:    cobra.NoArgs,
+			GroupID: localInferenceGroup,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				names, err := inference.ModelNames()
+				if err != nil {
+					return err
+				}
+				model, err := localModel(names[0])
+				if err != nil {
+					return err
+				}
+				return runLocalStatus(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), model)
+			},
+		})
+	})
+}
+
+// localStatus is everything the status page shows about one local model.
+type localStatus struct {
+	model     inference.Model
+	plan      localPlan
+	planErr   error
+	suggested inference.Setting
+	chosen    bool // the setting is the user's, not this Mac's suggestion
+	weights   bool // the model's weights are on this disk
+	engine    bool // this CLI's engine is installed
+	running   int  // context window of an engine already serving, or 0
+}
+
+func gatherLocalStatus(ctx context.Context, model inference.Model) localStatus {
+	st := localStatus{model: model, weights: localInstalled(model)}
+	st.plan, st.planErr = planLocal(model)
+	st.suggested = st.plan.setting
+	if saved, ok := loadSavedLocal(model.Name); ok && st.planErr == nil {
+		st.plan.setting.ContextWindow, st.plan.setting.Weights, st.chosen = saved.ContextWindow, saved.Weights, true
+	}
+	_, err := inferenceRuntime(ctx, cliVersion, io.Discard, false)
+	st.engine = err == nil
+	port := localPort()
+	st.running, _ = localWindow(ctx, "http://127.0.0.1:"+port, model.Name)
+	return st
+}
+
+// localPort is where a shared local engine listens.
+func localPort() string {
+	if p := os.Getenv("DARI_INFERENCE_PORT"); p != "" {
+		return p
+	}
+	return "8081"
+}
+
+func localStatusLines(st localStatus) []string {
+	name := strings.TrimPrefix(st.model.Repository, "thinkingmachines/")
+	lines := []string{agentPromptLine("Local Inference"), ""}
+	spec := func(label, value string) string {
+		return ansiGray + fmt.Sprintf("%-12s", label) + ansiReset + value
+	}
+	if st.planErr != nil {
+		return append(lines, agentDetailLines([]string{st.planErr.Error()})...)
+	}
+	ready := ansiBold + "Ready" + ansiReset
+	switch {
+	case !st.weights:
+		ready = ansiCoral + "Not Downloaded" + ansiReset
+	case !st.engine:
+		ready = ansiCoral + "Engine Needs Installing" + ansiReset
+	}
+	running := ansiGray + "Not Running · Starts With Your Next Launch" + ansiReset
+	if st.running > 0 {
+		running = fmt.Sprintf("Running · %dK Tokens", st.running/1024)
+		if st.running != st.plan.setting.ContextWindow {
+			running += ansiGray + " · Restart To Use Your New Setting" + ansiReset
+		}
+	}
+	origin := "Suggested"
+	if st.chosen {
+		origin = "Your Choice"
+	}
+	lines = append(lines, agentBox([]string{
+		spec("This Mac", strings.TrimPrefix(st.plan.chip, "Apple ")+" · "+fmt.Sprint(st.plan.memory>>30)+" GB"),
+		spec("Model", fmt.Sprintf("%s · %.1f GB Download", name, st.model.DownloadGB)),
+		spec("Status", ready),
+		spec("Engine", running),
+		spec("Context", windowName(st.plan.setting.ContextWindow)+ansiGray+" · "+origin+ansiReset),
+		spec("Weights", weightsLabel(st.plan.setting.Weights)+ansiGray+" · "+origin+ansiReset),
+	}, 0, ansiGray)...)
+	if st.suggested.Warning != "" {
+		lines = append(lines, "", "  "+ansiCoral+st.suggested.Warning+ansiReset)
+	}
+	return lines
+}
+
+func localStatusHint(st localStatus) string {
+	hints := []string{"s settings"}
+	if st.planErr == nil && (!st.weights || !st.engine) {
+		hints = append([]string{"enter download"}, hints...)
+	}
+	return agentHintLine(append(hints, "esc close")...)
+}
+
+// runLocalStatus shows the status page and lets the user change the setup or
+// finish the download, as often as they like. Without a terminal it prints
+// the page once.
+func runLocalStatus(ctx context.Context, in io.Reader, out, stderr io.Writer, model inference.Model) error {
+	if !agentInputIsTerminal(in) || !agentInputIsTerminal(stderr) {
+		for _, l := range localStatusLines(gatherLocalStatus(ctx, model)) {
+			fmt.Fprintln(out, stripAgentANSI(l))
+		}
+		return nil
+	}
+	for {
+		st := gatherLocalStatus(ctx, model)
+		session, err := startAgentTUISession(in, stderr)
+		if err != nil {
+			return err
+		}
+		session.render(withHint(localStatusLines(st), localStatusHint(st)))
+		key := ""
+		buf := make([]byte, 256)
+		for key == "" {
+			n, err := session.file.Read(buf)
+			for _, k := range parseAgentPickerKeys(buf[:n]) {
+				if k == "s" || k == "enter" || k == "esc" || k == "quit" {
+					key = k
+					break
+				}
+			}
+			if err != nil && key == "" {
+				session.Close()
+				return err
+			}
+		}
+		session.Close()
+		if st.planErr != nil {
+			return nil
+		}
+		switch key {
+		case "s":
+			plan, err := chooseLocalSettings(in, stderr, model, st.plan, st.suggested)
+			if err == errAgentChoiceCanceled {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if err := saveLocal(model.Name, savedLocal{plan.setting.ContextWindow, plan.setting.Weights}); err != nil {
+				return err
+			}
+		case "enter":
+			if st.weights && st.engine {
+				continue
+			}
+			if err := pullLocalModel(ctx, in, stderr, model, st.plan); err != nil && err != errAgentChoiceCanceled {
+				return err
+			}
+		default:
+			return nil
+		}
+	}
+}

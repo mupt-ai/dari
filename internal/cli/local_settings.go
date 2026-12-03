@@ -24,17 +24,17 @@ func weightsLabel(w string) string {
 }
 
 // chooseLocalSettings shows this Mac and what we suggest for it, and lets the
-// user change either before anything downloads. It returns the plan with the
-// chosen setting.
-func chooseLocalSettings(in io.Reader, stderr io.Writer, model inference.Model, plan localPlan) (localPlan, error) {
+// user change either before anything downloads. The picker starts on the
+// plan's setting and marks what differs from the suggestion. It returns the
+// plan with the chosen setting.
+func chooseLocalSettings(in io.Reader, stderr io.Writer, model inference.Model, plan localPlan, suggested inference.Setting) (localPlan, error) {
 	session, err := startAgentTUISession(in, stderr)
 	if err != nil {
 		return plan, err
 	}
 	defer session.Close()
-	suggested := plan.setting
-	window := indexOf(localWindows, suggested.ContextWindow)
-	weights := indexOf(localWeights, suggested.Weights)
+	window := indexOf(localWindows, plan.setting.ContextWindow)
+	weights := indexOf(localWeights, plan.setting.Weights)
 	row := 0
 	buf := make([]byte, 256)
 	for {
@@ -82,6 +82,9 @@ func localSettingsLines(model inference.Model, plan localPlan, suggested inferen
 		spec("We Suggest", windowName(suggested.ContextWindow)+" · "+weightsLabel(suggested.Weights)),
 	}, 0, ansiGray)...)
 	lines = append(lines, "")
+	if suggested.Warning != "" {
+		lines = append(lines, "  "+ansiCoral+suggested.Warning+ansiReset, "")
+	}
 	cursor := func(active bool) string {
 		if active {
 			return ansiCoral + "❯" + ansiReset + " "

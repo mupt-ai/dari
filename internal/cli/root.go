@@ -89,7 +89,7 @@ func newRootCmd(version string) *cobra.Command {
 		Long: "Launch a coding agent with Dari, or use Dari commands to manage routing.\n\n" +
 			"Agent launchers pass their arguments through to the agent. Hosted Dari Commands\n" +
 			"manage your hosted Dari org, whichever way your agents route. Local Inference\n" +
-			"runs Inkling-2-Mini on this Mac (32 GB or more): `dari <agent> --local` sets it up the first time.",
+			"runs Inkling-2-Mini on this Mac (24 GB or more): `dari <agent> --local` sets it up the first time.",
 		SilenceUsage:  true,
 		SilenceErrors: false,
 		Version:       version,

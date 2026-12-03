@@ -144,7 +144,7 @@ func agentHintLine(hints ...string) string {
 }
 
 // agentHintKeys are the keys agentHintLine brightens.
-var agentHintKeys = []string{"↑↓", "←", "→", "enter", "esc", "space", "ctrl+c", "q", "a", "tab"}
+var agentHintKeys = []string{"↑↓", "←", "→", "enter", "esc", "space", "ctrl+c", "q", "a", "s", "tab"}
 
 // agentCursor fills the two-column gutter under a prompt's ◆, so option text
 // lines up with the prompt's other lines.

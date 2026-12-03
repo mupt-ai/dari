@@ -34,7 +34,11 @@ class MachineSettings(unittest.TestCase):
 
         model = MODELS["inkling-2-mini"]
         gb = 1024**3
-        self.assertIsNone(model.setting(24 * gb))
+        self.assertIsNone(model.setting(16 * gb))
+        tight = model.setting(24 * gb)
+        self.assertEqual(tight["context_window"], 16384)
+        self.assertIn("warning", tight)
+        self.assertNotIn("warning", model.setting(32 * gb))
         self.assertEqual(model.setting(32 * gb)["context_window"], 32768)
         self.assertEqual(model.setting(48 * gb)["context_window"], 65536)
         self.assertEqual(model.setting(128 * gb)["context_window"], 131072)

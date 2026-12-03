@@ -29,8 +29,15 @@ func init() {
 		snapshot := run.Flags().String("snapshot", "", "Use an existing local checkpoint")
 		run.RunE = func(cmd *cobra.Command, args []string) error {
 			argv := []string{"run", args[0], "--port", strconv.Itoa(*port)}
+			// What `dari local` saved, unless this run or the environment says otherwise.
+			saved, _ := loadSavedLocal(args[0])
 			if cmd.Flags().Changed("context-window") {
 				argv = append(argv, "--context-window", strconv.Itoa(*window))
+			} else if saved.ContextWindow > 0 && os.Getenv("DARI_CONTEXT_LENGTH") == "" {
+				argv = append(argv, "--context-window", strconv.Itoa(saved.ContextWindow))
+			}
+			if saved.Weights != "" && os.Getenv("DARI_INFERENCE_WEIGHTS") == "" {
+				argv = append(argv, "--weights", saved.Weights)
 			}
 			if *snapshot != "" {
 				argv = append(argv, "--snapshot", *snapshot)

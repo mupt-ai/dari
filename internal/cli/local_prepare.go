@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"io"
 
 	"github.com/mupt-ai/dari/inference"
@@ -35,12 +36,22 @@ func prepareLocal(ctx context.Context, l *agentLaunch, in io.Reader, stderr io.W
 		return nil
 	}
 	model, err := localModel(l.localModel)
-	if err != nil || localInstalled(model) {
+	if err != nil {
 		return err
+	}
+	_, missing := inferenceRuntime(ctx, cliVersion, io.Discard, false)
+	engineMissing := errors.Is(missing, errNoInferenceRuntime)
+	if localInstalled(model) && !engineMissing {
+		return nil
 	}
 	plan, err := planLocal(model)
 	if err != nil {
 		return err
+	}
+	// After an upgrade the weights are cached but the matching engine is not:
+	// install it with the same screen, without asking about settings again.
+	if localInstalled(model) {
+		return pullLocalModel(ctx, in, stderr, model, plan)
 	}
 	if plan, err = chooseLocalSettings(in, stderr, model, plan); err != nil {
 		return err

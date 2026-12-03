@@ -35,18 +35,17 @@ curl http://127.0.0.1:8081/api/generate -d '{"model":"inkling-2-mini","prompt":"
 With the harness installed, run these from your project directory:
 
 ```sh
-dari pi --include-local               # choose the route for this session
-# or: dari claude --include-local
+dari pi --local                       # runs Inkling-2-Mini, the one supported local model
+# or: dari claude --local
 
 # Noninteractive alternative:
 dari pull inkling-2-mini              # once per CLI release; reuses cached weights
-dari pi --local inkling-2-mini        # no separate `dari run` needed
-# Or: dari codex --local inkling-2-mini exec 'Explain this project'
+dari codex --local exec 'Explain this project'
 ```
 
-The `--include-local` launch picker offers normal routing, each supported local model, and **Set Up a Local Model**. Opening the picker does not probe a listener, sign in, or download anything. Choose **Pull … and Launch** to explicitly install, or choose a model directly to use existing weights or an SSH-forwarded engine. The route applies to one launch; this does not mix providers inside the harness’s `/model` menu or change future defaults.
+The first `--local` launch in a terminal shows this Mac, what Dari suggests for it (context window and weights, from its memory), lets you change either, and downloads the model. Later launches start straight away. Without a terminal, `--local` never downloads: run `dari pull inkling-2-mini` first. The route applies to one launch; this does not mix providers inside the harness’s `/model` menu or change future defaults.
 
-`--local MODEL` goes immediately after `pi`, `codex`, `claude`, `opencode`, `muse`, `openclaw`, or `hermes`. Without it, the harness launches exactly as before. Native arguments follow the model. `--local` elsewhere is not interpreted by Dari.
+`--local` (optionally followed by the model name) goes immediately after `pi`, `codex`, `claude`, `opencode`, `muse`, `openclaw`, or `hermes`. Without it, the harness launches exactly as before. Native arguments follow the model. `--local` elsewhere is not interpreted by Dari.
 
 Dari first checks loopback port 8081 (`DARI_INFERENCE_PORT` to override). It borrows a server advertising the requested model, or starts a private copy on a free port when no engine is running or the model differs. Quitting stops only processes this launch started. For shared prefix caching across launches, leave `dari run inkling-2-mini` running. To borrow an engine on another machine, forward its port first, e.g. `ssh -N -L 8081:127.0.0.1:8081 user@other-mac`.
 

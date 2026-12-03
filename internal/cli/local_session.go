@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -41,7 +42,8 @@ func (s *localSession) config(name string, data any) (string, error) {
 	return path, os.WriteFile(path, b, 0600)
 }
 
-// Both services bind port zero and publish the assigned port after startup.
+// Both services bind port zero and publish the assigned port once they answer.
+// The engine answers while its weights still load, so the agent opens at once.
 func (s *localSession) start(ctx context.Context, cmd *exec.Cmd, stderr io.Writer) (string, error) {
 	ready := filepath.Join(s.dir, fmt.Sprintf("port-%d", len(s.stops)))
 	cmd.Env = agents.WithEnvironment(cmd.Env, map[string]string{"DARI_SESSION_PORT_FILE": ready})
@@ -149,8 +151,27 @@ func (s *localSession) engine(ctx context.Context, l agentLaunch, stderr io.Writ
 	}
 	child := exec.CommandContext(ctx, runtime, "run", model, "--port", "0")
 	child.Env = agents.WithEnvironment(os.Environ(), map[string]string{"HF_HUB_OFFLINE": "1"})
-	if agent, _ := agentNamed(l.name); agent.LocalContextWindow > 0 && os.Getenv("DARI_CONTEXT_LENGTH") == "" {
-		child.Args = append(child.Args, "--context-window", strconv.Itoa(agent.LocalContextWindow))
+	// The engine itself rejects a model it does not ship.
+	var plan localPlan
+	if spec, err := localModel(model); err == nil {
+		if plan, err = planLocal(spec); err != nil {
+			return "", 0, err
+		}
+	}
+	// This Mac's setting, unless the user set one; an agent that needs a
+	// larger window than the setting gets it.
+	if os.Getenv("DARI_CONTEXT_LENGTH") == "" && plan.setting.ContextWindow > 0 {
+		window := plan.setting.ContextWindow
+		if l.localWindow > 0 {
+			window = l.localWindow
+		}
+		if agent, _ := agentNamed(l.name); agent.LocalContextWindow > window {
+			window = agent.LocalContextWindow
+		}
+		child.Args = append(child.Args, "--context-window", strconv.Itoa(window))
+	}
+	if weights := cmp.Or(l.localWeights, plan.setting.Weights); os.Getenv("DARI_INFERENCE_WEIGHTS") == "" && weights != "" {
+		child.Args = append(child.Args, "--weights", weights)
 	}
 	base, err = s.start(ctx, child, stderr)
 	// Cancelling startup or a slow load says nothing about missing weights.

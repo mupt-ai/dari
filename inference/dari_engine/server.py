@@ -2,8 +2,11 @@
 
 import json
 import os
+import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from types import GeneratorType
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from dari_engine.protocol import InvalidGeneration, prepare
@@ -23,20 +26,21 @@ class ChatHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path != "/v1/models":
             return self.send_error(404)
-        self.reply(
-            200,
-            {
-                "object": "list",
-                "data": [
-                    {
-                        "id": self.server.model_name,
-                        "object": "model",
-                        "owned_by": self.server.model.repository.split("/", 1)[0],
-                        "context_window": self.server.runtime.context_window,
-                    }
-                ],
-            },
-        )
+        server = self.server
+        entry = {
+            "id": server.model_name,
+            "object": "model",
+            "owned_by": server.model.repository.split("/", 1)[0],
+            "context_window": server.context_window,
+            "status": "failed"
+            if server.load_error
+            else "ready"
+            if server.loaded.is_set()
+            else "loading",
+        }
+        if server.load_error:
+            entry["error"] = server.load_error
+        self.reply(200, {"object": "list", "data": [entry]})
 
     def do_POST(self):
         native = self.path in ("/api/chat", "/api/generate", "/api/show")
@@ -48,6 +52,16 @@ class ChatHandler(BaseHTTPRequestHandler):
             0
         ] not in ("localhost", "127.0.0.1"):
             return self.send_error(403, "Local chat clients only")
+        self.server.loaded.wait()
+        if self.server.load_error:
+            # Drain the body first: closing on unread data resets the connection
+            # and the client would never see why.
+            self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 4_000_000))
+            error = self.server.load_error
+            return self.reply(
+                503,
+                {"error": error if native else {"message": error, "type": "server_error"}},
+            )
         name = self.server.model_name
         backend = self.server.model.backend
         runtime = self.server.runtime
@@ -208,21 +222,78 @@ class Server(HTTPServer):
     def service_actions(self):
         # serve_forever calls this after every request and every half second
         # without one: only then is the engine resting.
-        if not self.served:
+        if not self.served and self.runtime is not None:
             self.runtime.rest()
         self.served = False
+
+
+class EngineThread:
+    """Runs a runtime's calls on the one thread that loaded it.
+
+    MLX streams belong to the thread that made them, so loading, generation
+    and rest all happen on this thread while HTTP answers on its own."""
+
+    def __init__(self):
+        self.thread = ThreadPoolExecutor(1, thread_name_prefix="engine")
+        self.runtime = None
+
+    def call(self, function, *args):
+        return self.thread.submit(function, *args).result()
+
+    def steps(self, generator):
+        try:
+            while True:
+                try:
+                    yield self.call(next, generator)
+                except StopIteration:
+                    return
+        finally:
+            # A client that stops early closes the generator, and the runtime
+            # settles its cache on close: that is MLX work too.
+            self.call(generator.close)
+
+    def __getattr__(self, name):
+        value = getattr(self.runtime, name)
+        if not callable(value):
+            return value
+
+        def run(*args):
+            result = self.call(value, *args)
+            return self.steps(result) if isinstance(result, GeneratorType) else result
+
+        return run
 
 
 def serve(name, model, snapshot, port, context_window, weights="official"):
     with Server(("127.0.0.1", port), ChatHandler) as server:
         server.model_name = name
         server.model = model
-        server.runtime = model.backend.load(snapshot, context_window, weights)
-        print(
-            f"{name} ready on port {server.server_port}; context: {context_window:,} tokens; weights: {snapshot}",
-            flush=True,
-        )
+        server.context_window = context_window
+        server.runtime = None
+        server.load_error = None
+        server.loaded = threading.Event()
+        engine = EngineThread()
+
+        # Answer while the weights load, so a coding agent can open at once:
+        # /v1/models reports progress and chat requests wait for the model.
+        def load():
+            try:
+                engine.runtime = model.backend.load(snapshot, context_window, weights)
+                server.runtime = engine
+                print(
+                    f"{name} ready on port {server.server_port}; context: {context_window:,} tokens; weights: {snapshot}",
+                    flush=True,
+                )
+            # The runtime rejects a bad window with SystemExit; report it too.
+            except (Exception, SystemExit) as error:
+                server.load_error = f"{name} failed to load: {error}"
+                print(server.load_error, flush=True)
+            finally:
+                server.loaded.set()
+
+        engine.thread.submit(load)
+        print(f"{name} loading on port {server.server_port}", flush=True)
         if port_file := os.environ.get("DARI_SESSION_PORT_FILE"):
-            with open(port_file, "w", encoding="ascii") as ready:
-                ready.write(str(server.server_port))
+            with open(port_file, "w", encoding="ascii") as listening:
+                listening.write(str(server.server_port))
         server.serve_forever()

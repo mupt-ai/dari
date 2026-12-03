@@ -3,6 +3,11 @@
     "adapter": "dari_engine.engines.inkling.backend",
     "repository": "thinkingmachines/Inkling-2-Mini",
     "revision": "c9d028302cd0f035fdf8e7e91f089a4ce94d2195",
-    "context_window": 50000
+    "download_gb": 19.5,
+    "settings": [
+      {"memory_gb": 32, "context_window": 32768, "weights": "4bit"},
+      {"memory_gb": 36, "context_window": 65536, "weights": "4bit"},
+      {"memory_gb": 64, "context_window": 131072, "weights": "4bit"}
+    ]
   }
 }

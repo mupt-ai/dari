@@ -35,7 +35,7 @@ func init() {
 		for _, agent := range agentList {
 			name := agent.Name
 			root.AddCommand(&cobra.Command{
-				Use:                name + " [--include-local | --local MODEL] [args...]",
+				Use:                name + " [--local] [args...]",
 				Short:              agent.Help,
 				DisableFlagParsing: true,
 				RunE: func(*cobra.Command, []string) error {
@@ -47,8 +47,11 @@ func init() {
 }
 
 type agentLaunch struct {
-	localModel   string
-	includeLocal bool
+	localModel string
+	// localWindow and localWeights are the user's choice in the local setup
+	// page; zero values take the suggestion for this Mac.
+	localWindow  int
+	localWeights string
 	name         string
 	args         []string
 	setupCLI     bool
@@ -88,10 +91,13 @@ func parseAgentLaunch(args []string) (agentLaunch, bool) {
 		return agentLaunch{}, false
 	}
 	launch := agentLaunch{name: args[0], args: args[1:]}
-	if len(launch.args) > 0 && launch.args[0] == "--include-local" {
-		launch.includeLocal, launch.args = true, launch.args[1:]
-	} else if len(launch.args) >= 2 && launch.args[0] == "--local" && launch.args[1] != "" && !strings.HasPrefix(launch.args[1], "-") {
-		launch.localModel, launch.args = launch.args[1], launch.args[2:]
+	// --local, straight after the agent, runs it on the local model; naming
+	// the model is optional. Anywhere else it is the agent's own argument.
+	if len(launch.args) > 0 && launch.args[0] == "--local" {
+		launch.localModel, launch.args = defaultLocalModel(), launch.args[1:]
+		if len(launch.args) > 0 && isLocalModel(launch.args[0]) {
+			launch.localModel, launch.args = launch.args[0], launch.args[1:]
+		}
 	}
 	return launch, true
 }

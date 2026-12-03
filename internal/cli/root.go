@@ -27,8 +27,8 @@ func Execute(version string) int {
 	}
 	if launch, ok := parseAgentLaunch(os.Args[1:]); ok {
 		ctx := context.Background()
-		if launch.includeLocal && !agents.OnlyRequestsInfo(launch.args) {
-			if err := chooseLaunchRoute(ctx, &launch, os.Stdin, os.Stdout, os.Stderr); err != nil {
+		if launch.localModel != "" && !agents.OnlyRequestsInfo(launch.args) {
+			if err := prepareLocal(ctx, &launch, os.Stdin, os.Stderr); err != nil {
 				if errors.Is(err, errAgentChoiceCanceled) || errors.Is(err, errAgentQuit) {
 					return 0
 				}
@@ -89,7 +89,7 @@ func newRootCmd(version string) *cobra.Command {
 		Long: "Launch a coding agent with Dari, or use Dari commands to manage routing.\n\n" +
 			"Agent launchers pass their arguments through to the agent. Hosted Dari Commands\n" +
 			"manage your hosted Dari org, whichever way your agents route. Local Inference\n" +
-			"runs models on this computer: `dari pull MODEL`, then `dari <agent> --local MODEL`.",
+			"runs Inkling-2-Mini on this Mac (32 GB or more): `dari <agent> --local` sets it up the first time.",
 		SilenceUsage:  true,
 		SilenceErrors: false,
 		Version:       version,

@@ -146,10 +146,10 @@ Dari runs supported models on its own optimized Metal engine. No Ollama client, 
 dari pull inkling-2-mini       # Explicit download; skip if already installed
 dari run inkling-2-mini        # Start the local model API on port 8081
 # Or skip `dari run` and launch an installed coding harness directly:
-dari pi --include-local          # choose normal routing, a local engine, or setup
-# or: dari claude --include-local
+dari pi --local                 # run on Inkling-2-Mini, set up for this Mac on first use
+# or: dari claude --local
 ```
 
-`run` keeps the model server in the foreground until you stop it with Ctrl-C. No terminal chat client is needed. Use `dari list` to see the supported models and which are installed, and `dari show inkling-2-mini` to inspect the weights and context limit. Only `pull` installs or downloads. To configure a larger context, start with `dari run inkling-2-mini --context-window 100000` (or set `DARI_CONTEXT_LENGTH`); 50,000 is the benchmarked default.
+`run` keeps the model server in the foreground until you stop it with Ctrl-C. No terminal chat client is needed. Use `dari list` to see the supported models and which are installed, and `dari show inkling-2-mini` to inspect the weights and context limit. Only `pull` installs or downloads. Inkling-2-Mini is the one model the local engine supports. It needs an Apple silicon Mac with at least 32 GB of memory, and Dari picks the context window from that memory: 32K tokens at 32 GB, 64K from 36 GB and 128K at 64 GB or more, with 4-bit attention, head and embedding weights, which measured faster and smaller than the published ones on M3 Max, M4 Pro and M5 Pro. `dari show inkling-2-mini` prints this Mac's setting; override it with `--context-window` (or `DARI_CONTEXT_LENGTH`) and `DARI_INFERENCE_WEIGHTS=official|4bit`.
 
 On Apple Silicon, install `uv` first (`brew install uv`). The first `dari pull` installs the [Python/Metal runtime](inference/README.md) from the same public Git tag as the CLI, then fetches the official weights. After a CLI upgrade, pull again to install the matching runtime; cached weights are reused. No PATH changes are needed. For a development build, set `DARI_INFERENCE_SOURCE` to the absolute path of `inference/` in this checkout. The standalone runtime works without the Go CLI. Use `dari <harness> --local inkling-2-mini` for Pi, Codex, Claude Code, OpenCode, Muse, Antigravity CLI, OpenClaw, or Hermes. Bare harness commands keep their normal routing. [Local harness setup and SSH forwarding](inference/README.md#local-coding-harnesses). The local OpenAI-compatible API is at `http://127.0.0.1:8081/v1`; native text clients can post to `/api/chat` or `/api/generate` on the same server.

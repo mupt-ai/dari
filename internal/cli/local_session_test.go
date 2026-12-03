@@ -23,13 +23,12 @@ func TestLocalHarnessLaunchSyntax(t *testing.T) {
 			{[]string{"--local", "inkling-2-mini", "--", "--model"}, "inkling-2-mini", []string{"--", "--model"}},
 			{[]string{"mcp", "add", "--local"}, "", []string{"mcp", "add", "--local"}},
 			{[]string{"--", "--local", "inkling-2-mini"}, "", []string{"--", "--local", "inkling-2-mini"}},
-			{[]string{"--include-local", "--", "--model"}, "", []string{"--", "--model"}},
-			{[]string{"mcp", "--include-local"}, "", []string{"mcp", "--include-local"}},
+			{[]string{"--local", "--", "--model"}, "inkling-2-mini", []string{"--", "--model"}},
+			{[]string{"--local", "fix the bug"}, "inkling-2-mini", []string{"fix the bug"}},
 			{[]string{}, "", []string{}},
 		} {
 			l, ok := parseAgentLaunch(append([]string{name}, tc.args...))
-			wantPicker := len(tc.args) > 0 && tc.args[0] == "--include-local"
-			if !ok || l.includeLocal != wantPicker || l.localModel != tc.model || !reflect.DeepEqual(l.args, tc.native) {
+			if !ok || l.localModel != tc.model || !reflect.DeepEqual(l.args, tc.native) {
 				t.Errorf("%s %v: got %+v", name, tc.args, l)
 			}
 		}

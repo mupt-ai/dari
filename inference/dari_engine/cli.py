@@ -6,7 +6,7 @@ from pathlib import Path
 
 from huggingface_hub.errors import LocalEntryNotFoundError
 
-from dari_engine.catalog import DEFAULT_MODEL, MODELS
+from dari_engine.catalog import DEFAULT_MODEL, MODELS, memory_bytes
 
 
 def main():
@@ -28,15 +28,16 @@ def main():
         "--context-window",
         type=int,
         default=os.getenv("DARI_CONTEXT_LENGTH"),
-        help="Combined input and output budget (default: model-specific)",
+        help="Combined input and output budget (default: chosen for this Mac's memory)",
     )
     parser.add_argument(
         "--weights",
         choices=["official", "4bit"],
-        default=os.getenv("DARI_INFERENCE_WEIGHTS", "official"),
+        default=os.getenv("DARI_INFERENCE_WEIGHTS"),
         help="official serves the checkpoint as published; 4bit also stores "
         "attention, the vocabulary head and the embedding in 4 bits at load "
-        "(faster decode, slightly different outputs)",
+        "(less memory, faster decode, slightly different outputs; default: "
+        "chosen for this Mac's memory)",
     )
     args = parser.parse_args()
     if args.action in ("run", "pull", "show") and not args.model:
@@ -74,16 +75,30 @@ def main():
     if install:
         print(f"Ready: {name} at {snapshot}")
     elif args.action == "show":
+        setting = model.setting(memory_bytes())
         print(
             f"Model: {name}\nEngine: {model.backend.ENGINE}\nWeights: {model.repository}@{model.revision}\nModel context limit: {model.backend.max_context(snapshot):,} tokens"
         )
+        if setting:
+            print(
+                f"On this Mac: {setting['context_window']:,} tokens, {setting['weights']} weights"
+            )
     else:
         from dari_engine.server import serve
 
-        window = (
-            model.context_window if args.context_window is None else args.context_window
-        )
-        serve(name, model, snapshot, args.port, window, args.weights)
+        window, weights = args.context_window, args.weights
+        if window is None or weights is None:
+            memory = memory_bytes()
+            setting = model.setting(memory)
+            if setting is None:
+                parser.exit(
+                    1,
+                    f"{name} needs a Mac with at least {model.settings[0]['memory_gb']} GB "
+                    f"of memory; this one has {memory / 1024**3:.0f} GB.\n",
+                )
+            window = setting["context_window"] if window is None else window
+            weights = setting["weights"] if weights is None else weights
+        serve(name, model, snapshot, args.port, window, weights)
 
 
 if __name__ == "__main__":

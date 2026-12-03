@@ -25,7 +25,7 @@ func init() {
 	commandRegistrars = append(commandRegistrars, func(root *cobra.Command, _ *globalFlags) {
 		run := &cobra.Command{Use: "run <model>", Short: "Start the local API for an installed model.", Args: cobra.ExactArgs(1), GroupID: localInferenceGroup}
 		port := run.Flags().Int("port", 8081, "Local Dari HTTP port")
-		window := run.Flags().Int("context-window", 0, "Combined input and output token budget (default: $DARI_CONTEXT_LENGTH or 50000)")
+		window := run.Flags().Int("context-window", 0, "Combined input and output token budget (default: $DARI_CONTEXT_LENGTH or chosen for this Mac)")
 		snapshot := run.Flags().String("snapshot", "", "Use an existing local checkpoint")
 		run.RunE = func(cmd *cobra.Command, args []string) error {
 			argv := []string{"run", args[0], "--port", strconv.Itoa(*port)}

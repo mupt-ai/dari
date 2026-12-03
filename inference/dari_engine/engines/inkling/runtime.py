@@ -6,6 +6,7 @@ import time
 from itertools import groupby, pairwise, takewhile
 
 import mlx.core as mx
+from jinja2.exceptions import TemplateError
 from mlx_lm.utils import load_tokenizer
 
 from dari_engine.protocol import image
@@ -159,10 +160,12 @@ class Runtime:
         self.copies = [Depth(self.copy_costs, prior) for prior in self.COPIES]
         self.copied = self.copies[0]  # The record of the last copied round.
 
-    def prompt(self, messages, tools):
+    def prompt(self, messages, tools, effort=None):
         """The prompt's ids, one per image cell for each image part. The
         images' pixels stay in ``pictures`` for the generation that follows;
-        an image the last prompt had is not decoded again."""
+        an image the last prompt had is not decoded again. *effort* is the
+        request's thinking effort; without one a turn with tools thinks a
+        little and a plain chat does not."""
         urls = [
             url
             for message in messages
@@ -179,7 +182,7 @@ class Runtime:
                 )
             keys.append(key)
         ids = []
-        for token in self.template(messages, tools):
+        for token in self.template(messages, tools, effort):
             if token != self.placeholder:
                 ids.append(token)
                 continue
@@ -188,15 +191,20 @@ class Runtime:
             ids.extend(IMAGE + key * CELLS + cell for cell in range(rows * columns))
         return ids
 
-    def template(self, messages, tools):
-        ids = self.tokenizer.apply_chat_template(
-            messages,
-            tools=tools or None,
-            return_dict=False,
-            tokenize=True,
-            add_generation_prompt=False,
-            reasoning_effort="low" if tools else "none",
-        )
+    def template(self, messages, tools, effort=None):
+        if effort is None:
+            effort = "low" if tools else "none"
+        try:
+            ids = self.tokenizer.apply_chat_template(
+                messages,
+                tools=tools or None,
+                return_dict=False,
+                tokenize=True,
+                add_generation_prompt=False,
+                reasoning_effort=effort,
+            )
+        except TemplateError as error:  # The template rejects an unknown effort.
+            raise ValueError(str(error)) from error
         # With tools, let the model select text or a named invocation.
         return ids + self.tokenizer.encode(
             "<|message_model|>" + ("" if tools else "<|content_text|>"),

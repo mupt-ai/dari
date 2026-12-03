@@ -105,3 +105,26 @@ class ToolFrames(unittest.TestCase):
             ]
         )
         self.assertEqual(replay[: len(prompt) + len(tokens)], prompt + tokens)
+
+    def test_request_effort_reaches_the_template(self):
+        from types import SimpleNamespace
+
+        from dari_engine.engines.inkling.runtime import Runtime
+
+        def level(*args):
+            ids = Runtime.template(
+                SimpleNamespace(tokenizer=self.tokenizer),
+                [{"role": "user", "content": "hi"}],
+                *args,
+            )
+            text = self.tokenizer.decode(ids)
+            return text.split("Thinking effort level: ")[1].split("<")[0]
+
+        tools = [{"type": "function", "function": {"name": "read"}}]
+        self.assertEqual(level([]), "0")
+        self.assertEqual(level(tools), "0.2")
+        self.assertEqual(level([], "high"), "0.9")
+        self.assertEqual(level(tools, "none"), "0")
+        self.assertEqual(level([], 0.5), "0.5")
+        with self.assertRaises(ValueError):
+            level([], "extreme")

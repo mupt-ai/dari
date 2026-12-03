@@ -51,7 +51,9 @@ func (s *localSession) bridge(ctx context.Context, base, model string, window, o
 	if _, err = exec.LookPath(binary); err != nil {
 		return "", "", fmt.Errorf("local protocol bridge missing; run `dari local pull %s`", model)
 	}
-	route := map[string]any{"models": []any{map[string]any{"id": "local/" + model, "thinking": []string{"off"}}}, "subscriptions": false, "retries": 0}
+	// Every level the engine's template takes: a client's own choice reaches it, and a client that names none gets the engine's default.
+	levels := []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+	route := map[string]any{"models": []any{map[string]any{"id": "local/" + model, "thinking": levels}}, "subscriptions": false, "retries": 0}
 	endpoint := map[string]any{"baseUrl": base + "/v1", "contextWindow": window, "maxOutputTokens": output, "input": input}
 	config, err := s.config("gateway.json", map[string]any{
 		"routers": map[string]any{"default": route}, "providers": map[string]any{"local": endpoint},

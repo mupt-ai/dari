@@ -105,7 +105,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 request.get("max_completion_tokens", request.get("max_tokens", 512))
             )
             temperature = float(request.get("temperature", runtime.temperature))
-            ids = runtime.prompt(messages, tools)
+            ids = runtime.prompt(messages, tools, request.get("reasoning_effort"))
             if limit < 1 or not 0 <= temperature <= 2:
                 raise ValueError(
                     "Expected positive output token budget and temperature between 0 and 2"

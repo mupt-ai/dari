@@ -20,8 +20,8 @@ import (
 	"github.com/mupt-ai/dari/internal/cli/agents"
 )
 
-// A session owns its private directory and only the children it starts.
-// A pre-existing engine (including an SSH forward) never enters stops.
+// A session owns its private directory and the children only it uses. The
+// shared engine, a pre-existing one, or an SSH forward never enters stops.
 type localSession struct {
 	dir   string
 	stops []func()
@@ -42,10 +42,16 @@ func (s *localSession) config(name string, data any) (string, error) {
 	return path, os.WriteFile(path, b, 0600)
 }
 
-// Both services bind port zero and publish the assigned port once they answer.
-// The engine answers while its weights still load, so the agent opens at once.
-func (s *localSession) start(ctx context.Context, cmd *exec.Cmd, stderr io.Writer) (string, error) {
-	ready := filepath.Join(s.dir, fmt.Sprintf("port-%d", len(s.stops)))
+// Services publish their port once they answer. The engine answers while its
+// weights still load, so the agent opens at once. Only an owned child stops
+// with the session; the shared engine stops itself after the last session.
+func (s *localSession) start(ctx context.Context, cmd *exec.Cmd, owned bool, stderr io.Writer) (string, error) {
+	port, err := os.CreateTemp(s.dir, "port-*")
+	if err != nil {
+		return "", err
+	}
+	port.Close()
+	ready := port.Name()
 	cmd.Env = agents.WithEnvironment(cmd.Env, map[string]string{"DARI_SESSION_PORT_FILE": ready})
 	// Keep request logs out of the foreground harness TUI. Only surface a
 	// bounded diagnostic if startup fails.
@@ -62,7 +68,9 @@ func (s *localSession) start(ctx context.Context, cmd *exec.Cmd, stderr io.Write
 	done := make(chan struct{})
 	var exit error
 	go func() { exit = cmd.Wait(); close(done) }()
-	s.stops = append(s.stops, func() { stop(); <-done })
+	if owned {
+		s.stops = append(s.stops, func() { stop(); <-done })
+	}
 	ticker := time.NewTicker(80 * time.Millisecond)
 	defer ticker.Stop()
 	timeout := time.NewTimer(3 * time.Minute)
@@ -129,28 +137,52 @@ var (
 
 func (s *localSession) engine(ctx context.Context, l agentLaunch, stderr io.Writer) (string, int, error) {
 	model := l.localModel
-	port := os.Getenv("DARI_INFERENCE_PORT")
-	if port == "" {
-		port = "8081"
-	}
+	port := localPort()
 	p, err := strconv.Atoi(port)
 	if err != nil || p < 1 || p > 65535 {
 		return "", 0, errors.New("invalid DARI_INFERENCE_PORT")
 	}
 	base := "http://127.0.0.1:" + strconv.Itoa(p)
+	// Sessions share one engine on the port, so its weights load once. Each
+	// session holds this file shared while it runs; an engine a session
+	// started exits once no session holds it.
+	sessions := filepath.Join(os.TempDir(), "dari-engine-"+port+".lock")
+	held, err := lockFile(sessions, false)
+	if err != nil {
+		return "", 0, err
+	}
+	s.stops = append(s.stops, func() { held.Close() })
+	// One session at a time looks for the engine and starts it.
+	starting, err := lockFile(sessions+".start", true)
+	if err != nil {
+		return "", 0, err
+	}
+	defer starting.Close()
 	window, err := localWindow(ctx, base, model)
 	if err == nil {
 		return base, window, nil
 	}
-	if !errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, errDifferentModel) {
+	shared := errors.Is(err, syscall.ECONNREFUSED)
+	if !shared && !errors.Is(err, errDifferentModel) {
 		return "", 0, fmt.Errorf("check local listener %s: %w", base, err)
+	}
+	if !shared {
+		// This session runs its own engine and must not keep the port's alive.
+		held.Close()
 	}
 	runtime, err := inferenceRuntime(ctx, cliVersion, stderr, false)
 	if err != nil {
 		return "", 0, fmt.Errorf("%v; to install: `dari local pull %s`", err, model)
 	}
+	// Another model already on the port gets a private engine on a free one.
 	child := exec.CommandContext(ctx, runtime, "run", model, "--port", "0")
-	child.Env = agents.WithEnvironment(os.Environ(), map[string]string{"HF_HUB_OFFLINE": "1"})
+	env := map[string]string{"HF_HUB_OFFLINE": "1"}
+	if shared {
+		// The shared engine outlives this session when others use it.
+		child = exec.CommandContext(context.WithoutCancel(ctx), runtime, "run", model, "--port", port)
+		env["DARI_ENGINE_SESSIONS"] = sessions
+	}
+	child.Env = agents.WithEnvironment(os.Environ(), env)
 	// The engine itself rejects a model it does not ship.
 	var plan localPlan
 	if spec, err := localModel(model); err == nil {
@@ -184,7 +216,7 @@ func (s *localSession) engine(ctx context.Context, l agentLaunch, stderr io.Writ
 	if plan.setting.Warning != "" {
 		fmt.Fprintln(stderr, plan.setting.Warning)
 	}
-	base, err = s.start(ctx, child, stderr)
+	base, err = s.start(ctx, child, !shared, stderr)
 	// Cancelling startup or a slow load says nothing about missing weights.
 	if errors.Is(err, context.Canceled) || errors.Is(err, errStartTimeout) {
 		return "", 0, err

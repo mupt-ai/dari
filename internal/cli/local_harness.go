@@ -67,7 +67,7 @@ func (s *localSession) bridge(ctx context.Context, base, model string, window, o
 	cmd := exec.CommandContext(ctx, binary)
 	cmd.Dir = s.dir
 	cmd.Env = []string{"HOME=" + s.dir, "PORT=0", "DARI_GATEWAY_HOST=127.0.0.1", "DARI_GATEWAY_CONFIG=" + config, "DARI_GATEWAY_DB=:memory:", "DARI_GATEWAY_KEYS=" + key}
-	url, err := s.start(ctx, cmd, stderr)
+	url, err := s.start(ctx, cmd, true, stderr)
 	return url, key, err
 }
 

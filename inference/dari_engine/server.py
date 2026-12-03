@@ -1,5 +1,6 @@
 """Loopback HTTP transports for the selected Dari model."""
 
+import fcntl
 import json
 import os
 import threading
@@ -7,7 +8,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from types import GeneratorType
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from dari_engine.protocol import InvalidGeneration, prepare
 
@@ -65,6 +66,12 @@ class ChatHandler(BaseHTTPRequestHandler):
                 503,
                 {"error": error if native else {"message": error, "type": "server_error"}},
             )
+        # One model serves every session: requests take turns, while
+        # /v1/models still answers a session that is starting.
+        with self.server.busy:
+            self.answer(native)
+
+    def answer(self, native):
         name = self.server.model_name
         backend = self.server.model.backend
         runtime = self.server.runtime
@@ -215,7 +222,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             pass  # The last completed prefix remains reusable.
 
 
-class Server(HTTPServer):
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
     served = False  # Whether a request was handled since the last poll.
 
     def process_request(self, request, client_address):
@@ -225,7 +233,7 @@ class Server(HTTPServer):
     def service_actions(self):
         # serve_forever calls this after every request and every half second
         # without one: only then is the engine resting.
-        if not self.served and self.runtime is not None:
+        if not self.served and self.runtime is not None and not self.busy.locked():
             self.runtime.rest()
         self.served = False
 
@@ -275,6 +283,7 @@ def serve(name, model, snapshot, port, context_window, weights="official"):
         server.runtime = None
         server.load_error = None
         server.loaded = threading.Event()
+        server.busy = threading.Lock()
         engine = EngineThread()
 
         # Answer while the weights load, so a coding agent can open at once:
@@ -295,6 +304,19 @@ def serve(name, model, snapshot, port, context_window, weights="official"):
                 server.loaded.set()
 
         engine.thread.submit(load)
+        if sessions := os.environ.get("DARI_ENGINE_SESSIONS"):
+            # Coding sessions that started this engine each hold the file
+            # shared; once the last one exits, so does the engine, at once,
+            # even mid-load. The port, the weights and this lock go together,
+            # so a new session waits for all three and starts a fresh engine.
+            held = open(sessions, "a")
+
+            def watch():
+                fcntl.flock(held, fcntl.LOCK_EX)
+                print(f"{name} stopping: no session is using it", flush=True)
+                os._exit(0)
+
+            threading.Thread(target=watch, daemon=True).start()
         print(f"{name} loading on port {server.server_port}", flush=True)
         if port_file := os.environ.get("DARI_SESSION_PORT_FILE"):
             with open(port_file, "w", encoding="ascii") as listening:

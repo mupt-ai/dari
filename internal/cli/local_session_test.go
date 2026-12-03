@@ -4,10 +4,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -60,6 +64,62 @@ func TestLocalEngineBorrowsOnlyRequestedModel(t *testing.T) {
 	}
 	if requested.Load() != 2 {
 		t.Fatal("borrowed engine did not survive session teardown")
+	}
+}
+
+// Every session uses one engine on the port, so the weights load once: the
+// first session starts it there, and it outlives that session for the next.
+func TestLocalSessionsShareOneEngine(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no local engine on Windows")
+	}
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := strconv.Itoa(free.Addr().(*net.TCPAddr).Port)
+	free.Close()
+	source, tmp := t.TempDir(), t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("DARI_INFERENCE_PORT", port)
+	t.Setenv("DARI_INFERENCE_SOURCE", source)
+	// A stand-in engine: it records how it was started and serves the model list.
+	script := `#!/bin/sh
+echo "$$ $* $DARI_ENGINE_SESSIONS" > "$(dirname "$0")/started"
+exec python3 -c '
+import http.server, os, sys
+class Models(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"{\"data\":[{\"id\":\"m\",\"context_window\":4096}]}")
+server = http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Models)
+open(os.environ["DARI_SESSION_PORT_FILE"], "w").write(sys.argv[1])
+server.serve_forever()' "$4"
+`
+	if err := os.WriteFile(filepath.Join(source, "dari-inference"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		s := localSession{dir: t.TempDir()}
+		base, window, err := s.engine(context.Background(), agentLaunch{localModel: "m"}, io.Discard)
+		s.close()
+		if base != "http://127.0.0.1:"+port || window != 4096 || err != nil {
+			t.Fatalf("session %d: %s %d %v", i, base, window, err)
+		}
+	}
+	started, err := os.ReadFile(filepath.Join(source, "started"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(string(started))
+	if pid, _ := strconv.Atoi(fields[0]); pid > 0 {
+		if engine, err := os.FindProcess(pid); err == nil {
+			defer engine.Kill()
+		}
+	}
+	if want := []string{"run", "m", "--port", port, filepath.Join(os.TempDir(), "dari-engine-"+port+".lock")}; !reflect.DeepEqual(fields[1:], want) {
+		t.Errorf("engine started with %q, want %q", fields[1:], want)
 	}
 }
 

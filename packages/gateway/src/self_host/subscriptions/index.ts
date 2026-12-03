@@ -36,6 +36,7 @@ export {
   SubscriptionOAuthInputError,
   SubscriptionOAuthProviderError,
   completeOAuth,
+  isChatGPTSignIn,
   parseAuthorizationResponse,
   refreshOAuth,
   startOAuth,

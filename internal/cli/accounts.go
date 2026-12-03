@@ -272,6 +272,7 @@ func (page accountsPage) run(ctx context.Context, stdin io.Reader, stderr io.Wri
 		subscriptions := slices.DeleteFunc(append(personalSubscriptions(listed.Credentials), computerPlans...), func(c subscriptionCredential) bool {
 			return !slices.ContainsFunc(page.providers, func(p agentSubscriptionProvider) bool { return p.id == c.OAuthProvider })
 		})
+		page.sortBySection(subscriptions)
 		// Each subscription's banked resets load while the list shows, so its
 		// page opens without waiting.
 		for _, subscription := range subscriptions {
@@ -354,9 +355,7 @@ func (page accountsPage) run(ctx context.Context, stdin io.Reader, stderr io.Wri
 				details: subscriptionDetailLines(subscription, columns),
 				boxed:   true,
 			}
-			if i == 0 {
-				option.heading = "Subscriptions"
-			}
+			option.heading = page.sectionHeading(subscriptions, i)
 			add(option, func() (bool, error) {
 				outcome, err := page.manageSubscription(ctx, subscription, subscriptions, resets[subscriptionKey(subscription)], stdin, stderr)
 				changed = outcome != subscriptionPageBack
@@ -444,6 +443,43 @@ func (page accountsPage) run(ctx context.Context, stdin io.Reader, stderr io.Wri
 			return result, err
 		}
 	}
+}
+
+// sortBySection lists Local plans before Cloud ones.
+func (page accountsPage) sortBySection(subscriptions []subscriptionCredential) {
+	cloud := func(c subscriptionCredential) int {
+		if page.placeOf(c) == placeDari {
+			return 1
+		}
+		return 0
+	}
+	slices.SortStableFunc(subscriptions, func(a, b subscriptionCredential) int { return cmp.Compare(cloud(a), cloud(b)) })
+}
+
+// sectionHeading is the heading above subscriptions[i], Local or Cloud, when
+// it starts a section; plans in a section carry no tag of their own. A
+// gateway run elsewhere has neither place, so its plans are one section.
+func (page accountsPage) sectionHeading(subscriptions []subscriptionCredential, i int) string {
+	if page.gw != nil && !page.gw.local {
+		if i > 0 {
+			return ""
+		}
+		return "Subscriptions"
+	}
+	place := page.placeOf(subscriptions[i])
+	if i > 0 && page.placeOf(subscriptions[i-1]) == place {
+		return ""
+	}
+	return placeNames[place]
+}
+
+// placeOf is where a plan lives: on this computer's gateway, which a local
+// page manages whole, or on hosted Dari.
+func (page accountsPage) placeOf(subscription subscriptionCredential) subscriptionPlace {
+	if page.local() || subscription.place == placeComputer {
+		return placeComputer
+	}
+	return placeDari
 }
 
 func (page accountsPage) local() bool { return page.gw != nil && page.gw.local }

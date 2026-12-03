@@ -314,11 +314,14 @@ func computerSubscriptions(ctx context.Context, stderr io.Writer, lenient bool) 
 	return plans, client, nil
 }
 
-// hasBankedResets reports whether the plan banks limit resets: a ChatGPT or
-// Claude Code plan that still serves.
+// hasBankedResets reports whether the plan banks limit resets: a Claude Code
+// plan, or a ChatGPT plan signed in with Codex's sign-in, that still serves.
 func hasBankedResets(subscription subscriptionCredential) bool {
 	provider := subscriptionProviderFor(subscription.OAuthProvider)
-	return !subscription.CloudRemoved && (provider == codexSubscription || provider == claudeSubscription)
+	if subscription.CloudRemoved {
+		return false
+	}
+	return provider == claudeSubscription || (provider == codexSubscription && subscription.SafeMetadata["sign_in"] == "codex")
 }
 
 // placedSubscription is one plan wherever it lives, as the subscription

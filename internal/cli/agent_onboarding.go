@@ -719,13 +719,22 @@ func connectSubscription(
 	movingFrom string,
 	done string,
 ) (subscriptionCredential, error) {
-	if note := subscriptionTerms[provider.id]; note != "" {
+	body := map[string]any{"provider": provider.id}
+	note := subscriptionTerms[provider.id]
+	if provider == codexSubscription {
+		signIn, err := chooseChatGPTSignIn(ctx, stdin, stderr)
+		if err != nil {
+			return subscriptionCredential{}, err
+		}
+		body["sign_in"] = signIn.id
+		note = signIn.terms
+	}
+	if note != "" {
 		if agentInputIsTerminal(stderr) {
 			note = ansiGray + note + ansiReset
 		}
 		agentPrintln(stderr, note)
 	}
-	body := map[string]any{"provider": provider.id}
 	if credentialName != "" {
 		body["credential_name"] = credentialName
 	}

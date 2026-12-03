@@ -178,6 +178,24 @@ describe("resolveSelfHostedRouter", () => {
     });
   });
 
+  test("a ChatGPT plan signed in with Codex's sign-in serves OpenAI models through the Codex backend", async () => {
+    const resolver = deps({ apiKeys: { anthropic: "sk-ant", openai: "sk-openai" } });
+    const accessToken = codexAccessToken("acct_1");
+    resolver.subscriptions.connect(
+      tokens({ provider: "openai_codex", refreshToken: "codex-refresh", accessToken, accountId: "acct_1", expiresAt: FUTURE }),
+      null,
+    )!;
+    const resolved = await resolveSelfHostedRouter(resolver, request());
+    expect(resolved.model_configs?.["openai/gpt-5.5"]).toMatchObject({
+      provider: "openai-codex",
+      native_model_id: "gpt-5.5",
+      api: "openai-codex-responses",
+      base_url: "https://chatgpt.com/backend-api",
+      fast_mode: false,
+    });
+    expect(resolved.model_configs?.["openai/gpt-5.5"]).not.toHaveProperty("chatgpt_plan");
+  });
+
   test("held plans give way to the API key, or fail when there is none", async () => {
     const withKey = deps({ apiKeys: { anthropic: "sk-ant" } });
     const plan = withKey.subscriptions.connect(tokens({ expiresAt: FUTURE }), null)!;

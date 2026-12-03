@@ -421,7 +421,7 @@ func newSubscriptionListCmd(gf *globalFlags) *cobra.Command {
 }
 
 func newSubscriptionConnectCmd(gf *globalFlags) *cobra.Command {
-	var reconnect, on string
+	var reconnect, on, signIn string
 	cmd := &cobra.Command{
 		Use:   "connect <codex|claude-code|grok|muse-code|opencode-go|vercel-token-pass>",
 		Short: "Connect another subscription, or reconnect one with --reconnect",
@@ -429,6 +429,8 @@ func newSubscriptionConnectCmd(gf *globalFlags) *cobra.Command {
 			"Only Vercel Token Pass plans can be on Cloud; every other plan connects on this computer.\n" +
 			"A plan of the same provider already on Cloud or Local is first offered to move there,\n" +
 			"since one account may be connected on Cloud once and Local once.\n" +
+			"A ChatGPT plan signs in with the Codex CLI's sign-in (the default), which shows usage limits and banked resets,\n" +
+			"or with Sign in with ChatGPT, which shows neither. Choose with --sign-in.\n" +
 			"To keep this computer's requests out of Activity, run `dari private on`.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -436,6 +438,10 @@ func newSubscriptionConnectCmd(gf *globalFlags) *cobra.Command {
 			if !ok {
 				return fmt.Errorf("unknown subscription %q: expected codex, claude-code, grok, muse-code, opencode-go, or vercel-token-pass", args[0])
 			}
+			if signIn != "" && provider != codexSubscription {
+				return errors.New("--sign-in applies only to ChatGPT plans")
+			}
+			ctx := withChatGPTSignIn(cmd.Context(), signIn)
 			viaGateway, err := routesThroughGateway()
 			if err != nil {
 				return err
@@ -445,7 +451,7 @@ func newSubscriptionConnectCmd(gf *globalFlags) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				return connectOrMove(cmd.Context(), gf, provider, place, cmd.InOrStdin(), cmd.ErrOrStderr())
+				return connectOrMove(ctx, gf, provider, place, cmd.InOrStdin(), cmd.ErrOrStderr())
 			}
 			if !viaGateway {
 				// A plan reconnects where it lives; --on picks between Dari
@@ -454,21 +460,22 @@ func newSubscriptionConnectCmd(gf *globalFlags) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				return connectAgentPersonalSubscription(cmd.Context(), provider, client, cmd.InOrStdin(), cmd.ErrOrStderr(), name)
+				return connectAgentPersonalSubscription(ctx, provider, client, cmd.InOrStdin(), cmd.ErrOrStderr(), name)
 			}
 			if on != "" {
 				return errNoPlaces
 			}
-			client, err := subscriptionClient(cmd.Context(), gf, cmd.ErrOrStderr())
+			client, err := subscriptionClient(ctx, gf, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
-			return connectAgentPersonalSubscription(cmd.Context(), provider, client,
+			return connectAgentPersonalSubscription(ctx, provider, client,
 				cmd.InOrStdin(), cmd.ErrOrStderr(), strings.ToUpper(strings.TrimSpace(reconnect)))
 		},
 	}
 	cmd.Flags().StringVar(&reconnect, "reconnect", "", "credential name of the subscription to reconnect (see `subscription list`)")
 	cmd.Flags().StringVar(&on, "on", "", "where the plan lives: cloud or local (Activity synced to Dari); omit for the menu. With --reconnect: cloud or local, when the name is in both")
+	cmd.Flags().StringVar(&signIn, "sign-in", "", "how a ChatGPT plan signs in: codex (the Codex CLI's sign-in, with usage and banked resets; the default) or chatgpt (Sign in with ChatGPT, with neither); omit for the menu")
 	return cmd
 }
 

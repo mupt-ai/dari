@@ -15,6 +15,7 @@ import { explicitModelSlug } from "../protocol/input/router_model.js";
 import { CLIENT_HARNESS_HEADER } from "../ingress/client_harness.js";
 import {
   chatgptPlanModelConfig,
+  codexModelConfig,
   modelSubscriptions,
   isCloudPlanKind,
   subscriptionClient,
@@ -51,6 +52,7 @@ import { refreshedAccessToken } from "./subscriptions/access.js";
 import {
   activeModelHolds,
   freshAccessToken,
+  isChatGPTSignIn,
   planAccount,
   type OAuthFetch,
   type SubscriptionCredential,
@@ -420,7 +422,8 @@ export function gatewayKeyIndex(keys: readonly string[], presented: string): num
 }
 
 // How a candidate runs a model: hosted Dari's endpoint, a ChatGPT plan on
-// OpenAI's API with its own token, a provider that serves another maker's model as
+// OpenAI's API with its Sign in with ChatGPT token or on the Codex backend
+// with a Codex sign-in's, a provider that serves another maker's model as
 // its own model, a configured endpoint, or (undefined) the model's own
 // provider as the catalog has it.
 function candidateConfig(
@@ -432,7 +435,9 @@ function candidateConfig(
   const { provider } = candidate;
   const price = priceFor(modelId, provider);
   if ("plan" in candidate && candidate.plan.provider === "openai_codex") {
-    return chatgptPlanModelConfig(modelId, price, deps.config.providers.chatgpt?.baseUrl);
+    return isChatGPTSignIn(candidate.plan.refreshToken)
+      ? chatgptPlanModelConfig(modelId, price, deps.config.providers.chatgpt?.baseUrl)
+      : codexModelConfig(modelId, price, deps.config.providers["openai-codex"]?.baseUrl);
   }
   const served = providerModel(modelId, provider);
   const endpoint = deps.config.providers[provider];

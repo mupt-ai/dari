@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 
 import { freshAccessToken } from "./access.js";
 import { SubscriptionStore } from "./store.js";
-import { fakeFetch, jsonResponse, tokens } from "./test_support.js";
+import { codexAccessToken, fakeFetch, jsonResponse, tokens } from "./test_support.js";
 
 const now = new Date("2026-10-20T12:00:00Z");
 
@@ -66,14 +66,16 @@ test("a failed refresh does not wedge later attempts", async () => {
   expect(await freshAccessToken(store, credential, { fetch, now })).toBe("second");
 });
 
-test("a ChatGPT plan this computer connected with the Codex sign-in must connect again", async () => {
+test("a ChatGPT plan signed in with Codex's sign-in refreshes on the Codex client", async () => {
   const store = new SubscriptionStore(new Database(":memory:"));
   const credential = store.connect(
-    tokens({ provider: "openai_codex", refreshToken: "codex-refresh", accountId: "acct-1", expiresAt: new Date(now.getTime() + 3_600_000) }),
+    tokens({ provider: "openai_codex", refreshToken: "codex-refresh", accountId: "acct-1", expiresAt: new Date(now.getTime() + 60_000) }),
     null,
     now,
   )!;
-  const fetch = fakeFetch([]);
-  await expect(freshAccessToken(store, credential, { fetch, now })).rejects.toThrow("Connect it again with `dari accounts`.");
-  expect(fetch.calls).toHaveLength(0);
+  const fetch = fakeFetch([jsonResponse({ access_token: codexAccessToken("acct-1"), refresh_token: "rotated", expires_in: 3600 })]);
+  expect(await freshAccessToken(store, credential, { fetch, now })).toBe(codexAccessToken("acct-1"));
+  expect(fetch.calls[0]!.url).toBe("https://auth.openai.com/oauth/token");
+  expect(JSON.parse(fetch.calls[0]!.body)).toMatchObject({ grant_type: "refresh_token", refresh_token: "codex-refresh", client_id: "app_EMoamEEZ73f0CkXaXp7hrann" });
+  expect(store.get(credential.id)!.refreshToken).toBe("rotated");
 });

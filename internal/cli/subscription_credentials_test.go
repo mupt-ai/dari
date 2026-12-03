@@ -191,7 +191,11 @@ func TestSubscriptionConnectAddsAnotherOrReconnectsOne(t *testing.T) {
 		},
 		{
 			[]string{"codex", "--reconnect", "openai_codex_oauth_token_2"},
-			map[string]any{"provider": "openai_codex", "credential_name": "OPENAI_CODEX_OAUTH_TOKEN_2"},
+			map[string]any{"provider": "openai_codex", "credential_name": "OPENAI_CODEX_OAUTH_TOKEN_2", "sign_in": "codex"},
+		},
+		{
+			[]string{"codex", "--reconnect", "openai_codex_oauth_token_2", "--sign-in", "chatgpt"},
+			map[string]any{"provider": "openai_codex", "credential_name": "OPENAI_CODEX_OAUTH_TOKEN_2", "sign_in": "chatgpt"},
 		},
 	} {
 		seen := map[string]map[string]any{}

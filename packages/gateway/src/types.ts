@@ -46,9 +46,9 @@ export type ResolvedProviderAuth = BearerProviderAuth | AwsSigV4ProviderAuth;
 
 // A personal plan whose access token serves its provider's models in place of
 // an API key:
-// - "openai_codex": a ChatGPT plan; on a self-hosted gateway the token is the
-//   one Sign in with ChatGPT issues, served on OpenAI's Responses API, and on
-//   hosted Dari a Codex sign-in's, served through the Codex backend.
+// - "openai_codex": a ChatGPT plan; the token is the one Sign in with ChatGPT
+//   issues, served on OpenAI's Responses API, or a Codex sign-in's, served
+//   through the Codex backend.
 // - "anthropic_claude_code": a Claude Code plan; the token is the OAuth token
 //   `claude setup-token` prints. It serves Claude Code clients only.
 // - "meta_muse": a Meta (Muse) sign-in; the token is the Model API key the

@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 
 import { handleSubscriptionRequest } from "./http.js";
 import { SubscriptionStore, type ConnectedAccount } from "./store.js";
-import { fakeFetch, jsonResponse, jwt, tokens, type RecordedCall } from "./test_support.js";
+import { codexAccessToken, fakeFetch, jsonResponse, jwt, tokens, type RecordedCall } from "./test_support.js";
 
 const BASE = "http://gateway.test/v1/organizations/current/credentials";
 const CLAUDE_USAGE = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1";
@@ -115,12 +115,12 @@ describe("connecting", () => {
       expires_in: 3600,
       scope: "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
     })]);
-    const started = await g.call("POST", "/oauth/sessions", { provider: "openai_codex" });
+    const started = await g.call("POST", "/oauth/sessions", { provider: "openai_codex", sign_in: "chatgpt" });
     const authorize = new URL(started!.body.authorization_url);
     expect(authorize.searchParams.get("redirect_uri")).toBe("http://127.0.0.1:1455/auth/callback");
     expect(started!.body.user_code).toBeNull();
     // Each sign-in names this gateway the same way.
-    const again = await g.call("POST", "/oauth/sessions", { provider: "openai_codex" });
+    const again = await g.call("POST", "/oauth/sessions", { provider: "openai_codex", sign_in: "chatgpt" });
     expect(new URL(again!.body.authorization_url).searchParams.get("ext_agent_host_id"))
       .toBe(authorize.searchParams.get("ext_agent_host_id"));
 
@@ -132,8 +132,52 @@ describe("connecting", () => {
     expect(connected!.body).toMatchObject({
       name: "OPENAI_CODEX_OAUTH_TOKEN",
       oauth_provider: "openai_codex",
-      safe_metadata: { account_email: "me@example.com", account_id: "acct-1" },
+      safe_metadata: { account_email: "me@example.com", account_id: "acct-1", sign_in: "chatgpt" },
       subscription_active: true,
+    });
+  });
+
+  test("a ChatGPT plan signed in with Codex's sign-in reports pending until approved, then connects", async () => {
+    const g = gateway([
+      jsonResponse({ device_auth_id: "dev-1", user_code: "ABCD-1234" }),
+      jsonResponse({}, 403),
+      jsonResponse({ authorization_code: "code", code_verifier: "verifier" }),
+      jsonResponse({ access_token: codexAccessToken("acct-1"), refresh_token: "rt", expires_in: 3600 }),
+    ]);
+    const started = await g.call("POST", "/oauth/sessions", { provider: "openai_codex", sign_in: "codex" });
+    expect(started!.body).toMatchObject({
+      authorization_url: "https://auth.openai.com/codex/device",
+      user_code: "ABCD-1234",
+    });
+
+    const complete = { session_token: started!.body.session_token, authorization_response: "" };
+    const pending = await g.call("POST", "/oauth/sessions/complete", complete);
+    expect(pending!.status).toBe(400);
+    // The CLI retries on exactly this prefix.
+    expect(pending!.body.detail.startsWith("OpenAI approval is still pending.")).toBe(true);
+
+    const approved = await g.call("POST", "/oauth/sessions/complete", complete);
+    expect(approved!.body).toMatchObject({
+      name: "OPENAI_CODEX_OAUTH_TOKEN",
+      oauth_provider: "openai_codex",
+      safe_metadata: { account_id: "acct-1", sign_in: "codex" },
+      subscription_active: true,
+    });
+    // Its stored refresh token is Codex's own, not Sign in with ChatGPT's form.
+    expect(g.store.list("openai_codex")[0]).toMatchObject({ accountId: "acct-1", refreshToken: "rt" });
+  });
+
+  test("a ChatGPT sign-in with no method is Codex's", async () => {
+    const g = gateway([jsonResponse({ device_auth_id: "dev-1", user_code: "ABCD-1234" })]);
+    const started = await g.call("POST", "/oauth/sessions", { provider: "openai_codex" });
+    expect(started!.body.user_code).toBe("ABCD-1234");
+  });
+
+  test("a ChatGPT sign-in names one of two methods", async () => {
+    const g = gateway([]);
+    expect(await g.call("POST", "/oauth/sessions", { provider: "openai_codex", sign_in: "device" })).toEqual({
+      status: 400,
+      body: { detail: "sign_in must be chatgpt or codex." },
     });
   });
 
@@ -468,10 +512,35 @@ describe("banked resets", () => {
     expect(released.usage?.utilization).toBe(0.1);
   });
 
-  test("only Claude Code plans have banked resets", async () => {
+  test("a ChatGPT plan signed in with Codex's sign-in spends a credit", async () => {
+    const codex = "https://chatgpt.com/backend-api";
+    const g = resetGateway({
+      [`GET ${codex}/wham/rate-limit-reset-credits`]: () => Response.json({
+        credits: [
+          { id: "credit_1", reset_type: "codex_rate_limits", status: "available", expires_at: "2026-11-01T00:00:00Z" },
+          { id: "credit_used", reset_type: "codex_rate_limits", status: "redeemed" },
+        ],
+      }),
+      [`POST ${codex}/wham/rate-limit-reset-credits/consume`]: () => Response.json({ code: "reset" }),
+      [`GET ${codex}/wham/usage`]: () => Response.json({ rate_limit: { allowed: true } }),
+    });
+    const plan = g.store.connect(
+      tokens({ provider: "openai_codex", refreshToken: "codex-refresh", accessToken: codexAccessToken("acct_1"), accountId: "acct_1", expiresAt }),
+      null,
+      now,
+    )!;
+
+    expect((await g.call("GET", `/${plan.name}/resets`)).body.resets.map((r: any) => r.id)).toEqual(["credit_1"]);
+    expect((await g.call("POST", `/${plan.name}/resets/credit_1/use`)).body).toEqual({ result: "reset" });
+    expect(g.calls.find((c) => c.key.startsWith("POST"))!.body).toMatchObject({ credit_id: "credit_1" });
+  });
+
+  test("only Claude Code plans and ChatGPT plans signed in with Codex have banked resets", async () => {
     const g = resetGateway({});
     const chatgpt = g.store.connect(tokens({ provider: "openai_codex", accountEmail: "me@example.com", expiresAt }), null, now)!;
     expect((await g.call("GET", `/${chatgpt.name}/resets`)).status).toBe(400);
+    const muse = g.store.connect(tokens({ provider: "meta_muse", accountEmail: "muse@example.com", expiresAt }), null, now)!;
+    expect((await g.call("GET", `/${muse.name}/resets`)).status).toBe(400);
   });
 
   test("a provider that fails to list resets is a bad gateway", async () => {

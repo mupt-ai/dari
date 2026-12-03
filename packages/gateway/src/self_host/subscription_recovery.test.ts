@@ -84,3 +84,128 @@ test("a model without reset in its sources never spends one", async () => {
   expect(await g.hold()).toBe(false);
   expect(posts(g.calls)).toEqual([]);
 });
+
+// ChatGPT plans signed in with Codex's sign-in report their usage and bank
+// resets on the Codex backend; plans on Sign in with ChatGPT report neither.
+function gatewayWithCodexPlans(
+  signIns: Array<"codex" | "chatgpt">,
+  policy: { sources: Source[]; resetMinHours: number },
+  weeklyUsedPercent?: number,
+) {
+  const db = new Database(":memory:");
+  const subscriptions = new SubscriptionStore(db);
+  const calls: string[] = [];
+  const spent: string[] = [];
+  const platform = createSelfHostedPlatform({
+    config: parseGatewayConfig({ routers: { default: { models: ["openai/gpt-5.5"] } } }),
+    activity: new ActivityStore(db),
+    routerModels: new RouterModelStore(db),
+    routerSpecs: new RouterSpecStore(db),
+    gatewayKeys: ["k"],
+    subscriptions,
+    links: new SqliteLinkStore(db),
+    prefixes: new PrefixStore(db),
+    sessionPins: new SessionPinStore(db),
+    providerApiKey: async () => undefined,
+    autoRouting: false,
+    env: {},
+    fetch: async (url, init) => {
+      calls.push(`${init.method ?? "GET"} ${url}`);
+      const backend = "https://chatgpt.com/backend-api";
+      if (url === `${backend}/wham/usage`) {
+        return Response.json({
+          rate_limit: { allowed: false, limit_reached: true, primary_window: { used_percent: 100, reset_at: Math.floor(Date.now() / 1000) + 10_800 },
+            ...(weeklyUsedPercent === undefined ? {} : { secondary_window: { used_percent: weeklyUsedPercent, reset_at: Math.floor(Date.now() / 1000) + 400_000 } }),
+          },
+          rate_limit_reset_credits: { available_count: 1 },
+        });
+      }
+      if (url === `${backend}/wham/rate-limit-reset-credits`) {
+        return Response.json({
+          credits: [
+            // Soonest to expire, but not one this plan can spend.
+            { id: "credit_unusable", reset_type: "codex_rate_limits", status: "available", is_supported_by_plan: false, expires_at: "2026-12-04T00:00:00Z" },
+            { id: "credit_1", reset_type: "codex_rate_limits", status: "available" },
+          ],
+        });
+      }
+      if (url === `${backend}/wham/rate-limit-reset-credits/consume`) {
+        spent.push(JSON.parse(String(init.body)).credit_id);
+        return Response.json({ code: "reset" });
+      }
+      throw new Error(`unexpected request to ${url}`);
+    },
+  });
+  const expiresAt = new Date(Date.now() + 86_400_000);
+  const plans = signIns.map((signIn, index) => subscriptions.connect(tokens({
+    provider: "openai_codex",
+    accountId: `acct_${index}`,
+    accountEmail: `${index}@example.com`,
+    expiresAt,
+    ...(signIn === "codex" ? { refreshToken: `codex-refresh-${index}` } : {}),
+  }), null)!);
+  const hold = (plan: (typeof plans)[number]) => platform.markSubscriptionUnavailable({
+    userId: "owner",
+    credentialId: plan.id,
+    limit: { oauthProvider: "openai_codex", resetsAt: new Date(Date.now() + 1_800_000), reason: "usage_limit" },
+    ...policy,
+  });
+  return { subscriptions, calls, spent, hold, plans, platform };
+}
+
+test("with every Codex sign-in plan held, a banked reset is spent on the plan out longest", async () => {
+  const g = gatewayWithCodexPlans(["codex", "codex"], { sources: ["plan", "reset"], resetMinHours: 0.5 });
+  g.subscriptions.markUnavailable(g.plans[1]!.id, new Date(Date.now() + 3_600_000), "usage_limit");
+  expect(await g.hold(g.plans[0]!)).toBe(true);
+  expect(posts(g.calls)).toEqual(["POST https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume"]);
+  // The credit the plan cannot spend is passed over for one it can.
+  expect(g.spent).toEqual(["credit_1"]);
+});
+
+test("a plan on Sign in with ChatGPT is never read for usage or resets", async () => {
+  const g = gatewayWithCodexPlans(["chatgpt", "chatgpt"], { sources: ["plan", "reset"], resetMinHours: 0 });
+  g.subscriptions.markUnavailable(g.plans[1]!.id, new Date(Date.now() + 3_600_000), "usage_limit");
+  expect(await g.hold(g.plans[0]!)).toBe(false);
+  expect(g.calls).toEqual([]);
+});
+
+test("a Sign in with ChatGPT plan beside a Codex sign-in one is left out of the Codex recovery", async () => {
+  const g = gatewayWithCodexPlans(["codex", "chatgpt"], { sources: ["plan", "reset"], resetMinHours: 0.5 });
+  g.subscriptions.markUnavailable(g.plans[1]!.id, new Date(Date.now() + 3_600_000), "usage_limit");
+  await g.hold(g.plans[0]!);
+  // Only the Codex plan is read: its own usage, its credits, and the spend.
+  expect(g.calls.every((call) => call.includes("/wham/"))).toBe(true);
+  expect(g.subscriptions.get(g.plans[1]!.id)!.unavailableUntil).not.toBeNull();
+});
+
+test("a Sign in with ChatGPT plan still serving does not stop a Codex plan's banked reset", async () => {
+  const g = gatewayWithCodexPlans(["codex", "chatgpt"], { sources: ["plan", "reset"], resetMinHours: 0.5 });
+  expect(await g.hold(g.plans[0]!)).toBe(true);
+  expect(posts(g.calls)).toEqual(["POST https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume"]);
+  expect(g.subscriptions.get(g.plans[0]!.id)!.unavailableUntil).toBeNull();
+});
+
+test("a spent five-hour window is not held until a nearly full weekly window resets", async () => {
+  const g = gatewayWithCodexPlans(["codex"], { sources: ["plan"], resetMinHours: 0 }, 99);
+  await g.hold(g.plans[0]!);
+  const heldMs = g.subscriptions.get(g.plans[0]!.id)!.unavailableUntil!.getTime() - Date.now();
+  expect(heldMs).toBeLessThan(4 * 3_600_000);
+});
+
+test("a plan whose weekly window is spent too is held until that resets", async () => {
+  const g = gatewayWithCodexPlans(["codex"], { sources: ["plan"], resetMinHours: 0 }, 100);
+  await g.hold(g.plans[0]!);
+  const heldMs = g.subscriptions.get(g.plans[0]!.id)!.unavailableUntil!.getTime() - Date.now();
+  expect(heldMs).toBeGreaterThan(100 * 3_600_000);
+});
+
+test("a retry on a ChatGPT plan goes only to a plan signed in the same way", async () => {
+  const g = gatewayWithCodexPlans(["codex", "chatgpt", "chatgpt"], { sources: ["plan"], resetMinHours: 0 });
+  const retry = (provider: string) => g.platform.nextSubscription!({ userId: "owner", provider, model: "openai/gpt-5.5", conversationId: "c" });
+  // The Codex backend's request retries on the Codex plan, which is the one that was held.
+  expect((await retry("openai-codex"))?.credentialId).toBe(g.plans[0]!.id);
+  g.subscriptions.markUnavailable(g.plans[0]!.id, new Date(Date.now() + 3_600_000), "usage_limit");
+  expect(await retry("openai-codex")).toBeUndefined();
+  // OpenAI's API request retries on a Sign in with ChatGPT plan only.
+  expect([g.plans[1]!.id, g.plans[2]!.id]).toContain((await retry("openai"))?.credentialId!);
+});

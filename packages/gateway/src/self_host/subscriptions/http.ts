@@ -9,6 +9,7 @@ import {
   SubscriptionOAuthInputError,
   SubscriptionOAuthProviderError,
   completeOAuth,
+  isChatGPTSignIn,
   startOAuth,
   type OAuthFetch,
   type SubscriptionProvider,
@@ -31,7 +32,7 @@ import { refreshStaleUsage } from "./usage.js";
 export type SubscriptionHttpDeps = {
   store: SubscriptionStore;
   fetch: OAuthFetch;
-  // Where Claude is reached for usage and banked resets.
+  // Where Claude and ChatGPT are reached for usage and banked resets.
   baseUrls?: ProviderBaseUrls;
   now?: () => Date;
   // The user's plans hosted Dari holds (on Dari and on other computers), read
@@ -159,10 +160,14 @@ async function startSession(deps: SubscriptionHttpDeps, body: Record<string, unk
   if (movingFrom !== null && (typeof movingFrom !== "string" || !movingFrom.trim())) {
     throw new HttpError(400, "moving_from must be a non-empty string.");
   }
+  // A ChatGPT plan signs in with the Codex CLI's sign-in, whose plans report
+  // usage and bank limit resets, or with Sign in with ChatGPT, whose do not.
+  const signIn = body.sign_in ?? "codex";
+  if (signIn !== "chatgpt" && signIn !== "codex") throw new HttpError(400, "sign_in must be chatgpt or codex.");
   const authorization = await startOAuth(provider as SubscriptionProvider, {
     fetch: deps.fetch,
     now,
-    agentHostId: deps.store.agentHostId(),
+    ...(signIn === "chatgpt" ? { agentHostId: deps.store.agentHostId() } : {}),
   });
   const session = deps.store.createSession(
     {
@@ -294,6 +299,8 @@ function safeMetadata(credential: SubscriptionCredential): Record<string, string
   const metadata: Record<string, string> = {};
   if (credential.accountEmail !== null) metadata.account_email = credential.accountEmail;
   if (credential.accountId !== null) metadata.account_id = credential.accountId;
+  // How a ChatGPT plan signed in: only Codex's sign-in reports usage and banks resets.
+  if (credential.provider === "openai_codex") metadata.sign_in = isChatGPTSignIn(credential.refreshToken) ? "chatgpt" : "codex";
   return metadata;
 }
 
@@ -329,7 +336,7 @@ function credentialBody(credential: SubscriptionCredential, active: boolean, now
 }
 
 function resettable(credential: SubscriptionCredential): SubscriptionCredential {
-  if (!hasBankedResets(credential)) throw new HttpError(400, "Only Claude Code plans have banked resets.");
+  if (!hasBankedResets(credential)) throw new HttpError(400, "Only Claude Code plans and ChatGPT plans signed in with Codex have banked resets.");
   return credential;
 }
 

@@ -205,6 +205,73 @@ func TestDefaultAgentSubscriptionDoesNotEnableRouterWhenAlreadyConnected(t *test
 	}
 }
 
+// A ChatGPT plan can sign in with the Codex CLI's device code instead: Dari
+// shows the code, the CLI asks for the Codex method, and completion carries no
+// authorization response.
+func TestChatGPTCodexSignInUsesTheDeviceCodeAndEmptyCompletion(t *testing.T) {
+	useTestAPIKey(t)
+	var started, completed map[string]any
+	server := newAgentTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v1/organizations/current/credentials/oauth/sessions":
+			_ = json.NewDecoder(r.Body).Decode(&started)
+			_ = json.NewEncoder(w).Encode(agentSubscriptionOAuthStart{SessionToken: "session", AuthorizationURL: "https://auth.openai.com/codex/device", UserCode: "ABCD-EFGH"})
+		case "POST /v1/organizations/current/credentials/oauth/sessions/complete":
+			_ = json.NewDecoder(r.Body).Decode(&completed)
+			w.WriteHeader(http.StatusOK)
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	var output strings.Builder
+	original := openAgentBrowser
+	openAgentBrowser = func(string) bool { return false }
+	t.Cleanup(func() { openAgentBrowser = original })
+	ctx := withChatGPTSignIn(context.Background(), "codex")
+	if err := connectAgentPersonalSubscription(ctx, codexSubscription, api.New(server.URL), strings.NewReader("\n"), &output, ""); err != nil {
+		t.Fatal(err)
+	}
+	if started["sign_in"] != "codex" {
+		t.Errorf("start = %#v", started)
+	}
+	if completed["session_token"] != "session" || completed["authorization_response"] != "" {
+		t.Fatalf("completion = %#v", completed)
+	}
+	for _, want := range []string{"ABCD-EFGH", "auth.openai.com/codex/device", "may put the account at risk"} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("output missing %q: %s", want, output.String())
+		}
+	}
+}
+
+func TestChatGPTSignInIsChosenByFlagAndDefaultsToCodexOffATerminal(t *testing.T) {
+	var none strings.Builder
+	got, err := chooseChatGPTSignIn(context.Background(), strings.NewReader(""), &none)
+	if err != nil || got.id != "codex" {
+		t.Fatalf("default = %#v, %v", got, err)
+	}
+	got, err = chooseChatGPTSignIn(withChatGPTSignIn(context.Background(), "chatgpt"), strings.NewReader(""), &none)
+	if err != nil || got.id != "chatgpt" {
+		t.Fatalf("flag = %#v, %v", got, err)
+	}
+	if _, err = chooseChatGPTSignIn(withChatGPTSignIn(context.Background(), "device"), strings.NewReader(""), &none); err == nil {
+		t.Fatal("an unknown sign-in was accepted")
+	}
+}
+
+func TestOnlyACodexSignInChatGPTPlanBanksResets(t *testing.T) {
+	plan := func(signIn string) subscriptionCredential {
+		return subscriptionCredential{OAuthProvider: codexSubscription.id, SafeMetadata: map[string]string{"sign_in": signIn}}
+	}
+	if hasBankedResets(plan("chatgpt")) || !hasBankedResets(plan("codex")) {
+		t.Error("ChatGPT plans bank resets only on the Codex sign-in")
+	}
+	if !hasBankedResets(subscriptionCredential{OAuthProvider: claudeSubscription.id}) {
+		t.Error("a Claude Code plan banks resets")
+	}
+}
+
 // A ChatGPT sign-in returns to a 127.0.0.1 address: the CLI listens there,
 // or takes the address pasted when another sign-in holds its port, and hands
 // Dari the whole address the browser landed on.
@@ -255,7 +322,7 @@ func TestChatGPTSubscriptionHandsDariTheAddressItsSignInLandsOn(t *testing.T) {
 				stdin = landed + "\n"
 			}
 			var output strings.Builder
-			if err := connectAgentPersonalSubscription(context.Background(), codexSubscription, api.New(server.URL), strings.NewReader(stdin), &output, ""); err != nil {
+			if err := connectAgentPersonalSubscription(withChatGPTSignIn(context.Background(), "chatgpt"), codexSubscription, api.New(server.URL), strings.NewReader(stdin), &output, ""); err != nil {
 				t.Fatal(err)
 			}
 			if completed["session_token"] != "session" || completed["authorization_response"] != landed {

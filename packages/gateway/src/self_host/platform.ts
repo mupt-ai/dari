@@ -14,7 +14,7 @@ import {
   SELF_HOSTED_ORGANIZATION_ID,
   type SelfHostedResolverDeps,
 } from "./resolve.js";
-import { planAccount, type SubscriptionStore } from "./subscriptions/index.js";
+import { isChatGPTSignIn, planAccount, type SubscriptionStore } from "./subscriptions/index.js";
 import { refreshedAccessToken } from "./subscriptions/access.js";
 import { hasBankedResets, providerBaseUrls, recoverHeldPlans } from "./subscriptions/resets.js";
 
@@ -51,9 +51,16 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
     },
     async nextSubscription(request) {
       const plan = subscriptionOAuthProviderFor(request.provider, "subscription");
-      const only = request.linkGrantId === undefined
+      let only = request.linkGrantId === undefined
         ? undefined
         : deps.links.credentialIds(request.linkGrantId);
+      if (plan === "openai_codex") {
+        // The retry is built for one sign-in's endpoint, OpenAI's API or the
+        // Codex backend, so only a plan signed in the same way can take it over.
+        const pool = only === undefined ? deps.subscriptions.list(plan) : deps.subscriptions.withIds(only, plan);
+        only = new Set(pool.filter((credential) => isChatGPTSignIn(credential.refreshToken) === (request.provider === "openai"))
+          .map((credential) => credential.id));
+      }
       const next = plan === null
         ? null
         : deps.subscriptions.selectCredential(plan, request.conversationId, new Date(), only, request.model);
@@ -71,10 +78,11 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
       }
       const another = deps.subscriptions.markUnavailable(credentialId, limit.resetsAt, limit.reason);
       if (linkGrantId === undefined) {
-        // With no other plan left, the owner's Claude Code plans may come
-        // back early by spending a banked reset (resets.ts).
+        // The owner's plans may come back early: from the provider's own
+        // report, or by spending a banked reset (resets.ts).
         const held = deps.subscriptions.get(credentialId);
-        if (held === null || held.owner !== null || !hasBankedResets(held) || another) return another;
+        if (held === null || held.owner !== null || !hasBankedResets(held)) return another;
+        if (held.provider === "anthropic_claude_code" && another) return another;
         return await recoverHeldPlans({
           store: deps.subscriptions,
           fetch: deps.fetch,

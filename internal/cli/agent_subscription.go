@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,7 +32,6 @@ type agentSubscriptionProvider struct {
 // through Dari, shown before the sign-in.
 var subscriptionTerms = map[string]string{
 	"anthropic_claude_code": "Anthropic allows Claude plans only in Claude Code and its own apps, and may suspend accounts used otherwise. Dari serves this plan only to Claude Code, but it holds the sign-in and pools accounts itself.",
-	"openai_codex":          "This uses OpenAI's Sign in with ChatGPT. Requests count toward your ChatGPT plan's limits, which your other apps share.",
 	"xai_grok":              "xAI's terms bar making your account available to other software. Using a Grok plan through Dari may put the account at risk.",
 	"meta_muse":             "Meta limits this plan to Muse Code and bars gateways. Using it through Dari may put the account at risk.",
 	"opencode_go":           "OpenCode Go is meant for coding agents, for your own use only.",
@@ -39,7 +39,8 @@ var subscriptionTerms = map[string]string{
 
 var (
 	claudeSubscription = agentSubscriptionProvider{"anthropic_claude_code", "Claude Code", "anthropic", "Anthropic", false, "https://claude.ai/upgrade", "https://claude.ai/settings/billing", false}
-	// ChatGPT signs in with Sign in with ChatGPT, to a loopback the CLI listens on.
+	// ChatGPT signs in with Sign in with ChatGPT, to a loopback the CLI listens
+	// on, or with the Codex CLI's device code (chatgptSignIns).
 	codexSubscription = agentSubscriptionProvider{"openai_codex", "ChatGPT", "openai", "OpenAI", false, "https://chatgpt.com/#pricing", "https://chatgpt.com/#settings/Account", false}
 	// Muse Code subscriptions serve only Muse Code.
 	museSubscription = agentSubscriptionProvider{"meta_muse", "Muse Code", "meta", "Meta", true, "https://accountscenter.meta.com/muse_code/", "https://accountscenter.meta.com/muse_code/", false}
@@ -52,6 +53,52 @@ var (
 	// `vercel token-pass`, and serves only Vercel's featured models.
 	vercelTokenPassSubscription = agentSubscriptionProvider{"vercel_token_pass", "Vercel Token Pass", "vercel-token-pass", "Vercel", false, "https://vercel.com/get/token-pass", "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Ftoken-pass", true}
 )
+
+// chatgptSignIn is one way to sign in a ChatGPT plan on this computer. The
+// gateway serves it from OpenAI's public API or the Codex backend, and only
+// the Codex backend reports usage and banks limit resets.
+type chatgptSignIn struct {
+	id, label, description, terms string
+}
+
+var chatgptSignIns = []chatgptSignIn{
+	{"codex", "Codex", "The Codex CLI's sign-in. It shows usage limits and banked resets.",
+		"This signs in as the Codex CLI, which OpenAI offers for Codex. Using it through Dari may put the account at risk."},
+	{"chatgpt", "Sign In With ChatGPT", "OpenAI's sign-in for apps on your computer. It shows no usage limits or banked resets.",
+		"This uses OpenAI's Sign in with ChatGPT. Requests count toward your ChatGPT plan's limits, which your other apps share."},
+}
+
+type chatgptSignInKey struct{}
+
+// withChatGPTSignIn carries `--sign-in` to the connect that needs it.
+func withChatGPTSignIn(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, chatgptSignInKey{}, id)
+}
+
+// chooseChatGPTSignIn is `--sign-in` when given, else the picker in a
+// terminal, else Codex, the first.
+func chooseChatGPTSignIn(ctx context.Context, stdin io.Reader, stderr io.Writer) (chatgptSignIn, error) {
+	if id, _ := ctx.Value(chatgptSignInKey{}).(string); id != "" {
+		i := slices.IndexFunc(chatgptSignIns, func(s chatgptSignIn) bool { return s.id == id })
+		if i < 0 {
+			return chatgptSignIn{}, fmt.Errorf("--sign-in must be chatgpt or codex, got %q", id)
+		}
+		return chatgptSignIns[i], nil
+	}
+	if !agentInputIsTerminal(stdin) {
+		return chatgptSignIns[0], nil
+	}
+	options := make([]agentChoiceOption, len(chatgptSignIns))
+	for i, signIn := range chatgptSignIns {
+		options[i] = agentChoiceOption{label: signIn.label, description: signIn.description}
+	}
+	options[0].label += " (Default)"
+	choice, err := runAgentChoiceTUI(stdin, stderr, "How Should ChatGPT Sign In?", nil, options)
+	if err != nil {
+		return chatgptSignIn{}, err
+	}
+	return chatgptSignIns[choice], nil
+}
 
 // OpenCode, Pi, OpenClaw, and Hermes Agent use the organization's default
 // router, but their subscription decision is per user and launcher, not
@@ -151,22 +198,13 @@ func subscriptionLabel(subscription subscriptionCredential, showProvider bool, c
 		if plan := subscriptionPlan(subscription); plan != "" {
 			label += " " + ansiGray + plan + ansiReset
 		}
-		return label + subscriptionWhere(subscription)
+		return label
 	}
 	kind := padRight(subscriptionProviderFor(subscription.OAuthProvider).name, columns.provider)
 	if columns.plan > 0 {
 		kind += " " + padRight(subscriptionPlan(subscription), columns.plan)
 	}
-	return padRight(kind, columns.name) + subscriptionName(subscription) + subscriptionWhere(subscription)
-}
-
-// subscriptionWhere tags a plan on this computer where hosted plans list
-// too: "Local".
-func subscriptionWhere(subscription subscriptionCredential) string {
-	if subscription.place != placeComputer {
-		return ""
-	}
-	return " " + ansiGray + placeNames[subscription.place] + ansiReset
+	return padRight(kind, columns.name) + subscriptionName(subscription)
 }
 
 func padRight(text string, width int) string {

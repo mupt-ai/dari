@@ -1,4 +1,5 @@
 import type { Source } from "../models/sources.js";
+import type { CloudPlanKind } from "../models/subscriptions.js";
 import type { ActivityPlatform } from "../activity/http.js";
 import type {
   Provider,
@@ -116,8 +117,8 @@ export type GatewayPlatform = {
  * with `linkTokenGrant` (live, within its budget) and serves it the default
  * router on only the grant's subscriptions, never an API key or credits, and
  * sets `link_grant_id` and `link_models`. It fails the request with 424
- * `subscription_exhausted` (and `resets_at`), `subscription_client_mismatch`,
- * or `model_not_granted` when no granted plan can serve. A revoked grant's
+ * `subscription_exhausted` (and `resets_at`) or `model_not_granted` when no
+ * granted plan can serve. A revoked grant's
  * tokens stop at once.
  */
 export type LinkPlatform = {
@@ -275,8 +276,6 @@ export type LinkApprovalPage = {
    * a user who signed in with one, so their plans follow them to any browser.
    */
   signIn?: LinkSignIn;
-  /** The kinds of plan a user can connect on the page, in the order offered. */
-  connectable: readonly SubscriptionKind[];
   /** The providers and gateways a user can add an API key for, in the order offered. */
   keyProviders: readonly LinkKeyProvider[];
   /**
@@ -288,7 +287,7 @@ export type LinkApprovalPage = {
   /** The plans this user connected and the API keys they added, which an approval chooses among. */
   subscriptions(subject: string): Promise<LinkSubscription[]>;
   /** Start the provider's sign-in for a plan of this kind. */
-  startConnect(kind: SubscriptionKind): Promise<LinkConnect>;
+  startConnect(kind: CloudPlanKind): Promise<LinkConnect>;
   /**
    * Finish a sign-in `startConnect` began: with the code the provider showed
    * the user, or for a provider that shows the user a code to enter, with

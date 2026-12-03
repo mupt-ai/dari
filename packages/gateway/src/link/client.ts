@@ -53,21 +53,19 @@
 
 export type LinkPlan = {
   id: string;
-  // A plan kind such as "openai_codex", or "api_key" for an API key the user added.
+  // A plan kind such as "vercel_token_pass", or "api_key" for an API key the user added.
   kind: string;
-  // What to call it on screen: "Claude", "ChatGPT", "OpenRouter".
+  // What to call it on screen: "Vercel Token Pass", "OpenRouter".
   title: string;
   // For an API key: the model provider or gateway it is a key for, such as "openrouter".
   provider?: string;
   // For a gateway's API key: it serves any model named with this prefix, such
   // as "openrouter/" for `openrouter/anthropic/claude-sonnet-4.5`; `models` lists none.
   model_prefix?: string;
-  // Such as "ChatGPT Plus/Pro".
+  // Such as "Vercel Token Pass".
   plan: string;
   label: string;
   account_email: string | null;
-  // "any_app", or the one client the plan serves, such as "claude_code_only".
-  serves: string;
   unavailable_until: string | null;
   // Quota windows the plan last reported, shortest first; empty when unknown.
   usage: Array<{ window_minutes: number; utilization: number; resets_at: string; model_family?: "fable" }>;
@@ -80,7 +78,7 @@ export type LinkPlan = {
   // month renews; both null when it has none.
   monthly_limit_usd: number | null;
   limit_resets_at: string | null;
-  // The models the plan serves its clients now: the name a request uses, and the display name.
+  // The models the plan serves now: the name a request uses, and the display name.
   models: LinkModel[];
 };
 
@@ -100,11 +98,11 @@ export type LinkGrant = {
   state: "ready" | "budget_limit";
   availableAt: string | null;
   plans: LinkPlan[];
-  // The models a plain API client can name now.
+  // The models a request can name now.
   models: LinkModel[];
   // The connections page, where the user manages this connection.
   manageUrl: string;
-  // Whether `dari/routing` serves a plain API client now.
+  // Whether `dari/routing` serves the app now.
   routes: boolean;
 };
 
@@ -185,10 +183,9 @@ export async function registerClient(
 
 /**
  * The approval URL to send the user to, with a fresh PKCE verifier and state.
- * `clients` names the clients the app runs, such as `claude_code`, so the
- * user can grant plans that serve only those. `plans` limits the page to
- * those plan kinds, such as `openai_codex`, or `"supported"`. `purposes` says what the app does
- * with each audience's plans, shown beside them. The user shares at most one
+ * `plans` limits the page to those plan kinds, such as `vercel_token_pass`, or
+ * `"supported"`. `purposes.any_app` says what the app does with the plans,
+ * shown beside them. The user shares at most one
  * account per provider unless `allowPooling`. `grantId` (update mode)
  * opens the page on that existing grant: the user changes its plans in place,
  * its id and tokens stay, and the new code redeems for more tokens of it.
@@ -217,7 +214,6 @@ export async function createLinkToken(
       secret: args.clientSecret,
       ...(args.redirectUri ? { redirect_uri: args.redirectUri } : {}),
       ...(args.plans?.length ? { plans: args.plans } : {}),
-      ...(args.clients?.length ? { client: args.clients } : {}),
       ...(args.keyProviders?.length ? { key_providers: args.keyProviders } : {}),
       ...(args.purposes ? { purposes: args.purposes } : {}),
       ...(args.allowPooling ? { allow_pooling: true } : {}),
@@ -233,16 +229,15 @@ export type AuthorizeOptions = {
   clientId: string;
   redirectUri: string;
   state?: string;
-  clients?: string[];
-  // Plan kinds to offer, such as ["openai_codex", "api_key"], or "supported"
-  // for ChatGPT, Grok, OpenCode Go, Vercel Token Pass and every API key; omit to offer every kind.
+  // Plan kinds to offer, such as ["vercel_token_pass", "api_key"], or "supported"
+  // for every plan and API key Link offers, as omitting it does.
   plans?: string[] | "supported";
   // The providers and gateways whose API keys the app can use, such as
   // ["anthropic", "openrouter"]; omit to offer every one.
   keyProviders?: string[];
-  purposes?: { any_app?: string; claude_code?: string; muse_code?: string };
-  // Let the user share several accounts of one provider, such as two Claude
-  // plans, which Dari pools; by default they share at most one per provider.
+  purposes?: { any_app?: string };
+  // Let the user share several accounts of one provider, such as two
+  // Vercel Token Passes, which Dari pools; by default they share at most one per provider.
   allowPooling?: boolean;
   grantId?: string;
   // `web_message` posts the result to the window that opened the page.
@@ -272,7 +267,6 @@ function authorizationUrl(args: AuthorizeOptions & { codeChallenge: string; stat
     code_challenge_method: "S256",
     scope: "route",
     ...(args.responseMode === "web_message" ? { response_mode: "web_message" } : {}),
-    ...(args.clients?.length ? { client: args.clients.join(" ") } : {}),
     ...(args.plans?.length ? { plans: [args.plans].flat().join(" ") } : {}),
     ...(args.keyProviders?.length ? { key_providers: args.keyProviders.join(" ") } : {}),
     ...(args.allowPooling ? { allow_pooling: "true" } : {}),

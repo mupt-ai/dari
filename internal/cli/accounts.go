@@ -247,7 +247,7 @@ func (page accountsPage) run(ctx context.Context, stdin io.Reader, stderr io.Wri
 	showAgentLoading(stderr, "Loading accounts")
 	for {
 		if stale {
-			// OpenCode Go reports plan usage only when asked.
+			// Vercel Token Pass reports plan usage only when asked.
 			if err := page.client.Do(ctx, http.MethodGet, "/v1/organizations/current/credentials?refresh_usage=true", nil, &raw); err != nil {
 				return result, api.HumanError(err)
 			}

@@ -182,9 +182,9 @@ func TestSubscriptionConnectAddsAnotherOrReconnectsOne(t *testing.T) {
 		args []string
 		want map[string]any
 	}{
-		{[]string{"codex"}, map[string]any{"provider": "openai_codex"}},
-		// Muse Code lives on this computer by default; --on dari keeps it hosted.
-		{[]string{"muse-code", "--on", "dari"}, map[string]any{"provider": "meta_muse"}},
+		// A Cloud plan connects on Dari by default.
+		{[]string{"vercel-token-pass"}, map[string]any{"provider": "vercel_token_pass"}},
+		{[]string{"vercel-token-pass", "--on", "dari"}, map[string]any{"provider": "vercel_token_pass"}},
 		{
 			[]string{"muse-code", "--reconnect", "meta_muse_oauth_token"},
 			map[string]any{"provider": "meta_muse", "credential_name": "META_MUSE_OAUTH_TOKEN"},

@@ -97,7 +97,12 @@ test("Codex is told how to bring an out-of-date /model menu up to date", async (
 // (GPT's, on a ChatGPT plan as on a key), else its whole window. Coding agents
 // compact against this window.
 test("the catalog lists each model's context window, not a default", async () => {
-  const gateway = await startStubGateway({ plans: ["openai_codex"], keys: ["anthropic"], owner: "gateway" });
+  const gateway = await startStubGateway({
+    plans: ["openai_codex"],
+    keys: ["anthropic"],
+    owner: "gateway",
+    models: ["anthropic/claude-sonnet-5-5", "openai/gpt-6.2-astra"],
+  });
   stop = gateway.stop;
   const response = await fetch(`${gateway.baseUrl}/v1/models`, { headers: { authorization: `Bearer ${gateway.gatewayKey}` } });
   const { models } = (await response.json()) as { models: Array<{ slug: string; context_window: number }> };

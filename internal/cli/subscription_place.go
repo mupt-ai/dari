@@ -59,6 +59,11 @@ var placeOptions = map[subscriptionPlace]agentChoiceOption{
 	placeDari:     {label: "Cloud", description: "Works everywhere, including Link apps and cloud agents"},
 }
 
+// cloudPlans are the plans hosted Dari may hold (Cloud); every other plan
+// connects only on this computer. The gateway's CLOUD_PLAN_KINDS lists the
+// same.
+var cloudPlans = map[string]bool{vercelTokenPassSubscription.id: true}
+
 // parseSubscriptionPlace reads --on: cloud or local, with dari and computer
 // kept as aliases for scripts.
 func parseSubscriptionPlace(value string) (subscriptionPlace, error) {
@@ -73,23 +78,18 @@ func parseSubscriptionPlace(value string) (subscriptionPlace, error) {
 	return "", fmt.Errorf("--on must be cloud or local, got %q", value)
 }
 
-// defaultSubscriptionPlace keeps Claude Code and Muse Code plans on this
-// computer and every other plan on Dari.
-func defaultSubscriptionPlace(provider agentSubscriptionProvider) subscriptionPlace {
-	if provider.id == claudeSubscription.id || provider.id == museSubscription.id {
-		return placeComputer
-	}
-	return placeDari
-}
-
-// subscriptionPlaces are the places in the order offered: the provider's
-// default first.
+// subscriptionPlaces are the places a plan can live, in the order offered:
+// a Cloud plan on Dari first, and every other plan only on this computer.
 func subscriptionPlaces(provider agentSubscriptionProvider) []subscriptionPlace {
-	first := defaultSubscriptionPlace(provider)
-	if first == placeComputer {
-		return []subscriptionPlace{placeComputer, placeDari}
+	if !cloudPlans[provider.id] {
+		return []subscriptionPlace{placeComputer}
 	}
 	return []subscriptionPlace{placeDari, placeComputer}
+}
+
+// errNotOnCloud is the refusal for a plan Dari may not hold.
+func errNotOnCloud(provider agentSubscriptionProvider) error {
+	return fmt.Errorf("%s plans can no longer be connected on Dari's cloud; connect it on this computer with --on local", provider.name)
 }
 
 // placeNames are the places as the user sees them.
@@ -98,11 +98,15 @@ var placeNames = map[subscriptionPlace]string{placeDari: "Cloud", placeComputer:
 // chooseSubscriptionPlace is --on when given, else the picker in a terminal,
 // else the provider's default.
 func chooseSubscriptionPlace(stdin io.Reader, stderr io.Writer, provider agentSubscriptionProvider, flag string) (subscriptionPlace, error) {
-	if flag != "" {
-		return parseSubscriptionPlace(flag)
-	}
 	places := subscriptionPlaces(provider)
-	if !agentInputIsTerminal(stdin) {
+	if flag != "" {
+		place, err := parseSubscriptionPlace(flag)
+		if err == nil && !slices.Contains(places, place) {
+			return "", errNotOnCloud(provider)
+		}
+		return place, err
+	}
+	if len(places) == 1 || !agentInputIsTerminal(stdin) {
 		return places[0], nil
 	}
 	agentSubtitle = "Where your plans live"
@@ -310,10 +314,11 @@ func computerSubscriptions(ctx context.Context, stderr io.Writer, lenient bool) 
 	return plans, client, nil
 }
 
-// hasBankedResets reports whether the plan's provider banks limit resets.
+// hasBankedResets reports whether the plan banks limit resets: a ChatGPT or
+// Claude Code plan that still serves.
 func hasBankedResets(subscription subscriptionCredential) bool {
 	provider := subscriptionProviderFor(subscription.OAuthProvider)
-	return provider == codexSubscription || provider == claudeSubscription
+	return !subscription.CloudRemoved && (provider == codexSubscription || provider == claudeSubscription)
 }
 
 // placedSubscription is one plan wherever it lives, as the subscription

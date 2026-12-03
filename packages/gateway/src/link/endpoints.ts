@@ -63,8 +63,8 @@ import { isReasoningEffort, providerForModel } from "@mupt-ai/dari-router/policy
 
 import { bearerToken } from "../http/auth.js";
 import { errorResponse, HttpError } from "../http/errors.js";
-import { linkUnavailableError, modelNotGranted, mostTelling, noSuchModel, SUBSCRIPTION_PLAN_LABELS } from "./errors.js";
-import { modelSubscriptions, subscriptionClient } from "../models/subscriptions.js";
+import { linkUnavailableError, modelNotGranted, noSuchModel, SUBSCRIPTION_PLAN_LABELS } from "./errors.js";
+import { CLOUD_PLAN_KINDS, modelSubscriptions, type CloudPlanKind } from "../models/subscriptions.js";
 import type {
   GatewayPlatform,
   LinkApp,
@@ -99,8 +99,7 @@ import { catalogModelFor } from "./grant_access.js";
 import { registeredRedirect } from "./grants.js";
 import { planProperties } from "./service.js";
 import { requestTags } from "../runtime/request_tags.js";
-import type { ClientHarness, ResolvedRouter, SubscriptionKind } from "../types.js";
-import { CLIENT_HARNESSES } from "../harnesses/index.js";
+import type { ResolvedRouter } from "../types.js";
 import { parseJsonRequest } from "../ingress/json.js";
 import { DARI_MARK, ICONS, linkLogo } from "./assets.js";
 import { GEIST_WOFF2 } from "./font.js";
@@ -162,19 +161,14 @@ const CHILD_TOKEN_MAX_SECONDS = 12 * 60 * 60;
 const MAX_MODEL_CHARS = 200;
 const MAX_PURPOSE_CHARS = 200;
 const MAX_CHILD_MODELS = 16;
-const PLAN_KINDS = Object.keys(SUBSCRIPTION_PLAN_LABELS) as SubscriptionKind[];
+// Link offers only Cloud plans, the ones hosted Dari may hold, and API keys.
+const PLAN_KINDS: readonly CloudPlanKind[] = CLOUD_PLAN_KINDS;
 // An API key, as a kind an app asks for in `plans` and reads on a grant.
 const API_KEY = "api_key";
-type OfferKind = SubscriptionKind | typeof API_KEY;
+type OfferKind = CloudPlanKind | typeof API_KEY;
 const OFFER_KINDS: readonly OfferKind[] = [...PLAN_KINDS, API_KEY];
-// `plans=supported` offers the plans whose providers clearly allow use in
-// other apps, and every API key.
+// `plans=supported` offers every plan Link can, and every API key.
 const SUPPORTED = "supported";
-const SUPPORTED_KINDS: readonly OfferKind[] = ["openai_codex", "xai_grok", "opencode_go", "vercel_token_pass", API_KEY];
-// Who a plan serves, as `serves` on a grant and as `purpose_<audience>` on
-// the authorize request.
-type PlanAudience = "any_app" | "claude_code" | "muse_code";
-const PLAN_AUDIENCES: readonly PlanAudience[] = ["any_app", "claude_code", "muse_code"];
 
 export const LINK_ROUTE_PREFIX = "/v1/link/";
 const LINK_TOKEN_CREATE_PATH = "/v1/link/link_token/create";
@@ -295,8 +289,7 @@ function managedGrantBody(grant: LinkManagedGrant) {
 // A plan or key the user can grant, as the grant body names its plans.
 function planBody(plan: LinkSubscription) {
   const keyFor = plan.apiKeyProvider;
-  const kind = plan.provider as SubscriptionKind;
-  const client = keyFor === undefined ? subscriptionClient(kind) : undefined;
+  const kind = plan.provider as CloudPlanKind;
   return {
     id: plan.id,
     kind: keyFor === undefined ? kind : API_KEY,
@@ -305,7 +298,6 @@ function planBody(plan: LinkSubscription) {
     plan: keyFor === undefined ? SUBSCRIPTION_PLAN_LABELS[kind] ?? kind : `${plan.name} API Key`,
     label: planLabel(plan),
     account_email: plan.accountEmail,
-    serves: client === undefined ? "any_app" : `${client}_only`,
   };
 }
 
@@ -739,7 +731,7 @@ async function token(platform: GatewayPlatform, link: LinkPlatform, request: Req
  * model is checked at mint: one the grant cannot serve refuses the whole
  * mint with `invalid_target`, and `error_code` (with `resets_at` when known)
  * says why as a request would: `model_not_granted`, `subscription_exhausted`,
- * `grant_budget_exhausted`, or `subscription_client_mismatch`.
+ * or `grant_budget_exhausted`.
  */
 async function childToken(
   platform: GatewayPlatform,
@@ -794,14 +786,10 @@ async function childToken(
     if (error.code === "grant_revoked" || error.code === "link_token_expired") return refusedWith("invalid_grant", error);
     return oauthError("invalid_grant", "subject_token must be a live access token of this client's grant.");
   }
-  // The model must be one the grant serves some client now, by the names a
-  // request may use (a catalog id, its bare form, or a dated snapshot), at a
-  // level it offers.
-  const resolved = await Promise.all(
-    [undefined, ...detail.subscriptions.map((plan) => subscriptionClient(plan.provider as SubscriptionKind))]
-      .map(async (harness) => await servedRouterOrRefusal(platform, subjectToken, harness)),
-  );
-  const served = resolved.filter((router): router is ResolvedRouter => !(router instanceof HttpError));
+  // The model must be one the grant serves now, by the names a request may
+  // use (a catalog id, its bare form, or a dated snapshot), at a level it offers.
+  const resolved = await servedRouterOrRefusal(platform, subjectToken);
+  const served = resolved instanceof HttpError ? [] : [resolved];
   // Why a name the grant does not serve now is not served: no such model, the
   // plans or keys serving it are at a limit, or the grant holds none.
   const whyNot = (name: string): HttpError => {
@@ -809,14 +797,10 @@ async function childToken(
     const known = catalogModelFor(name, CANONICAL_MODELS.map((entry) => entry.id))
       ?? (isGatewayModel(name) ? name : null);
     if (known === null) return noSuchModel(name);
-    // Each client's reason, and a grant no client is served says why as a
-    // request would: the most telling of them, whichever client it is for.
-    const causes = served.flatMap((router) => {
-      const cause = router.link_unavailable?.[known] ?? router.link_unavailable?.[providerForModel(known)];
-      return cause === undefined ? [] : [linkUnavailableError(cause)];
-    });
-    if (served.length === 0) causes.push(...resolved.filter((router): router is HttpError => router instanceof HttpError));
-    return mostTelling(causes) ?? modelNotGranted(known);
+    // Why as a request would say it, and a grant that serves nothing says why.
+    if (resolved instanceof HttpError) return resolved;
+    const cause = resolved.link_unavailable?.[known] ?? resolved.link_unavailable?.[providerForModel(known)];
+    return cause === undefined ? modelNotGranted(known) : linkUnavailableError(cause);
   };
   const servable = [...new Set(served.flatMap((router) => router?.link_models ?? []))];
   // A gateway the grant holds a key for serves any model of its own, by full id.
@@ -960,21 +944,14 @@ async function tokenResponse(platform: GatewayPlatform, link: LinkPlatform, requ
 }
 
 /**
- * What a grant lets its app do: each granted plan, which clients it serves,
- * its quota, and the models it serves now, by the names a request uses.
- * `models` is what a plain API client (anything but Claude Code or Muse Code)
- * can name, and `routes` whether `dari/routing` serves it.
+ * What a grant lets its app do: each granted plan, its quota, and the models
+ * it serves now, by the names a request uses, and `routes` whether
+ * `dari/routing` serves it.
  */
 async function grantBody(platform: GatewayPlatform, request: Request, accessToken: string, detail: LinkGrantDetail) {
   const now = Date.now();
-  const kinds = detail.subscriptions
-    .filter((subscription) => subscription.apiKeyProvider === undefined)
-    .map((subscription) => subscription.provider as SubscriptionKind);
-  const clients = new Set<ClientHarness | undefined>([undefined, ...kinds.map(subscriptionClient)]);
-  const served = new Map<ClientHarness | undefined, ResolvedRouter | null>();
-  for (const client of clients) served.set(client, await servedRouter(platform, accessToken, client));
-  const models = (router: ResolvedRouter | null | undefined) => router?.link_models ?? router?.enabled_models ?? [];
-  const plain = served.get(undefined);
+  const served = await servedRouter(platform, accessToken);
+  const servedModels = served?.link_models ?? served?.enabled_models ?? [];
   return {
     grant_id: detail.id,
     client_id: detail.clientId,
@@ -995,15 +972,14 @@ async function grantBody(platform: GatewayPlatform, request: Request, accessToke
     plans: detail.subscriptions.map((subscription) => {
       // An API key serves its provider's models to any app.
       const keyFor = subscription.apiKeyProvider;
-      const kind = subscription.provider as SubscriptionKind;
-      const client = keyFor === undefined ? subscriptionClient(kind) : undefined;
+      const kind = subscription.provider as CloudPlanKind;
       const spend = detail.spend.find((entry) => entry.credentialId === subscription.id);
       const monthlyUsd = spend?.monthlyUsd ?? null;
       return {
         ...planState(subscription, spend, now),
         id: subscription.id,
         kind: keyFor === undefined ? kind : API_KEY,
-        // What to call it on screen: "Claude", "ChatGPT", "OpenRouter".
+        // What to call it on screen: "Vercel Token Pass", "OpenRouter".
         title: keyFor === undefined ? KINDS[kind]?.name ?? kind : subscription.name,
         ...(keyFor === undefined ? {} : { provider: keyFor }),
         // A gateway key serves any model named with this prefix; `models` lists none.
@@ -1011,7 +987,6 @@ async function grantBody(platform: GatewayPlatform, request: Request, accessToke
         plan: keyFor === undefined ? SUBSCRIPTION_PLAN_LABELS[kind] ?? kind : `${subscription.name} API Key`,
         label: planLabel(subscription),
         account_email: subscription.accountEmail,
-        serves: client === undefined ? "any_app" : `${client}_only`,
         unavailable_until: subscription.unavailableUntil,
         usage: subscription.usage.map((window) => ({
           ...(window.modelFamily === undefined ? {} : { model_family: window.modelFamily }),
@@ -1025,14 +1000,14 @@ async function grantBody(platform: GatewayPlatform, request: Request, accessToke
         monthly_limit_usd: monthlyUsd,
         limit_resets_at: monthlyUsd === null ? null : nextMonthStart(new Date(now)).toISOString(),
         // A key's provider's models; a plan's are the ones it has an offering
-        // of, whoever makes them (every OpenCode Go model is another maker's).
-        models: models(served.get(client))
+        // of, whoever makes them (every Vercel Token Pass model is another maker's).
+        models: servedModels
           .filter((model) => keyFor === undefined ? modelSubscriptions(model).includes(kind) : providerForModel(model) === keyFor)
           .map(namedModel),
       };
     }),
-    models: models(plain).map(namedModel),
-    routes: (plain?.enabled_models.length ?? 0) > 0,
+    models: servedModels.map(namedModel),
+    routes: (served?.enabled_models.length ?? 0) > 0,
   };
 }
 
@@ -1077,33 +1052,20 @@ function namedModel(model: string): { id: string; name: string } {
 // A person's name for a plan: their label, else the account, else the plan.
 function planLabel(subscription: LinkSubscription): string {
   if (subscription.apiKeyProvider !== undefined) return subscription.label ?? subscription.name;
-  const kind = subscription.provider as SubscriptionKind;
+  const kind = subscription.provider as CloudPlanKind;
   return subscription.label ?? subscription.accountEmail ?? SUBSCRIPTION_PLAN_LABELS[kind] ?? kind;
 }
 
-// What the default router serves this token for a client right now.
-async function servedRouter(
-  platform: GatewayPlatform,
-  accessToken: string,
-  clientHarness: ClientHarness | undefined,
-): Promise<ResolvedRouter | null> {
-  const served = await servedRouterOrRefusal(platform, accessToken, clientHarness);
+// What the default router serves this token right now.
+async function servedRouter(platform: GatewayPlatform, accessToken: string): Promise<ResolvedRouter | null> {
+  const served = await servedRouterOrRefusal(platform, accessToken);
   return served instanceof HttpError ? null : served;
 }
 
-// The same, or the 424 that says why the grant serves that client nothing now.
-async function servedRouterOrRefusal(
-  platform: GatewayPlatform,
-  accessToken: string,
-  clientHarness: ClientHarness | undefined,
-): Promise<ResolvedRouter | HttpError> {
+// The same, or the 424 that says why the grant serves nothing now.
+async function servedRouterOrRefusal(platform: GatewayPlatform, accessToken: string): Promise<ResolvedRouter | HttpError> {
   try {
-    return await platform.resolveRouter({
-      routerId: DEFAULT_ROUTER_ALIAS,
-      apiKey: accessToken,
-      provisional: true,
-      ...(clientHarness ? { clientHarness } : {}),
-    });
+    return await platform.resolveRouter({ routerId: DEFAULT_ROUTER_ALIAS, apiKey: accessToken, provisional: true });
   } catch (error) {
     if (error instanceof HttpError && error.status === 424) return error;
     throw error;
@@ -1154,9 +1116,9 @@ function oauthError(
  * opens Link with it and gets back a code, which the server redeems with its
  * secret alone: no state or PKCE for the app to keep. JSON body:
  * `client_id`, `secret` (or HTTP Basic), and optionally `redirect_uri` (one
- * the app registered; default its first), `plans`, `client`, `key_providers`
- * (arrays), `purposes` ({ any_app, claude_code, muse_code }), `allow_pooling`
- * (true), and `grant_id` for update mode.
+ * the app registered; default its first), `plans`, `key_providers` (arrays),
+ * `purposes` ({ any_app }), `allow_pooling` (true), and `grant_id` for update
+ * mode.
  */
 async function createLinkToken(link: LinkPlatform, request: Request): Promise<Response> {
   let body: Record<string, unknown>;
@@ -1174,17 +1136,15 @@ async function createLinkToken(link: LinkPlatform, request: Request): Promise<Re
     return Array.isArray(value) ? value.filter((item) => typeof item === "string").join(" ") : typeof value === "string" ? value : "";
   };
   const purposes = typeof body.purposes === "object" && body.purposes !== null ? body.purposes as Record<string, unknown> : {};
+  const purpose = purposes.any_app;
   const fields: Record<string, string> = {
     client_id: app.clientId,
     redirect_uri: typeof body.redirect_uri === "string" ? body.redirect_uri : app.redirectUris[0] ?? "",
     ...(list("plans") ? { plans: list("plans") } : {}),
-    ...(list("client") ? { client: list("client") } : {}),
     ...(list("key_providers") ? { key_providers: list("key_providers") } : {}),
     ...(body.allow_pooling === true ? { allow_pooling: "true" } : {}),
     ...(typeof body.grant_id === "string" ? { grant_id: body.grant_id } : {}),
-    ...Object.fromEntries(PLAN_AUDIENCES.flatMap((audience) =>
-      typeof purposes[audience] === "string" ? [[`purpose_${audience}`, purposes[audience] as string]] : []
-    )),
+    ...(typeof purpose === "string" ? { purpose_any_app: purpose } : {}),
   };
   // Exactly a registered URI, which the code exchange tries; then the same
   // checks the approval page makes, so a bad request fails here.
@@ -1240,14 +1200,12 @@ type AuthorizeRequest = {
   // Post the result to the opener instead of redirecting.
   webMessage: boolean;
   codeChallenge: string;
-  // The clients the app runs: a plan limited to one serves the app only then.
-  clients: ClientHarness[];
   // The plan kinds, and `api_key` for API keys, the app asks to connect; null offers every kind.
   plans: OfferKind[] | null;
   // The providers and gateways whose API keys the app can use; null is every one.
   keyProviders: string[] | null;
-  // What the app says it does with each audience's plans, shown beside them.
-  purposes: Partial<Record<PlanAudience, string>>;
+  // What the app says it does with the plans, shown beside them.
+  purpose: string | undefined;
   // Whether the user may share several accounts of one provider, which Dari
   // then pools; by default one per provider.
   allowPooling: boolean;
@@ -1306,13 +1264,7 @@ async function authorizeRequest(link: LinkPlatform, params: URLSearchParams): Pr
   if (scope !== null && scope.trim() !== "" && scope.trim() !== LINK_SCOPE) {
     return badRequest(`The only scope is ${LINK_SCOPE}.`);
   }
-  const clients = listParam(params.get("client"));
-  // The clients an app can say it runs. Claude Code and Muse Code plans serve
-  // only an app that runs those.
-  if (!clients.every((client) => CLIENT_HARNESSES.includes(client))) {
-    return badRequest(`client lists the clients the app runs: ${CLIENT_HARNESSES.join(", ")}.`);
-  }
-  const plans = [...new Set(listParam(params.get("plans")).flatMap((plan): string[] => plan === SUPPORTED ? [...SUPPORTED_KINDS] : [plan]))];
+  const plans = [...new Set(listParam(params.get("plans")).flatMap((plan): string[] => plan === SUPPORTED ? [...OFFER_KINDS] : [plan]))];
   if (!plans.every((plan) => (OFFER_KINDS as readonly string[]).includes(plan))) {
     return badRequest(`plans lists the kinds to offer: ${SUPPORTED}, or any of ${OFFER_KINDS.join(", ")}.`);
   }
@@ -1320,11 +1272,7 @@ async function authorizeRequest(link: LinkPlatform, params: URLSearchParams): Pr
   if (!keyProviders.every((provider) => /^[a-z0-9-]{1,64}$/.test(provider))) {
     return badRequest("key_providers lists the providers whose API keys the app can use, such as anthropic openrouter.");
   }
-  const purposes: AuthorizeRequest["purposes"] = {};
-  for (const audience of PLAN_AUDIENCES) {
-    const purpose = params.get(`purpose_${audience}`)?.trim();
-    if (purpose) purposes[audience] = purpose.slice(0, MAX_PURPOSE_CHARS);
-  }
+  const purpose = params.get("purpose_any_app")?.trim().slice(0, MAX_PURPOSE_CHARS) || undefined;
   const allowPooling = params.get("allow_pooling");
   if (allowPooling !== null && allowPooling !== "true" && allowPooling !== "false") {
     return badRequest("allow_pooling is true or false.");
@@ -1339,10 +1287,9 @@ async function authorizeRequest(link: LinkPlatform, params: URLSearchParams): Pr
     state,
     webMessage,
     codeChallenge,
-    clients: clients as ClientHarness[],
     plans: plans.length === 0 ? null : plans as OfferKind[],
     keyProviders: keyProviders.length === 0 ? null : keyProviders,
-    purposes,
+    purpose,
     allowPooling: allowPooling === "true",
     grantId,
   };
@@ -1524,14 +1471,14 @@ async function connectStep(
     return keyPage(flow, keyProvider, undefined, [endConnect]);
   }
   if (kind !== null) {
-    if (!flow.kinds.includes(kind as SubscriptionKind)) return selectPage(flow, "Choose a subscription to connect.", [endConnect]);
+    if (!flow.kinds.includes(kind as CloudPlanKind)) return selectPage(flow, "Choose a subscription to connect.", [endConnect]);
     let started: LinkConnect;
     try {
-      started = await approval.startConnect(kind as SubscriptionKind);
+      started = await approval.startConnect(kind as CloudPlanKind);
     } catch (error) {
       if (!(error instanceof HttpError)) throw error;
       // A gateway that cannot take subscriptions says why; anything else is the provider.
-      const reason = error.code === "link_not_configured" ? error.message : `Could not reach ${KINDS[kind as SubscriptionKind].at}. Try again.`;
+      const reason = error.code === "link_not_configured" ? error.message : `Could not reach ${KINDS[kind as CloudPlanKind].at}. Try again.`;
       steps.track("link.plan_connect_failed", { plan: kind, key_provider: null, reason: error.code ?? "provider_unreachable" });
       return selectPage(flow, reason, [endConnect]);
     }
@@ -1712,7 +1659,7 @@ async function grantFlow(approval: LinkApprovalPage, session: Session, grantId: 
     appName: name,
     title: `Add To ${name}`,
     adding: true,
-    kinds: approval.connectable.filter(open),
+    kinds: PLAN_KINDS.filter(open),
     keys: approval.keyProviders.filter((provider) => !plans.some((plan) => plan.apiKeyProvider === provider.id)),
     shareable: plans.filter((plan) => !grant.credentialIds.includes(plan.id) && open(pool(plan))),
   };
@@ -1824,7 +1771,7 @@ function dollars(value: number): string {
 function planName(subscription: LinkSubscription): string {
   return subscription.apiKeyProvider !== undefined
     ? `${subscription.name} API Key`
-    : KINDS[subscription.provider as SubscriptionKind]?.name ?? subscription.name;
+    : KINDS[subscription.provider as CloudPlanKind]?.name ?? subscription.name;
 }
 
 // Back to the approval page by GET, so no form is left to resubmit.
@@ -1838,16 +1785,9 @@ function seeOther(location: string, cookies: string[] = []): Response {
   return new Response(null, { status: 303, headers });
 }
 
-// A plan limited to one client serves the app only when the app runs it.
-function usableBy(kind: SubscriptionKind, clients: readonly ClientHarness[]): boolean {
-  const only = subscriptionClient(kind);
-  return only === undefined || clients.includes(only);
-}
-
 // The kinds of plan the user can connect for this app: those it asked for and can use.
-function connectKinds(approval: LinkApprovalPage, authorize: AuthorizeRequest): SubscriptionKind[] {
-  return approval.connectable.filter((kind) =>
-    (authorize.plans === null || authorize.plans.includes(kind)) && usableBy(kind, authorize.clients));
+function connectKinds(authorize: AuthorizeRequest): CloudPlanKind[] {
+  return PLAN_KINDS.filter((kind) => authorize.plans === null || authorize.plans.includes(kind));
 }
 
 // Whose API key the user can add for this app: none when it asked only for
@@ -1864,8 +1804,7 @@ function shareable(authorize: AuthorizeRequest, subscriptions: LinkSubscription[
       return (authorize.plans === null || authorize.plans.includes(API_KEY))
         && (authorize.keyProviders === null || authorize.keyProviders.includes(subscription.apiKeyProvider));
     }
-    const kind = subscription.provider as SubscriptionKind;
-    return (authorize.plans === null || authorize.plans.includes(kind)) && usableBy(kind, authorize.clients);
+    return authorize.plans === null || authorize.plans.includes(subscription.provider as CloudPlanKind);
   });
 }
 
@@ -1885,7 +1824,7 @@ function sessionFrom(request: Request, approval: LinkApprovalPage): Session | nu
 }
 
 // A provider sign-in under way.
-type Connect = { session: string; kind: SubscriptionKind; url: string; userCode: string | null };
+type Connect = { session: string; kind: CloudPlanKind; url: string; userCode: string | null };
 
 // The sign-in under way for an app that asks (`grantId` null), or for one of
 // the user's apps on the connections page; null for none, or one for the other.
@@ -1899,7 +1838,7 @@ function connectFrom(request: Request, secret: string, grantId: string | null): 
   }
   return {
     session: value.session,
-    kind: value.kind as SubscriptionKind,
+    kind: value.kind as CloudPlanKind,
     url: value.url,
     userCode: typeof value.code === "string" ? value.code : null,
   };
@@ -2097,12 +2036,7 @@ function approvalTrack(approval: LinkApprovalPage, authorize: AuthorizeRequest, 
 
 // How a kind of plan reads on the page, and whose sign-in connects it. A
 // `pastedKey` plan connects with a key the user creates there instead.
-const KINDS: Record<SubscriptionKind, { name: string; plan: string; at: string; pastedKey?: true }> = {
-  anthropic_claude_code: { name: "Claude", plan: "Pro, Max or Ultra plan", at: "Claude" },
-  openai_codex: { name: "ChatGPT", plan: "Plus or Pro plan", at: "OpenAI" },
-  meta_muse: { name: "Meta Muse", plan: "Muse Code plan", at: "Meta" },
-  opencode_go: { name: "OpenCode Go", plan: "Go plan", at: "OpenCode" },
-  xai_grok: { name: "Grok", plan: "SuperGrok plan", at: "xAI" },
+const KINDS: Record<CloudPlanKind, { name: string; plan: string; at: string; pastedKey?: true }> = {
   vercel_token_pass: { name: "Vercel Token Pass", plan: "Token Pass", at: "Vercel", pastedKey: true },
 };
 
@@ -2202,7 +2136,7 @@ function introPage(
   phone?: { number?: string; error?: string },
 ): Response {
   const app = escapeHtml(authorize.app.name);
-  const kinds = connectKinds(approval, authorize);
+  const kinds = connectKinds(authorize);
   const keys = keyProviders(approval, authorize);
   if (kinds.length === 0 && keys.length === 0) {
     return page(
@@ -2423,7 +2357,7 @@ function pool(subscription: LinkSubscription): string {
 // at a time so the list stays short.
 function planOption(authorize: AuthorizeRequest, subscription: LinkSubscription, ticked: boolean, limit: number | undefined, spentUsd: number): string {
   const key = subscription.apiKeyProvider !== undefined;
-  const label = escapeHtml(key ? subscription.name : KINDS[subscription.provider as SubscriptionKind].name);
+  const label = escapeHtml(key ? subscription.name : KINDS[subscription.provider as CloudPlanKind].name);
   const name = `${key ? "usd" : "pct"}_${escapeHtml(subscription.id)}`;
   const amount = (value: number) => key ? `$${value}` : `${value}%`;
   const presets = key ? [10, 25, 50] : [50, 75, 90];
@@ -2443,10 +2377,9 @@ function planRow(authorize: AuthorizeRequest, subscription: LinkSubscription, ti
   if (subscription.apiKeyProvider !== undefined) {
     return `<label class="option pick">${logo(subscription.apiKeyProvider, subscription.name)}<span class="grow"><strong>${escapeHtml(subscription.name)}</strong><small>${escapeHtml(redacted(subscription))} &middot; ${dollars(spentUsd)} used</small></span>${box}</label>`;
   }
-  const kind = subscription.provider as SubscriptionKind;
-  const only = subscriptionClient(kind);
+  const kind = subscription.provider as CloudPlanKind;
   // What the app says it does with the plan, on hover.
-  const purpose = authorize.purposes[only === "claude_code" || only === "muse_code" ? only : "any_app"];
+  const purpose = authorize.purpose;
   return `<label class="option pick"${purpose === undefined ? "" : ` title="${escapeHtml(purpose)}"`}>${logo(kind, KINDS[kind].name)}<span class="grow"><strong>${KINDS[kind].name}</strong><small>${escapeHtml(planLabel(subscription))}${used(subscription)}</small></span>${box}</label>`;
 }
 
@@ -2491,11 +2424,10 @@ function authorizeFields(authorize: AuthorizeRequest): Record<string, string> {
     code_challenge_method: "S256",
     ...(authorize.state !== null ? { state: authorize.state } : {}),
     ...(authorize.webMessage ? { response_mode: WEB_MESSAGE } : {}),
-    ...(authorize.clients.length > 0 ? { client: authorize.clients.join(" ") } : {}),
     ...(authorize.plans !== null ? { plans: authorize.plans.join(" ") } : {}),
     ...(authorize.keyProviders !== null ? { key_providers: authorize.keyProviders.join(" ") } : {}),
     ...(authorize.allowPooling ? { allow_pooling: "true" } : {}),
-    ...Object.fromEntries(Object.entries(authorize.purposes).map(([audience, purpose]) => [`purpose_${audience}`, purpose])),
+    ...(authorize.purpose !== undefined ? { purpose_any_app: authorize.purpose } : {}),
     ...(authorize.grantId !== null ? { grant_id: authorize.grantId } : {}),
   };
 }
@@ -2522,7 +2454,7 @@ type Flow = {
   appName: string;
   title: string;
   adding: boolean;
-  kinds: readonly SubscriptionKind[];
+  kinds: readonly CloudPlanKind[];
   keys: readonly LinkKeyProvider[];
   // Plans and keys the user has that the app does not share.
   shareable: readonly LinkSubscription[];
@@ -2536,7 +2468,7 @@ function approvalFlow(approval: LinkApprovalPage, authorize: AuthorizeRequest): 
     appName: authorize.app.name,
     title: `Connect ${authorize.app.name}`,
     adding: false,
-    kinds: connectKinds(approval, authorize),
+    kinds: connectKinds(authorize),
     keys: keyProviders(approval, authorize),
     shareable: [],
     event: (step) => eventFor(authorize, step),

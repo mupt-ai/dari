@@ -23,12 +23,18 @@ const plan = (id: string, provider: string, apiKeyProvider?: string): LinkSubscr
   usage: [],
 });
 
-// A platform whose one user, behind `KEY`, has a ChatGPT plan and an OpenAI
-// key, and whose analytics receive `events`.
+// A platform whose one user, behind `KEY`, has a Vercel Token Pass, an OpenAI
+// key, and a Claude and an OpenCode Go plan Link never offers, and whose
+// analytics receive `events`.
 function platform() {
   const events: LinkEvent[] = [];
   const store = new SqliteLinkStore(new Database(":memory:"));
-  const PLANS = [plan("sub_codex", "openai_codex"), plan("key_openai", "api_key", "openai")];
+  const PLANS = [
+    plan("sub_pass", "vercel_token_pass"),
+    plan("key_openai", "api_key", "openai"),
+    plan("sub_claude", "anthropic_claude_code"),
+    plan("sub_go", "opencode_go"),
+  ];
   const users = {
     async manager(apiKey: string) {
       if (apiKey !== KEY) throw new HttpError(401, "Missing or invalid Dari API key.", "authentication_error");
@@ -44,7 +50,7 @@ function platform() {
       events.push(event);
     },
   } as unknown as LinkUsers;
-  return { store, users, events, codex: PLANS[0]!, link: linkPlatform(store, users) };
+  return { store, users, events, pass: PLANS[0]!, link: linkPlatform(store, users) };
 }
 
 function spent(store: SqliteLinkStore, grantId: string, credentialId: string, costUsd: number, at: Date) {
@@ -79,22 +85,22 @@ test("a personal endpoint is a grant of its own, called with a key that does not
   const { grant, key } = await link.createEndpoint({
     apiKey: KEY,
     name: " Cursor ",
-    credentialIds: ["sub_codex", "key_openai"],
-    limits: [{ credentialId: "sub_codex", maxPercent: 50 }],
+    credentialIds: ["sub_pass", "key_openai"],
+    limits: [{ credentialId: "sub_pass", maxPercent: 50 }],
   });
   expect(key.startsWith("dlk_key_")).toBe(true);
   expect(grant).toMatchObject({
     clientId: LINK_PERSONAL_CLIENT_ID,
     appName: "Cursor",
     endpoint: true,
-    credentialIds: ["key_openai", "sub_codex"],
-    limits: [{ credentialId: "sub_codex", maxPercent: 50 }],
+    credentialIds: ["key_openai", "sub_pass"],
+    limits: [{ credentialId: "sub_pass", maxPercent: 50 }],
   });
 
   const years = new Date(Date.now() + 5 * 365 * 86_400_000);
   expect(await linkGrants(store).authenticate(key, years)).toMatchObject({
     status: "active",
-    grant: { id: grant.id, credentialIds: new Set(["key_openai", "sub_codex"]) },
+    grant: { id: grant.id, credentialIds: new Set(["key_openai", "sub_pass"]) },
   });
 
   // Another key serves the same grant; the first keeps working.
@@ -121,10 +127,10 @@ test("an endpoint takes only the user's own plans and keys, and limits only on t
     codeOf(() => link.createEndpoint({ apiKey: KEY, name: "Mine", credentialIds, limits }));
   expect(await create(["sub_someone_else"])).toBe("invalid_request");
   expect(await create([])).toBe("invalid_request");
-  expect(await create(["sub_codex"], [{ credentialId: "key_openai", monthlyUsd: 5 }])).toBe("invalid_request");
+  expect(await create(["sub_pass"], [{ credentialId: "key_openai", monthlyUsd: 5 }])).toBe("invalid_request");
   // A share of quota is for a plan, not a key.
   expect(await create(["key_openai"], [{ credentialId: "key_openai", maxPercent: 50 }])).toBe("invalid_request");
-  expect(await codeOf(() => link.createEndpoint({ apiKey: "other", name: "Mine", credentialIds: ["sub_codex"], limits: [] })))
+  expect(await codeOf(() => link.createEndpoint({ apiKey: "other", name: "Mine", credentialIds: ["sub_pass"], limits: [] })))
     .toBe("authentication_error");
 });
 
@@ -133,7 +139,7 @@ test("a key at its monthly limit leaves the grant until the month ends", async (
   const { grant, key } = await link.createEndpoint({
     apiKey: KEY,
     name: "Cursor",
-    credentialIds: ["sub_codex", "key_openai"],
+    credentialIds: ["sub_pass", "key_openai"],
     limits: [{ credentialId: "key_openai", monthlyUsd: 2 }],
   });
   const now = new Date("2026-11-20T12:00:00Z");
@@ -142,7 +148,7 @@ test("a key at its monthly limit leaves the grant until the month ends", async (
   expect((await linkTokenGrant(store, users, key, now))!.credentialIds.size).toBe(2);
 
   spent(store, grant.id, "key_openai", 2, new Date("2026-11-03T00:00:00Z"));
-  expect([...(await linkTokenGrant(store, users, key, now))!.credentialIds]).toEqual(["sub_codex"]);
+  expect([...(await linkTokenGrant(store, users, key, now))!.credentialIds]).toEqual(["sub_pass"]);
 
   // The new month serves both again.
   expect((await linkTokenGrant(store, users, key, new Date("2026-12-01T00:00:00Z")))!.credentialIds.size).toBe(2);
@@ -153,12 +159,12 @@ test("a key at its monthly limit leaves the grant until the month ends", async (
 });
 
 test("a plan at its share of quota leaves the grant until that window resets", async () => {
-  const { store, users, codex, link } = platform();
+  const { store, users, pass, link } = platform();
   const { grant, key } = await link.createEndpoint({
     apiKey: KEY,
     name: "Cursor",
-    credentialIds: ["sub_codex"],
-    limits: [{ credentialId: "sub_codex", maxPercent: 70 }],
+    credentialIds: ["sub_pass"],
+    limits: [{ credentialId: "sub_pass", maxPercent: 70 }],
   });
   // The page reads standings at the real time, so windows are set from it.
   const now = new Date();
@@ -169,7 +175,7 @@ test("a plan at its share of quota leaves the grant until that window resets", a
   expect((await linkTokenGrant(store, users, key, now))!.credentialIds.size).toBe(1);
 
   // A model's own window and a window already reset do not count.
-  codex.usage = [
+  pass.usage = [
     { minutes: 300, utilization: 0.4, resetsAt: fiveHours },
     { minutes: 10080, utilization: 0.95, resetsAt: at(-1) },
     { modelFamily: "fable", minutes: 10080, utilization: 1, resetsAt: week },
@@ -177,7 +183,7 @@ test("a plan at its share of quota leaves the grant until that window resets", a
   expect((await linkTokenGrant(store, users, key, now))!.credentialIds.size).toBe(1);
 
   // Usage outside the grant counts too: the rest is the user's.
-  codex.usage = [{ minutes: 300, utilization: 0.72, resetsAt: fiveHours }, { minutes: 10080, utilization: 0.7, resetsAt: week }];
+  pass.usage = [{ minutes: 300, utilization: 0.72, resetsAt: fiveHours }, { minutes: 10080, utilization: 0.7, resetsAt: week }];
   const refused = await linkTokenGrant(store, users, key, now).catch((error: unknown) => error);
   expect(refused).toMatchObject({ status: 424, code: "grant_budget_exhausted" });
   const [standing] = (await link.grants(KEY)).find((entry) => entry.id === grant.id)!.spend;
@@ -186,9 +192,9 @@ test("a plan at its share of quota leaves the grant until that window resets", a
 });
 
 test("an endpoint with no limits still shows its plan's usage", async () => {
-  const { codex, link } = platform();
-  const { grant } = await link.createEndpoint({ apiKey: KEY, name: "Cursor", credentialIds: ["sub_codex"], limits: [] });
-  codex.usage = [{ minutes: 300, utilization: 0.4, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }];
+  const { pass, link } = platform();
+  const { grant } = await link.createEndpoint({ apiKey: KEY, name: "Cursor", credentialIds: ["sub_pass"], limits: [] });
+  pass.usage = [{ minutes: 300, utilization: 0.4, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }];
   const [standing] = (await link.grants(KEY)).find((entry) => entry.id === grant.id)!.spend;
   expect(standing).toMatchObject({ maxPercent: null, usedPercent: 40, reached: false });
 });
@@ -197,7 +203,7 @@ test("analytics hear of a connection when its app exchanges the code, and of who
   const { store, events, link } = platform();
   const app = addTestApp(store, "Notes", ["https://notes.test/cb"]);
   const request = { clientId: app.clientId, redirectUri: "https://notes.test/cb", codeChallenge: pkceChallenge("v".repeat(43)) };
-  const { code } = await link.approval.approve({ ...request, subject: USER, credentialIds: ["sub_codex"], budget: [], limits: [] });
+  const { code } = await link.approval.approve({ ...request, subject: USER, credentialIds: ["sub_pass"], budget: [], limits: [] });
   expect(events).toEqual([]);
 
   const { refreshToken } = await link.exchangeCode({ ...request, code });
@@ -209,4 +215,15 @@ test("analytics hear of a connection when its app exchanges the code, and of who
     { ...grant, name: "link.connected", properties: expect.objectContaining({ app_name: "Notes", endpoint: false, plan_count: 1 }) },
     { ...grant, name: "link.disconnected", properties: expect.objectContaining({ by: "app" }) },
   ]);
+});
+
+// Link lists, grants, and serves only Cloud plans and API keys: a Claude or
+// OpenCode Go plan the user has elsewhere is never one of them.
+test("Link offers only Cloud plans and API keys", async () => {
+  const { link } = platform();
+  expect((await link.plans(KEY)).map((entry) => entry.id)).toEqual(["sub_pass", "key_openai"]);
+  for (const credential of ["sub_claude", "sub_go"]) {
+    expect(await codeOf(() => link.createEndpoint({ apiKey: KEY, name: "Mine", credentialIds: [credential], limits: [] })))
+      .toBe("invalid_request");
+  }
 });

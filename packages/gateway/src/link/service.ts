@@ -28,7 +28,7 @@ import type {
   LinkSpend,
   LinkSubscription,
 } from "../platform/platform.js";
-import type { SubscriptionKind } from "../types.js";
+import { isCloudPlanKind, type CloudPlanKind } from "../models/subscriptions.js";
 import {
   type BudgetUse,
   budgetStandings,
@@ -133,7 +133,6 @@ export type LinkUsers = {
   sessionSecret(): string;
   /** See `LinkApprovalPage.signIn`. */
   signIn?: LinkSignIn;
-  connectable: readonly SubscriptionKind[];
   keyProviders: readonly LinkKeyProvider[];
   /** See `LinkPlatform.httpRedirectHosts`. */
   httpRedirectHosts?: readonly string[];
@@ -161,7 +160,7 @@ export type LinkUsers = {
   plansWithIds(ids: readonly string[]): Promise<LinkSubscription[]>;
   /** See `LinkApprovalPage.addKey`; the provider is one of `keyProviders`. */
   addKey(subject: string | null, provider: string, apiKey: string): Promise<LinkPlanAdded>;
-  startConnect(kind: SubscriptionKind): Promise<LinkConnect>;
+  startConnect(kind: CloudPlanKind): Promise<LinkConnect>;
   completeConnect(subject: string | null, session: string, authorizationResponse: string): Promise<LinkPlanAdded | null>;
   /** Delete one of the user's plans or keys; false when they have none by that id. */
   removePlan(subject: string, credentialId: string): Promise<boolean>;
@@ -169,7 +168,16 @@ export type LinkUsers = {
   track?(event: LinkEvent): void;
 };
 
-export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatform {
+export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): LinkPlatform {
+  // Link serves only Cloud plans and API keys: a user's other plans stay out
+  // of every page and grant.
+  const linkable = (plans: LinkSubscription[]) =>
+    plans.filter((plan) => plan.apiKeyProvider !== undefined || isCloudPlanKind(plan.provider));
+  const users: LinkUsers = {
+    ...platformUsers,
+    plans: async (subject) => linkable(await platformUsers.plans(subject)),
+    plansWithIds: async (ids) => linkable(await platformUsers.plansWithIds(ids)),
+  };
   // Analytics never fail a Link request.
   const track = (event: LinkEvent) => {
     try {
@@ -268,7 +276,6 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
       track,
       sessionSecret: () => users.sessionSecret(),
       ...(users.signIn === undefined ? {} : { signIn: users.signIn }),
-      connectable: users.connectable,
       keyProviders: users.keyProviders,
       subscriptions: (subject) => users.plans(subject),
       async addKey(subject, provider, apiKey) {

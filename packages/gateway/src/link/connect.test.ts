@@ -23,7 +23,7 @@ afterEach(async () => {
 
 const REDIRECT_URI = "http://127.0.0.1:9999/callback";
 
-async function start(plans: Array<"openai_codex" | "anthropic_claude_code">): Promise<StubGateway & { clientId: string }> {
+async function start(plans: Array<"vercel_token_pass">): Promise<StubGateway & { clientId: string }> {
   const gateway = await startStubGateway({ plans });
   stop = gateway.stop;
   const response = await fetch(`${gateway.baseUrl}/v1/link/register`, {
@@ -66,7 +66,7 @@ async function chat(gateway: StubGateway, accessToken: string) {
 }
 
 test("a link token opens Link, and its code redeems with the client secret alone", async () => {
-  const gateway = await startStubGateway({ plans: ["openai_codex"] });
+  const gateway = await startStubGateway({ plans: ["vercel_token_pass"] });
   stop = gateway.stop;
   const registered = await fetch(`${gateway.baseUrl}/v1/link/register`, {
     method: "POST",
@@ -101,7 +101,7 @@ test("a link token opens Link, and its code redeems with the client secret alone
 });
 
 test("update mode changes a grant's plans in place, and its tokens keep working", async () => {
-  const gateway = await start(["openai_codex", "openai_codex"]);
+  const gateway = await start(["vercel_token_pass", "vercel_token_pass"]);
   const [a, b] = gateway.planIds as [string, string];
   const first = await connect(gateway, { credentialIds: [a] });
   expect(first.grantId).toStartWith("lgr_");
@@ -136,7 +136,7 @@ test("update mode changes a grant's plans in place, and its tokens keep working"
 });
 
 test("each plan says whether it serves the app now, and the stub forces each state", async () => {
-  const gateway = await start(["openai_codex"]);
+  const gateway = await start(["vercel_token_pass"]);
   const tokens = await connect(gateway);
   expect(gateway.messages).toHaveLength(1);
   const listed = (await (await fetch(`${gateway.controlUrl}/messages`)).json()) as { messages: unknown[] };
@@ -157,7 +157,7 @@ test("each plan says whether it serves the app now, and the stub forces each sta
     recorded = await one(requestId);
   }
   expect(recorded.status).toBe(200);
-  expect(await recorded.json()).toMatchObject({ requests: 1, input_tokens: 10, by_model: [{ requests: 1 }] });
+  expect(await recorded.json()).toMatchObject({ requests: 1, input_tokens: 14, by_model: [{ requests: 1 }] });
   expect((await one("not-a-request")).status).toBe(404);
   expect((await grantOf(gateway, tokens.accessToken)).plans[0]!.usage[0]!.utilization).toBeCloseTo(0.1);
 
@@ -208,10 +208,12 @@ test("each plan says whether it serves the app now, and the stub forces each sta
 test("a plan refusing a Link request answers 424 subscription_exhausted", async () => {
   const reset = new Date(Date.now() + 7_200_000);
   const refusing = await startStubGateway({
-    plans: ["openai_codex"],
+    plans: ["vercel_token_pass"],
+    // A Token Pass has no usage-limit signature of its own: a 429 holds it
+    // until the reset it gives.
     upstream: () => Response.json(
-      { error: { type: "usage_limit_reached", code: "usage_limit_reached", message: "limit", resets_at: Math.floor(reset.getTime() / 1000) } },
-      { status: 429 },
+      { type: "error", error: { type: "rate_limit_error", message: "limit" } },
+      { status: 429, headers: { "retry-after": "7200" } },
     ),
   });
   stop = refusing.stop;
@@ -221,7 +223,7 @@ test("a plan refusing a Link request answers 424 subscription_exhausted", async 
   expect(refused.status).toBe(424);
   const { error } = (await refused.json()) as { error: { code: string; message: string; resets_at: string } };
   expect(error.code).toBe("subscription_exhausted");
-  expect(Date.parse(error.resets_at)).toBe(Math.floor(reset.getTime() / 1000) * 1000);
+  expect(Math.abs(Date.parse(error.resets_at) - reset.getTime())).toBeLessThan(5_000);
   expect(error.message).not.toContain("dari accounts");
 });
 
@@ -251,7 +253,7 @@ function stepEvent(html: string): [Record<string, string>, string] {
 }
 
 test("the popup tells the app each step the user reached and where they left", async () => {
-  const gateway = await start(["openai_codex"]);
+  const gateway = await start(["vercel_token_pass"]);
   const origin = new URL(gateway.baseUrl).origin;
   const { browser, popup, post } = fakeBrowser();
   const steps: LinkStep[] = [];
@@ -305,7 +307,7 @@ test("the popup tells the app each step the user reached and where they left", a
 });
 
 test("the gateway serves the callback script, and the stub approves through its control URL", async () => {
-  const gateway = await start(["openai_codex"]);
+  const gateway = await start(["vercel_token_pass"]);
   const metadata = (await (await fetch(`${gateway.baseUrl}/.well-known/oauth-authorization-server`)).json()) as Record<string, unknown>;
   expect(metadata.callback_script).toBe(`${gateway.baseUrl}/v1/link/callback.js`);
   expect(metadata.connected_apps_uri).toBe(`${gateway.baseUrl}/v1/link/connections`);
@@ -355,7 +357,7 @@ test("renderButton draws the Connect with Dari button and wires its click", () =
 // A server app makes the PKCE pair itself: the page needs no Web Crypto and
 // never sees the verifier.
 test("DariLink.open takes a challenge and state from the server, and refuses an insecure page without one", async () => {
-  const gateway = await start(["openai_codex"]);
+  const gateway = await start(["vercel_token_pass"]);
   const client = { gatewayUrl: gateway.baseUrl, clientId: gateway.clientId, redirectUri: REDIRECT_URI };
   const origin = new URL(gateway.baseUrl).origin;
 
@@ -386,7 +388,7 @@ test("DariLink.open takes a challenge and state from the server, and refuses an 
 });
 
 test("an app gets one account per provider unless it allows pooling", async () => {
-  const gateway = await startStubGateway({ plans: ["openai_codex", "openai_codex"] });
+  const gateway = await startStubGateway({ plans: ["vercel_token_pass", "vercel_token_pass"] });
   stop = gateway.stop;
   const { app } = gateway;
 

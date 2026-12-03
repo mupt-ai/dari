@@ -3,14 +3,14 @@
  * The stub gateway as a process, for test runners that are not Bun:
  *
  * ```sh
- * dari-gateway-stub --plans openai_codex,anthropic_claude_code
+ * dari-gateway-stub --plans vercel_token_pass
  * ```
  *
  * It prints one JSON line, `{"baseUrl", "gatewayKey", "planIds", "keyIds",
  * "userCookie", "controlUrl", "app"}`, then serves until it is killed. The plans are the approval
  * page's user's: `userCookie` is the `Cookie` header that opens the page as them. `app` is a server
  * app registered on the gateway (`gatewayUrl`, `clientId`, `clientSecret`, `redirectUri`), and
- * `POST <controlUrl>/connect` (with `{"credential_ids"?, "deny"?, "clients"?, "plans"?,
+ * `POST <controlUrl>/connect` (with `{"credential_ids"?, "deny"?, "plans"?,
  * "key_providers"?, "allow_pooling"?, "grant_id"?}`, all optional) is its user approving it: it answers
  * `{"code", "code_verifier", "state"}`, what Connect with Dari hands your page. `GET <controlUrl>/served`
  * answers `{"calls": [...]}`: every provider call so far, with its path,
@@ -20,7 +20,7 @@
  * <controlUrl>/messages` lists; `POST <controlUrl>/state` with `{"limited"?,
  * "five_hour"?, "weekly"?}` forces plan error states (see stub_gateway.ts).
  * Options: `--plans` (comma-separated
- * `openai_codex` and `anthropic_claude_code`), `--keys` (comma-separated
+ * `vercel_token_pass`, `openai_codex`, and `anthropic_claude_code`; Dari Link offers only `vercel_token_pass`), `--keys` (comma-separated
  * `anthropic`, `openai`, and `openrouter`: an API key of the plans' user for each), `--models` (the default
  * router's models), `--key` (the gateway key), `--port` (the gateway's port; 0 or none picks a free one),
  * `--redirect-uri` (the redirect URI `app` is registered with),
@@ -37,8 +37,8 @@ function option(name: string): string | undefined {
 const list = (value: string | undefined) => value?.split(",").map((item) => item.trim()).filter(Boolean);
 
 const plans = list(option("plans"));
-if (plans?.some((plan) => plan !== "openai_codex" && plan !== "anthropic_claude_code")) {
-  console.error("--plans takes openai_codex and anthropic_claude_code, comma-separated.");
+if (plans?.some((plan) => plan !== "vercel_token_pass" && plan !== "openai_codex" && plan !== "anthropic_claude_code")) {
+  console.error("--plans takes vercel_token_pass, openai_codex, and anthropic_claude_code, comma-separated.");
   process.exit(2);
 }
 const keys = list(option("keys"));

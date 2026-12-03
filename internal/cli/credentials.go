@@ -280,6 +280,9 @@ type subscriptionCredential struct {
 	SubscriptionActive bool                    `json:"subscription_active"`
 	// Usage is how much of its quota the plan last reported used.
 	Usage *subscriptionUsage `json:"usage"`
+	// CloudRemoved marks a Cloud plan Dari may no longer hold: it serves
+	// nothing and is deleted soon.
+	CloudRemoved bool `json:"cloud_removed"`
 	// place is where the plan lives when the page shows plans from both
 	// hosted Dari and this computer; empty for a listing from one API.
 	place subscriptionPlace
@@ -423,6 +426,7 @@ func newSubscriptionConnectCmd(gf *globalFlags) *cobra.Command {
 		Use:   "connect <codex|claude-code|grok|muse-code|opencode-go|vercel-token-pass>",
 		Short: "Connect another subscription, or reconnect one with --reconnect",
 		Long: "Connects a subscription on Cloud (hosted Dari) or Local (this computer, Activity synced to Dari).\n" +
+			"Only Vercel Token Pass plans can be on Cloud; every other plan connects on this computer.\n" +
 			"A plan of the same provider already on Cloud or Local is first offered to move there,\n" +
 			"since one account may be connected on Cloud once and Local once.\n" +
 			"To keep this computer's requests out of Activity, run `dari private on`.",
@@ -662,8 +666,51 @@ func resolveCredentialValue(name string, explicit *string, useStdin bool) (strin
 }
 
 func newSubscriptionResetsCmd(gf *globalFlags) *cobra.Command {
-	return newPlacedSubscriptionCmd(gf, "resets", "List a ChatGPT or Claude Code subscription's banked limit resets, the soonest to expire first",
-		http.MethodGet, func(name string) string { return url.PathEscape(name) + "/resets" }, nil)
+	var on string
+	cmd := &cobra.Command{
+		Use:   "resets <claude-code|codex|NAME>",
+		Short: "List a ChatGPT or Claude Code subscription's banked limit resets, the soonest to expire first",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client, name, err := resetSubscriptionClient(cmd, gf, args[0], on)
+			if err != nil {
+				return err
+			}
+			var resp map[string]any
+			if err := client.Do(cmd.Context(), http.MethodGet, "/v1/organizations/current/credentials/"+url.PathEscape(name)+"/resets", nil, &resp); err != nil {
+				return api.HumanError(err)
+			}
+			return printJSON(resp)
+		},
+	}
+	cmd.Flags().StringVar(&on, "on", "", "cloud or local, when the name is connected in both")
+	return cmd
+}
+
+// resetSubscriptionClient is placedSubscriptionClient for banked resets,
+// which only plans on this computer or a self-hosted gateway have: hosted
+// Dari no longer serves the ChatGPT and Claude plans that bank them.
+func resetSubscriptionClient(cmd *cobra.Command, gf *globalFlags, arg, on string) (*api.Client, string, error) {
+	selfHosted, err := selfHostedGateway()
+	if err != nil {
+		return nil, "", err
+	}
+	if selfHosted {
+		return placedSubscriptionClient(cmd, gf, arg, on)
+	}
+	all, err := listPlacedSubscriptions(cmd.Context(), gf, cmd.ErrOrStderr(), false)
+	if err != nil {
+		return nil, "", err
+	}
+	found, err := findPlacedSubscription(all, arg, on)
+	if err != nil {
+		return nil, "", err
+	}
+	if found.place == placeDari {
+		return nil, "", fmt.Errorf("%s is on Dari's cloud, which no longer serves it or its resets; connect it on this computer with --on local", found.Name)
+	}
+	client, err := placedClient(cmd.Context(), gf, found, cmd.ErrOrStderr())
+	return client, found.Name, err
 }
 
 func newSubscriptionUseResetCmd(gf *globalFlags) *cobra.Command {
@@ -676,7 +723,7 @@ func newSubscriptionUseResetCmd(gf *globalFlags) *cobra.Command {
 			"usually kept (for example \"nothing_to_reset\" when the plan is not at a limit).",
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			client, name, err := placedSubscriptionClient(cmd, gf, args[0], on)
+			client, name, err := resetSubscriptionClient(cmd, gf, args[0], on)
 			if err != nil {
 				return err
 			}

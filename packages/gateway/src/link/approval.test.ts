@@ -12,7 +12,7 @@ import { RouterSpecStore } from "../self_host/router_specs.js";
 import { SecretBox } from "../self_host/secret_box.js";
 import { SessionPinStore } from "../self_host/session_pin_store.js";
 import { SubscriptionStore } from "../self_host/subscriptions/index.js";
-import { fakeFetch, jsonResponse, jwt } from "../self_host/subscriptions/test_support.js";
+import { fakeFetch, jsonResponse } from "../self_host/subscriptions/test_support.js";
 import { addTestApp, approveTestGrant } from "./test_support.js";
 import type { LinkEvent, LinkSignIn } from "../platform/platform.js";
 import { HttpError } from "../http/errors.js";
@@ -63,7 +63,6 @@ function gateway(
     redirect_uri: REDIRECT_URI,
     code_challenge: pkceChallenge("v".repeat(43)),
     code_challenge_method: "S256",
-    client: "claude_code codex",
     ...request,
   };
   const cookies = new Map<string, string>();
@@ -108,81 +107,67 @@ function gateway(
   };
 }
 
-// `plans=supported` offers only the plans whose providers clearly allow
-// other apps, and every API key.
-test("an app that asks for supported plans offers ChatGPT, Grok, OpenCode Go, Vercel Token Pass and API keys", async () => {
+// `plans=supported` offers every plan Link offers, and every API key.
+test("an app that asks for supported plans offers Vercel Token Pass and API keys", async () => {
   const browser = gateway([], undefined, { plans: "supported" });
-  expect(await browser.page()).toContain("Use what you already pay for: ChatGPT, OpenCode Go, Grok, Vercel Token Pass or an API key.");
+  expect(await browser.page()).toContain("Use what you already pay for: Vercel Token Pass or an API key.");
   const select = await (await browser.submit({ decision: "select" })).text();
   const offered = [...select.matchAll(/name="connect" value="([a-z_]+)"/g)].map((match) => match[1]);
-  expect(offered.sort()).toEqual(["openai_codex", "opencode_go", "vercel_token_pass", "xai_grok"]);
+  expect(offered).toEqual(["vercel_token_pass"]);
   expect(select).toContain('name="decision" value="keys"');
   expect(await (await browser.submit({ decision: "keys" })).text()).toContain('name="key" value="openai"');
 });
 
-// A self-hosted gateway needs no account: the user picks a plan, signs in to its provider,
-// and allows the app; the cookie that remembers them makes the next app one click.
-test("a new user connects plans by signing in to their providers, then allows the app", async () => {
-  const browser = gateway([
-    jsonResponse({ access_token: "sk-ant-oat01-a", refresh_token: "r", expires_in: 3600, account: { email_address: "me@example.com" } }),
-    jsonResponse({ device_code: "dev_1", user_code: "ABCD-1234", verification_uri: "https://accounts.x.ai/device" }),
-    jsonResponse({ error: "authorization_pending" }, 400),
-    jsonResponse({ access_token: "xai-a", refresh_token: "r2", id_token: jwt({ email: "grok@example.com" }), expires_in: 3600 }),
-  ]);
+// A self-hosted gateway needs no account: the user adds a plan or key and
+// allows the app; the cookie that remembers them makes the next app one click.
+// Link offers only the plans Dari may hold: a Token Pass, never an OpenCode Go
+// plan, which connects only on the user's own computer.
+test("a new user connects a plan and a key, then allows the app", async () => {
+  const browser = gateway([jsonResponse({ data: [] })]);
 
   expect(await browser.page()).toContain("Notes App Uses Dari To Connect Your AI Subscriptions");
   const select = await (await browser.submit({ decision: "select" })).text();
-  expect(select).toContain('name="connect" value="anthropic_claude_code"');
-  expect(select).toContain('name="connect" value="xai_grok"');
+  expect(select).toContain('name="connect" value="vercel_token_pass"');
+  expect(select).not.toContain('value="opencode_go"');
+  // Nor can a form start one.
+  expect((await browser.submit({ connect: "opencode_go" })).status).not.toBe(303);
 
-  // Claude shows the user a code to bring back.
-  expect((await browser.submit({ connect: "anthropic_claude_code" })).status).toBe(303);
-  const claude = await browser.page();
-  expect(claude).toContain('href="https://claude.com/cai/oauth/authorize?');
-  expect(claude).toContain('name="authorization_response"');
-  const state = new URL(/href="([^"]+)"/.exec(claude)![1]!.replaceAll("&amp;", "&")).searchParams.get("state")!;
-  // A code for another sign-in is refused on the page, which stays open.
-  expect(await (await browser.submit({ decision: "complete", authorization_response: "code#other" })).text())
-    .toContain("does not match");
-  expect((await browser.submit({ decision: "complete", authorization_response: `code#${state}` })).status).toBe(303);
+  // A Token Pass is a key the user pastes on the page.
+  expect((await browser.submit({ connect: "vercel_token_pass" })).status).toBe(303);
+  expect(await browser.page()).toContain("Add Your Vercel Token Pass Key");
+  expect((await browser.submit({ decision: "complete", authorization_response: "vck_pass" })).status).toBe(303);
 
-  // The plan is there, ticked, and one more can be connected.
+  // The plan is there, ticked, and a key can be added too.
   const first = await browser.page();
   expect(first).toContain("Share With Notes App");
   // Without accounts the cookie is who they are: there is nothing to sign out of.
   expect(first).not.toContain('value="sign_out"');
-  expect(first).toContain("me@example.com");
   expect(first).toMatch(/name="credential_id" value="cred_[0-9a-f]+" checked/);
-
-  // Grok gives the user a code to enter there; the page asks until they have.
-  expect((await browser.submit({ connect: "xai_grok" })).status).toBe(303);
-  const waiting = await browser.page();
-  expect(waiting).toContain("ABCD-1234");
-  expect(waiting).toContain('<meta http-equiv="refresh"');
-  expect(await browser.page()).toContain("Share With Notes App");
+  expect((await browser.submit({ decision: "add_key", key_provider: "openrouter", api_key: "sk-or-mine" })).status).toBe(303);
 
   const choose = await browser.page();
-  const ids = [...choose.matchAll(/name="credential_id" value="([^"]+)" checked/g)].map((match) => match[1]!);
-  expect(ids).toHaveLength(2);
+  const passId = /name="credential_id" value="(cred_[0-9a-f]+)" checked/.exec(choose)![1]!;
+  const keyId = /name="credential_id" value="(key_[0-9a-f]+)" checked/.exec(choose)![1]!;
   const csrf = /name="csrf" value="([^"]+)"/.exec(choose)![1]!;
-  const allowed = await browser.submit({ decision: "approve", csrf, credential_id: ids[0]! });
+  const allowed = await browser.submit({ decision: "approve", csrf, credential_id: passId });
   expect(allowed.status).toBe(303);
   expect(new URL(allowed.headers.get("location")!).searchParams.get("code")).toStartWith("dlk_code_");
 
   // The plans are the user's alone: no gateway key is served by them, and
   // another browser starts as a new user.
   expect(browser.subscriptions.list()).toEqual([]);
-  const owners = new Set(browser.subscriptions.withIds(new Set(ids)).map((plan) => plan.owner));
+  const owners = new Set(browser.subscriptions.withIds(new Set([passId])).map((plan) => plan.owner));
   expect(owners.size).toBe(1);
   expect([...owners][0]).toStartWith("lu_");
   // The user deletes what Dari holds on the connections page, which the
   // approval page links to: it needs their form token, and a grant left with
   // nothing is revoked.
   expect(choose).toContain('href="/v1/link/connections"');
-  await browser.manage({ decision: "remove_confirmed", remove_id: ids[0]!, csrf: "forged" });
-  expect(browser.subscriptions.withIds(new Set(ids))).toHaveLength(2);
-  await browser.manage({ decision: "remove_confirmed", remove_id: ids[0]!, csrf });
-  expect(browser.subscriptions.withIds(new Set(ids)).map((plan) => plan.id)).toEqual([ids[1]!]);
+  await browser.manage({ decision: "remove_confirmed", remove_id: passId, csrf: "forged" });
+  expect(browser.subscriptions.withIds(new Set([passId]))).toHaveLength(1);
+  await browser.manage({ decision: "remove_confirmed", remove_id: passId, csrf });
+  expect(browser.subscriptions.withIds(new Set([passId]))).toEqual([]);
+  expect(await browser.connections()).toContain("\u2022\u2022\u2022\u2022mine");
   expect(browser.links.grants(null)).toEqual([]);
 
   browser.cookies.clear();
@@ -192,21 +177,18 @@ test("a new user connects plans by signing in to their providers, then allows th
 // Analytics count one opening of Link as one funnel, however many steps and
 // redirects it takes.
 test("the page reports each step of one approval under one session", async () => {
-  const browser = gateway([
-    jsonResponse({ access_token: "sk-ant-oat01-a", refresh_token: "r", expires_in: 3600, account: { email_address: "me@example.com" } }),
-  ]);
+  const browser = gateway([]);
   await browser.page();
-  await browser.submit({ connect: "anthropic_claude_code" });
-  const state = new URL(/href="([^"]+)"/.exec(await browser.page())![1]!.replaceAll("&amp;", "&")).searchParams.get("state")!;
-  await browser.submit({ decision: "complete", authorization_response: `code#${state}` });
+  await browser.submit({ connect: "vercel_token_pass" });
+  await browser.submit({ decision: "complete", authorization_response: "vck_pass" });
   const choose = await browser.page();
   const id = /name="credential_id" value="([^"]+)"/.exec(choose)![1]!;
   await browser.submit({ decision: "approve", csrf: /name="csrf" value="([^"]+)"/.exec(choose)![1]!, credential_id: id });
 
   expect(browser.events.map((event) => [event.name, event.properties.page ?? event.properties.plan ?? null])).toEqual([
     ["link.page_viewed", "intro"],
-    ["link.plan_connect_started", "anthropic_claude_code"],
-    ["link.plan_connected", "anthropic_claude_code"],
+    ["link.plan_connect_started", "vercel_token_pass"],
+    ["link.plan_connected", "vercel_token_pass"],
     ["link.page_viewed", "choose"],
     ["link.approved", null],
   ]);
@@ -216,7 +198,7 @@ test("the page reports each step of one approval under one session", async () =>
   expect(browser.events[0]!.subject).toBeNull();
   expect(browser.events.at(-1)).toMatchObject({
     subject: expect.stringMatching(/^lu_/),
-    properties: { app_name: "Notes App", plans: ["anthropic_claude_code"], plan_count: 1, update: false },
+    properties: { app_name: "Notes App", plans: ["vercel_token_pass"], plan_count: 1, update: false },
   });
   // Another opening, with its own PKCE challenge, is another session.
   const other = gateway([], undefined, { code_challenge: pkceChallenge("w".repeat(43)) });
@@ -290,7 +272,7 @@ test("without an encryption key the page connects nothing and says why", async (
         ...form,
       }),
     }), platform)).text();
-  expect(await submit({ connect: "openai_codex" })).toContain("DARI_GATEWAY_ENCRYPTION_KEY");
+  expect(await submit({ connect: "vercel_token_pass" })).toContain("DARI_GATEWAY_ENCRYPTION_KEY");
   expect(await submit({ decision: "add_key", key_provider: "openai", api_key: "sk-test" })).toContain("DARI_GATEWAY_ENCRYPTION_KEY");
   expect(subscriptions.owned("lu_any")).toEqual([]);
   expect(db.query("SELECT COUNT(*) AS n FROM link_api_keys").get()).toEqual({ n: 0 });
@@ -299,15 +281,11 @@ test("without an encryption key the page connects nothing and says why", async (
 // The user manages what they connected on the connections page, known by the
 // same cookie: each app's spend limits, Disconnect, and their plans.
 test("the connections page sets a grant's spend limits, disconnects it, and removes plans", async () => {
-  const browser = gateway([
-    jsonResponse({ access_token: "sk-ant-oat01-a", refresh_token: "r", expires_in: 3600, account: { email_address: "me@example.com" } }),
-  ]);
+  const browser = gateway([]);
   expect(await browser.connections()).toContain("No apps are connected in this browser");
 
-  await browser.submit({ connect: "anthropic_claude_code" });
-  const claude = await browser.page();
-  const state = new URL(/href="([^"]+)"/.exec(claude)![1]!.replaceAll("&amp;", "&")).searchParams.get("state")!;
-  await browser.submit({ decision: "complete", authorization_response: `code#${state}` });
+  await browser.submit({ connect: "vercel_token_pass" });
+  await browser.submit({ decision: "complete", authorization_response: "vck_pass" });
   const choose = await browser.page();
   const id = /name="credential_id" value="([^"]+)"/.exec(choose)![1]!;
   const csrf = /name="csrf" value="([^"]+)"/.exec(choose)![1]!;
@@ -345,7 +323,7 @@ test("the connections page sets a grant's spend limits, disconnects it, and remo
   expect(await browser.connections()).toContain("No apps are connected.");
 
   // Removing a plan asks once.
-  expect(await (await browser.manage({ csrf, remove_id: id, decision: "remove" })).text()).toContain("Remove Claude");
+  expect(await (await browser.manage({ csrf, remove_id: id, decision: "remove" })).text()).toContain("Remove Vercel Token Pass");
   await browser.manage({ csrf, remove_id: id, decision: "remove_confirmed" });
   expect(browser.subscriptions.withIds(new Set([id]))).toEqual([]);
 });
@@ -355,68 +333,60 @@ test("the connections page sets a grant's spend limits, disconnects it, and remo
 // An app the user connected takes more from its pane on the connections page:
 // a plan or key they have, with a click, or a new one they connect for it.
 test("the connections page shares more with an app the user connected", async () => {
-  const browser = gateway([
-    jsonResponse({ access_token: "sk-ant-oat01-a", refresh_token: "r", expires_in: 3600, account: { email_address: "me@example.com" } }),
-    jsonResponse({ device_code: "dev_1", user_code: "ABCD-1234", verification_uri: "https://accounts.x.ai/device" }),
-    jsonResponse({ error: "authorization_pending" }, 400),
-    jsonResponse({ access_token: "xai-a", refresh_token: "r2", id_token: jwt({ email: "grok@example.com" }), expires_in: 3600 }),
-  ]);
-  await browser.submit({ connect: "anthropic_claude_code" });
-  const claude = await browser.page();
-  const state = new URL(/href="([^"]+)"/.exec(claude)![1]!.replaceAll("&amp;", "&")).searchParams.get("state")!;
-  await browser.submit({ decision: "complete", authorization_response: `code#${state}` });
+  const browser = gateway([jsonResponse({ data: [] })]);
+  await browser.page();
+  expect((await browser.submit({ decision: "add_key", key_provider: "openrouter", api_key: "sk-or-mine" })).status).toBe(303);
   await browser.submit({ connect: "vercel_token_pass" });
   await browser.submit({ decision: "complete", authorization_response: "vck_pass" });
   const choose = await browser.page();
   const csrf = /name="csrf" value="([^"]+)"/.exec(choose)![1]!;
-  const [claudeId, passId] = [...choose.matchAll(/name="credential_id" value="([^"]+)"/g)].map((match) => match[1]!);
-  await browser.submit({ decision: "approve", csrf, credential_id: claudeId!, [`pct_${claudeId}`]: "25" });
+  const keyId = /name="credential_id" value="(key_[0-9a-f]+)"/.exec(choose)![1]!;
+  const passId = /name="credential_id" value="(cred_[0-9a-f]+)"/.exec(choose)![1]!;
+  await browser.submit({ decision: "approve", csrf, credential_id: passId, [`pct_${passId}`]: "25" });
   const [grant] = browser.links.grants(null);
-  expect(grant!.credentialIds).toEqual([claudeId!]);
+  expect(grant!.credentialIds).toEqual([passId]);
 
   const adding = `/v1/link/connections?grant=${grant!.id}`;
   expect(await browser.connections()).toContain(`href="${adding}"`);
   const add = await (await browser.get(adding)).text();
   expect(add).toContain(`Add To Notes App`);
-  // The plan it does not share is a click away. A second Claude account is not
-  // offered, as the app takes one per provider; Grok and keys are.
-  expect(add).toContain(`name="share" value="${passId}"`);
-  expect(add).not.toContain('name="connect" value="anthropic_claude_code"');
-  expect(add).toContain('name="connect" value="xai_grok"');
+  // The key it does not share is a click away. A second Token Pass is not
+  // offered, as the app takes one per provider; keys are. An OpenCode Go plan,
+  // which Link does not offer, never is.
+  expect(add).toContain(`name="share" value="${keyId}"`);
+  expect(add).not.toContain('name="connect" value="vercel_token_pass"');
+  expect(add).not.toContain('value="opencode_go"');
   expect(add).toContain('name="decision" value="keys"');
 
-  // A forged form shares nothing; the user's own adds the plan and keeps the limit.
-  await browser.manage({ csrf: "forged", grant_id: grant!.id, share: passId! });
-  expect(browser.links.grant(grant!.id)!.credentialIds).toEqual([claudeId!]);
-  const shared = await browser.manage({ csrf, grant_id: grant!.id, share: passId! });
+  // A forged form shares nothing; the user's own adds the key and keeps the limit.
+  await browser.manage({ csrf: "forged", grant_id: grant!.id, share: keyId });
+  expect(browser.links.grant(grant!.id)!.credentialIds).toEqual([passId]);
+  const shared = await browser.manage({ csrf, grant_id: grant!.id, share: keyId });
   expect(shared.headers.get("location")).toBe(`/v1/link/connections#${grant!.id}`);
-  expect(browser.links.grant(grant!.id)!.credentialIds.sort()).toEqual([claudeId!, passId!].sort());
-  expect(browser.links.grant(grant!.id)!.limits).toEqual([{ credentialId: claudeId!, maxPercent: 25 }]);
-
-  // A new Grok plan joins the app once its sign-in finishes; the approval
-  // page does not pick up that sign-in.
-  const started = await browser.manage({ csrf, grant_id: grant!.id, connect: "xai_grok" });
-  expect(started.headers.get("location")).toBe(adding);
-  expect(await browser.page()).not.toContain("ABCD-1234");
-  const waiting = await (await browser.get(adding)).text();
-  expect(waiting).toContain("ABCD-1234");
-  expect(waiting).toContain('<meta http-equiv="refresh"');
-  const connected = await browser.get(adding);
-  expect(connected.headers.get("location")).toBe(`/v1/link/connections#${grant!.id}`);
-  expect(browser.links.grant(grant!.id)!.credentialIds).toHaveLength(3);
-  const after = await (await browser.get(adding)).text();
-  expect(after).not.toContain('name="share"');
-  expect(after).not.toContain('name="connect" value="xai_grok"');
+  expect(browser.links.grant(grant!.id)!.credentialIds.sort()).toEqual([keyId, passId].sort());
+  expect(browser.links.grant(grant!.id)!.limits).toEqual([{ credentialId: passId, maxPercent: 25 }]);
 
   // Close returns to the app's pane.
   expect((await browser.manage({ csrf, grant_id: grant!.id, decision: "deny" })).headers.get("location"))
     .toBe(`/v1/link/connections#${grant!.id}`);
 
   // The API changes an app's plans too, but not its name.
-  const put = await browser.api(`/v1/link/grants/${grant!.id}`, "PUT", { credential_ids: [passId] });
+  const put = await browser.api(`/v1/link/grants/${grant!.id}`, "PUT", { credential_ids: [keyId] });
   expect(put.status).toBe(200);
-  expect(browser.links.grant(grant!.id)!).toMatchObject({ credentialIds: [passId!], limits: [] });
+  expect(browser.links.grant(grant!.id)!).toMatchObject({ credentialIds: [keyId], limits: [] });
   expect((await browser.api(`/v1/link/grants/${grant!.id}`, "PUT", { name: "Mine" })).status).toBe(400);
+
+  // Without a Token Pass, the app takes a new one from its pane, which joins
+  // it once its key is pasted; the approval page does not pick that up.
+  const started = await browser.manage({ csrf, grant_id: grant!.id, connect: "vercel_token_pass" });
+  expect(started.headers.get("location")).toBe(adding);
+  expect(await browser.page()).not.toContain("Add Your Vercel Token Pass Key");
+  expect(await (await browser.get(adding)).text()).toContain("Add Your Vercel Token Pass Key");
+  const connected = await browser.manage({ csrf, grant_id: grant!.id, decision: "complete", authorization_response: "vck_second" });
+  expect(connected.headers.get("location")).toBe(`/v1/link/connections#${grant!.id}`);
+  expect(browser.links.grant(grant!.id)!.credentialIds).toHaveLength(2);
+  const after = await (await browser.get(adding)).text();
+  expect(after).not.toContain('name="connect" value="vercel_token_pass"');
 });
 
 test("a user who signs in with their account finds the plans it has", async () => {
@@ -553,11 +523,11 @@ test("a user signs in with a code texted to their phone, on the same card", asyn
 
 test("a browser Link remembered before it had accounts signs in", async () => {
   const signIn: LinkSignIn = { url: () => "https://app.test/link/sign-in", signOutUrl: () => "https://app.test/link/sign-out", redeem: async () => null };
-  const browser = gateway([jsonResponse({ data: [] }), jsonResponse({ device_code: "dev_1", user_code: "ABCD-1234", verification_uri: "https://accounts.x.ai/device" })]);
+  const browser = gateway([jsonResponse({ data: [] })]);
   await browser.page();
   expect((await browser.submit({ decision: "add_key", key_provider: "openrouter", api_key: "sk-or-before" })).status).toBe(303);
   expect(await browser.connections()).toContain("\u2022\u2022\u2022\u2022fore");
-  expect((await browser.submit({ connect: "xai_grok" })).status).toBe(303);
+  expect((await browser.submit({ connect: "vercel_token_pass" })).status).toBe(303);
 
   // Neither that user nor their provider sign-in under way carries over.
   browser.setSignIn(signIn);
@@ -569,14 +539,11 @@ test("a browser Link remembered before it had accounts signs in", async () => {
 // One account per provider unless the app allows pooling: the page ticks the
 // first of each, ticking another unticks it, and the server holds to it.
 test("a user shares one account per provider unless the app allows pooling", async () => {
-  const twoGroks = async (request: Record<string, string> = {}) => {
-    const browser = gateway([1, 2].flatMap((account) => [
-      jsonResponse({ device_code: `dev_${account}`, user_code: "ABCD-1234", verification_uri: "https://accounts.x.ai/device" }),
-      jsonResponse({ access_token: `xai-${account}`, refresh_token: "r", id_token: jwt({ email: `grok${account}@example.com` }), expires_in: 3600 }),
-    ]), undefined, request);
-    for (let account = 0; account < 2; account++) {
-      expect((await browser.submit({ connect: "xai_grok" })).status).toBe(303);
-      await browser.page();
+  const twoPasses = async (request: Record<string, string> = {}) => {
+    const browser = gateway([], undefined, request);
+    for (const key of ["vck_one", "vck_two"]) {
+      expect((await browser.submit({ connect: "vercel_token_pass" })).status).toBe(303);
+      expect((await browser.submit({ decision: "complete", authorization_response: key })).status).toBe(303);
     }
     const page = await browser.page();
     const ids = [...page.matchAll(/name="credential_id" value="([^"]+)"/g)].map((match) => match[1]!);
@@ -586,16 +553,16 @@ test("a user shares one account per provider unless the app allows pooling", asy
     return { page, ids, approve };
   };
 
-  const single = await twoGroks();
+  const single = await twoPasses();
   expect(single.ids).toHaveLength(2);
-  expect(single.page).toContain(`data-pool="xai_grok" name="credential_id" value="${single.ids[0]}" checked>`);
-  expect(single.page).toContain(`data-pool="xai_grok" name="credential_id" value="${single.ids[1]}">`);
+  expect(single.page).toContain(`data-pool="vercel_token_pass" name="credential_id" value="${single.ids[0]}" checked>`);
+  expect(single.page).toContain(`data-pool="vercel_token_pass" name="credential_id" value="${single.ids[1]}">`);
   const refused = await single.approve(single.ids);
   expect(refused.status).toBe(200);
-  expect(await refused.text()).toContain("Notes App uses one account per provider: choose one Grok account.");
+  expect(await refused.text()).toContain("Notes App uses one account per provider: choose one Vercel Token Pass account.");
   expect((await single.approve([single.ids[1]!])).status).toBe(303);
 
-  const pooled = await twoGroks({ allow_pooling: "true" });
+  const pooled = await twoPasses({ allow_pooling: "true" });
   expect(pooled.page).not.toContain("data-pool=");
   expect(pooled.page).toContain(`value="${pooled.ids[1]}" checked>`);
   expect((await pooled.approve(pooled.ids)).status).toBe(303);

@@ -592,13 +592,20 @@ test("a provisional resolve neither marks a plan used nor refreshes it", async (
   expect(resolver.subscriptions.get(plan.id)?.lastUsedAt).not.toBeNull();
 });
 
-// OpenCode Go has no models of its own: each one it runs is another maker's.
-// A grant of the plan serves those on the plan, then on a granted key of a
-// provider that runs them.
-test("a grant with an OpenCode Go plan is served the models the plan runs", async () => {
+// A Vercel Token Pass has no models of its own: each one it runs is another
+// maker's. A grant of the plan serves those on the plan, then on a granted key
+// of a provider that runs them. An OpenCode Go plan, which Link does not offer,
+// serves a grant nothing.
+test("a grant with a Vercel Token Pass is served the models the plan runs", async () => {
   const resolver = deps();
   const app = addTestApp(resolver.links, "App", ["http://127.0.0.1:1/callback"], false);
   const plan = resolver.subscriptions.connect(
+    tokens({ provider: "vercel_token_pass", accessToken: "vck-plan-key", expiresAt: FUTURE }),
+    null,
+    new Date(),
+    "lu_1",
+  )!;
+  const go = resolver.subscriptions.connect(
     tokens({ provider: "opencode_go", accessToken: "go-plan-key", expiresAt: FUTURE }),
     null,
     new Date(),
@@ -624,20 +631,24 @@ test("a grant with an OpenCode Go plan is served the models the plan runs", asyn
     "moonshotai/Kimi-K3.1-Pro",
     "zai-org/GLM-5.3",
     "zai-org/GLM-5.3-Flash",
-    "zai-org/GLM-5.2",
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "deepseek-ai/DeepSeek-V4.1-Flash",
   ]));
   // Nothing of another provider's: the router's own Claude and GPT models have no plan here.
-  expect(new Set(Object.values(alone.model_configs ?? {}).map((config) => config.provider))).toEqual(new Set(["opencode-go"]));
-  expect(alone.provider_credentials?.["moonshotai/Kimi-K3"]).toEqual({ apiKey: "go-plan-key", subscription: "opencode_go", credentialId: plan.id, account: "one@example.com" });
+  expect(new Set(Object.values(alone.model_configs ?? {}).map((config) => config.provider))).toEqual(new Set(["vercel-token-pass"]));
+  expect(alone.provider_credentials?.["moonshotai/Kimi-K3"]).toMatchObject({ apiKey: "vck-plan-key", subscription: "vercel_token_pass", credentialId: plan.id });
   expect(alone.provider_keys).toEqual({});
   expect(alone.model_fallbacks).toEqual({});
 
   // With a Fireworks key granted too, the plan serves first and the key takes over in the request.
   const keyed = await resolve([plan.id, fireworks.id]);
-  expect(keyed.model_configs?.["moonshotai/Kimi-K3"]?.provider).toBe("opencode-go");
-  expect(keyed.provider_credentials?.["moonshotai/Kimi-K3"]?.subscription).toBe("opencode_go");
+  expect(keyed.model_configs?.["moonshotai/Kimi-K3"]?.provider).toBe("vercel-token-pass");
+  expect(keyed.provider_credentials?.["moonshotai/Kimi-K3"]?.subscription).toBe("vercel_token_pass");
   expect(keyed.model_fallbacks?.["moonshotai/Kimi-K3"]).toMatchObject([{ config: { provider: "fireworks" } }]);
   expect(keyed.model_fallbacks?.["moonshotai/Kimi-K3"]?.[0]?.subscription).toBeUndefined();
   expect(keyed.provider_keys).toEqual({ fireworks: "sk-fw-test" });
+
+  // A granted OpenCode Go plan is never used.
+  await expect(resolve([go.id])).rejects.toThrow("No subscription this Dari Link grant may use serves a model.");
+  const both = await resolve([plan.id, go.id]);
+  expect(Object.values(both.provider_credentials ?? {}).map((credential) => credential.credentialId)).not.toContain(go.id);
 });

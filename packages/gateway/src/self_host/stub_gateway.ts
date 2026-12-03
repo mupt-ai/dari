@@ -6,7 +6,7 @@
  *
  * ```ts
  * import { startStubGateway } from "@mupt-ai/dari-gateway/self_host/stub_gateway";
- * const gateway = await startStubGateway({ plans: ["openai_codex"] });
+ * const gateway = await startStubGateway({ plans: ["vercel_token_pass"] });
  * // Your app's Dari Link settings in the test: gateway.app.
  * // The user clicks Connect with Dari and approves:
  * const { code, codeVerifier } = await gateway.connect();
@@ -22,7 +22,7 @@
  * `gateway.connect()` (or `POST <controlUrl>/connect`) is its user approving
  * it: it resolves with what `DariLink.open` hands your page, `{code,
  * codeVerifier, state}`, or rejects with the `LinkError` it would (`deny`).
- * `clients`, `plans`, `keyProviders`, `allowPooling`, and `grantId` are `DariLink.open`'s.
+ * `plans`, `keyProviders`, `allowPooling`, and `grantId` are `DariLink.open`'s.
  *
  * To drive an approval for an app you registered yourself:
  * `gateway.approve(authorizeUrl)` (or `POST <controlUrl>/approve` with
@@ -48,9 +48,11 @@
  * key can be asked for any `openrouter/<id>` model.
  *
  * The gateway runs through its own entrypoint as a separate process, with
- * connected plans whose provider calls go to a local stand-in: Claude Code
- * plans (access tokens `sk-ant-oat01-a`, `-b`, ...) to a stand-in Anthropic,
- * and ChatGPT plans to a stand-in OpenAI Responses API. `upstream` answers each
+ * connected plans whose provider calls go to a local stand-in: Vercel Token
+ * Pass plans (keys `vtp-a`, `vtp-b`, ...) to a stand-in Vercel AI Gateway, Claude
+ * Code plans (`sk-ant-oat01-a`, ...) to a stand-in Anthropic, and ChatGPT
+ * plans to a stand-in OpenAI Responses API. Dari Link offers only the Vercel Token
+ * Pass plans; the others serve the gateway's own keys (`owner: "gateway"`). `upstream` answers each
  * provider call; by default every call gets a short streamed "hi". `calls`
  * records what each provider call carried, and `served` just its plan token.
  */
@@ -69,6 +71,7 @@ import { SqliteLinkStore } from "../link/sqlite_store.js";
 import { CANONICAL_MODELS } from "../models/canonical.js";
 import { secretBoxFromEnv } from "./secret_box.js";
 import { SubscriptionStore } from "./subscriptions/index.js";
+import { subscriptionUsageFromWindows } from "../providers/subscription_limits.js";
 
 /** One provider call the gateway made, as the stand-in provider received it. */
 export type StubUpstreamCall = {
@@ -95,8 +98,8 @@ export type StubUpstreamCall = {
 };
 
 export type StubGatewayOptions = {
-  // One connected plan per entry, in order. Default: one ChatGPT plan.
-  plans?: Array<"anthropic_claude_code" | "openai_codex">;
+  // One connected plan per entry, in order. Default: one Vercel Token Pass plan.
+  plans?: Array<"vercel_token_pass" | "anthropic_claude_code" | "openai_codex">;
   // An API key of the plans' user for each of these providers. Default: none.
   keys?: Array<"anthropic" | "openai" | "openrouter">;
   // Whose the plans are. Default: the approval page's user's (`userCookie`),
@@ -104,7 +107,7 @@ export type StubGatewayOptions = {
   // as the gateway owner's instead, which serve the gateway key.
   owner?: "link_user" | "gateway";
   // The default router's models, as canonical `provider/model` ids (a
-  // `dari/model/` prefix is dropped). Default: Claude Sonnet and GPT-5.5.
+  // `dari/model/` prefix is dropped). Default: Kimi K3, Claude Sonnet, and GPT-6.2.
   models?: string[];
   upstream?: (call: StubUpstreamCall) => Response;
   // The gateway key. Default: `k`.
@@ -127,7 +130,6 @@ export type StubConnectOptions = {
   credentialIds?: string[];
   deny?: boolean;
   // As `DariLink.open` takes them.
-  clients?: string[];
   plans?: string[];
   keyProviders?: string[];
   allowPooling?: boolean;
@@ -179,9 +181,9 @@ export type StubGateway = {
 const STUB_USER = "stub-user";
 
 export async function startStubGateway(options: StubGatewayOptions = {}): Promise<StubGateway> {
-  // A plain stub serves any app: a Claude Code plan serves only Claude Code.
-  const kinds = options.plans ?? ["openai_codex"];
-  const models = (options.models ?? ["anthropic/claude-sonnet-5-5", "openai/gpt-6.2-astra"]).map((model) => model.replace(/^dari\/model\//, ""));
+  // A plain stub serves any Link app: Link offers only Vercel Token Pass of these plans.
+  const kinds = options.plans ?? ["vercel_token_pass"];
+  const models = (options.models ?? ["moonshotai/Kimi-K3", "anthropic/claude-sonnet-5-5", "openai/gpt-6.2-astra"]).map((model) => model.replace(/^dari\/model\//, ""));
   const unknown = models.filter((model) => !CANONICAL_MODELS.some((entry) => entry.id === model));
   if (unknown.length > 0) {
     throw new Error(
@@ -198,6 +200,9 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
   let limitedUntil: Date | null = null;
   // Set once the plans are stored.
   let holdPlans: (until: Date | null) => void = () => {};
+  // Vercel Token Pass reports no usage on its replies; each reply records the
+  // state's usage on the plan, as the gateway's usage read would.
+  let reportPlanUsage: (token: string) => void = () => {};
   // A forced limit holds the plans at once, as a refusal would, until it
   // resets or `limited: false` clears it.
   const setState = (next: StubState) => {
@@ -227,7 +232,6 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
         const body = ((await request.json().catch(() => null)) ?? {}) as {
           credential_ids?: string[];
           deny?: boolean;
-          clients?: string[];
           plans?: string[];
           key_providers?: string[];
           allow_pooling?: boolean;
@@ -237,7 +241,6 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
           const result = await connect({
             ...(body.credential_ids ? { credentialIds: body.credential_ids } : {}),
             ...(body.deny ? { deny: true } : {}),
-            ...(body.clients ? { clients: body.clients } : {}),
             ...(body.plans ? { plans: body.plans } : {}),
             ...(body.key_providers ? { keyProviders: body.key_providers } : {}),
             ...(body.allow_pooling ? { allowPooling: true } : {}),
@@ -278,16 +281,18 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
         model?: string;
         thinking?: unknown;
         reasoning?: { effort?: unknown };
+        reasoning_effort?: unknown;
         output_config?: { effort?: unknown };
         messages?: unknown;
       };
-      // A ChatGPT plan calls OpenAI's Responses API on its own token.
-      const kind: StubUpstreamCall["kind"] = pathname.startsWith("/chatgpt/")
+      const kind: StubUpstreamCall["kind"] = pathname.startsWith("/vercel-token-pass/")
+        ? "vercel_token_pass"
+        : pathname.startsWith("/chatgpt/")
         ? "openai_codex"
         : chat || bearer === ""
           ? "api_key"
           : "anthropic_claude_code";
-      const effort = effortMarker(body.messages) ?? body.output_config?.effort ?? body.reasoning?.effort;
+      const effort = effortMarker(body.messages) ?? body.output_config?.effort ?? body.reasoning?.effort ?? body.reasoning_effort;
       const headers = Object.fromEntries(request.headers);
       delete headers.authorization;
       delete headers["x-api-key"];
@@ -305,6 +310,11 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
       };
       calls.push(call);
       if (upstream !== undefined) return upstream(call);
+      if (kind === "vercel_token_pass") {
+        if (limitedUntil !== null) return limitRefusal(kind, limitedUntil);
+        reportPlanUsage(token);
+        return chatReply(call.model);
+      }
       if (chat) return chatReply(call.model);
       const plan: SubscriptionKind = kind === "openai_codex" ? kind : "anthropic_claude_code";
       if (limitedUntil !== null) return limitRefusal(plan, limitedUntil);
@@ -319,12 +329,16 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
   const expiresAt = new Date(Date.now() + 86_400_000);
   const planIds = kinds.map((kind, index) => {
     const letter = String.fromCharCode(97 + index);
-    const accessToken = kind === "openai_codex" ? codexToken(`acct_${letter}`) : `sk-ant-oat01-${letter}`;
+    const accessToken = kind === "openai_codex"
+      ? codexToken(`acct_${letter}`)
+      : kind === "vercel_token_pass" ? `vtp-${letter}` : `sk-ant-oat01-${letter}`;
     return store.connect({
       provider: kind,
       accessToken,
       // A ChatGPT plan's is Sign in with ChatGPT's stored form.
-      refreshToken: kind === "openai_codex" ? `siwc:oaiapp_${letter}:refresh-${letter}` : `refresh-${letter}`,
+      refreshToken: kind === "openai_codex"
+        ? `siwc:oaiapp_${letter}:refresh-${letter}`
+        : kind === "vercel_token_pass" ? accessToken : `refresh-${letter}`,
       expiresAt,
       accountId: kind === "openai_codex" ? `acct_${letter}` : null,
       accountEmail: `${letter}@example.com`,
@@ -336,6 +350,15 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
       else store.markUnavailable(id, until, "The stub gateway's forced usage limit.");
     }
   };
+  reportPlanUsage = (token) => {
+    const now = new Date();
+    const usage = subscriptionUsageFromWindows([
+      { minutes: 300, used: state.five_hour ?? NaN, resetsAt: new Date(now.getTime() + 300 * 60_000) },
+      { minutes: 10080, used: state.weekly ?? NaN, resetsAt: new Date(now.getTime() + 10080 * 60_000) },
+    ], now);
+    const plan = planIds.map((id) => store.get(id)!).find((credential) => credential.accessToken === token);
+    if (usage !== null && plan !== undefined) store.recordUsage(plan.id, usage, now);
+  };
   const keys = options.keys ?? [];
   const links = new SqliteLinkStore(new Database(dbPath), secrets);
   const keyIds = keys.map((key) => links.addKey(STUB_USER, key, `stub-key-${key}`).id);
@@ -346,6 +369,8 @@ routers:
   default:
     models: [${models.join(", ")}]
 providers:
+  vercel-token-pass:
+    baseUrl: ${stubUrl}/vercel-token-pass
   anthropic:
     baseUrl: ${stubUrl}
     api: anthropic-messages
@@ -464,7 +489,7 @@ async function driveApproval(
   if (csrf === undefined) {
     throw new Error(
       "The approval page offers this app nothing to approve: none of the stub user's plans or keys serves it. "
-        + 'A Claude Code plan serves only an app that asks for clients: ["claude_code"].',
+        + "Dari Link offers only Vercel Token Pass plans and API keys.",
     );
   }
   const ticked = [...choose.matchAll(/name="credential_id" value="([^"]+)"[^>]* checked>/g)].map((match) => match[1]!);
@@ -494,6 +519,12 @@ async function driveApproval(
 // A usage-limit refusal in the plan's provider protocol, resetting at `until`.
 function limitRefusal(kind: SubscriptionKind, until: Date): Response {
   const reset = String(Math.floor(until.getTime() / 1000));
+  if (kind === "vercel_token_pass") {
+    return Response.json(
+      { type: "error", error: { type: "rate_limit_error", message: "Token Pass limit reached" } },
+      { status: 429, headers: { "retry-after": String(Math.max(1, Math.ceil((until.getTime() - Date.now()) / 1000))) } },
+    );
+  }
   if (kind === "openai_codex") {
     return Response.json(
       { error: { type: "rate_limit_error", code: "subscription_sharing_usage_limit_exceeded", message: "You've reached your ChatGPT usage limit." } },

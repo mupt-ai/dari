@@ -11,7 +11,7 @@
      link again.
 
    424, the grant's subscriptions cannot serve the request:
-   - `subscription_exhausted`: the plans that can serve this client are at
+   - `subscription_exhausted`: the plans that can serve the request are at
      their usage limits, whether the gateway knew before the request or the
      provider refused it; `resets_at` (ISO 8601, and Retry-After) says when the
      first one is back, when that is known.
@@ -19,9 +19,6 @@
      allowed it in a window (per five hours or per week), or the plans and
      keys that serve the request are at the limits the user set for the app;
      `resets_at` (and Retry-After) says when it serves again.
-   - `subscription_client_mismatch`: the granted plans serve only another
-     client (a Claude Code plan serves only Claude Code itself); the user must
-     grant a plan that serves any app, such as a ChatGPT plan.
    - `model_not_granted`: no granted plan serves the model the request named,
      or any model the router lists. */
 
@@ -29,14 +26,13 @@ import { providerForModel } from "@mupt-ai/dari-router/policy-engine";
 
 import { HttpError } from "../http/errors.js";
 import { providerLabel } from "../models/provider_defaults.js";
-import { subscriptionClient, subscriptionModelProvider } from "../models/subscriptions.js";
+import { subscriptionModelProvider } from "../models/subscriptions.js";
 import type { LinkSpend, LinkSubscription } from "../platform/platform.js";
-import type { ClientHarness, LinkUnavailable, ResolvedRouter, SubscriptionKind } from "../types.js";
+import type { LinkUnavailable, ResolvedRouter, SubscriptionKind } from "../types.js";
 
 export const LINK_GRANT_ERROR_CODES = [
   "subscription_exhausted",
   "grant_budget_exhausted",
-  "subscription_client_mismatch",
   "model_not_granted",
 ] as const;
 
@@ -56,11 +52,6 @@ export const SUBSCRIPTION_PLAN_LABELS: Record<SubscriptionKind, string> = {
   opencode_go: "OpenCode Go",
   xai_grok: "Grok",
   vercel_token_pass: "Vercel Token Pass",
-};
-
-const ONLY_CLIENT: Partial<Record<SubscriptionKind, string>> = {
-  anthropic_claude_code: "Claude Code itself",
-  meta_muse: "Muse Code itself",
 };
 
 export function linkTokenExpired(): HttpError {
@@ -143,48 +134,29 @@ function usd(amount: number): string {
   return `$${Number.isInteger(amount) ? amount : amount.toFixed(2)}`;
 }
 
-/** The granted plans for a provider serve only another client. */
-export function plansForAnotherClient(plans: readonly SubscriptionKind[]): LinkUnavailable {
-  const only = [...new Set(plans.map((plan) => `${SUBSCRIPTION_PLAN_LABELS[plan]} plans serve only ${ONLY_CLIENT[plan] ?? "their own client"}`))];
-  return {
-    code: "subscription_client_mismatch",
-    message: `This Dari Link grant cannot serve this client: ${only.join("; ")}. Ask the user to grant a plan that serves any app, such as a ChatGPT plan.`,
-  };
-}
-
 /** A granted subscription, as a platform's resolve found it. */
 export type LinkGrantedPlan = { kind: SubscriptionKind; unavailableUntil: Date | null };
 
 /**
  * Why a grant serves nothing for each provider in `unserved` (the request
  * wanted it, the grant holds a plan for it, and no plan served): its plans
- * serve only another client, or are all at their usage limits. Every
- * platform's resolve says it this way.
+ * are all at their usage limits. Every platform's resolve says it this way.
  */
 export function providersUnavailable(
   granted: readonly LinkGrantedPlan[],
   unserved: Iterable<string>,
-  clientHarness: ClientHarness | undefined,
   now: Date,
 ): Record<string, LinkUnavailable> {
   const unavailable: Record<string, LinkUnavailable> = {};
   for (const provider of unserved) {
     const plans = granted.filter((plan) => subscriptionModelProvider(plan.kind) === provider);
     if (plans.length === 0) continue;
-    const usable = plans.filter((plan) => {
-      const client = subscriptionClient(plan.kind);
-      return client === undefined || client === clientHarness;
-    });
-    if (usable.length === 0) {
-      unavailable[provider] = plansForAnotherClient(plans.map((plan) => plan.kind));
-      continue;
-    }
-    const held = usable.flatMap((plan) =>
+    const held = plans.flatMap((plan) =>
       plan.unavailableUntil !== null && plan.unavailableUntil > now ? [plan.unavailableUntil] : []
     );
     unavailable[provider] = plansExhausted(
-      usable.map((plan) => plan.kind),
-      held.length === usable.length ? new Date(Math.min(...held.map((date) => date.getTime()))) : null,
+      plans.map((plan) => plan.kind),
+      held.length === plans.length ? new Date(Math.min(...held.map((date) => date.getTime()))) : null,
     );
   }
   return unavailable;
@@ -206,7 +178,7 @@ export function linkNothingServed(
 // Of several reasons, the one that says most: a plan at its own usage limit
 // is back soonest, a plan or key at the user's limit next, and a plan that
 // serves only another client never serves this one.
-const LINK_UNAVAILABLE_ORDER: readonly string[] = ["subscription_exhausted", "grant_budget_exhausted", "subscription_client_mismatch"];
+const LINK_UNAVAILABLE_ORDER: readonly string[] = ["subscription_exhausted", "grant_budget_exhausted"];
 
 export function mostTelling<T extends { code?: string }>(causes: readonly T[]): T | undefined {
   const rank = (cause: T) => {

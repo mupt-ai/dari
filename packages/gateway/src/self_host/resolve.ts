@@ -16,6 +16,7 @@ import { CLIENT_HARNESS_HEADER } from "../ingress/client_harness.js";
 import {
   chatgptPlanModelConfig,
   modelSubscriptions,
+  isCloudPlanKind,
   subscriptionClient,
   subscriptionModelProvider,
 } from "../models/subscriptions.js";
@@ -126,15 +127,16 @@ export async function resolveSelfHostedRouter(
   }
 
   const routed = router === undefined ? [] : routerModelsFor(router, request.clientHarness);
+  // A Link grant serves only its Cloud plans, the only plans Link offers.
   const granted = grant === null
     ? []
-    : deps.subscriptions.withIds(grant.credentialIds);
+    : deps.subscriptions.withIds(grant.credentialIds).filter((credential) => isCloudPlanKind(credential.provider));
   // A grant's API keys, by the provider or gateway each is a key for.
   const grantKeys = grant === null ? [] : deps.links.keysWithIds(grant.credentialIds);
   const grantedKeys = new Map(grantKeys.map((key) => [key.provider, key.apiKey]));
   const listed = grant === null ? routed : grantModels(grant, routed, granted, grantedKeys);
   const now = new Date();
-  const servable = grant === null ? undefined : new Set(grant.credentialIds);
+  const servable = grant === null ? undefined : new Set(granted.map((credential) => credential.id));
   // The plan of each kind that serves this conversation, chosen once.
   const conversationPlans = new Map<SubscriptionProvider, SubscriptionCredential | null>();
   const conversationPlan = (kind: SubscriptionProvider) => {
@@ -226,7 +228,7 @@ export async function resolveSelfHostedRouter(
           const plan = planFor(kind, model.id);
           if (plan !== null) return { provider: subscriptionModelProvider(kind), plan };
           // Held at its limit: remember why, for the error when nothing serves.
-          const connected = grant === null ? deps.subscriptions.list(kind) : deps.subscriptions.withIds(grant.credentialIds, kind);
+          const connected = servable === undefined ? deps.subscriptions.list(kind) : deps.subscriptions.withIds(servable, kind);
           if (connected.length > 0) heldKinds.push(kind);
           for (const credential of connected) {
             for (const hold of activeModelHolds(credential, now)) {
@@ -318,7 +320,6 @@ export async function resolveSelfHostedRouter(
           providersUnavailable(
             granted.map((credential) => ({ kind: credential.provider, unavailableUntil: credential.unavailableUntil })),
             unserved,
-            request.clientHarness,
             now,
           ),
           grant.limited,

@@ -5,14 +5,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
 
 import { HttpError } from "../http/errors.js";
+import { isCloudPlanKind } from "../models/subscriptions.js";
 import type { LinkPlatform, LinkSubscription } from "../platform/platform.js";
 import { checkProviderKey } from "../providers/key_check.js";
 import { gatewayKeyIndex, type SelfHostedResolverDeps } from "../self_host/resolve.js";
 import {
-  META_APPROVAL_PENDING,
-  OPENCODE_APPROVAL_PENDING,
-  XAI_APPROVAL_PENDING,
-  SUBSCRIPTION_PROVIDERS,
   SubscriptionAccountConnectedError,
   SubscriptionOAuthInputError,
   SubscriptionOAuthProviderError,
@@ -65,7 +62,6 @@ export function selfHostedLink(
     // A self-hosted gateway's operator owns its apps; registration stays open.
     openRegistration: true,
     sessionSecret: () => sessionSecret,
-    connectable: SUBSCRIPTION_PROVIDERS,
     keyProviders,
     async registerApp(app, apiKey) {
       if (apiKey !== undefined) requireGatewayKey(apiKey);
@@ -97,11 +93,6 @@ export function selfHostedLink(
     },
     async startConnect(kind) {
       requireEncryption();
-      // A ChatGPT plan signs in with Sign in with ChatGPT, whose callback only
-      // the Dari CLI on the user's computer receives.
-      if (kind === "openai_codex") {
-        throw new HttpError(400, "Connect a ChatGPT plan with `dari accounts` on your computer.", "invalid_request");
-      }
       let authorization;
       try {
         authorization = await startOAuth(kind, { fetch: deps.fetch });
@@ -125,7 +116,8 @@ export function selfHostedLink(
     },
     async completeConnect(subject, token, authorizationResponse) {
       const session = deps.subscriptions.getSession(token);
-      if (session === null || session.owner === null || session.expiresAt <= new Date()) {
+      // Link connects only Cloud plans.
+      if (session === null || session.owner === null || !isCloudPlanKind(session.provider) || session.expiresAt <= new Date()) {
         throw new HttpError(400, "That sign-in ended. Start again.", "invalid_request");
       }
       let tokens;
@@ -133,11 +125,6 @@ export function selfHostedLink(
         tokens = await completeOAuth(session.provider, session.flow, authorizationResponse, { fetch: deps.fetch });
       } catch (error) {
         if (error instanceof SubscriptionOAuthInputError) {
-          if ([
-            META_APPROVAL_PENDING,
-            OPENCODE_APPROVAL_PENDING,
-            XAI_APPROVAL_PENDING,
-          ].includes(error.message)) return null;
           throw new HttpError(400, error.message, "invalid_request");
         }
         if (error instanceof SubscriptionOAuthProviderError) {

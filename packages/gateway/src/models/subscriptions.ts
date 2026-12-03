@@ -23,6 +23,17 @@ const SUBSCRIPTION_MODEL_PROVIDERS: Record<SubscriptionKind, readonly string[]> 
   vercel_token_pass: ["vercel-token-pass"],
 };
 
+// The plans hosted Dari may hold and serve ("Cloud" plans), and so the only
+// plans Dari Link offers. Every other kind connects only on the user's own
+// computer.
+export const CLOUD_PLAN_KINDS = ["vercel_token_pass"] as const satisfies readonly SubscriptionKind[];
+export type CloudPlanKind = (typeof CLOUD_PLAN_KINDS)[number];
+
+/** Whether hosted Dari may hold and serve this kind of plan. */
+export function isCloudPlanKind(kind: string): kind is CloudPlanKind {
+  return (CLOUD_PLAN_KINDS as readonly string[]).includes(kind);
+}
+
 // The client each plan is limited to, as its provider limits it: a Claude Code
 // plan serves only Claude Code, and a Muse Code plan only Muse Code.
 const SUBSCRIPTION_CLIENTS: Partial<Record<SubscriptionKind, ClientHarness>> = {

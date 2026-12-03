@@ -56,7 +56,7 @@ func configPath(ctx context.Context) (string, error) {
 // launch's own.
 func local(_ context.Context, command agents.Command, local agents.Local) (agents.Command, error) {
 	if local.Window < localContextWindow {
-		return command, fmt.Errorf("Hermes needs at least %d context tokens; restart the engine with dari run %s --context-window %d", localContextWindow, local.Model, localContextWindow)
+		return command, fmt.Errorf("Hermes needs at least %d context tokens; restart the engine with `dari local run %s --context-window %d`", localContextWindow, local.Model, localContextWindow)
 	}
 	cfg := map[string]any{"model": map[string]any{"default": local.Model, "provider": "custom", "base_url": local.Endpoint, "context_length": local.Window}}
 	if _, err := local.Config("config.yaml", cfg); err != nil {

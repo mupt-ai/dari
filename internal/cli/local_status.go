@@ -14,7 +14,7 @@ import (
 
 func init() {
 	commandRegistrars = append(commandRegistrars, func(root *cobra.Command, _ *globalFlags) {
-		root.AddCommand(&cobra.Command{
+		local := &cobra.Command{
 			Use:     "local",
 			Short:   "Show local inference on this Mac, and change its setup.",
 			Args:    cobra.NoArgs,
@@ -30,7 +30,9 @@ func init() {
 				}
 				return runLocalStatus(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), model)
 			},
-		})
+		}
+		addLocalSubcommands(local)
+		root.AddCommand(local)
 	})
 }
 

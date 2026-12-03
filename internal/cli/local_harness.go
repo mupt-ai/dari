@@ -49,7 +49,7 @@ func (s *localSession) bridge(ctx context.Context, base, model string, window, o
 		binary = override
 	}
 	if _, err = exec.LookPath(binary); err != nil {
-		return "", "", fmt.Errorf("local protocol bridge missing; run dari pull %s", model)
+		return "", "", fmt.Errorf("local protocol bridge missing; run `dari local pull %s`", model)
 	}
 	route := map[string]any{"models": []any{map[string]any{"id": "local/" + model, "thinking": []string{"off"}}}, "subscriptions": false, "retries": 0}
 	endpoint := map[string]any{"baseUrl": base + "/v1", "contextWindow": window, "maxOutputTokens": output, "input": input}

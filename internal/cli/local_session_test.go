@@ -55,7 +55,7 @@ func TestLocalEngineBorrowsOnlyRequestedModel(t *testing.T) {
 		t.Fatalf("borrow: %s %d %v", base, window, err)
 	}
 	s.close()
-	if _, _, err = s.engine(context.Background(), agentLaunch{localModel: "missing"}, io.Discard); err == nil || !strings.Contains(err.Error(), "dari pull missing") {
+	if _, _, err = s.engine(context.Background(), agentLaunch{localModel: "missing"}, io.Discard); err == nil || !strings.Contains(err.Error(), "dari local pull missing") {
 		t.Fatalf("mismatched model: %v", err)
 	}
 	if requested.Load() != 2 {
@@ -73,7 +73,7 @@ func TestListNamesSupportedModelsBeforeAnyPull(t *testing.T) {
 	t.Setenv("DARI_INFERENCE_SOURCE", "")
 	var out strings.Builder
 	cmd := newRootCmd("1.2.3")
-	cmd.SetArgs([]string{"list"})
+	cmd.SetArgs([]string{"local", "list"})
 	cmd.SetOut(&out)
 	cmd.SetErr(io.Discard)
 	if err := cmd.Execute(); err != nil {

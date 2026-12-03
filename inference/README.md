@@ -39,15 +39,15 @@ dari pi --local                       # runs Inkling-2-Mini, the one supported l
 # or: dari claude --local
 
 # Noninteractive alternative:
-dari pull inkling-2-mini              # once per CLI release; reuses cached weights
+dari local pull inkling-2-mini              # once per CLI release; reuses cached weights
 dari codex --local exec 'Explain this project'
 ```
 
-The first `--local` launch in a terminal shows this Mac, what Dari suggests for it (context window and weights, from its memory), lets you change either, and downloads the model. Later launches start straight away. Without a terminal, `--local` never downloads: run `dari pull inkling-2-mini` first. The route applies to one launch; this does not mix providers inside the harness’s `/model` menu or change future defaults.
+The first `--local` launch in a terminal shows this Mac, what Dari suggests for it (context window and weights, from its memory), lets you change either, and downloads the model. Later launches start straight away. Without a terminal, `--local` never downloads: run `dari local pull inkling-2-mini` first. The route applies to one launch; this does not mix providers inside the harness’s `/model` menu or change future defaults.
 
 `--local` (optionally followed by the model name) goes immediately after `pi`, `codex`, `claude`, `opencode`, `muse`, `openclaw`, or `hermes`. Without it, the harness launches exactly as before. Native arguments follow the model. `--local` elsewhere is not interpreted by Dari.
 
-Dari first checks loopback port 8081 (`DARI_INFERENCE_PORT` to override). It borrows a server advertising the requested model, or starts a private copy on a free port when no engine is running or the model differs. Quitting stops only processes this launch started. For shared prefix caching across launches, leave `dari run inkling-2-mini` running. To borrow an engine on another machine, forward its port first, e.g. `ssh -N -L 8081:127.0.0.1:8081 user@other-mac`.
+Dari first checks loopback port 8081 (`DARI_INFERENCE_PORT` to override). It borrows a server advertising the requested model, or starts a private copy on a free port when no engine is running or the model differs. Quitting stops only processes this launch started. For shared prefix caching across launches, leave `dari local run inkling-2-mini` running. To borrow an engine on another machine, forward its port first, e.g. `ssh -N -L 8081:127.0.0.1:8081 user@other-mac`.
 
 No hosted router or account is needed. The release's `pull` also installs a matching protocol bridge for Codex, Claude Code, and Muse: only those sessions start it, on loopback, with one upstream and no hosted credentials. A source build can use a locally compiled `dari-gateway` via `DARI_INFERENCE_GATEWAY`. OpenClaw and Hermes use temporary agent profiles; their profile-local history and settings are not retained. Hermes requires at least 64,000 tokens; a private Hermes engine defaults to that size, and an existing shared server must already have a sufficient context window.
 

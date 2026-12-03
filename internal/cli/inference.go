@@ -21,47 +21,45 @@ import (
 
 // The standalone engine owns the model catalog, weights, and protocol. The Go
 // CLI manages the matching runtime and never uses a hosted router or Ollama.
-func init() {
-	commandRegistrars = append(commandRegistrars, func(root *cobra.Command, _ *globalFlags) {
-		run := &cobra.Command{Use: "run <model>", Short: "Start the local API for an installed model.", Args: cobra.ExactArgs(1), GroupID: localInferenceGroup}
-		port := run.Flags().Int("port", 8081, "Local Dari HTTP port")
-		window := run.Flags().Int("context-window", 0, "Combined input and output token budget (default: $DARI_CONTEXT_LENGTH or chosen for this Mac)")
-		snapshot := run.Flags().String("snapshot", "", "Use an existing local checkpoint")
-		run.RunE = func(cmd *cobra.Command, args []string) error {
-			argv := []string{"run", args[0], "--port", strconv.Itoa(*port)}
-			// What `dari local` saved, unless this run or the environment says otherwise.
-			saved, _ := loadSavedLocal(args[0])
-			if cmd.Flags().Changed("context-window") {
-				argv = append(argv, "--context-window", strconv.Itoa(*window))
-			} else if saved.ContextWindow > 0 && os.Getenv("DARI_CONTEXT_LENGTH") == "" {
-				argv = append(argv, "--context-window", strconv.Itoa(saved.ContextWindow))
-			}
-			if saved.Weights != "" && os.Getenv("DARI_INFERENCE_WEIGHTS") == "" {
-				argv = append(argv, "--weights", saved.Weights)
-			}
-			if *snapshot != "" {
-				argv = append(argv, "--snapshot", *snapshot)
-			}
-			return inferenceExec(cmd, argv...)
+func addLocalSubcommands(local *cobra.Command) {
+	run := &cobra.Command{Use: "run <model>", Short: "Start the local API for an installed model.", Args: cobra.ExactArgs(1)}
+	port := run.Flags().Int("port", 8081, "Local Dari HTTP port")
+	window := run.Flags().Int("context-window", 0, "Combined input and output token budget (default: $DARI_CONTEXT_LENGTH or chosen for this Mac)")
+	snapshot := run.Flags().String("snapshot", "", "Use an existing local checkpoint")
+	run.RunE = func(cmd *cobra.Command, args []string) error {
+		argv := []string{"run", args[0], "--port", strconv.Itoa(*port)}
+		// What `dari local` saved, unless this run or the environment says otherwise.
+		saved, _ := loadSavedLocal(args[0])
+		if cmd.Flags().Changed("context-window") {
+			argv = append(argv, "--context-window", strconv.Itoa(*window))
+		} else if saved.ContextWindow > 0 && os.Getenv("DARI_CONTEXT_LENGTH") == "" {
+			argv = append(argv, "--context-window", strconv.Itoa(saved.ContextWindow))
 		}
-		root.AddCommand(run)
-		for _, spec := range []struct {
-			use, description string
-			args             cobra.PositionalArgs
-		}{
-			{"pull <model>", "Explicitly download a supported model for Dari.", cobra.ExactArgs(1)},
-			{"list", "List the supported models and whether each is installed.", cobra.NoArgs},
-			{"show <model>", "Show the local engine, checkpoint and model context limit.", cobra.ExactArgs(1)},
-		} {
-			root.AddCommand(&cobra.Command{Use: spec.use, Short: spec.description, Args: spec.args, GroupID: localInferenceGroup, RunE: func(cmd *cobra.Command, args []string) error {
-				err := inferenceExec(cmd, append([]string{cmd.Name()}, args...)...)
-				if cmd.Name() == "list" && errors.Is(err, errNoInferenceRuntime) {
-					return listUninstalledModels(cmd.OutOrStdout())
-				}
-				return err
-			}})
+		if saved.Weights != "" && os.Getenv("DARI_INFERENCE_WEIGHTS") == "" {
+			argv = append(argv, "--weights", saved.Weights)
 		}
-	})
+		if *snapshot != "" {
+			argv = append(argv, "--snapshot", *snapshot)
+		}
+		return inferenceExec(cmd, argv...)
+	}
+	local.AddCommand(run)
+	for _, spec := range []struct {
+		use, description string
+		args             cobra.PositionalArgs
+	}{
+		{"pull <model>", "Explicitly download a supported model for Dari.", cobra.ExactArgs(1)},
+		{"list", "List the supported models and whether each is installed.", cobra.NoArgs},
+		{"show <model>", "Show the local engine, checkpoint and model context limit.", cobra.ExactArgs(1)},
+	} {
+		local.AddCommand(&cobra.Command{Use: spec.use, Short: spec.description, Args: spec.args, RunE: func(cmd *cobra.Command, args []string) error {
+			err := inferenceExec(cmd, append([]string{cmd.Name()}, args...)...)
+			if cmd.Name() == "list" && errors.Is(err, errNoInferenceRuntime) {
+				return listUninstalledModels(cmd.OutOrStdout())
+			}
+			return err
+		}})
+	}
 }
 
 var errNoInferenceRuntime = errors.New("inference runtime is not installed")
@@ -139,11 +137,11 @@ func inferenceRuntime(ctx context.Context, version string, stderr io.Writer, ins
 		return engine, nil
 	}
 	if !install {
-		return "", fmt.Errorf("%w for %s; run `dari pull <model>` first", errNoInferenceRuntime, tag)
+		return "", fmt.Errorf("%w for %s; run `dari local pull <model>` first", errNoInferenceRuntime, tag)
 	}
 	uv, err := exec.LookPath("uv")
 	if err != nil {
-		return "", errors.New("install uv first (brew install uv), then retry dari pull")
+		return "", errors.New("install uv first (brew install uv), then retry `dari local pull`")
 	}
 	source := "git+https://github.com/mupt-ai/dari.git@" + tag + "#subdirectory=inference"
 	setup := exec.CommandContext(ctx, uv, "tool", "install", "--python", "3.12", source)

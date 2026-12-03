@@ -147,7 +147,7 @@ func (s *localSession) engine(ctx context.Context, l agentLaunch, stderr io.Writ
 	}
 	runtime, err := inferenceRuntime(ctx, cliVersion, stderr, false)
 	if err != nil {
-		return "", 0, fmt.Errorf("%v; to install: dari pull %s", err, model)
+		return "", 0, fmt.Errorf("%v; to install: `dari local pull %s`", err, model)
 	}
 	child := exec.CommandContext(ctx, runtime, "run", model, "--port", "0")
 	child.Env = agents.WithEnvironment(os.Environ(), map[string]string{"HF_HUB_OFFLINE": "1"})
@@ -190,7 +190,7 @@ func (s *localSession) engine(ctx context.Context, l agentLaunch, stderr io.Writ
 		return "", 0, err
 	}
 	if err != nil {
-		return "", 0, fmt.Errorf("%w; if the model is missing run dari pull %s", err, model)
+		return "", 0, fmt.Errorf("%w; if the model is missing run `dari local pull %s`", err, model)
 	}
 	window, err = localWindow(ctx, base, model)
 	return base, window, err

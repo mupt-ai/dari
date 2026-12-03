@@ -6,7 +6,14 @@ import {
   openAIResponsesTerminal,
   openAIResponsesUsage,
 } from "./openai_responses_output.js";
-import { piMessageToInteractionOutput, textSignature } from "../../providers/pi_output.js";
+import { toolsByWireName } from "../../interaction/tool_identity.js";
+import { isOpenAIResponsesApi } from "../../providers/model_capabilities.js";
+import {
+  openAIProviderToolCallItem,
+  piMessageToInteractionOutput,
+  restoreResponsesOutput,
+  textSignature,
+} from "../../providers/pi_output.js";
 import type {
   InteractionOutput,
   InteractionOutputItem,
@@ -133,6 +140,7 @@ class ResponsesAccumulator {
   private activeIndex: number | null = null;
   private finalOutput: InteractionOutput | null = null;
   private providerResponse: Record<string, unknown> | null = null;
+  private readonly completedProviderItems = new Map<number, Record<string, unknown>>();
 
   constructor(
     private readonly args: StreamArgs,
@@ -201,23 +209,13 @@ class ResponsesAccumulator {
   }
 
   complete(message: Record<string, unknown>, send: Send): InteractionOutput {
-    const codexTerminalOmittedOutput =
-      this.args.source.api === "openai-codex-responses"
-      && this.providerResponse !== null
-      && (!Array.isArray(this.providerResponse.output) || this.providerResponse.output.length === 0)
-      && this.items.size > 0;
     const terminal = piMessageToInteractionOutput(
-      this.providerResponse && !codexTerminalOmittedOutput
-        ? { ...message, providerResponse: this.providerResponse }
+      this.providerResponse && isOpenAIResponsesApi(this.args.source.api)
+        ? { ...message, providerResponse: restoreResponsesOutput(this.providerResponse, this.completedProviderItems) }
         : message,
       this.args.source,
       this.args.request
     );
-    if (codexTerminalOmittedOutput) {
-      terminal.items = [...this.items.entries()]
-        .sort(([left], [right]) => left - right)
-        .map(([, item]) => item);
-    }
     for (const index of this.items.keys()) {
       if (index >= terminal.items.length) {
         throw new Error(`Provider terminal output omitted streamed output item ${index}.`);
@@ -277,6 +275,7 @@ class ResponsesAccumulator {
 
     if (type === "response.output_item.done" && isRecord(event.item)) {
       const index = providerOutputIndex(event);
+      this.completedProviderItems.set(index, event.item);
       if (event.item.type === "message") {
         this.applyProviderMessageAnnotations(index, event.item);
         return;
@@ -400,6 +399,12 @@ class ResponsesAccumulator {
   }
 
   private itemFromEndEvent(event: Record<string, unknown>, index: number): InteractionOutputItem | null {
+    // Pi emits the provider's done event before its normalized toolcall_end.
+    // Use the same native kind and namespace here as in the terminal response.
+    const raw = this.completedProviderItems.get(index);
+    if (event.type === "toolcall_end" && (raw?.type === "function_call" || raw?.type === "custom_tool_call")) {
+      return openAIProviderToolCallItem(raw, this.args.source, toolsByWireName(this.args.request.tools));
+    }
     if (isRecord(event.partial)) {
       const output = piMessageToInteractionOutput(event.partial, this.args.source, this.args.request);
       const contentIndex = event.contentIndex;

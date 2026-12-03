@@ -193,7 +193,11 @@ test("announces a message with the phase it ends with", async () => {
   ]);
 });
 
-test("streams hosted search lifecycle and citations at native output indexes", async () => {
+test.each([
+  { source: OPENAI, emptyOutput: false },
+  { source: OPENAI, emptyOutput: true },
+  { source: OPENAI_CODEX, emptyOutput: true },
+])("streams hosted search and its continuation state ($source.api, empty output: $emptyOutput)", async ({ source, emptyOutput }) => {
   const reasoning = {
     type: "reasoning",
     id: "rs_provider",
@@ -229,7 +233,7 @@ test("streams hosted search lifecycle and citations at native output indexes", a
     id: "resp_provider",
     created_at: 1_750_000_000,
     status: "completed",
-    output: [reasoning, search, message],
+    output: emptyOutput ? [] : [reasoning, search, message],
   };
   const events = await streamEvents([
     { type: "provider_event", event: { type: "response.output_item.added", output_index: 0, item: reasoning } },
@@ -273,7 +277,7 @@ test("streams hosted search lifecycle and citations at native output indexes", a
         { type: "text", text: "See the web docs.[1]", textSignature: "msg_provider" },
       ]),
     },
-  ]);
+  ], source);
 
   expect(events.filter((event) => event.event === "response.web_search_call.searching")).toHaveLength(1);
   expect(events.filter((event) => event.event === "response.output_text.annotation.added")).toHaveLength(1);
@@ -282,7 +286,9 @@ test("streams hosted search lifecycle and citations at native output indexes", a
   if (typeof completedReasoning.encrypted_content !== "string") throw new Error("missing continuation state");
   expect(decodeUntrustedProviderContinuationState(completedReasoning.encrypted_content)).toMatchObject({
     kind: "openai_reasoning",
+    encryptedContent: "opaque-reasoning",
     hostedToolCallIds: ["ws_provider"],
+    hostedToolCallOffsets: [1],
   });
   expect(outputDone(events).find((event) => event.output_index === 1)?.item).toEqual(search);
   expect(outputDone(events).find((event) => event.output_index === 2)?.item).toMatchObject({
@@ -451,58 +457,42 @@ test("fails when terminal output omits a streamed output item", async () => {
   expect(events.filter((event) => event.event === "response.completed")).toHaveLength(0);
 });
 
-test("reconciles Codex terminal events that omit their streamed output array", async () => {
-  const search = { type: "web_search_call", id: "ws_codex", status: "completed" };
-  const message = {
-    type: "message",
-    id: "msg_codex",
-    role: "assistant",
-    status: "completed",
-    content: [{ type: "output_text", text: "Search answer.", annotations: [] }],
-  };
+test.each([
+  {
+    wire: {
+      type: "function_call", id: "fc_read", call_id: "call_read", name: "read_file", arguments: '{"path":"README.md"}',
+    },
+    args: { path: "README.md" },
+    tools: [],
+  },
+  {
+    wire: {
+      type: "custom_tool_call", id: "ctc_patch", call_id: "call_patch", name: "apply_patch", input: "*** Begin Patch",
+    },
+    args: { input: "*** Begin Patch" },
+    tools: [],
+  },
+  {
+    wire: {
+      type: "custom_tool_call", id: "ctc_query", call_id: "call_query", namespace: "db", name: "query", input: "SELECT 1",
+    },
+    args: { input: "SELECT 1" },
+    tools: [{ kind: "custom" as const, namespace: "db", name: "query" }],
+  },
+])("preserves $wire.name identity and input on an empty Codex terminal response", async ({ wire, args, tools }) => {
+  const toolCall = { type: "toolCall", id: `${wire.call_id}|${wire.id}`, name: wire.name, arguments: args };
+  const terminal = piMessage([toolCall], "toolUse");
   const events = await streamEvents([
-    {
-      type: "provider_event",
-      event: {
-        type: "response.output_item.added",
-        output_index: 0,
-        item: { ...search, status: "in_progress" },
-      },
-    },
-    {
-      type: "provider_event",
-      event: { type: "response.output_item.done", output_index: 0, item: search },
-    },
-    {
-      type: "provider_event",
-      event: {
-        type: "response.output_item.added",
-        output_index: 1,
-        item: { ...message, status: "in_progress", content: [] },
-      },
-    },
-    { type: "text_start", contentIndex: 0 },
-    { type: "text_delta", contentIndex: 0, delta: "Search answer." },
-    { type: "text_end", contentIndex: 0 },
-    {
-      type: "provider_event",
-      event: { type: "response.output_item.done", output_index: 1, item: message },
-    },
-    {
-      type: "provider_event",
-      event: {
-        type: "response.completed",
-        response: { id: "resp_codex", status: "completed", output: [] },
-      },
-    },
-    { type: "done", message: piMessage([{ type: "text", text: "Search answer." }]) },
-  ], OPENAI_CODEX);
+    { type: "provider_event", event: { type: "response.output_item.added", output_index: 0, item: wire } },
+    { type: "toolcall_start", contentIndex: 0, partial: terminal },
+    { type: "provider_event", event: { type: "response.output_item.done", output_index: 0, item: wire } },
+    { type: "toolcall_end", contentIndex: 0, toolCall, partial: terminal },
+    { type: "provider_event", event: { type: "response.completed", response: { status: "completed", output: [] } } },
+    { type: "done", message: terminal },
+  ], OPENAI_CODEX, { ...REQUEST, tools: [...tools] });
 
-  expect(events.filter((event) => event.event === "response.failed")).toHaveLength(0);
-  expect(completed(events).output).toMatchObject([
-    { type: "web_search_call", id: "ws_codex" },
-    { type: "message", id: "msg_codex", content: [{ text: "Search answer." }] },
-  ]);
+  expect(outputDone(events)).toMatchObject([{ output_index: 0, item: wire }]);
+  expect(completed(events).output).toMatchObject([wire]);
 });
 
 test("streams Gemini tool call signatures as a reasoning item after the calls", async () => {
@@ -528,7 +518,8 @@ test("streams Gemini tool call signatures as a reasoning item after the calls", 
 
 async function streamEvents(
   events: Array<Record<string, unknown>>,
-  source: ProviderIdentity = OPENAI
+  source: ProviderIdentity = OPENAI,
+  request: InteractionRequest = REQUEST,
 ): Promise<StreamEvent[]> {
   const stream = openAIResponsesSseStream({
     id: "request_123",
@@ -540,7 +531,7 @@ async function streamEvents(
     },
     events: asyncEvents(events),
     source,
-    request: REQUEST,
+    request,
   });
   return parseSse(await new Response(stream).text());
 }

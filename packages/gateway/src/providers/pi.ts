@@ -41,6 +41,7 @@ import { BEDROCK_API } from "./model_capabilities.js";
 import { buildContext } from "./pi_context.js";
 import { providerIdentityFromModel } from "../interaction/provider_continuation_state.js";
 import { buildOptions, supportedThinkingLevels } from "./pi_options.js";
+import { restoreResponsesOutput } from "./pi_output.js";
 import type { ProviderFetch } from "./response_capture.js";
 import {
   eventsWithSafeguardResults,
@@ -235,18 +236,9 @@ export async function completeProviderEventStream(
       continue;
     }
     if (event.type === "done" && isRecord(event.message)) {
-      if (providerResponse) {
-        const terminalOutput = providerResponse.output;
-        if ((!Array.isArray(terminalOutput) || terminalOutput.length === 0) && providerOutput.size > 0) {
-          const entries = [...providerOutput.entries()].sort(([left], [right]) => left - right);
-          if (entries.some(([index], position) => index !== position)) {
-            throw new Error("Provider stream ended with non-contiguous output item indexes.");
-          }
-          providerResponse = { ...providerResponse, output: entries.map(([, item]) => item) };
-        }
-        return { ...event.message, providerResponse };
-      }
-      return event.message;
+      return providerResponse
+        ? { ...event.message, providerResponse: restoreResponsesOutput(providerResponse, providerOutput) }
+        : event.message;
     }
     if (event.type === "error" && isRecord(event.error)) return event.error;
   }

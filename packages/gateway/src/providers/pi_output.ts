@@ -1,7 +1,7 @@
 import { isRecord } from "@mupt-ai/dari-router/policy-engine";
 
 import { HttpError } from "../http/errors.js";
-import { providerToolCallIdentity, toolsByWireName } from "../interaction/tool_identity.js";
+import { providerToolCallId, providerToolCallIdentity, toolsByWireName, toolWireName } from "../interaction/tool_identity.js";
 import { isAnthropicEffort } from "../interaction/provider_continuation_state.js";
 import { isBedrockApi, isGoogleApi, isOpenAIResponsesApi } from "./model_capabilities.js";
 import type {
@@ -14,6 +14,19 @@ import type {
   ProviderIdentity,
   ToolKind,
 } from "../interaction/types.js";
+
+// Some Responses transports send full items only in response.output_item.done.
+export function restoreResponsesOutput(
+  response: Record<string, unknown>,
+  completedItems: ReadonlyMap<number, Record<string, unknown>>,
+): Record<string, unknown> {
+  if (completedItems.size === 0 || (Array.isArray(response.output) && response.output.length > 0)) return response;
+  const entries = [...completedItems.entries()].sort(([left], [right]) => left - right);
+  if (entries.some(([index], position) => index !== position)) {
+    throw new Error("Provider stream ended with non-contiguous output item indexes.");
+  }
+  return { ...response, output: entries.map(([, item]) => item) };
+}
 
 export function piMessageToInteractionOutput(
   message: Record<string, unknown>,
@@ -170,20 +183,8 @@ function openAIProviderResponseToInteractionOutput(
     }
     if (value.type === "reasoning") return openAIProviderReasoningItem(value, source);
     if (value.type === "message") return openAIProviderMessageItem(value, source);
-    if (value.type === "function_call") {
-      const argumentsValue = requiredString(value.arguments, "function call arguments");
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(argumentsValue);
-      } catch {
-        throw invalidProviderOutput("function call arguments are not valid JSON.");
-      }
-      if (!isRecord(parsed)) throw invalidProviderOutput("function call arguments must be an object.");
-      return toolCallItem({
-        id: `${requiredString(value.call_id, "function call ID")}|${requiredString(value.id, "function item ID")}`,
-        name: requiredString(value.name, "function call name"),
-        arguments: parsed,
-      }, source, tools);
+    if (value.type === "function_call" || value.type === "custom_tool_call") {
+      return openAIProviderToolCallItem(value, source, tools);
     }
     if (value.type === "compaction") return { type: "compaction" as const, payload: { ...value }, source };
     if (value.type === "web_search_call") {
@@ -268,6 +269,41 @@ function openAIProviderReasoningItem(
         }
       : {}),
   };
+}
+
+export function openAIProviderToolCallItem(
+  value: Record<string, unknown>,
+  source: ProviderIdentity,
+  tools: Map<string, InteractionTool>,
+): Extract<InteractionItem, { type: "tool_call" }> {
+  const callId = requiredString(value.call_id, "tool call ID");
+  const itemId = requiredString(value.id, "tool item ID");
+  const id = providerToolCallId(callId, itemId, source.api);
+  const name = requiredString(value.name, "tool call name");
+  const namespace = optionalString(value.namespace);
+  const custom = value.type === "custom_tool_call";
+  const args = custom
+    ? { input: requiredStringAllowEmpty(value.input, "custom tool input") }
+    : openAIFunctionArguments(value.arguments);
+  const item = toolCallItem(
+    { id, name: toolWireName(namespace, name), arguments: args },
+    source,
+    tools,
+    custom ? "custom" : undefined,
+  );
+  return namespace ? { ...item, name, namespace } : item;
+}
+
+function openAIFunctionArguments(value: unknown): Record<string, unknown> {
+  const argumentsValue = requiredString(value, "function call arguments");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(argumentsValue);
+  } catch {
+    throw invalidProviderOutput("function call arguments are not valid JSON.");
+  }
+  if (!isRecord(parsed)) throw invalidProviderOutput("function call arguments must be an object.");
+  return parsed;
 }
 
 function openAIProviderMessageItem(
@@ -390,14 +426,15 @@ function reasoningItem(
 function toolCallItem(
   block: Record<string, unknown>,
   source: ProviderIdentity,
-  tools: Map<string, InteractionTool>
+  tools: Map<string, InteractionTool>,
+  wireKind?: "custom",
 ): Extract<InteractionItem, { type: "tool_call" }> {
   const piId = requiredString(block.id, "tool call ID");
   const flattenedName = requiredString(block.name, "tool call name");
   const identity = providerToolCallIdentity(piId, source);
   const candidate = tools.get(flattenedName);
   const tool = candidate?.kind === "hosted" || candidate?.kind === "server_tool" ? undefined : candidate;
-  const kind: ToolKind = tool?.kind === "custom" ? "custom" : "function";
+  const kind: ToolKind = wireKind ?? (tool?.kind === "custom" ? "custom" : "function");
   const argumentsValue = isRecord(block.arguments) ? block.arguments : {};
   return {
     type: "tool_call",

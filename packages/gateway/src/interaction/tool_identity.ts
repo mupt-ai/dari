@@ -61,5 +61,5 @@ export function providerToolCallIdentity(
 }
 
 function usesResponsesToolCallIds(api: string | null): boolean {
-  return api === "openai-responses" || api === "azure-openai-responses";
+  return api === "openai-responses" || api === "openai-codex-responses" || api === "azure-openai-responses";
 }

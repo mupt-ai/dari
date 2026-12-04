@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"runtime"
 	"strings"
 	"time"
@@ -35,7 +36,7 @@ type linkPairing struct {
 }
 
 func init() {
-	commandRegistrars = append(commandRegistrars, func(root *cobra.Command, _ *globalFlags) {
+	commandRegistrars = append(commandRegistrars, func(root *cobra.Command, gf *globalFlags) {
 		cmd := &cobra.Command{
 			Use:   "link",
 			Short: "Serve Dari Link apps from the plans on this computer",
@@ -63,7 +64,7 @@ func init() {
 			},
 		}
 		status.Flags().BoolVar(&asJSON, "json", false, "print JSON")
-		cmd.AddCommand(pair, status,
+		cmd.AddCommand(pair, status, newLinkComputersCmd(gf),
 			&cobra.Command{
 				Use:   "unpair",
 				Short: "Stop serving Dari Link and forget the pairing",
@@ -358,4 +359,38 @@ func setLinkPaused(ctx context.Context, paused bool, stdout, stderr io.Writer) e
 		fmt.Fprintln(stdout, "Resumed. This computer serves Dari Link again.")
 	}
 	return nil
+}
+
+// newLinkComputersCmd lists the computers paired to the user's Dari account,
+// and names one.
+func newLinkComputersCmd(gf *globalFlags) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "computers",
+		Short: "List the computers that hold your plans",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			var resp map[string]any
+			if err := linkRequest(cmd, gf, http.MethodGet, "/v1/link/devices", nil, &resp); err != nil {
+				return err
+			}
+			return printJSON(resp)
+		},
+	}
+	cmd.AddCommand(&cobra.Command{
+		Use:   "rename <computer_id> <name>",
+		Short: "Name a computer; \"\" goes back to the computer's own name",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var device struct {
+				Name string `json:"name"`
+			}
+			body := map[string]any{"name": args[1]}
+			if err := linkRequest(cmd, gf, http.MethodPut, "/v1/link/devices/"+url.PathEscape(args[0]), body, &device); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Named %s\n", device.Name)
+			return nil
+		},
+	})
+	return cmd
 }

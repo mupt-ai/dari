@@ -30,6 +30,8 @@
    - GET  /v1/link/plans         the plans and keys the user can grant
    - DELETE /v1/link/plans/{id}  the user removes an API key; every grant
                                  stops sharing it, and one left with nothing ends
+   - GET  /v1/link/devices       the user's computers, which hold their plans
+   - PUT  /v1/link/devices/{id}  the user names one of their computers
    - POST /v1/link/endpoints     the user makes a personal endpoint: a grant
                                  for themselves, and its key, which an app
                                  that takes their own key calls with
@@ -128,6 +130,10 @@ const MAX_REGISTRATION_BYTES = 8_192;
 const MAX_REGISTRATIONS_PER_MINUTE = 20;
 const GRANT_ROUTE = /^\/v1\/link\/grants\/([^/]+)$/;
 const PLAN_ROUTE = /^\/v1\/link\/plans\/([^/]+)$/;
+const DEVICES_PATH = "/v1/link/devices";
+// A computer's id is its gateway's, `gw_...`, apart from the pairing routes beside it.
+const DEVICE_ROUTE = /^\/v1\/link\/devices\/(gw_[^/]+)$/;
+const MAX_DEVICE_NAME = 64;
 const GRANT_BUDGET_ROUTE = /^\/v1\/link\/grants\/([^/]+)\/budget$/;
 const GRANT_LIMITS_ROUTE = /^\/v1\/link\/grants\/([^/]+)\/limits$/;
 const GRANT_KEYS_ROUTE = /^\/v1\/link\/grants\/([^/]+)\/keys$/;
@@ -296,6 +302,7 @@ export async function handleLinkRequest(request: Request, platform: GatewayPlatf
 
 function isManagementPath(pathname: string): boolean {
   return pathname === "/v1/link/grants" || pathname === "/v1/link/plans" || pathname === "/v1/link/endpoints"
+    || pathname === DEVICES_PATH || DEVICE_ROUTE.test(pathname)
     || pathname.startsWith("/v1/link/grants/") || pathname.startsWith("/v1/link/plans/");
 }
 
@@ -336,6 +343,21 @@ function planBody(plan: LinkSubscription) {
     label: planLabel(plan),
     account_email: plan.accountEmail,
     ...deviceBody(plan),
+    ...usageBody(plan),
+  };
+}
+
+// When a plan's hold at its usage limit ends, and the quota windows it last
+// reported.
+function usageBody(plan: LinkSubscription) {
+  return {
+    unavailable_until: plan.unavailableUntil,
+    usage: plan.usage.map((window) => ({
+      ...(window.modelFamily === undefined ? {} : { model_family: window.modelFamily }),
+      window_minutes: window.minutes,
+      utilization: window.utilization,
+      resets_at: window.resetsAt,
+    })),
   };
 }
 
@@ -385,6 +407,22 @@ async function manage(link: LinkPlatform, request: Request, pathname: string): P
         throw new HttpError(404, `No plan or key ${credentialId}.`, "not_found");
       }
       return Response.json({ id: credentialId, removed: true });
+    }
+    if (pathname === DEVICES_PATH && request.method === "GET") {
+      return Response.json({ devices: await link.devices(apiKey) });
+    }
+    const deviceRoute = DEVICE_ROUTE.exec(pathname);
+    if (deviceRoute !== null && request.method === "PUT") {
+      const deviceId = decodeURIComponent(deviceRoute[1]!);
+      const name = ((await parseJsonRequest(request)) as { name?: unknown } | null)?.name;
+      if (typeof name !== "string" || name.trim().length > MAX_DEVICE_NAME) {
+        throw new HttpError(400, `name must be text of at most ${MAX_DEVICE_NAME} characters; "" goes back to the computer's own name.`, "invalid_request_error", "name");
+      }
+      if (!(await link.renameDevice({ apiKey, deviceId, name: name.trim() }))) {
+        throw new HttpError(404, `No computer ${deviceId}.`, "not_found");
+      }
+      const device = (await link.devices(apiKey)).find((candidate) => candidate.id === deviceId);
+      return Response.json(device);
     }
     if (pathname === "/v1/link/endpoints" && request.method === "POST") {
       const body = (await parseJsonRequest(request)) as Record<string, unknown> | null;
@@ -1040,13 +1078,7 @@ async function grantBody(platform: GatewayPlatform, request: Request, accessToke
         label: planLabel(subscription),
         account_email: subscription.accountEmail,
         ...deviceBody(subscription),
-        unavailable_until: subscription.unavailableUntil,
-        usage: subscription.usage.map((window) => ({
-          ...(window.modelFamily === undefined ? {} : { model_family: window.modelFamily }),
-          window_minutes: window.minutes,
-          utilization: window.utilization,
-          resets_at: window.resetsAt,
-        })),
+        ...usageBody(subscription),
         // The grant's spend on it this calendar month (UTC), and the monthly
         // dollar limit the user set on it, which renews at the next month.
         spent_usd: spend?.spentUsd ?? 0,

@@ -41,6 +41,59 @@ test("a gateway without Dari Link answers 404", async () => {
   expect(response.status).toBe(404);
 });
 
+// The plans listing says where each plan lives and how much of it is used, for
+// a page that shows the user's plans across their computers.
+test("the plans listing gives each plan's computer and quota windows", async () => {
+  const link = {
+    plans: async () => [{
+      id: "cred_1",
+      provider: "anthropic_claude_code",
+      name: "Claude",
+      label: null,
+      accountEmail: "me@example.test",
+      unavailableUntil: null,
+      usage: [{ minutes: 300, utilization: 0.58, resetsAt: "2026-12-05T00:00:00.000Z" }],
+      device: { id: "dev_1", name: "Work Mac", online: true },
+    }],
+  };
+  const response = await handleLinkRequest(
+    new Request("http://gateway.test/v1/link/plans", { headers: { authorization: "Bearer key" } }),
+    { link } as unknown as GatewayPlatform,
+  );
+  const { plans } = await response.json() as { plans: Array<Record<string, unknown>> };
+  expect(plans[0]).toMatchObject({
+    id: "cred_1",
+    kind: "anthropic_claude_code",
+    device: { id: "dev_1", name: "Work Mac", online: true },
+    unavailable_until: null,
+    usage: [{ window_minutes: 300, utilization: 0.58, resets_at: "2026-12-05T00:00:00.000Z" }],
+  });
+});
+
+test("the user lists their computers and names one", async () => {
+  const devices = [{ id: "gw_1", name: "Ada's MacBook", online: true }];
+  const link = {
+    devices: async () => devices,
+    renameDevice: async ({ deviceId, name }: { deviceId: string; name: string }) => {
+      const device = devices.find((candidate) => candidate.id === deviceId);
+      if (device === undefined) return false;
+      device.name = name;
+      return true;
+    },
+  };
+  const call = (path: string, init: RequestInit = {}) => handleLinkRequest(
+    new Request(`http://gateway.test${path}`, { ...init, headers: { authorization: "Bearer key" } }),
+    { link } as unknown as GatewayPlatform,
+  );
+  expect(await (await call("/v1/link/devices")).json()).toEqual({ devices });
+
+  const renamed = await call("/v1/link/devices/gw_1", { method: "PUT", body: JSON.stringify({ name: "  Work Mac " }) });
+  expect(await renamed.json()).toEqual({ id: "gw_1", name: "Work Mac", online: true });
+
+  expect((await call("/v1/link/devices/gw_2", { method: "PUT", body: JSON.stringify({ name: "x" }) })).status).toBe(404);
+  expect((await call("/v1/link/devices/gw_1", { method: "PUT", body: JSON.stringify({ name: "x".repeat(65) }) })).status).toBe(400);
+});
+
 // A self-hosted gateway may allow http redirect URIs on private dev hosts it
 // lists; anything else stays https or loopback.
 test("http redirect URIs are allowed only on loopback and the hosts the gateway lists", async () => {

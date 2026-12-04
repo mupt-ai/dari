@@ -182,6 +182,13 @@ export type LinkPlatform = {
   grants(apiKey: string): Promise<LinkManagedGrant[]>;
   /** The plans and API keys the user can grant. */
   plans(apiKey: string): Promise<LinkSubscription[]>;
+  /** The user's computers, which hold their plans; none on a platform that pairs no computers. */
+  devices(apiKey: string): Promise<LinkDevice[]>;
+  /**
+   * Name one of the user's computers; an empty name goes back to what the
+   * computer calls itself. False for a computer that is not theirs.
+   */
+  renameDevice(request: { apiKey: string; deviceId: string; name: string }): Promise<boolean>;
   /**
    * Remove one of the user's plans or API keys. Every grant stops sharing it
    * first, and a grant left with nothing ends. False for one that is not theirs.

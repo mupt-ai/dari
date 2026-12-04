@@ -172,6 +172,11 @@ export type LinkUsers = {
   pairDevice?(subject: string): Promise<LinkDevicePairing>;
   /** See `LinkApprovalPage.removeDevice`. */
   removeDevice?(subject: string, deviceId: string): Promise<boolean>;
+  /**
+   * Name one of the user's computers; an empty name goes back to what the
+   * computer calls itself. False for a computer that is not theirs.
+   */
+  renameDevice?(subject: string, deviceId: string, name: string): Promise<boolean>;
   /** See `LinkApprovalPage.completeConnect`; absent on a platform that connects no plans. */
   completeConnect?(subject: string | null, session: string, authorizationResponse: string): Promise<LinkPlanAdded | null>;
   /** Delete one of the user's plans or keys; false when they have none by that id. */
@@ -458,6 +463,12 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
     },
     async plans(apiKey) {
       return await users.plans(await endpointOwner(apiKey));
+    },
+    async devices(apiKey) {
+      return await users.devices?.(await endpointOwner(apiKey)) ?? [];
+    },
+    async renameDevice({ apiKey, deviceId, name }) {
+      return await users.renameDevice?.(await endpointOwner(apiKey), deviceId, name) ?? false;
     },
     async removePlan({ apiKey, credentialId }) {
       const subject = await endpointOwner(apiKey);

@@ -35,6 +35,8 @@ func endpointTestServer(t *testing.T, bodies map[string]map[string]any) *httptes
 			_, _ = w.Write([]byte(`{"grant":{"id":"lgr_new"},"key":"dlk_key_personal"}`))
 		case "DELETE /v1/link/plans/cred_key":
 			_, _ = w.Write([]byte(`{"id":"cred_key","removed":true}`))
+		case "PUT /v1/link/devices/gw_1":
+			_, _ = w.Write([]byte(`{"id":"gw_1","name":"Work Mac","online":true}`))
 		case "PUT /v1/link/grants/lgr_me", "PUT /v1/link/grants/lgr_me/limits":
 			_, _ = w.Write([]byte(`{}`))
 		default:
@@ -156,5 +158,21 @@ func TestEndpointCreateNeedsAgreementToTheTerms(t *testing.T) {
 	}
 	if _, sent := bodies["POST /v1/link/endpoints"]; sent {
 		t.Fatal("created an endpoint without agreement")
+	}
+}
+
+func TestLinkComputersRenameSendsTheName(t *testing.T) {
+	bodies := map[string]map[string]any{}
+	srv := endpointTestServer(t, bodies)
+	useTestAPIKey(t)
+	cmd := newRootCmd("dev")
+	var out strings.Builder
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--api-url", srv.URL, "link", "computers", "rename", "gw_1", "Work Mac"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if bodies["PUT /v1/link/devices/gw_1"]["name"] != "Work Mac" || !strings.Contains(out.String(), "Named Work Mac") {
+		t.Fatalf("body = %v, output = %q", bodies, out.String())
 	}
 }

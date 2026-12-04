@@ -87,6 +87,8 @@ export type ActivityFilters = {
   provider?: string;
   status?: string;
   keySource?: string;
+  /** Set from the caller, never the query: only the steps attributed to this person. */
+  onlyUserId?: string;
 };
 
 export function validatedRange(query: ActivityQuery): { start: Instant; end: Instant } {
@@ -146,11 +148,13 @@ export function timeRange(db: ActivityDb, filters: ActivityFilters, alias = "r")
   return sql`${r}.received_at >= ${timestamp(db, filters.start)} and ${r}.received_at < ${timestamp(db, filters.end)}`;
 }
 
-/** The organization, time range, and source protocols. */
+/** The organization, time range, and source protocols, and the one person a member reads. */
 export function baseCriteria(db: ActivityDb, organizationId: string, filters: ActivityFilters): Sql {
+  const own = filters.onlyUserId === undefined ? sql`` : sql`and r.attributed_user_id = ${filters.onlyUserId}`;
   return sql`r.organization_id = ${organizationId}
     and ${timeRange(db, filters)}
-    and r.source_protocol in (${filters.protocols})`;
+    and r.source_protocol in (${filters.protocols})
+    ${own}`;
 }
 
 /** Router and identity: API keys or attributed people. Empty values filter nothing. */

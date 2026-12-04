@@ -13,10 +13,10 @@ import {
   loadRecords,
   optionalFixed,
   pyRepr,
+  readable,
   recordKey,
   requestBlobFormat,
   selectedEffort,
-  supported,
   type ConversationRecord,
 } from "./conversation_records.js";
 import type { SourceProtocol } from "./filters.js";
@@ -98,12 +98,13 @@ export const conversation: ActivityRoute = async (request) => {
   const agentId = params.string("agent_id", { minLength: 1, maxLength: 200 });
   const focusStepId = params.string("focus_step_id", { minLength: 1, maxLength: 200 });
   params.done();
-  const organizationId = request.admitted();
+  const reader = request.reader();
+  const organizationId = reader.organizationId;
   const ref = request.path.conversation_ref!;
   const unknown = notFound(`Unknown routing conversation ${pyRepr(ref)}.`);
 
   const reference = await findRecord(db, ref, organizationId);
-  if (!supported(reference, organizationId)) throw unknown;
+  if (!readable(reference, reader)) throw unknown;
   const all = await loadRecords(db, sql`
     r.organization_id = ${organizationId}
     and r.source_protocol = ${reference.sourceProtocol}

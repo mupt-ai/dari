@@ -34,18 +34,26 @@ import {
 type Row = Record<string, unknown>;
 const MAX_MODEL_TRANSITIONS = 200;
 
-/** Read the filters, then admit the caller, then validate, as the API orders its checks. */
-function readFilters(request: ActivityRequest, bucketed: boolean): { organizationId: string; filters: ActivityFilters } {
+/**
+ * Read the filters, then admit the caller, then validate, as the API orders
+ * its checks. `ownSessions` admits a member too, with filters that keep to
+ * what is attributed to them.
+ */
+function readFilters(
+  request: ActivityRequest,
+  bucketed: boolean,
+  ownSessions = false,
+): { organizationId: string; filters: ActivityFilters } {
   const bucketSeconds = bucketed ? request.params.int("bucket_seconds", { ge: 60 }) : 0;
   const scope = readSourceScope(request.params);
   const query = readActivityQuery(request.params);
   request.params.done();
   const protocols = sourceProtocols(scope);
-  const organizationId = request.admitted();
+  const { organizationId, onlyUserId } = ownSessions ? request.reader() : { organizationId: request.admitted(), onlyUserId: undefined };
   const filters = bucketed
     ? validatedBucketFilters(query, protocols, bucketSeconds)
     : validatedFilters(query, protocols);
-  return { organizationId, filters };
+  return { organizationId, filters: { ...filters, onlyUserId } };
 }
 
 /** Steps, tokens, and spend: the totals the grouped reads select. Read with `usage`. */
@@ -230,7 +238,7 @@ async function loadKeySources(db: ActivityDb, where: Sql) {
 }
 
 export const series: ActivityRoute = async (request) => {
-  const { organizationId, filters } = readFilters(request, true);
+  const { organizationId, filters } = readFilters(request, true, true);
   const points = await loadSeries(request.db, filters, criteria(request.db, organizationId, filters));
   return {
     from_at: formatInstant(filters.start),
@@ -626,7 +634,7 @@ function roundHalfEven(value: bigint, drop: number): bigint {
 /* Filter options. */
 
 export const filterOptions: ActivityRoute = async (request) => {
-  const { organizationId, filters } = readFilters(request, false);
+  const { organizationId, filters } = readFilters(request, false, true);
   const db = request.db;
   const where = baseCriteria(db, organizationId, filters);
   const [routerRows, keyRows, userRows, modelRows] = await Promise.all([

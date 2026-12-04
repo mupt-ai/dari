@@ -11,12 +11,12 @@ import {
   loadRecords,
   pyRepr,
   recordKey,
+  readable,
   requestBlobFormat,
-  supported,
   type ConversationRecord,
   type GroupKey,
 } from "./conversation_records.js";
-import { criteria, readActivityQuery, readSourceScope, sourceProtocols, validatedFilters } from "./filters.js";
+import { criteria, readActivityQuery, readSourceScope, sourceProtocols, validatedFilters, type ActivityFilters } from "./filters.js";
 import type { ActivityRoute } from "./http.js";
 import { notFound } from "./params.js";
 import { withPullRequests } from "./pull_requests.js";
@@ -48,8 +48,8 @@ export const conversations: ActivityRoute = async (request) => {
   const query = readActivityQuery(params);
   params.done();
   const protocols = sourceProtocols(scope);
-  const organizationId = request.admitted();
-  const filters = validatedFilters(query, protocols);
+  const { organizationId, onlyUserId } = request.reader();
+  const filters: ActivityFilters = { ...validatedFilters(query, protocols), onlyUserId };
 
   const term = search.trim();
   const where = criteria(db, organizationId, filters);
@@ -263,10 +263,10 @@ const PAYLOAD_KEYS = {
 /** A step's stored client request, client response, or selector output. */
 export const payload = (kind: keyof typeof PAYLOAD_KEYS): ActivityRoute => async (request) => {
   request.params.done();
-  const organizationId = request.admitted();
+  const reader = request.reader();
   const requestId = request.path.request_id!;
   const record = await findRecord(request.db, requestId);
-  if (!supported(record, organizationId)) throw notFound(`Unknown routing request ${pyRepr(requestId)}.`);
+  if (!readable(record, reader)) throw notFound(`Unknown routing request ${pyRepr(requestId)}.`);
   const missing = notFound(`No ${kind.replace(/_/g, " ")} payload is stored for this routing request.`);
   const key = record[PAYLOAD_KEYS[kind]];
   if (record.blobBucket === null || key === null) throw missing;

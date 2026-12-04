@@ -1,13 +1,13 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { handleActivityRequest, type ActivityPlatform } from "./http.js";
+import { handleActivityRequest, type ActivityCaller, type ActivityPlatform } from "./http.js";
 import { sqliteActivityDb } from "./sql.js";
 import { canonicalInstant } from "./values.js";
 
 const ORG = "org_1";
 const at = (seconds: number) => canonicalInstant(Date.UTC(2026, 2, 10) * 1000 + seconds * 1_000_000 + 250);
 
-function platform(routerZdr = 0): ActivityPlatform {
+function platform(routerZdr = 0, caller: ActivityCaller = { organizationId: ORG }): ActivityPlatform {
   const db = new Database(":memory:");
   db.exec(`
     create table routing_requests (
@@ -44,10 +44,20 @@ function platform(routerZdr = 0): ActivityPlatform {
     insert into routing_tool_skill_events values ('ev_1', 'rreq_1', 0, 'tool_call', 'tool:read', 'Read', null, 'declared', 'ctx', 'call-1');
     insert into routing_tool_result_observations values ('obs_1', 'rreq_2', 'ctx', 'call-1');
   `);
+  // A caller who is a person has a session of their own, beside the unattributed one above.
+  if (caller.userId !== undefined) {
+    db.exec(`
+      insert into routing_requests (id, request_id, organization_id, source_protocol, router_id, attributed_user_id,
+        request_kind, conversation_id, zdr, status, selected_model, selected_provider, message_count, has_tools,
+        model_switched, received_at, blob_bucket, request_blob_key, request_blob_format)
+      values ('rreq_ada', 'req-ada', '${ORG}', 'openai_chat', 'rtr_1', '${caller.userId}', 'user_message', 'conv-ada', 0,
+        'completed', 'openai/gpt-a', 'openai', 2, 0, 0, '${at(20)}', 'bucket', 'key-1', 'chat_projection_v1');
+    `);
+  }
   return {
     db: sqliteActivityDb(db),
     saveSessionGitEvents: async () => {},
-    authorize: async () => ({ organizationId: ORG }),
+    authorize: async () => caller,
     readBlob: async (bucket, key) => (bucket === "bucket" && key === "key-1" ? '{"messages":[]}' : null),
   };
 }
@@ -110,6 +120,23 @@ test("serves a stored payload and 404s a missing one", async () => {
   const missing = await get(p, "requests/rreq_2/client-request");
   expect(missing.status).toBe(404);
   expect(JSON.parse(missing.body).detail).toBe("No client request payload is stored for this routing request.");
+});
+
+test("a member reads their own sessions and no one else's", async () => {
+  const ada = platform(0, { organizationId: ORG, userId: "usr_ada", ownOnly: true });
+  const list = JSON.parse((await get(ada, `conversations?${RANGE}`)).body);
+  expect(list.conversations.map((c: { conversation_ref: string }) => c.conversation_ref)).toEqual(["rreq_ada"]);
+  expect(list.conversation_count).toBe(1);
+  // A key filter widens nothing: it is still only what is attributed to them.
+  expect(JSON.parse((await get(ada, `conversations?${RANGE}&api_key_id=oak_1`)).body).conversation_count).toBe(0);
+  expect((await get(ada, "conversations/rreq_ada")).status).toBe(200);
+  expect((await get(ada, "requests/rreq_ada/client-request")).status).toBe(200);
+  expect((await get(ada, "conversations/rreq_1")).status).toBe(404);
+  expect((await get(ada, "requests/rreq_1/client-request")).status).toBe(404);
+  // The rest of Activity stays the organization's admins'.
+  const refused = await get(ada, `tool-exchanges?${RANGE}`);
+  expect(refused.status).toBe(403);
+  expect(JSON.parse(refused.body).detail).toBe(`User 'usr_ada' cannot manage organization '${ORG}'.`);
 });
 
 test("summarizes a ZDR session without a content title or payload links", async () => {

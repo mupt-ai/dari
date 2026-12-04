@@ -7,6 +7,7 @@
 import { randomUUID } from "node:crypto";
 
 import { HttpError } from "../http/errors.js";
+import { pyRepr } from "./conversation_records.js";
 import { activityError, Params } from "./params.js";
 import type { CommitEvent } from "../telemetry/tools/git_events.js";
 import type { ActivityDb } from "./sql.js";
@@ -32,8 +33,8 @@ export type ActivityPlatform = {
    * The organization a request may read. `organizationRef` is the path's
    * organization: an ID, or `current` for the one the bearer key belongs to.
    * Throws HttpError 401 for a caller it cannot authenticate, and 403 or 404
-   * for one that is not an admin of the organization. Its message is the
-   * response's `detail`.
+   * for one that is not in the organization. Its message is the response's
+   * `detail`.
    */
   authorize(request: Request, organizationRef: string): Promise<ActivityCaller>;
   /** A retained payload's bytes, or null when nothing is stored there. */
@@ -48,8 +49,15 @@ export type ActivityPlatform = {
   importRequest?(caller: ActivityCaller, report: Record<string, unknown>): Promise<boolean>;
 };
 
-/** An admitted caller: its organization and, where the platform has users, who it is. */
-export type ActivityCaller = { organizationId: string; userId?: string };
+/**
+ * An admitted caller: its organization and, where the platform has users, who
+ * it is. `ownOnly` is a member who is not an admin of the organization: they
+ * read the sessions attributed to them and nothing else.
+ */
+export type ActivityCaller = { organizationId: string; userId?: string; ownOnly?: boolean };
+
+/** What a caller reads of an organization: all of it, or only the sessions attributed to `onlyUserId`. */
+export type ActivityReader = { organizationId: string; onlyUserId?: string };
 
 /** One Activity request, as a route reads it. */
 export type ActivityRequest = {
@@ -63,11 +71,16 @@ export type ActivityRequest = {
   /** The caller's user, once `admitted`, where the platform has users. */
   userId?: string;
   /**
-   * The organization the caller may read. Routes call it after reading their
-   * parameters, so a malformed request fails with 422 or 400 before an
-   * authenticated non-admin learns it is not one.
+   * The organization, for a caller that may read all of it. Routes call it
+   * after reading their parameters, so a malformed request fails with 422 or
+   * 400 before an authenticated non-admin learns it is not one.
    */
   admitted(): string;
+  /**
+   * What the caller may read of the organization's sessions, for the routes
+   * a member has over their own. Called where a route would call `admitted`.
+   */
+  reader(): ActivityReader;
 };
 
 export type ActivityRoute = (request: ActivityRequest) => Promise<Response | object>;
@@ -108,7 +121,20 @@ export async function handleActivityRequest(
       userId: caller?.userId,
       admitted() {
         if (refused !== null) throw refused;
+        if (caller!.ownOnly) {
+          throw activityError(
+            403,
+            `User ${pyRepr(caller!.userId ?? "")} cannot manage organization ${pyRepr(caller!.organizationId)}.`,
+          );
+        }
         return caller!.organizationId;
+      },
+      reader() {
+        if (refused !== null) throw refused;
+        if (!caller!.ownOnly) return { organizationId: caller!.organizationId };
+        // A member no one can name has no sessions of their own to read.
+        if (caller!.userId === undefined) throw activityError(403, "Forbidden");
+        return { organizationId: caller!.organizationId, onlyUserId: caller!.userId };
       },
     });
     return withCors(result instanceof Response ? result : jsonResponse(result), requestId);

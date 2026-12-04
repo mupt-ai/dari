@@ -4,6 +4,7 @@
    protocol, agent session marker, router, API key, and attributed person. */
 
 import { SUPPORTED_SOURCE_PROTOCOLS } from "./filters.js";
+import type { ActivityReader } from "./http.js";
 import { AGENT_SESSION_KEY, thinkingLevelValue, type ReasoningEffort } from "./shared.js";
 import { or, sql, type ActivityDb, type Sql } from "./sql.js";
 import {
@@ -171,6 +172,12 @@ export async function findRecord(db: ActivityDb, ref: string, organizationId?: s
 export function supported(record: ConversationRecord | null, organizationId: string): record is ConversationRecord {
   return record !== null && record.organizationId === organizationId && record.sourceProtocol !== null
     && (SUPPORTED_SOURCE_PROTOCOLS as readonly string[]).includes(record.sourceProtocol);
+}
+
+/** A supported row the reader may read: the organization's, and a member's own. */
+export function readable(record: ConversationRecord | null, reader: ActivityReader): record is ConversationRecord {
+  return supported(record, reader.organizationId)
+    && (reader.onlyUserId === undefined || record.attributedUserId === reader.onlyUserId);
 }
 
 /** Python's `a or b or ...` over optional strings. */

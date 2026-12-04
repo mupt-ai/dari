@@ -81,6 +81,18 @@ func init() {
 				},
 			},
 			&cobra.Command{
+				Use:    "keep",
+				Short:  "Start this computer's gateway at login from this dari",
+				Hidden: true,
+				Args:   cobra.NoArgs,
+				RunE: func(cmd *cobra.Command, _ []string) error {
+					// For Dari for Mac: a paired computer whose login item runs
+					// another copy's dari points it here. Nothing else changes.
+					keepGatewayRunning(cmd.ErrOrStderr())
+					return nil
+				},
+			},
+			&cobra.Command{
 				Use:   "resume",
 				Short: "Serve Dari Link again",
 				Args:  cobra.NoArgs,

@@ -30,10 +30,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // The Dari mark, drawn in the menu bar's own color.
             let mark = Bundle.main.image(forResource: "MenuBarIcon")
                 ?? NSImage(systemSymbolName: "link.circle", accessibilityDescription: "Dari")
-            mark?.size = NSSize(width: 34, height: 18)
+            mark?.size = NSSize(width: 24, height: 13)
             mark?.isTemplate = true
             mark?.accessibilityDescription = "Dari"
             button.image = mark
+            button.imageScaling = .scaleProportionallyDown
         }
         menu.delegate = self
         menu.autoenablesItems = false
@@ -46,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         rebuildMenu()
         Task { @MainActor in
             await load()
+            await keepGatewayHere()
             showSomething()
         }
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
@@ -54,13 +56,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// Run from a download, Dari offers to move itself to Applications, so it
-    /// opens at login and stays where people look for it. True when it moved
-    /// and this copy is quitting for the one there.
+    /// opens at login and stays where people look for it. True when this copy
+    /// is quitting for the one there.
     private func moveToApplications() -> Bool {
-        let bundle = Bundle.main.bundleURL
-        let applications = URL(fileURLWithPath: "/Applications", isDirectory: true)
-        let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications", isDirectory: true)
-        guard !bundle.path.hasPrefix(applications.path + "/"), !bundle.path.hasPrefix(home.path + "/") else { return false }
+        // Already moved, but still flagged from the download, so macOS runs it
+        // from a read-only copy: clear the flag and start it in place.
+        if Install.isInApplications {
+            guard Install.isTranslocated else { return false }
+            do {
+                try Install.removeQuarantine(Install.original)
+            } catch {
+                show(error)
+                return false
+            }
+            relaunch(Install.original, removing: nil)
+            return true
+        }
         let alert = NSAlert()
         alert.messageText = "Move Dari To Applications?"
         alert.informativeText = "Dari keeps running in the menu bar and opens when you log in."
@@ -68,40 +79,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.addButton(withTitle: "Not Now")
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn else { return false }
-        let destination = applications.appendingPathComponent(bundle.lastPathComponent)
-        // Copied beside it first, so a Dari already there is replaced only once
-        // the new one is whole; a copy that goes no further is removed.
-        let staged = applications.appendingPathComponent(".Dari-\(UUID().uuidString).app")
         do {
-            try FileManager.default.copyItem(at: bundle, to: staged)
-            if FileManager.default.fileExists(atPath: destination.path) {
-                _ = try FileManager.default.replaceItemAt(destination, withItemAt: staged)
-            } else {
-                try FileManager.default.moveItem(at: staged, to: destination)
-            }
+            try Install.copyToApplications()
         } catch {
-            try? FileManager.default.removeItem(at: staged)
             show(error)
             return false
         }
-        // The moved copy starts on its own, then this one quits. If it cannot
-        // start, this one carries on and says why.
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: destination, configuration: configuration) { _, error in
-            DispatchQueue.main.async {
-                if let error {
-                    // Said first, then this copy starts, so nothing opens under the alert.
-                    self.show(error)
-                    self.start()
-                    return
-                }
-                // A quarantined download runs from a read-only copy; then the original stays.
-                try? FileManager.default.trashItem(at: bundle, resultingItemURL: nil)
-                NSApp.terminate(nil)
-            }
-        }
+        relaunch(Install.destination, removing: Install.original)
         return true
+    }
+
+    /// Starts `app`, then quits this copy and moves `old` to the Trash. If it
+    /// cannot start, this copy says why and carries on.
+    private func relaunch(_ app: URL, removing old: URL?) {
+        Install.launch(app) { error in
+            if let error {
+                self.show(error)
+                self.start()
+                return
+            }
+            if let old { try? FileManager.default.trashItem(at: old, resultingItemURL: nil) }
+            NSApp.terminate(nil)
+        }
     }
 
     @objc private func handleURL(_ event: NSAppleEventDescriptor, reply _: NSAppleEventDescriptor) {
@@ -126,6 +125,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             statusItem.button?.performClick(nil)
         }
+    }
+
+    /// A paired Mac's gateway starts at login from the `dari` this app ships.
+    /// One set up by another copy of the app (an old download, a translocated
+    /// run) points somewhere else, so it is pointed here again.
+    private func keepGatewayHere() async {
+        // Only an installed copy: a translocated or downloaded one is temporary.
+        guard Install.isInApplications, !Install.isTranslocated,
+              status?.paired == true, let cli = Bundle.main.url(forResource: "dari", withExtension: nil) else { return }
+        let plist = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/dev.dari.gateway.plist")
+        let arguments = (NSDictionary(contentsOf: plist)?["ProgramArguments"] as? [String]) ?? []
+        guard arguments.first != cli.path else { return }
+        _ = try? await DariCLI.run(["link", "keep"])
+        await load()
     }
 
     func menuWillOpen(_: NSMenu) { refresh() }

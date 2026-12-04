@@ -115,3 +115,39 @@ func TestLinkPairAndUnpair(t *testing.T) {
 		t.Fatalf("login items = %d", *loginItems)
 	}
 }
+
+// `dari link keep` points the login item at this dari and changes nothing
+// else: a paused Mac stays paused, and the gateway is not restarted.
+func TestLinkKeepOnlyPointsTheLoginItemHere(t *testing.T) {
+	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
+	starts, loginItems := fakeComputer(t)
+	if err := gateway.Save(gateway.Settings{Mode: gateway.ModeHosted, LinkDeviceToken: "ldv_1", LinkRelayURL: "https://relay.test", LinkPaused: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runLinkCmd(t, "keep"); err != nil {
+		t.Fatal(err)
+	}
+	saved, _, _ := gateway.Load()
+	if !saved.LinkPaused || saved.LinkDeviceToken != "ldv_1" || *starts != 0 || *loginItems != 1 {
+		t.Fatalf("saved %+v, %d starts, %d login items", saved, *starts, *loginItems)
+	}
+}
+
+// Pausing and resuming change what the gateway serves, not where launchd
+// starts it from: that is `pair` and `keep`.
+func TestLinkPauseAndResumeLeaveTheLoginItemAlone(t *testing.T) {
+	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
+	starts, loginItems := fakeComputer(t)
+	if err := gateway.Save(gateway.Settings{Mode: gateway.ModeHosted, LinkDeviceToken: "ldv_1", LinkRelayURL: "https://relay.test"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"pause", "resume"} {
+		if _, err := runLinkCmd(t, command); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved, _, _ := gateway.Load()
+	if saved.LinkPaused || *starts != 2 || *loginItems != 0 {
+		t.Fatalf("saved %+v, %d starts, %d login items", saved, *starts, *loginItems)
+	}
+}

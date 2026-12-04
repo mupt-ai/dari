@@ -143,10 +143,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func keepGatewayHere() async {
         // Only an installed copy: a translocated or downloaded one is temporary.
         guard Install.isInApplications, !Install.isTranslocated,
-              status?.paired == true, let cli = Bundle.main.url(forResource: "dari", withExtension: nil) else { return }
+              let status, status.isSetUp, let cli = Bundle.main.url(forResource: "dari", withExtension: nil) else { return }
         let plist = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/LaunchAgents/dev.dari.gateway.plist")
         let arguments = (NSDictionary(contentsOf: plist)?["ProgramArguments"] as? [String]) ?? []
+        // Signed in with the dari CLI, not paired here: unless the CLI keeps
+        // the gateway running itself, it is started now, which also brings one
+        // left by an older Dari up to this version and the account as it is.
+        guard status.paired else {
+            guard arguments.isEmpty else { return }
+            _ = try? await DariCLI.run(["gateway", "start"])
+            return await load()
+        }
         // Or by this copy before an update: the gateway's keeper still runs the
         // old `dari`, and starting it again brings the gateway up to this version.
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
@@ -205,8 +213,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(info("No Plans Yet"))
         }
         for plan in status.plans {
-            let row = info(plan.title)
-            row.indentationLevel = 1
+            // As the Dari window lists it: the plan's mark, then which account.
+            let logo = PlanLogo.image(plan.provider, size: 16)
+            let row = info(logo == nil ? plan.title : plan.detail ?? plan.providerName)
+            row.image = logo
+            row.setAccessibilityLabel(plan.title)
             menu.addItem(row)
         }
         menu.addItem(item("Manage…", #selector(manage)))

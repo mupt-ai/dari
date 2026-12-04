@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The local gateway serves only the settings' keys, never a provider key or
@@ -68,12 +69,12 @@ func TestCommandEnvironment(t *testing.T) {
 	}
 }
 
-// fakeGateway installs a script as the gateway binary that never answers
+// fakeGateway installs a program as the gateway binary that never answers
 // HTTP, like a gateway still starting, and starts it as Start would.
 func fakeGateway(t *testing.T) *os.Process {
 	t.Helper()
 	if runtime.GOOS == "windows" {
-		t.Skip("fake gateway is a shell script")
+		t.Skip("fake gateway is sleep")
 	}
 	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
 	p, err := paths()
@@ -83,10 +84,14 @@ func fakeGateway(t *testing.T) *os.Process {
 	if err := os.MkdirAll(filepath.Dir(p.binary), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p.binary, []byte("#!/bin/sh\nsleep 60\n"), 0o755); err != nil {
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(p.binary)
+	if err := os.Symlink(sleep, p.binary); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(p.binary, "60")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -119,20 +124,50 @@ func TestStopKillsGatewayThatDoesNotAnswer(t *testing.T) {
 }
 
 // A pid that now belongs to another program is stale: Stop leaves that
-// program alone.
-func TestStopIgnoresReusedPid(t *testing.T) {
-	fakeGateway(t)
-	p, _ := paths()
-	if err := os.WriteFile(p.pid, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
-		t.Fatal(err)
-	}
+// program alone. The pid file loses a serving gateway that way, or when a
+// second start whose gateway found the port taken wrote its own pid, or when
+// the file is gone; the process running the gateway binary is still stopped.
+func TestStopFindsGatewayThePidFileLost(t *testing.T) {
+	for name, lose := range map[string]func(pidFile string) error{
+		"another program's pid": func(path string) error {
+			return os.WriteFile(path, []byte(strconv.Itoa(os.Getpid())), 0o600)
+		},
+		"no pid file": os.Remove,
+	} {
+		t.Run(name, func(t *testing.T) {
+			process := fakeGateway(t)
+			p, _ := paths()
+			if err := lose(p.pid); err != nil {
+				t.Fatal(err)
+			}
 
-	stopped, err := Stop(context.Background())
-	if err != nil || stopped {
-		t.Fatalf("Stop = %v, %v; want not stopped", stopped, err)
-	}
-	if _, err := os.Stat(p.pid); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("stale pid file kept: %v", err)
+			stopped, err := Stop(context.Background())
+			if err != nil || !stopped {
+				t.Fatalf("Stop = %v, %v; want stopped", stopped, err)
+			}
+			if gatewayRunning(process.Pid, p.binary) {
+				t.Fatal("gateway still running after Stop")
+			}
+			if _, err := os.Stat(p.pid); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("stale pid file kept: %v", err)
+			}
+			// A program that only names the gateway's path is not the gateway.
+			other := exec.Command("sh", "-c", "sleep 60; :", p.binary)
+			if err := other.Start(); err != nil {
+				t.Fatal(err)
+			}
+			exited := make(chan struct{})
+			go func() { _, _ = other.Process.Wait(); close(exited) }()
+			t.Cleanup(func() { _ = other.Process.Kill(); <-exited })
+			if stopped, err := Stop(context.Background()); err != nil || stopped {
+				t.Fatalf("second Stop = %v, %v; want nothing to stop", stopped, err)
+			}
+			select {
+			case <-exited:
+				t.Fatal("Stop ended a program that only names the gateway's path")
+			case <-time.After(300 * time.Millisecond):
+			}
+		})
 	}
 }
 

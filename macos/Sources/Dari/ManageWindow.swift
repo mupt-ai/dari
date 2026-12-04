@@ -24,7 +24,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
     private var kind: PlanKind?
     private var signIn: SignIn?
     private var work: Task<Void, Never>?
-    private let connectTitle = Text.label("", size: 20, weight: .medium, color: Theme.ink)
+    private let connectLogo = NSImageView()
     private let connectHelper = Text.wrapping("", size: 13, color: Theme.muted)
     private let userCode = Text.label("", size: 26, weight: .medium, color: Theme.ink)
     private let input = CodeField(placeholder: "", size: 14)
@@ -66,25 +66,25 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         listPane.alignment = .leading
         listPane.spacing = 8
 
-        for label in [connectTitle, connectHelper, note, message] { label.alignment = .center }
+        for label in [connectHelper, note, message] { label.alignment = .center }
+        connectLogo.contentTintColor = Theme.ink
         userCode.font = .monospacedSystemFont(ofSize: 26, weight: .medium)
         userCode.isSelectable = true
         input.field.delegate = self
         spinner.style = .spinning
         spinner.controlSize = .small
-        spinner.isDisplayedWhenStopped = false
         primary.target = self
         primary.keyEquivalent = "\r"
         cancelButton.title = "Cancel"
         cancelButton.target = self
         cancelButton.action = #selector(cancel)
-        for view in [connectTitle, connectHelper, userCode, input, note, message, spinner, primary, cancelButton] as [NSView] {
+        for view in [connectLogo, connectHelper, userCode, input, note, message, spinner, primary, cancelButton] as [NSView] {
             connectPane.addArrangedSubview(view)
         }
         connectPane.orientation = .vertical
         connectPane.alignment = .centerX
         connectPane.spacing = 12
-        connectPane.setCustomSpacing(6, after: connectTitle)
+        connectPane.setCustomSpacing(16, after: connectLogo)
         connectPane.setCustomSpacing(22, after: connectHelper)
         connectPane.setCustomSpacing(8, after: primary)
         connectPane.isHidden = true
@@ -144,25 +144,24 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         let plans = status?.plans ?? []
 
         add(Text.label("On This Mac", size: 12, weight: .medium, color: Theme.faint))
+        // The plan's mark, then which account it is: its label or email.
         var rows: [NSView] = plans.map { plan in
-            row(title: plan.providerName, detail: plan.detail, button: QuietButton("Disconnect") { [weak self] in
-                self?.disconnect(plan)
-            })
+            let button = QuietButton("Disconnect", color: Theme.error) { [weak self] in self?.disconnect(plan) }
+            button.setAccessibilityLabel("Disconnect \(plan.title)")
+            let known = PlanLogo.image(plan.provider, size: 18) != nil
+            return row(title: known ? plan.detail ?? plan.providerName : plan.title, detail: nil,
+                       logo: plan.provider, logoName: plan.providerName, button: button)
         }
         if rows.isEmpty {
             rows = [row(title: "No Plans Yet", detail: "Connect one you pay for below.", dimmed: true)]
         }
         add(Box(rows: rows))
-        add(Text.wrapping(
-            "Plans are signed in on this Mac and stay on it, shared with the dari CLI. Dari's cloud never holds them.",
-            size: 12, color: Theme.faint
-        ))
 
-        add(Text.label("Connect A Plan", size: 12, weight: .medium, color: Theme.faint), above: 14)
+        add(Text.label("Connect A Plan", size: 12, weight: .medium, color: Theme.faint), above: 22)
         let kinds = PlanKind.all
         for start in stride(from: 0, to: kinds.count, by: 3) {
             let line = NSStackView(views: kinds[start ..< min(start + 3, kinds.count)].map { kind in
-                QuietButton(kind.name, height: 34) { [weak self] in self?.connect(kind) }
+                QuietButton(kind.name, height: 34, logo: kind.provider) { [weak self] in self?.connect(kind) }
             })
             line.distribution = .fillEqually
             line.spacing = 8
@@ -195,8 +194,10 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         view.widthAnchor.constraint(equalTo: listPane.widthAnchor).isActive = true
     }
 
-    private func row(title: String, detail: String?, dot: NSColor? = nil, dimmed: Bool = false, button: NSView? = nil) -> NSView {
+    private func row(title: String, detail: String?, dot: NSColor? = nil, logo: String? = nil, logoName: String? = nil, dimmed: Bool = false, button: NSView? = nil) -> NSView {
         let name = Text.label(title, size: 13, weight: .medium, color: dimmed ? Theme.muted : Theme.ink)
+        name.lineBreakMode = .byTruncatingMiddle
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let text = NSStackView(views: [name])
         text.orientation = .vertical
         text.alignment = .leading
@@ -216,6 +217,12 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
             mark.layer?.cornerRadius = 4
             mark.widthAnchor.constraint(equalToConstant: 8).isActive = true
             mark.heightAnchor.constraint(equalToConstant: 8).isActive = true
+            views.append(mark)
+        }
+        if let logo, let image = PlanLogo.image(logo, size: 18) {
+            let mark = NSImageView(image: image)
+            mark.contentTintColor = Theme.ink
+            mark.setAccessibilityLabel(logoName)
             views.append(mark)
         }
         views.append(text)
@@ -307,7 +314,8 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         guard !value.isEmpty else { return }
         message.isHidden = true
         primary.isEnabled = false
-        spinner.startAnimation(nil)
+        spin(true)
+        fit()
         work = Task { @MainActor in
             do {
                 _ = try await DariCLI.finish(kind, session: session, code: value)
@@ -338,7 +346,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
     /// A sign-in that failed says why, and offers the plan again.
     private func fail(_ error: Error) {
         guard !(error is CancellationError), !Task.isCancelled, !connectPane.isHidden else { return }
-        spinner.stopAnimation(nil)
+        spin(false)
         userCode.isHidden = true
         input.isHidden = true
         note.isHidden = true
@@ -358,7 +366,9 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
 
     private func show(_ step: Step) {
         guard let kind else { return }
-        connectTitle.stringValue = "Connect \(kind.name)"
+        connectLogo.image = PlanLogo.image(kind.provider, size: 36)
+        connectLogo.setAccessibilityLabel(kind.name)
+        connectLogo.isHidden = connectLogo.image == nil
         switch step {
         case .starting:
             connectHelper.stringValue = "Starting the sign-in."
@@ -388,15 +398,21 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         primary.isHidden = step == .starting || step == .browser
         primary.isEnabled = step != .input
         message.isHidden = true
-        if step == .starting || step == .browser || step == .code { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        if step == .starting || step == .browser || step == .code { spin(true) } else { spin(false) }
         listPane.isHidden = true
         connectPane.isHidden = false
         fit()
         window?.makeFirstResponder(step == .input ? input.field : nil)
     }
 
+    /// Stopped, the spinner takes no room in the pane.
+    private func spin(_ on: Bool) {
+        spinner.isHidden = !on
+        if on { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+    }
+
     private func showList() {
-        spinner.stopAnimation(nil)
+        spin(false)
         connectPane.isHidden = true
         listPane.isHidden = false
         fit()
@@ -478,10 +494,16 @@ final class Box: NSView {
 final class QuietButton: NSButton {
     private let handler: () -> Void
     private let filled: Bool
+    private let color: NSColor
+    private let logo: NSImage?
 
-    init(_ title: String, height: CGFloat = 28, filled: Bool = false, handler: @escaping () -> Void) {
+    /// `color` is the title's and, for a destructive button, its edge's.
+    init(_ title: String, height: CGFloat = 28, filled: Bool = false, color: NSColor = Theme.ink, logo: String? = nil,
+         handler: @escaping () -> Void) {
         self.handler = handler
         self.filled = filled
+        self.color = color
+        self.logo = logo.flatMap { PlanLogo.image($0, size: 14) }.map { PlanLogo.tinted($0, color) }
         super.init(frame: .zero)
         self.title = title
         isBordered = false
@@ -500,12 +522,12 @@ final class QuietButton: NSButton {
     private var text: NSAttributedString {
         NSAttributedString(string: title, attributes: [
             .font: NSFont.systemFont(ofSize: 13, weight: .medium),
-            .foregroundColor: filled ? Theme.page : Theme.ink,
+            .foregroundColor: filled ? Theme.page : color,
         ])
     }
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: ceil(text.size().width) + 24, height: NSView.noIntrinsicMetric)
+        NSSize(width: ceil(text.size().width) + 24 + (logo.map { $0.size.width + 7 } ?? 0), height: NSView.noIntrinsicMetric)
     }
 
     override func draw(_: NSRect) {
@@ -514,14 +536,47 @@ final class QuietButton: NSButton {
             Theme.ink.withAlphaComponent(isHighlighted ? 0.85 : 1).setFill()
             shape.fill()
         } else {
-            Theme.ink.withAlphaComponent(isHighlighted ? 0.1 : 0).setFill()
+            color.withAlphaComponent(isHighlighted ? 0.1 : 0).setFill()
             shape.fill()
-            Theme.edge.setStroke()
+            (color == Theme.ink ? Theme.edge : color.withAlphaComponent(0.5)).setStroke()
             shape.stroke()
         }
         let size = text.size()
-        text.draw(at: NSPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2))
+        let mark = logo.map { $0.size.width + 7 } ?? 0
+        var x = bounds.midX - (size.width + mark) / 2
+        if let logo {
+            logo.draw(in: NSRect(x: x, y: bounds.midY - logo.size.height / 2, width: logo.size.width, height: logo.size.height))
+            x += mark
+        }
+        text.draw(at: NSPoint(x: x, y: bounds.midY - size.height / 2))
     }
 
     @objc private func fire() { handler() }
+}
+
+/// A plan kind's mark (Resources/Plans, monochrome, from @lobehub/icons, MIT;
+/// the names they stand for are their owners' trademarks), drawn in the text color.
+enum PlanLogo {
+    @MainActor private static var read: [String: NSImage] = [:]
+
+    /// A copy at `size`: each use sets its own description.
+    @MainActor static func image(_ provider: String, size: CGFloat) -> NSImage? {
+        if read[provider] == nil, let url = Bundle.main.url(forResource: provider, withExtension: "svg") {
+            read[provider] = NSImage(contentsOf: url)
+        }
+        guard let image = read[provider]?.copy() as? NSImage else { return nil }
+        image.size = NSSize(width: size, height: size)
+        image.isTemplate = true
+        return image
+    }
+
+    /// `image` in `color`, for drawing outside an image view.
+    static func tinted(_ image: NSImage, _ color: NSColor) -> NSImage {
+        NSImage(size: image.size, flipped: false) { rect in
+            image.draw(in: rect)
+            color.set()
+            rect.fill(using: .sourceAtop)
+            return true
+        }
+    }
 }

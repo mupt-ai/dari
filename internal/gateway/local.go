@@ -206,6 +206,24 @@ func EnsureRunning(ctx context.Context, settings Settings, cliVersion string, pr
 	if _, err := ensureInstalled(ctx, cliVersion, progress); err != nil {
 		return err
 	}
+	// A gateway that missed one probe is still serving, and one still
+	// starting soon will be. Starting another beside it would fail on the
+	// port and leave the pid file naming a process that is gone.
+	if !Healthy(ctx) && gatewayPid(p.binary) != 0 {
+		for deadline := time.Now().Add(startTimeout); !Healthy(ctx) && time.Now().Before(deadline); {
+			select {
+			case <-ctx.Done():
+			case <-time.After(200 * time.Millisecond):
+			}
+			if ctx.Err() != nil {
+				break
+			}
+		}
+	}
+	// Out of time, nothing is known about the gateway: none is stopped or started.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if Healthy(ctx) {
 		// The installed binary may be newer than the running process: an
 		// update here, or an earlier command that installed without
@@ -223,6 +241,9 @@ func EnsureRunning(ctx context.Context, settings Settings, cliVersion string, pr
 			progress("A gateway this CLI did not start is answering at " + LocalURL() + "; restart it to use Dari Gateway v" + installed)
 			return nil
 		}
+	} else if _, err := Stop(ctx); err != nil {
+		// One that never answers is replaced.
+		return err
 	}
 	if err := Start(settings); err != nil {
 		return err
@@ -231,7 +252,7 @@ func EnsureRunning(ctx context.Context, settings Settings, cliVersion string, pr
 	if raw, err := os.ReadFile(p.pid); err == nil {
 		pid, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
 	}
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(startTimeout)
 	for time.Now().Before(deadline) {
 		if Healthy(ctx) {
 			progress("Local gateway running at " + LocalURL())
@@ -239,7 +260,7 @@ func EnsureRunning(ctx context.Context, settings Settings, cliVersion string, pr
 		}
 		// A gateway that refuses its config exits at once; say why without
 		// waiting out the deadline.
-		if pid > 0 && !gatewayRunning(pid, p.binary) {
+		if pid > 0 && !alive(pid) {
 			break
 		}
 		select {
@@ -253,6 +274,9 @@ func EnsureRunning(ctx context.Context, settings Settings, cliVersion string, pr
 	}
 	return fmt.Errorf("the local gateway did not start; see %s", p.log)
 }
+
+// startTimeout is how long a gateway has to answer after it starts.
+const startTimeout = 20 * time.Second
 
 // startFailure is the reason the gateway gave for not starting: the last
 // line it logged as itself without details, such as "Provider API keys were
@@ -492,10 +516,7 @@ func Stop(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	raw, err := os.ReadFile(p.pid)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
@@ -503,6 +524,12 @@ func Stop(ctx context.Context) (bool, error) {
 	// still starting, or slow to answer, is running and must be stopped. A
 	// pid that is gone, or now belongs to another program, is stale.
 	if err != nil || !gatewayRunning(pid, p.binary) {
+		// The pid file can lose a gateway that is still serving: two starts at
+		// once, and the one whose gateway found the port taken wrote last. The
+		// process running this binary is still this CLI's gateway.
+		pid = gatewayPid(p.binary)
+	}
+	if pid == 0 {
 		_ = os.Remove(p.pid)
 		clearRunning()
 		return false, nil
@@ -534,7 +561,41 @@ func gatewayRunning(pid int, binary string) bool {
 		return false
 	}
 	stat, command, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
-	return !strings.HasPrefix(stat, "Z") && strings.Contains(command, binary)
+	return !strings.HasPrefix(stat, "Z") && runs(command, binary)
+}
+
+// runs reports whether a command line is the gateway's: it starts with the
+// binary. A program that only names the path (an editor, a shell) is not it.
+func runs(command, binary string) bool {
+	command = strings.TrimSpace(command)
+	return command == binary || strings.HasPrefix(command, binary+" ")
+}
+
+// alive reports whether pid is a process that has not exited, whatever it
+// runs: a gateway just started may not be the gateway binary yet.
+func alive(pid int) bool {
+	out, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+	stat := strings.TrimSpace(string(out))
+	return err == nil && stat != "" && !strings.HasPrefix(stat, "Z")
+}
+
+// gatewayPid is the process running binary, 0 when there is none.
+func gatewayPid(binary string) int {
+	out, err := exec.Command("ps", "-axo", "pid=,stat=,command=").Output()
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		id, rest, _ := strings.Cut(strings.TrimSpace(line), " ")
+		stat, command, _ := strings.Cut(strings.TrimSpace(rest), " ")
+		if strings.HasPrefix(stat, "Z") || !runs(command, binary) {
+			continue
+		}
+		if pid, err := strconv.Atoi(id); err == nil {
+			return pid
+		}
+	}
+	return 0
 }
 
 func waitForExit(ctx context.Context, pid int, binary string, timeout time.Duration) bool {

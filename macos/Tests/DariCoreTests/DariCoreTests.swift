@@ -60,3 +60,13 @@ import Testing
     """.utf8))
     #expect(plan.providerName == "ChatGPT" && plan.detail == "ada@example.com" && plan.title == "ChatGPT · ada@example.com")
 }
+
+// The Dari window draws each kind of plan by its mark, which build.sh copies
+// into the app from Resources/Plans.
+@Test func everyPlanKindHasItsMark() {
+    let marks = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("../../Resources/Plans").standardizedFileURL
+    for kind in PlanKind.all {
+        #expect(FileManager.default.fileExists(atPath: marks.appendingPathComponent(kind.provider + ".svg").path))
+    }
+}

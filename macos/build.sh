@@ -48,6 +48,9 @@ lipo -create -output "$app/Contents/MacOS/Dari" \
 install -m 0755 "$dari_binary" "$app/Contents/Resources/dari"
 # The app icon and the menu bar mark, rendered from the Dari logo (Resources/*.svg).
 install -m 0644 "$here/Resources/AppIcon.icns" "$here/Resources/MenuBarIcon.png" "$here/Resources/MenuBarIcon@2x.png" "$app/Contents/Resources/"
+# The marks of the plans it lists, with their license.
+install -m 0644 "$here"/Resources/Plans/*.svg "$app/Contents/Resources/"
+install -m 0644 "$here/Resources/Plans/LICENSE" "$app/Contents/Resources/PlanMarks-LICENSE.txt"
 sed "s/__VERSION__/$version/g" "$here/Info.plist" > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 

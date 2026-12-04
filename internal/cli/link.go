@@ -87,9 +87,9 @@ func init() {
 				Args:   cobra.NoArgs,
 				RunE: func(cmd *cobra.Command, _ []string) error {
 					// For Dari for Mac: a paired computer whose login item runs
-					// another copy's dari points it here. Nothing else changes.
-					keepGatewayRunning(cmd.ErrOrStderr())
-					return nil
+					// another copy's dari points it here, and it tries again
+					// when this fails. Nothing else changes.
+					return keepGateway()
 				},
 			},
 			&cobra.Command{
@@ -165,6 +165,12 @@ func runLinkPair(ctx context.Context, code, base string, stdout, stderr io.Write
 // keepGatewayRunning makes launchd keep this computer's gateway running from
 // now on, so a paired computer serves Link without anyone starting it.
 func keepGatewayRunning(stderr io.Writer) {
+	if err := keepGateway(); err != nil {
+		agentPrintln(stderr, fmt.Sprintf("Could not keep this computer's gateway running (%v); run `dari gateway start` after a restart", err))
+	}
+}
+
+func keepGateway() error {
 	executable, err := agents.StatusExecutable()
 	if err == nil {
 		_, err = installLoginItem(executable)
@@ -172,9 +178,7 @@ func keepGatewayRunning(stderr io.Writer) {
 	if err == nil {
 		err = loadLoginItem()
 	}
-	if err != nil {
-		agentPrintln(stderr, fmt.Sprintf("Could not keep this computer's gateway running (%v); run `dari gateway start` after a restart", err))
-	}
+	return err
 }
 
 // linkStatus is `dari link status --json`, which the Dari menu bar app reads.

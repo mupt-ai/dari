@@ -29,20 +29,12 @@ public struct LinkStatus: Decodable, Equatable {
                 ?? provider.split(separator: "_").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
         }
 
-        public var title: String {
-            let plan = providerName
-            let detail = [label, accountEmail].compactMap { $0 }.first { !$0.isEmpty }
-            return detail.map { "\(plan) · \($0)" } ?? plan
-        }
+        /// Which one it is: the user's label, else the account's email.
+        public var detail: String? { [label, accountEmail].compactMap { $0 }.first { !$0.isEmpty } }
 
-        static let providerNames = [
-            "anthropic_claude_code": "Claude",
-            "openai_codex": "ChatGPT",
-            "xai_grok": "Grok",
-            "meta_muse": "Muse",
-            "opencode_go": "OpenCode Go",
-            "vercel_token_pass": "Token Pass",
-        ]
+        public var title: String { detail.map { "\(providerName) · \($0)" } ?? providerName }
+
+        static let providerNames = Dictionary(uniqueKeysWithValues: PlanKind.all.map { ($0.provider, $0.name) })
     }
 
     public let paired: Bool
@@ -52,14 +44,12 @@ public struct LinkStatus: Decodable, Equatable {
     public let relay: String
     public let userEmail: String?
     public let device: Device
-    public let addPlanUrl: String
     public let plans: [Plan]
 
     enum CodingKeys: String, CodingKey {
         case paired, paused, gateway, relay, device, plans
         case signedIn = "signed_in"
         case userEmail = "user_email"
-        case addPlanUrl = "add_plan_url"
     }
 
     /// Whether this Mac can serve Link at all: paired, or signed in with the CLI.
@@ -76,6 +66,44 @@ public struct LinkStatus: Decodable, Equatable {
         default: return .off
         }
     }
+}
+
+/// A kind of plan this Mac can sign in to: the gateway's provider, the name
+/// `dari accounts subscription connect` takes, and what people call it.
+public struct PlanKind: Equatable {
+    public let provider: String
+    public let alias: String
+    public let name: String
+
+    public static let all = [
+        PlanKind(provider: "anthropic_claude_code", alias: "claude-code", name: "Claude"),
+        PlanKind(provider: "openai_codex", alias: "codex", name: "ChatGPT"),
+        PlanKind(provider: "xai_grok", alias: "grok", name: "Grok"),
+        PlanKind(provider: "meta_muse", alias: "muse-code", name: "Muse"),
+        PlanKind(provider: "opencode_go", alias: "opencode-go", name: "OpenCode Go"),
+        PlanKind(provider: "vercel_token_pass", alias: "vercel-token-pass", name: "Token Pass"),
+    ]
+}
+
+/// What `dari accounts subscription connect --start` prints: a sign-in that started (the page to open,
+/// and the code to enter there or what to bring back), or its status.
+public struct SignIn: Decodable, Equatable {
+    public let status: String?
+    public let sessionToken: String?
+    public let authorizationUrl: String?
+    public let userCode: String?
+    /// What the page gives to bring back: "code", "key", or nothing.
+    public let input: String?
+    public let note: String?
+
+    enum CodingKeys: String, CodingKey {
+        case status, input, note
+        case sessionToken = "session_token"
+        case authorizationUrl = "authorization_url"
+        case userCode = "user_code"
+    }
+
+    public var connected: Bool { status == "connected" }
 }
 
 /// Runs the `dari` CLI bundled in the app.
@@ -99,38 +127,65 @@ public enum DariCLI {
     }
 
     /// Runs `dari args…` off the main thread and returns its standard output.
+    /// Cancelling the task stops the command.
     public static func run(_ args: [String]) async throws -> Data {
         guard let executable else { throw Failure(message: "Dari is missing from this app. Reinstall Dari.") }
-        return try await withCheckedThrowingContinuation { continuation in
-            let process = Process()
-            process.executableURL = executable
-            process.arguments = args
-            var environment = ProcessInfo.processInfo.environment
-            // Apps start with a bare PATH; the gateway it starts gets the usual one.
-            environment["PATH"] = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-            process.environment = environment
-            let stdout = Pipe()
-            let stderr = Pipe()
-            process.standardOutput = stdout
-            process.standardError = stderr
-            process.standardInput = FileHandle.nullDevice
-            process.terminationHandler = { process in
-                let out = stdout.fileHandleForReading.readDataToEndOfFile()
-                let err = stderr.fileHandleForReading.readDataToEndOfFile()
-                if process.terminationStatus == 0 {
-                    continuation.resume(returning: out)
-                } else {
-                    let text = String(decoding: err, as: UTF8.self)
-                        .split(separator: "\n").last.map(String.init) ?? "Dari stopped unexpectedly."
-                    continuation.resume(throwing: Failure(message: friendly(text)))
+        let process = Process()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                process.executableURL = executable
+                process.arguments = args
+                var environment = ProcessInfo.processInfo.environment
+                // Apps start with a bare PATH; the gateway it starts gets the usual one.
+                environment["PATH"] = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+                process.environment = environment
+                let stdout = Pipe()
+                let stderr = Pipe()
+                process.standardOutput = stdout
+                process.standardError = stderr
+                process.standardInput = FileHandle.nullDevice
+                process.terminationHandler = { process in
+                    let out = stdout.fileHandleForReading.readDataToEndOfFile()
+                    let err = stderr.fileHandleForReading.readDataToEndOfFile()
+                    if process.terminationStatus == 0 {
+                        continuation.resume(returning: out)
+                    } else if process.terminationReason == .uncaughtSignal {
+                        continuation.resume(throwing: CancellationError())
+                    } else {
+                        let text = String(decoding: err, as: UTF8.self)
+                            .split(separator: "\n").last.map(String.init) ?? "Dari stopped unexpectedly."
+                        continuation.resume(throwing: Failure(message: friendly(text)))
+                    }
+                }
+                do {
+                    try process.run()
+                } catch {
+                    continuation.resume(throwing: error)
                 }
             }
-            do {
-                try process.run()
-            } catch {
-                continuation.resume(throwing: error)
-            }
+        } onCancel: {
+            if process.isRunning { process.terminate() }
         }
+    }
+
+    /// Starts a plan's sign-in on this Mac. Sign in with ChatGPT returns to
+    /// this Mac, so its call lasts until the browser comes back, connected.
+    public static func connect(_ kind: PlanKind) async throws -> SignIn {
+        var args = ["accounts", "subscription", "connect", kind.alias, "--start"]
+        if kind.provider == "openai_codex" { args += ["--sign-in", "chatgpt"] }
+        return try JSONDecoder().decode(SignIn.self, from: try await run(args))
+    }
+
+    /// Asks whether a started sign-in has finished, handing over what its page gave.
+    public static func finish(_ kind: PlanKind, session: String, code: String? = nil) async throws -> SignIn {
+        var args = ["accounts", "subscription", "connect", kind.alias, "--session", session]
+        if let code { args += ["--code", code] }
+        return try JSONDecoder().decode(SignIn.self, from: try await run(args))
+    }
+
+    /// Removes a plan from this Mac.
+    public static func disconnect(_ plan: LinkStatus.Plan) async throws {
+        _ = try await run(["accounts", "subscription", "disconnect", plan.name ?? "", "--on", "local"])
     }
 
     public static func status() async throws -> LinkStatus {

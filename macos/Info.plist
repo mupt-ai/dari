@@ -26,6 +26,16 @@
 	<true/>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.developer-tools</string>
+	<key>SUFeedURL</key>
+	<string>https://github.com/mupt-ai/dari/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>ZYDdkRDAebnAyFrrcQVctqIB0kCpcLuSSrYGph7O5SQ=</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUAutomaticallyUpdate</key>
+	<true/>
+	<key>SUScheduledCheckInterval</key>
+	<integer>3600</integer>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>CFBundleURLTypes</key>

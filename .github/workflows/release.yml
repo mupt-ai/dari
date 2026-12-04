@@ -126,12 +126,20 @@ jobs:
           MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
           MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
           MACOS_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
+          # Signs the update feed; installed apps hold the public half.
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: macos/build.sh "$GITHUB_REF_NAME"
 
       - name: Upload to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "$GITHUB_REF_NAME" "macos/dist/Dari-${GITHUB_REF_NAME#v}-macos.zip" macos/dist/Dari-macos.zip --clobber
+        run: |
+          gh release upload "$GITHUB_REF_NAME" "macos/dist/Dari-${GITHUB_REF_NAME#v}-macos.zip" macos/dist/Dari-macos.zip --clobber
+          # The feed installed apps update from (releases/latest/download/appcast.xml),
+          # last, and only for a build people can open: signed and notarized.
+          if [[ -f macos/dist/appcast.xml && -n "${MACOS_SIGN_IDENTITY:-}" ]]; then
+            gh release upload "$GITHUB_REF_NAME" macos/dist/appcast.xml --clobber
+          fi
 
   npm:
     needs: binaries

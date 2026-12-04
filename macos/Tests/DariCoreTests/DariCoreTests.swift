@@ -46,3 +46,17 @@ import Testing
     #expect(plan("anthropic_claude_code", name: "ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN", label: "Work").title == "Claude · Work")
     #expect(plan("some_new_kind", name: "SOME_NEW_KIND_OAUTH_TOKEN", label: nil).title == "Some New Kind")
 }
+
+// The Dari window reads a started sign-in as `dari accounts subscription
+// connect --start` prints it, and names each plan by label, else email.
+@Test func signInsAndPlanNamesFromTheCLI() throws {
+    let started = try JSONDecoder().decode(SignIn.self, from: Data("""
+    {"session_token":"sess_1","authorization_url":"https://meta.example/device","user_code":"BLXG-CHNZ","input":"","note":""}
+    """.utf8))
+    #expect(started.userCode == "BLXG-CHNZ" && started.sessionToken == "sess_1" && !started.connected)
+    #expect(try JSONDecoder().decode(SignIn.self, from: Data(#"{"status":"connected"}"#.utf8)).connected)
+    let plan = try JSONDecoder().decode(LinkStatus.Plan.self, from: Data("""
+    {"id":"p1","provider":"openai_codex","name":"OPENAI_CODEX_OAUTH_TOKEN","label":null,"account_email":"ada@example.com"}
+    """.utf8))
+    #expect(plan.providerName == "ChatGPT" && plan.detail == "ada@example.com" && plan.title == "ChatGPT · ada@example.com")
+}

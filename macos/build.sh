@@ -4,7 +4,9 @@
 #   macos/build.sh [VERSION]
 #
 # Output: macos/dist/Dari.app, macos/dist/Dari-<VERSION>-macos.zip, and the
-# same zip as macos/dist/Dari-macos.zip.
+# same zip as macos/dist/Dari-macos.zip. With SPARKLE_PRIVATE_KEY (the EdDSA
+# key whose public half is Info.plist's SUPublicEDKey), also
+# macos/dist/appcast.xml: the feed the app updates itself from.
 # DARI_BINARY: a universal dari CLI to bundle; built from this checkout when unset.
 # Signing: ad-hoc, unless MACOS_SIGN_IDENTITY names a Developer ID Application
 # identity in the keychain. Notarized when MACOS_NOTARY_APPLE_ID,
@@ -36,7 +38,10 @@ if [[ -z "$dari_binary" ]]; then
   dari_binary="$dist/dari"
 fi
 
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
+# Sparkle's framework is universal as it comes.
+sparkle="$here/.build/artifacts/sparkle/Sparkle"
+ditto "$here/.build/arm64-apple-macosx/release/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
 lipo -create -output "$app/Contents/MacOS/Dari" \
   "$here/.build/arm64-apple-macosx/release/Dari" \
   "$here/.build/x86_64-apple-macosx/release/Dari"
@@ -51,10 +56,16 @@ sign=(codesign --force --sign "$identity")
 if [[ "$identity" != "-" ]]; then
   sign+=(--options runtime --timestamp)
 fi
-# Inside out: the bundled CLI, then the app.
+# Inside out: Sparkle's helpers and framework, the bundled CLI, then the app.
+framework="$app/Contents/Frameworks/Sparkle.framework"
+"${sign[@]}" "$framework/Versions/B/XPCServices/Installer.xpc"
+"${sign[@]}" --preserve-metadata=entitlements "$framework/Versions/B/XPCServices/Downloader.xpc"
+"${sign[@]}" "$framework/Versions/B/Autoupdate"
+"${sign[@]}" "$framework/Versions/B/Updater.app"
+"${sign[@]}" "$framework"
 "${sign[@]}" "$app/Contents/Resources/dari"
 "${sign[@]}" "$app"
-codesign --verify --strict "$app"
+codesign --verify --deep --strict "$app"
 
 zip="$dist/Dari-$version-macos.zip"
 ditto -c -k --keepParent "$app" "$zip"
@@ -65,6 +76,28 @@ if [[ "$identity" != "-" && -n "${MACOS_NOTARY_APPLE_ID:-}" && -n "${MACOS_NOTAR
   xcrun stapler staple "$app"
   rm "$zip"
   ditto -c -k --keepParent "$app" "$zip"
+fi
+
+# The update feed: this release, signed for Sparkle, at the URL the release
+# serves the zip from.
+if [[ -n "${SPARKLE_PRIVATE_KEY:-}" ]]; then
+  signature="$(printf '%s' "$SPARKLE_PRIVATE_KEY" | "$sparkle/bin/sign_update" --ed-key-file - "$zip")"
+  cat > "$dist/appcast.xml" <<XML
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>Dari</title>
+    <item>
+      <title>Dari $version</title>
+      <pubDate>$(LC_ALL=C date -u "+%a, %d %b %Y %H:%M:%S +0000")</pubDate>
+      <sparkle:version>$version</sparkle:version>
+      <sparkle:shortVersionString>$version</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/mupt-ai/dari/releases/download/v$version/Dari-$version-macos.zip" $signature type="application/octet-stream"/>
+    </item>
+  </channel>
+</rss>
+XML
 fi
 
 # A stable name too, for https://dari.dev/download/mac:

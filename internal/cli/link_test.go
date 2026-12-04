@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -130,6 +131,11 @@ func TestLinkKeepOnlyPointsTheLoginItemHere(t *testing.T) {
 	saved, _, _ := gateway.Load()
 	if !saved.LinkPaused || saved.LinkDeviceToken != "ldv_1" || *starts != 0 || *loginItems != 1 {
 		t.Fatalf("saved %+v, %d starts, %d login items", saved, *starts, *loginItems)
+	}
+	// A login item that will not load fails the command, so the app tries again.
+	loadLoginItem = func() error { return errors.New("launchd said no") }
+	if _, err := runLinkCmd(t, "keep"); err == nil {
+		t.Fatal("keep succeeded with a login item that did not load")
 	}
 }
 

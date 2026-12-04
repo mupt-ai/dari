@@ -12,7 +12,7 @@ final class PairWindowController: NSWindowController, NSTextFieldDelegate {
     private let icon = NSImageView()
     private let title = NSTextField(labelWithString: "")
     private let helper = NSTextField(wrappingLabelWithString: "")
-    private let code = CodeField()
+    private let code = CodeField(placeholder: "K7Q-4XP", size: 22)
     private var codeField: NSTextField { code.field }
     private let message = NSTextField(wrappingLabelWithString: "")
     private let primary = PrimaryButton()
@@ -22,9 +22,10 @@ final class PairWindowController: NSWindowController, NSTextFieldDelegate {
     private var baseURL: String?
     // The state "Sign In" sent; a dari://pair link carrying it pairs at once.
     private var pendingState: String?
-    private var addPlanURL: URL?
     /// Called once `dari link pair` has paired this Mac.
     var onPaired: (() -> Void)?
+    /// "Connect A Plan" on the last step: the Dari window, where plans are.
+    var onManage: (() -> Void)?
 
     // Where Dari Link is: `DARI_LINK_URL` for a dev or local Dari, else Dari's own.
     private static let defaultBase = ProcessInfo.processInfo.environment["DARI_LINK_URL"] ?? "https://routing.dari.dev"
@@ -135,8 +136,8 @@ final class PairWindowController: NSWindowController, NSTextFieldDelegate {
             title.stringValue = "This Mac Is Set Up"
             let who = email.flatMap { $0.isEmpty ? nil : "Signed in as \($0). " } ?? ""
             if plans.isEmpty {
-                helper.stringValue = who + "Add the AI plans you pay for, and the apps you approve can use them."
-                primary.title = "Add A Plan"
+                helper.stringValue = who + "Connect the AI plans you pay for, and the apps you approve can use them."
+                primary.title = "Connect A Plan"
                 primary.action = #selector(addPlan)
                 secondary.title = "Done"
                 secondary.action = #selector(done)
@@ -145,7 +146,7 @@ final class PairWindowController: NSWindowController, NSTextFieldDelegate {
                 helper.stringValue = who + "The apps you approve can use \(Self.listed(plans)) from this Mac."
                 primary.title = "Done"
                 primary.action = #selector(done)
-                secondary.title = "Add Another Plan"
+                secondary.title = "Manage Plans"
                 secondary.action = #selector(addPlan)
             }
         }
@@ -260,7 +261,6 @@ final class PairWindowController: NSWindowController, NSTextFieldDelegate {
                 _ = try await DariCLI.run(args)
                 codeField.stringValue = ""
                 let status = try? await DariCLI.status()
-                addPlanURL = status.flatMap { URL(string: $0.addPlanUrl) }
                 show(.done, email: status?.userEmail, plans: status?.plans.map(\.providerName) ?? [])
                 onPaired?()
             } catch {
@@ -281,8 +281,8 @@ final class PairWindowController: NSWindowController, NSTextFieldDelegate {
     }
 
     @objc private func addPlan() {
-        if let addPlanURL { NSWorkspace.shared.open(addPlanURL) }
         close()
+        onManage?()
     }
 
     @objc private func done() { close() }
@@ -368,7 +368,7 @@ final class LinkButton: NSButton {
 final class CodeField: NSView {
     let field = NSTextField()
 
-    init() {
+    init(placeholder: String, size: CGFloat) {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 6
@@ -380,16 +380,18 @@ final class CodeField: NSView {
         field.drawsBackground = false
         field.focusRingType = .none
         field.alignment = .center
-        field.font = .monospacedSystemFont(ofSize: 22, weight: .medium)
+        field.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.font = .monospacedSystemFont(ofSize: size, weight: .medium)
         field.textColor = Theme.ink
-        field.placeholderAttributedString = NSAttributedString(string: "K7Q-4XP", attributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: 22, weight: .medium),
+        field.placeholderAttributedString = NSAttributedString(string: placeholder, attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: size, weight: .medium),
             .foregroundColor: Theme.faint,
         ])
         field.translatesAutoresizingMaskIntoConstraints = false
         addSubview(field)
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 52),
+            heightAnchor.constraint(equalToConstant: size + 30),
             field.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             field.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             field.centerYAnchor.constraint(equalTo: centerYAnchor),

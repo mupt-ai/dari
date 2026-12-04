@@ -421,7 +421,8 @@ func newSubscriptionListCmd(gf *globalFlags) *cobra.Command {
 }
 
 func newSubscriptionConnectCmd(gf *globalFlags) *cobra.Command {
-	var reconnect, on, signIn string
+	var reconnect, on, signIn, session, code string
+	var start bool
 	cmd := &cobra.Command{
 		Use:   "connect <codex|claude-code|grok|muse-code|opencode-go|vercel-token-pass>",
 		Short: "Connect another subscription, or reconnect one with --reconnect",
@@ -429,7 +430,11 @@ func newSubscriptionConnectCmd(gf *globalFlags) *cobra.Command {
 			"subscription plans. A plan Dari stored before is first offered to move here.\n" +
 			"A ChatGPT plan signs in with the Codex CLI's sign-in (the default), which shows usage limits and banked resets,\n" +
 			"or with Sign in with ChatGPT, which shows neither. Choose with --sign-in.\n" +
-			"To keep this computer's requests out of Activity, run `dari private on`.",
+			"To keep this computer's requests out of Activity, run `dari private on`.\n" +
+			"Without a terminal (apps, scripts): --start begins the sign-in and prints it as JSON, the page to open and\n" +
+			"the code to enter there (`user_code`) or what to bring back (`input`: code or key); --session, with --code\n" +
+			"for what was brought back, asks whether it has finished (`status`: pending or connected). With --start,\n" +
+			"Sign in with ChatGPT opens the browser and waits for it, then prints connected. Neither needs a Dari sign-in.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			provider, ok := subscriptionProviders[strings.ToLower(strings.TrimSpace(args[0]))]
@@ -440,6 +445,12 @@ func newSubscriptionConnectCmd(gf *globalFlags) *cobra.Command {
 				return errors.New("--sign-in applies only to ChatGPT plans")
 			}
 			ctx := withChatGPTSignIn(cmd.Context(), signIn)
+			if start || session != "" {
+				if reconnect != "" || (start && session != "") || (code != "" && session == "") {
+					return errors.New("use --start alone, then --session (with --code for what the sign-in page gave)")
+				}
+				return connectInSteps(ctx, gf, cmd, provider, session, strings.TrimSpace(code))
+			}
 			viaGateway, err := routesThroughGateway()
 			if err != nil {
 				return err
@@ -473,8 +484,81 @@ func newSubscriptionConnectCmd(gf *globalFlags) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&reconnect, "reconnect", "", "credential name of the subscription to reconnect (see `subscription list`)")
 	cmd.Flags().StringVar(&on, "on", "", "where the plan lives: local (this computer, Activity synced to Dari), the only place now")
+	cmd.Flags().BoolVar(&start, "start", false, "start the sign-in and print it as JSON, without waiting or reading a terminal")
+	cmd.Flags().StringVar(&session, "session", "", "the session_token --start printed: ask whether that sign-in has finished")
+	cmd.Flags().StringVar(&code, "code", "", "with --session: the authorization code or key the sign-in page gave")
 	cmd.Flags().StringVar(&signIn, "sign-in", "", "how a ChatGPT plan signs in: codex (the Codex CLI's sign-in, with usage and banked resets; the default) or chatgpt (Sign in with ChatGPT, with neither); omit for the menu")
 	return cmd
+}
+
+// connectInSteps signs a plan in on this computer (or the self-hosted gateway)
+// without reading a terminal, for Dari for Mac and scripts: one run starts the
+// sign-in and prints it, later runs with its session ask whether it finished.
+func connectInSteps(ctx context.Context, gf *globalFlags, cmd *cobra.Command, provider agentSubscriptionProvider, session, code string) error {
+	selfHosted, err := selfHostedGateway()
+	if err != nil {
+		return err
+	}
+	var client *api.Client
+	if selfHosted {
+		client, err = subscriptionClient(ctx, gf, cmd.ErrOrStderr())
+	} else {
+		client, err = computerClient(ctx, nil, cmd.ErrOrStderr(), false)
+	}
+	if err != nil {
+		return err
+	}
+	if session != "" {
+		_, err := completeAgentPersonalSubscriptionQuietly(ctx, client, session, code)
+		if err != nil && code == "" && strings.HasPrefix(err.Error(), provider.vendor+" approval is still pending.") {
+			return printJSON(map[string]string{"status": "pending"})
+		}
+		if err != nil {
+			return err
+		}
+		return printJSON(map[string]string{"status": "connected"})
+	}
+	body := map[string]any{"provider": provider.id}
+	note := subscriptionTerms[provider.id]
+	if provider == codexSubscription {
+		signIn, err := chooseChatGPTSignIn(ctx, strings.NewReader(""), cmd.ErrOrStderr())
+		if err != nil {
+			return err
+		}
+		body["sign_in"] = signIn.id
+		note = signIn.terms
+	}
+	var started agentSubscriptionOAuthStart
+	if err := client.Do(ctx, http.MethodPost, "/v1/organizations/current/credentials/oauth/sessions", body, &started); err != nil {
+		return api.HumanError(err)
+	}
+	// Sign in with ChatGPT returns to this computer, so this run opens it,
+	// waits for it, and finishes it.
+	if redirect, ok := loopbackRedirect(started.AuthorizationURL); ok && started.UserCode == "" {
+		_, err := connectLoopbackSubscription(ctx, provider, client, strings.NewReader(""), io.Discard, started, redirect, "")
+		if errors.Is(err, io.EOF) {
+			return errors.New("another sign-in is using " + redirect + " on this computer; finish or close it, then try again")
+		}
+		if err != nil {
+			return err
+		}
+		return printJSON(map[string]string{"status": "connected"})
+	}
+	input := ""
+	switch {
+	case started.UserCode != "":
+	case provider.pastedKey:
+		input = "key"
+	default:
+		input = "code"
+	}
+	return printJSON(map[string]string{
+		"session_token":     started.SessionToken,
+		"authorization_url": started.AuthorizationURL,
+		"user_code":         started.UserCode,
+		"input":             input,
+		"note":              note,
+	})
 }
 
 func newSubscriptionRenameCmd(gf *globalFlags) *cobra.Command {
@@ -531,6 +615,16 @@ func placedSubscriptionClient(cmd *cobra.Command, gf *globalFlags, arg, on strin
 		}
 		client, err := subscriptionClient(cmd.Context(), gf, cmd.ErrOrStderr())
 		return client, name, err
+	}
+	// Named as on this computer, a plan is found here alone, with no Dari
+	// sign-in: a computer paired with Dari for Mac has none.
+	if place, err := parseSubscriptionPlace(on); on != "" && err == nil && place == placeComputer {
+		local, client, err := readComputerPlans(cmd.Context(), cmd.ErrOrStderr())
+		if err != nil {
+			return nil, "", err
+		}
+		found, err := findPlacedSubscription(local, arg, on)
+		return client, found.Name, err
 	}
 	all, err := listPlacedSubscriptions(cmd.Context(), gf, cmd.ErrOrStderr(), false)
 	if err != nil {

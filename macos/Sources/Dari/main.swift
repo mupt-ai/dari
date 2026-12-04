@@ -9,6 +9,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
     private let pairWindow = PairWindowController()
+    private let manageWindow = ManageWindowController()
+    private let updates = Updates()
     private var status: LinkStatus?
     private var lastError: String?
     private var busy = false
@@ -44,7 +46,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if SMAppService.mainApp.status != .enabled { try? SMAppService.mainApp.register() }
             self?.refresh()
         }
+        pairWindow.onManage = { [weak self] in self?.manageWindow.present() }
+        manageWindow.onChange = { [weak self] in self?.refresh() }
+        manageWindow.onSignIn = { [weak self] in self?.pairWindow.present() }
+        manageWindow.onSignOut = { [weak self] in self?.unpair() }
         rebuildMenu()
+        updates.start()
         Task { @MainActor in
             await load()
             await keepGatewayHere()
@@ -109,27 +116,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pairWindow.present(link: link)
     }
 
-    /// Opening the app again, from Finder or Launchpad, shows it again.
+    /// Opening the app again, from Finder or Launchpad, shows it: the setup
+    /// window, or the Dari window.
     func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
-        showSomething()
+        showSomething(opened: true)
         return false
     }
 
     /// The app lives in the menu bar, where a crowded bar or the notch can hide
-    /// it, so opening it always shows something: the pairing window while this
-    /// Mac serves Link neither paired nor signed in, else the menu (which also
-    /// says why, when the status could not be read).
-    private func showSomething() {
+    /// it. A Mac that is not set up gets the setup window. One that is set up
+    /// gets the Dari window only when the user opened the app: at login and
+    /// after an update Dari starts quietly.
+    private func showSomething(opened: Bool = false) {
         if let status, !status.isSetUp {
             pairWindow.present()
-        } else {
-            statusItem.button?.performClick(nil)
+        } else if opened {
+            manageWindow.present()
         }
     }
 
     /// A paired Mac's gateway starts at login from the `dari` this app ships.
     /// One set up by another copy of the app (an old download, a translocated
     /// run) points somewhere else, so it is pointed here again.
+    private static let keptVersionKey = "GatewayKeptByVersion"
+
     private func keepGatewayHere() async {
         // Only an installed copy: a translocated or downloaded one is temporary.
         guard Install.isInApplications, !Install.isTranslocated,
@@ -137,8 +147,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let plist = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/LaunchAgents/dev.dari.gateway.plist")
         let arguments = (NSDictionary(contentsOf: plist)?["ProgramArguments"] as? [String]) ?? []
-        guard arguments.first != cli.path else { return }
-        _ = try? await DariCLI.run(["link", "keep"])
+        // Or by this copy before an update: the gateway's keeper still runs the
+        // old `dari`, and starting it again brings the gateway up to this version.
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let kept = UserDefaults.standard.string(forKey: Self.keptVersionKey)
+        guard arguments.first != cli.path || kept != version else { return }
+        guard (try? await DariCLI.run(["link", "keep"])) != nil else { return }
+        UserDefaults.standard.set(version, forKey: Self.keptVersionKey)
         await load()
     }
 
@@ -155,6 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } catch {
             lastError = error.localizedDescription
         }
+        manageWindow.update(status)
         rebuildMenu()
     }
 
@@ -172,34 +188,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
-        if !status.isSetUp {
-            menu.addItem(headline("Not Set Up", color: .tertiaryLabelColor))
-            menu.addItem(.separator())
-            menu.addItem(item("Set Up This Mac…", #selector(showPair)))
-        } else {
+        // The cloud half: whether this Mac is signed in to Dari, and reachable.
+        if status.isSetUp {
             menu.addItem(headline(Self.title(for: state), color: Self.color(for: state)))
             if let email = status.userEmail {
                 menu.addItem(info("Signed In As \(email)"))
             }
-            menu.addItem(.separator())
-            menu.addItem(sectionHeader("Plans On This Mac"))
-            if status.plans.isEmpty {
-                menu.addItem(info("No Plans Yet"))
-            }
-            for plan in status.plans {
-                let row = info(plan.title)
-                row.indentationLevel = 1
-                menu.addItem(row)
-            }
-            menu.addItem(item("Add Plan…", #selector(addPlan)))
+        } else {
+            menu.addItem(headline("Not Signed In", color: .tertiaryLabelColor))
+            menu.addItem(item("Sign In To Dari…", #selector(showPair)))
         }
-        if status.paired {
-            menu.addItem(.separator())
-            let signOut = item("Sign Out", #selector(unpair))
-            signOut.isEnabled = !busy
-            menu.addItem(signOut)
-        }
+        // The local half: the plans on this Mac.
         menu.addItem(.separator())
+        menu.addItem(sectionHeader("Plans On This Mac"))
+        if status.plans.isEmpty {
+            menu.addItem(info("No Plans Yet"))
+        }
+        for plan in status.plans {
+            let row = info(plan.title)
+            row.indentationLevel = 1
+            menu.addItem(row)
+        }
+        menu.addItem(item("Manage…", #selector(manage)))
+        menu.addItem(.separator())
+        if Updates.supported {
+            let check = item("Check For Updates…", #selector(checkForUpdates))
+            check.isEnabled = updates.canCheck
+            menu.addItem(check)
+        }
         menu.addItem(item("Quit Dari", #selector(quit), key: "q"))
     }
 
@@ -258,15 +274,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func showPair() { pairWindow.present() }
 
-    @objc private func addPlan() {
-        guard let url = status.flatMap({ URL(string: $0.addPlanUrl) }) else { return }
-        NSWorkspace.shared.open(url)
-    }
+    @objc private func manage() { manageWindow.present() }
 
-    @objc private func unpair() {
+    private func unpair() {
         let alert = NSAlert()
         alert.messageText = "Sign Out Of Dari?"
-        alert.informativeText = "Apps you connected stop using the plans on this Mac."
+        alert.informativeText = "Apps you connected stop reaching this Mac. Its plans stay on it."
         alert.addButton(withTitle: "Sign Out")
         alert.addButton(withTitle: "Cancel")
         alert.buttons.first?.hasDestructiveAction = true
@@ -274,6 +287,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         perform(["link", "unpair"])
     }
+
+    @objc private func checkForUpdates() { updates.check() }
 
     @objc private func quit() { NSApp.terminate(nil) }
 

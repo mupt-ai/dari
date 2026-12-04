@@ -1,11 +1,15 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/mupt-ai/dari/internal/api"
 )
 
 func multipleSubscriptionsServer(t *testing.T, seen map[string]map[string]any) *httptest.Server {
@@ -208,5 +212,90 @@ func TestSubscriptionConnectNeverConnectsOnDarisCloud(t *testing.T) {
 		if _, ok := seen["POST /v1/organizations/current/credentials/oauth/sessions"]; ok {
 			t.Fatalf("connect %v started a sign-in on Dari's cloud", tc.args)
 		}
+	}
+}
+
+// Dari for Mac signs plans in and removes them through this computer's
+// gateway alone: no terminal, no Dari sign-in. A sign-in starts and prints
+// what to show, and is asked again until it has finished.
+func TestSubscriptionsConnectAndDisconnectWithoutATerminal(t *testing.T) {
+	setGatewayEnv(t, "")
+	var asks int
+	var seen []string
+	computer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		seen = append(seen, r.Method+" "+r.URL.RequestURI()+" "+body["provider"]+body["authorization_response"])
+		switch {
+		case r.URL.Path == "/v1/organizations/current/credentials/oauth/sessions" && body["provider"] == "meta_muse":
+			_, _ = w.Write([]byte(`{"session_token":"sess_1","authorization_url":"https://meta.example/device","user_code":"BLXG-CHNZ"}`))
+		case r.URL.Path == "/v1/organizations/current/credentials/oauth/sessions":
+			_, _ = w.Write([]byte(`{"session_token":"sess_2","authorization_url":"https://claude.example/authorize"}`))
+		case strings.HasSuffix(r.URL.Path, "/complete") && body["session_token"] == "sess_1":
+			if asks++; asks == 1 {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"detail":"Meta approval is still pending. Enter the code at Meta, finish approval, then try again."}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"name":"META_MUSE_OAUTH_TOKEN"}`))
+		case strings.HasSuffix(r.URL.Path, "/complete") && body["authorization_response"] == "":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"detail":"Anthropic authorization was not completed."}`))
+		case r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"credentials":[{"name":"META_MUSE_OAUTH_TOKEN","oauth_provider":"meta_muse","credential_scope":"user"}]}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer computer.Close()
+	original := computerClient
+	computerClient = func(_ context.Context, _ io.Reader, _ io.Writer, needHosted bool) (*api.Client, error) {
+		if needHosted {
+			t.Error("asked for a Dari sign-in")
+		}
+		return api.New(computer.URL), nil
+	}
+	t.Cleanup(func() { computerClient = original })
+	run := func(args ...string) (map[string]string, error) {
+		out, err := captureStdoutBytes(t, func() error {
+			cmd := newRootCmd("test")
+			cmd.SetErr(io.Discard)
+			cmd.SetArgs(append([]string{"accounts", "subscription"}, args...))
+			return cmd.Execute()
+		})
+		var printed map[string]string
+		_ = json.Unmarshal(out, &printed)
+		return printed, err
+	}
+
+	// A code to enter: asked until the provider approves.
+	started, err := run("connect", "muse-code", "--start")
+	if err != nil || started["session_token"] != "sess_1" || started["user_code"] != "BLXG-CHNZ" || started["input"] != "" || started["note"] == "" {
+		t.Fatalf("start = %v, %v", started, err)
+	}
+	for _, want := range []string{"pending", "connected"} {
+		if got, err := run("connect", "muse-code", "--session", "sess_1"); err != nil || got["status"] != want {
+			t.Fatalf("finish = %v, %v, want %s", got, err, want)
+		}
+	}
+	// A code to bring back: an ask without it fails as the gateway says, not as pending.
+	started, err = run("connect", "claude-code", "--start")
+	if err != nil || started["input"] != "code" || started["authorization_url"] != "https://claude.example/authorize" {
+		t.Fatalf("start = %v, %v", started, err)
+	}
+	if _, err := run("connect", "claude-code", "--session", "sess_2"); err == nil {
+		t.Fatal("an unfinished Claude sign-in read as pending")
+	}
+	if got, err := run("connect", "claude-code", "--session", "sess_2", "--code", "abc#def"); err != nil || got["status"] != "connected" {
+		t.Fatalf("finish = %v, %v", got, err)
+	}
+	if _, err := run("disconnect", "meta_muse_oauth_token", "--on", "local"); err != nil {
+		t.Fatalf("disconnect: %v", err)
+	}
+	if last := seen[len(seen)-1]; last != "DELETE /v1/organizations/current/credentials/META_MUSE_OAUTH_TOKEN?scope=user " {
+		t.Fatalf("disconnect sent %q", last)
+	}
+	if !strings.HasSuffix(seen[len(seen)-3], "abc#def") {
+		t.Fatalf("finish sent %q", seen[len(seen)-3])
 	}
 }

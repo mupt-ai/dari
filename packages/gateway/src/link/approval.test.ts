@@ -23,20 +23,25 @@ const REDIRECT_URI = "http://127.0.0.1:9999/callback";
 
 // A gateway whose provider sign-ins answer from `responses`, and a browser
 // that keeps the approval page's cookies; with `signIn`, a platform whose
-// users sign in with an account. `request` adds to the authorize request, and
-// `approval` replaces what the platform's pages do.
+// users sign in with an account. `request` adds to the authorize request,
+// `approval` replaces what the platform's pages do, and `link` is the config's
+// `link` section.
 function gateway(
   responses: Array<() => Response>,
   signIn?: LinkSignIn,
   request: Record<string, string> = {},
   approval: Partial<LinkApprovalPage> = {},
+  link?: Record<string, unknown>,
 ) {
   const db = new Database(":memory:");
   const secrets = new SecretBox([randomBytes(32)]);
   const subscriptions = new SubscriptionStore(db, secrets);
   const links = new SqliteLinkStore(db, secrets);
   const selfHosted = createSelfHostedPlatform({
-    config: parseGatewayConfig({ routers: { default: { models: ["anthropic/claude-sonnet-5-5", "openai/gpt-5.5"] } } }),
+    config: parseGatewayConfig({
+      routers: { default: { models: ["anthropic/claude-sonnet-5-5", "openai/gpt-5.5"] } },
+      ...(link === undefined ? {} : { link }),
+    }),
     activity: new ActivityStore(db),
     routerModels: new RouterModelStore(db),
     routerSpecs: new RouterSpecStore(db),
@@ -118,9 +123,10 @@ function gateway(
   };
 }
 
-// Link offers only API keys: `plans=supported` and `plans=api_key` offer
-// every key, and any plan kind is refused, naming what Link offers.
-test("a self-hosted gateway offers only API keys, whatever plans the app asks for", async () => {
+// A gateway whose config lists no plans offers only API keys:
+// `plans=supported` and `plans=api_key` offer every key, and a plan kind the
+// app asks for is not offered.
+test("a self-hosted gateway that lists no plans offers only API keys, whatever plans the app asks for", async () => {
   for (const plans of ["supported", "api_key", "supported openai_codex"]) {
     const browser = gateway([], undefined, { plans });
     expect(await browser.page()).toContain("Add the API key you already have.");
@@ -222,6 +228,74 @@ test("the page takes no submission another site sends", async () => {
   expect(forged.status).toBe(403);
   expect(browser.cookies).toEqual(before);
   expect((await browser.submit({ decision: "select" }, { origin: "https://evil.example" })).status).toBe(403);
+});
+
+// A gateway whose operator lists plans (`link.plans`) connects them on the
+// page: the provider's sign-in runs there, the gateway keeps what it returns,
+// and the plan is the user's alone. A kind the operator did not list is not
+// offered and cannot be started.
+test("a gateway that lists plans signs users in on the page and keeps their plans", async () => {
+  const browser = gateway([
+    // Anthropic exchanges the pasted code.
+    jsonResponse({ access_token: "sk-ant-oat01-ada", refresh_token: "sk-ant-ort01-ada", expires_in: 3600, account: { email_address: "ada@example.com" } }),
+    // xAI gives a code to enter, waits on the user once, then approves.
+    jsonResponse({ device_code: "dev-1", user_code: "GROK-1234", verification_uri: "https://accounts.x.ai/device" }),
+    jsonResponse({ error: "authorization_pending" }, 400),
+    jsonResponse({ access_token: "xai-access-ada", refresh_token: "xai-refresh-ada", expires_in: 3600 }),
+  ], undefined, {}, {}, { plans: ["anthropic_claude_code", "xai_grok"] });
+
+  expect(await browser.page()).toContain("Use what you already pay for: Claude, Grok or an API key.");
+  const select = await (await browser.submit({ decision: "select" })).text();
+  expect(select).toContain('name="connect" value="anthropic_claude_code"');
+  expect(select).toContain('name="connect" value="xai_grok"');
+  expect(select).not.toContain('name="connect" value="openai_codex"');
+  expect(await (await browser.submit({ connect: "openai_codex" })).text()).not.toContain("Sign In To");
+
+  // Claude shows a code to paste back. The page says who keeps the sign-in.
+  expect((await browser.submit({ connect: "anthropic_claude_code" })).status).toBe(303);
+  const claude = await browser.page();
+  expect(claude).toContain("Paste the code Claude shows you.");
+  expect(claude).toContain("Dari keeps your sign-in and uses it only for the apps you allow.");
+  expect((await browser.submit({ decision: "complete", authorization_response: "code-1" })).status).toBe(303);
+  const [plan] = browser.subscriptions.linkPlans();
+  expect(plan).toMatchObject({ provider: "anthropic_claude_code", accountEmail: "ada@example.com", accessToken: "sk-ant-oat01-ada" });
+  expect(plan!.owner).toStartWith("lu_");
+  // Never one of the gateway owner's own plans.
+  expect(browser.subscriptions.list()).toEqual([]);
+
+  // Grok shows a code to enter, and the page waits until xAI says it was approved.
+  expect((await browser.submit({ connect: "xai_grok" })).status).toBe(303);
+  const waiting = await browser.page();
+  expect(waiting).toContain("GROK-1234");
+  expect(waiting).toContain("Waiting for your approval.");
+  expect(browser.subscriptions.linkPlans()).toHaveLength(1);
+  const choose = await browser.page();
+  expect(browser.subscriptions.owned(plan!.owner!).map((credential) => credential.provider).sort()).toEqual(["anthropic_claude_code", "xai_grok"]);
+
+  // Both are the user's to share, and the app is allowed on them.
+  const ids = [...choose.matchAll(/name="credential_id" value="(cred_[0-9a-f]+)"/g)].map((match) => match[1]!);
+  expect(ids).toHaveLength(2);
+  const csrf = /name="csrf" value="([^"]+)"/.exec(choose)![1]!;
+  const allowed = await browser.submit([["decision", "approve"], ["csrf", csrf], ...ids.map((id): [string, string] => ["credential_id", id])]);
+  expect(new URL(allowed.headers.get("location")!).searchParams.get("code")).toStartWith("dlk_code_");
+  expect(browser.links.grants(null)[0]!.credentialIds).toEqual([...ids].sort());
+
+  // Removing a plan on the connections page deletes its tokens here.
+  await browser.manage({ decision: "remove_confirmed", remove_id: plan!.id, csrf });
+  expect(browser.subscriptions.get(plan!.id)).toBeNull();
+  expect(browser.links.grants(null)[0]!.credentialIds).toEqual(ids.filter((id) => id !== plan!.id));
+});
+
+test("connecting a plan the user already has says so on the page", async () => {
+  const claude = () => jsonResponse({ access_token: "sk-ant-oat01-ada", refresh_token: "sk-ant-ort01-ada", expires_in: 3600, account: { email_address: "ada@example.com" } });
+  const browser = gateway([claude(), claude()], undefined, {}, {}, { plans: ["anthropic_claude_code"] });
+  await browser.submit({ connect: "anthropic_claude_code" });
+  await browser.submit({ decision: "complete", authorization_response: "code-1" });
+  await browser.submit({ connect: "anthropic_claude_code" });
+  const again = await browser.submit({ decision: "complete", authorization_response: "code-2" });
+  expect(again.status).toBe(200);
+  expect(await again.text()).toContain("already connected");
+  expect(browser.subscriptions.linkPlans()).toHaveLength(1);
 });
 
 // A gateway that would store other people's tokens unencrypted takes none.

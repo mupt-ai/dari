@@ -55,7 +55,10 @@
    A plan Dari may not hold (Claude, ChatGPT, Grok, Meta Muse, OpenCode Go)
    lives on the user's own computer, in the Dari app there. Connecting one
    with no computer paired shows how to get the app and the code that pairs
-   it, and waits; with one online, the provider's sign-in runs there.
+   it, and waits; with one online, the provider's sign-in runs there. A
+   self-hosted gateway instead keeps the kinds of plan its config lists
+   (`link.plans`): the provider's sign-in runs on the page, and the gateway
+   stores it.
 
    A confidential client authenticates at the token and revocation endpoints
    with HTTP Basic (`client_id:client_secret`); a public one sends `client_id`
@@ -193,9 +196,8 @@ const CHILD_TOKEN_MAX_SECONDS = 12 * 60 * 60;
 const MAX_MODEL_CHARS = 200;
 const MAX_PURPOSE_CHARS = 200;
 const MAX_CHILD_MODELS = 16;
-// Every kind of plan an app can ask for: the ones that live on the user's
-// computer, then the Cloud ones hosted Dari holds. The platform says which of
-// them it connects, and in what order (`LinkApprovalPage.connectable`).
+// Every kind of plan an app can ask for. The platform says which of them it
+// connects, and in what order (`LinkApprovalPage.connectable`).
 const PLAN_KINDS: readonly SubscriptionKind[] = DEVICE_PLAN_KINDS;
 // An API key, as a kind an app asks for in `plans` and reads on a grant.
 const API_KEY = "api_key";
@@ -1673,7 +1675,8 @@ async function finishConnect(
   try {
     connected = await approval.completeConnect(steps.subject, connect.session, authorizationResponse);
   } catch (error) {
-    if (!(error instanceof HttpError) || error.status !== 400) throw error;
+    // 400: the provider refused; 409: the user has this account already.
+    if (!(error instanceof HttpError) || (error.status !== 400 && error.status !== 409)) throw error;
     steps.track("link.plan_connect_failed", { plan: connect.kind, key_provider: null, reason: error.code ?? "invalid_request" });
     // A pasted code can be pasted again; a sign-in the provider ended starts over.
     return finishesAlone(connect)
@@ -2543,6 +2546,9 @@ function keyPage(flow: Flow, provider: LinkKeyProvider, error?: string, cookies:
 // there; or, for a plan that is a key, where to create the key to paste back.
 function providerPage(flow: Flow, connect: Connect, error?: string): Response {
   const { name, at, pastedKey, onComputer } = KINDS[connect.kind];
+  // A plan with no computer to stay on is kept by the gateway serving this page.
+  const kept = connect.device !== null ? "" : `
+<p class="hint">Dari keeps your sign-in and uses it only for the apps you allow. ${escapeHtml(flow.appName)} never sees it.</p>`;
   const open = (style: string) =>
     `<a class="btn ${style}" href="${escapeHtml(connect.url)}" target="_blank" rel="noopener noreferrer">Open ${pastedKey ? at : name}${ICONS.external}</a>`;
   if (pastedKey) {
@@ -2554,7 +2560,7 @@ function providerPage(flow: Flow, connect: Connect, error?: string): Response {
       body: `<span class="who">${logo(connect.kind, name)}</span>
 <h1>Add Your ${name} Key</h1>
 <div class="step"><span class="n">1</span><div><p>Create a ${name} key at ${at}.</p>${open("outline")}</div></div>
-<div class="step"><span class="n">2</span><div><label for="authorization_response">Paste the key.</label><input id="authorization_response" type="password" name="authorization_response" autocomplete="off" spellcheck="false" placeholder="Paste Key" required></div></div>`,
+<div class="step"><span class="n">2</span><div><label for="authorization_response">Paste the key.</label><input id="authorization_response" type="password" name="authorization_response" autocomplete="off" spellcheck="false" placeholder="Paste Key" required></div></div>${kept}`,
       footer: `<button class="btn primary" type="submit" name="decision" value="complete">Continue</button>`,
     });
   }
@@ -2588,7 +2594,7 @@ function providerPage(flow: Flow, connect: Connect, error?: string): Response {
       error,
       body: `${head}
 <div class="step"><span class="n">1</span><div><p>Sign in at ${at} and approve.</p>${open("outline")}</div></div>
-<div class="step"><span class="n">2</span><div><label for="authorization_response">Paste the code ${at} shows you.</label><input id="authorization_response" type="text" name="authorization_response" autocomplete="off" spellcheck="false" placeholder="Paste Code" required></div></div>`,
+<div class="step"><span class="n">2</span><div><label for="authorization_response">Paste the code ${at} shows you.</label><input id="authorization_response" type="text" name="authorization_response" autocomplete="off" spellcheck="false" placeholder="Paste Code" required></div></div>${kept}`,
       footer: `<button class="btn primary" type="submit" name="decision" value="complete">Continue</button>`,
     });
   }
@@ -2601,7 +2607,7 @@ function providerPage(flow: Flow, connect: Connect, error?: string): Response {
     body: `${head}
 <p>Enter this code at ${at} to approve.</p>
 <p class="code">${escapeHtml(connect.userCode)}</p>
-<p class="wait"><span class="spin"></span>Waiting for your approval. This window continues on its own.</p>`,
+<p class="wait"><span class="spin"></span>Waiting for your approval. This window continues on its own.</p>${kept}`,
     footer: open("primary"),
   });
 }

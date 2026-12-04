@@ -8,7 +8,8 @@ import {
 import { CLIENT_HARNESSES } from "../harnesses/index.js";
 import { checkSources, DEFAULT_RESET_MIN_HOURS, type Source } from "../models/sources.js";
 import { modelKeyProviders, otherModelProviders, providerModel } from "../models/canonical.js";
-import type { ClientHarness, RouterRole, RouterRoleModels, RouterRolePrompts } from "../types.js";
+import { DEVICE_PLAN_KINDS } from "../models/subscriptions.js";
+import type { ClientHarness, RouterRole, RouterRoleModels, RouterRolePrompts, SubscriptionKind } from "../types.js";
 
 /**
  * The self-hosted gateway's configuration file (YAML or JSON):
@@ -36,6 +37,8 @@ import type { ClientHarness, RouterRole, RouterRoleModels, RouterRolePrompts } f
  * link:                     # optional: Dari Link
  *   allowHttpRedirectHosts:  # http (not https) redirect URIs allowed on these
  *     - "*.example.ts.net"   # private dev hosts; `*.` matches any subdomain
+ *   plans:                   # the plans users may connect, which this gateway
+ *     - anthropic_claude_code # then keeps and serves; none unless listed
  * providers:                # optional: OpenAI-compatible or self-run endpoints
  *   local:
  *     baseUrl: http://localhost:8000/v1
@@ -63,6 +66,10 @@ export type LinkConfig = {
   // Hosts besides loopback an app may register an http redirect URI on: exact
   // names, or `*.suffix`. Default none: https or loopback only.
   allowHttpRedirectHosts: string[];
+  // The kinds of plan a Dari Link user may connect on the approval page, in
+  // the order offered. The gateway keeps each sign-in and serves it to the
+  // apps its user allows. Default none: Link takes API keys only.
+  plans: SubscriptionKind[];
 };
 
 const REDIRECT_HOST_PATTERN = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
@@ -208,7 +215,14 @@ function parseLink(raw: unknown): LinkConfig {
   if (!Array.isArray(hosts) || !hosts.every((host) => typeof host === "string" && REDIRECT_HOST_PATTERN.test(host.toLowerCase()))) {
     throw new Error("link.allowHttpRedirectHosts must list host names, each optionally starting with `*.`.");
   }
-  return { allowHttpRedirectHosts: (hosts as string[]).map((host) => host.toLowerCase()) };
+  const plans = raw.plans ?? [];
+  if (!Array.isArray(plans) || !plans.every((plan) => (DEVICE_PLAN_KINDS as readonly unknown[]).includes(plan))) {
+    throw new Error(`link.plans must list kinds of plan: any of ${DEVICE_PLAN_KINDS.join(", ")}.`);
+  }
+  return {
+    allowHttpRedirectHosts: (hosts as string[]).map((host) => host.toLowerCase()),
+    plans: [...new Set(plans as SubscriptionKind[])],
+  };
 }
 
 function parseProvider(id: string, raw: unknown): ProviderEndpointConfig {

@@ -40,7 +40,7 @@ export async function refreshedAccessToken(
     if (tokens.provider !== current.provider) {
       throw new Error("Subscription OAuth provider returned a mismatched credential.");
     }
-    store.updateTokens(current.id, tokens, now);
+    await store.updateTokens(current.id, tokens, now);
     return tokens.accessToken;
   })().finally(() => inFlight.delete(credential.id));
   inFlight.set(credential.id, refresh);

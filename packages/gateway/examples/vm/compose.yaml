@@ -1,0 +1,26 @@
+# One VM: the gateway, and Caddy in front of it for HTTPS.
+#   cp .env.example .env   # fill in the four values
+#   docker compose up -d
+services:
+  gateway:
+    image: ghcr.io/mupt-ai/dari-gateway
+    restart: unless-stopped
+    environment:
+      DARI_GATEWAY_KEYS: ${DARI_GATEWAY_KEYS:?}
+      DARI_GATEWAY_ENCRYPTION_KEY: ${DARI_GATEWAY_ENCRYPTION_KEY:?}
+      DARI_LINK_SESSION_SECRET: ${DARI_LINK_SESSION_SECRET:?}
+    volumes:
+      - ./dari-gateway.yaml:/config/dari-gateway.yaml:ro
+      - gateway-data:/data
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      GATEWAY_DOMAIN: ${GATEWAY_DOMAIN:?}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+volumes:
+  gateway-data:
+  caddy-data:

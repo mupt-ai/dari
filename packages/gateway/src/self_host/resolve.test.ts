@@ -612,10 +612,12 @@ test("a provisional resolve neither marks a plan used nor refreshes it", async (
 
 // A Vercel Token Pass has no models of its own: each one it runs is another
 // maker's. A grant of the plan serves those on the plan, then on a granted key
-// of a provider that runs them. An OpenCode Go plan, which Link does not offer,
-// serves a grant nothing.
+// of a provider that runs them. A grant is served only its user's plans of
+// the kinds the config's `link.plans` lists: never a kind the operator took
+// off the list, and never the gateway owner's own plan.
 test("a grant with a Vercel Token Pass is served the models the plan runs", async () => {
-  const resolver = deps();
+  const routers = { default: { models: ["anthropic/claude-sonnet-4-5", { id: "openai/gpt-5.5", thinking: ["medium", "high"] }] } };
+  const resolver = deps({ config: { routers, link: { plans: ["vercel_token_pass", "opencode_go"] } } });
   const app = addTestApp(resolver.links, "App", ["http://127.0.0.1:1/callback"], false);
   const plan = resolver.subscriptions.connect(
     tokens({ provider: "vercel_token_pass", accessToken: "vck-plan-key", expiresAt: FUTURE }),
@@ -668,4 +670,15 @@ test("a grant with a Vercel Token Pass is served the models the plan runs", asyn
   // This gateway's operator holds the tokens, so a granted OpenCode Go plan serves too.
   const goAlone = await resolve([go.id]);
   expect(Object.values(goAlone.provider_credentials ?? {}).map((credential) => credential.credentialId)).toContain(go.id);
+
+  // The gateway owner's own plan serves no grant, even one that names it.
+  const owners = resolver.subscriptions.connect(
+    tokens({ provider: "vercel_token_pass", accessToken: "vck-owner-key", accountEmail: "owner@example.com", expiresAt: FUTURE }),
+    null,
+  )!;
+  expect((await rejection(resolve([owners.id]))).status).toBe(424);
+
+  // Off the operator's list, the user's plan stops serving its grants.
+  resolver.config = parseGatewayConfig({ routers, link: { plans: ["opencode_go"] } });
+  expect((await rejection(resolve([plan.id]))).status).toBe(424);
 });

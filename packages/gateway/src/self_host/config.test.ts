@@ -12,9 +12,19 @@ test("link.allowHttpRedirectHosts lists dev hosts, and nothing else is allowed b
   const routers = { default: { models: ["openai/gpt-5.5"] } };
   expect(parseGatewayConfig({ routers }).link).toBeUndefined();
   expect(parseGatewayConfig({ routers, link: { allowHttpRedirectHosts: ["*.Example.ts.net", "dev.local"] } }).link)
-    .toEqual({ allowHttpRedirectHosts: ["*.example.ts.net", "dev.local"] });
+    .toEqual({ allowHttpRedirectHosts: ["*.example.ts.net", "dev.local"], plans: [] });
   expect(() => parseGatewayConfig({ routers, link: { allowHttpRedirectHosts: ["http://dev.local"] } })).toThrow("allowHttpRedirectHosts");
   expect(() => parseGatewayConfig({ routers, link: { allowHttpRedirectHosts: ["*"] } })).toThrow("allowHttpRedirectHosts");
+});
+
+test("link.plans lists the kinds of plan users may connect, and none by default", () => {
+  const routers = { default: { models: ["openai/gpt-5.5"] } };
+  expect(parseGatewayConfig({ routers, link: {} }).link!.plans).toEqual([]);
+  expect(parseGatewayConfig({ routers, link: { plans: ["openai_codex", "anthropic_claude_code", "openai_codex"] } }).link!.plans)
+    .toEqual(["openai_codex", "anthropic_claude_code"]);
+  // A plan is named as Dari Link names it, not as the CLI does.
+  expect(() => parseGatewayConfig({ routers, link: { plans: ["claude-code"] } })).toThrow("link.plans must list kinds of plan");
+  expect(() => parseGatewayConfig({ routers, link: { plans: "anthropic_claude_code" } })).toThrow("link.plans");
 });
 
 const EXAMPLE_SPEC = `

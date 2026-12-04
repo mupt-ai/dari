@@ -39,9 +39,9 @@ type GrantRow = {
 };
 
 /** An API key a user added on the approval page, for one model provider or gateway. */
-export type LinkApiKey = { id: string; subject: string; provider: string; apiKey: string };
+export type LinkApiKey = { id: string; subject: string; provider: string; apiKey: string; createdAt: Date };
 
-type KeyRow = { id: string; subject: string; provider: string; api_key: string };
+type KeyRow = { id: string; subject: string; provider: string; api_key: string; created_at: number };
 
 // Where a stored API key belongs, which its encryption is bound to.
 function keyPlace(id: string): string {
@@ -181,6 +181,7 @@ export class SqliteLinkStore implements LinkStore {
       subject: row.subject,
       provider: row.provider,
       apiKey: this.box === null ? openWithoutKey(stored) : this.box.open(stored, keyPlace(row.id)),
+      createdAt: new Date(row.created_at),
     };
   }
 
@@ -196,7 +197,7 @@ export class SqliteLinkStore implements LinkStore {
       "INSERT INTO link_api_keys (id, subject, provider, api_key, created_at) VALUES (?, ?, ?, ?, ?)",
       [id, subject, provider, this.seal(apiKey, keyPlace(id)), now.getTime()],
     );
-    return { id, subject, provider, apiKey };
+    return { id, subject, provider, apiKey, createdAt: now };
   }
 
   /** Delete a user's API key; false when they have none by that id. */
@@ -219,6 +220,27 @@ export class SqliteLinkStore implements LinkStore {
       .all()
       .filter((row) => ids.has(row.id))
       .map((row) => this.key(row));
+  }
+
+  /** Every user's API keys, oldest first. */
+  allKeys(): LinkApiKey[] {
+    return this.db
+      .query<KeyRow, []>("SELECT * FROM link_api_keys ORDER BY created_at, rowid")
+      .all()
+      .map((row) => this.key(row));
+  }
+
+  /** Make users' API keys the ones a credential store holds (self_host/credential_store.ts). */
+  restoreKeys(keys: readonly LinkApiKey[]): void {
+    this.db.transaction(() => {
+      this.db.run("DELETE FROM link_api_keys");
+      for (const key of keys) {
+        this.db.run(
+          "INSERT INTO link_api_keys (id, subject, provider, api_key, created_at) VALUES (?, ?, ?, ?, ?)",
+          [key.id, key.subject, key.provider, this.seal(key.apiKey, keyPlace(key.id)), key.createdAt.getTime()],
+        );
+      }
+    })();
   }
 
   budgetUses(grantId: string, since: number): BudgetUse[] {

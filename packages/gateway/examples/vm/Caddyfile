@@ -1,0 +1,6 @@
+{$GATEWAY_DOMAIN} {
+	# Streams stay open while a model thinks.
+	reverse_proxy gateway:8080 {
+		flush_interval -1
+	}
+}

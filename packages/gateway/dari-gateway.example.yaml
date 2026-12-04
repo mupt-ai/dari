@@ -44,6 +44,13 @@ routers:
     models:
       - local/qwen3-coder
 
+# Dari Link: the plans your users may connect on the approval page, which this
+# gateway then keeps and serves to the apps they allow. None unless listed; read
+# each provider's terms first. Kinds: anthropic_claude_code, openai_codex,
+# xai_grok, meta_muse, opencode_go, vercel_token_pass.
+# link:
+#   plans: [anthropic_claude_code]
+
 # Endpoints for providers outside the built-in catalog, such as vLLM, Ollama,
 # or any OpenAI-compatible server.
 providers:

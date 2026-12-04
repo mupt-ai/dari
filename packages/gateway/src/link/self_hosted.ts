@@ -1,6 +1,7 @@
 /* Dari Link on the self-hosted gateway: users are subjects the approval page
-   remembers in a signed cookie, what they share is the API keys they add, and
-   a gateway key manages every grant. */
+   remembers in a signed cookie, what they share is the API keys they add and
+   the plans they connect (of the kinds the config's `link.plans` lists, which
+   the gateway then keeps), and a gateway key manages every grant. */
 
 import { randomBytes, randomUUID } from "node:crypto";
 
@@ -8,17 +9,27 @@ import { HttpError } from "../http/errors.js";
 import type { LinkPlatform, LinkSubscription } from "../platform/platform.js";
 import { checkProviderKey } from "../providers/key_check.js";
 import { gatewayKeyIndex, type SelfHostedResolverDeps } from "../self_host/resolve.js";
+import {
+  SubscriptionAccountConnectedError,
+  SubscriptionOAuthInputError,
+  SubscriptionOAuthProviderError,
+  completeOAuth,
+  currentUsage,
+  isApprovalPending,
+  startOAuth,
+  type SubscriptionCredential,
+} from "../self_host/subscriptions/index.js";
 import { linkCompleteThrough } from "./in_flight.js";
 import { LINK_KEY_PROVIDERS, linkKeyProviderName } from "./key_providers.js";
 import { linkPlatform } from "./service.js";
 import type { LinkApiKey } from "./sqlite_store.js";
 
-// A user of the approval page adds their own API keys there, which serve only
-// the grants they approve; a gateway key manages every grant, and apps
-// register with one or openly.
-export function selfHostedLink(
-  deps: Pick<SelfHostedResolverDeps, "gatewayKeys" | "subscriptions" | "links" | "env" | "config" | "fetch">,
-): LinkPlatform {
+type LinkDeps = Pick<SelfHostedResolverDeps, "gatewayKeys" | "subscriptions" | "links" | "env" | "config" | "fetch" | "vault">;
+
+// A user of the approval page adds their own API keys and connects their own
+// plans there, which serve only the grants they approve; a gateway key
+// manages every grant, and apps register with one or openly.
+export function selfHostedLink(deps: LinkDeps): LinkPlatform {
   // A provider the operator points at its own endpoint takes users' keys only
   // when that endpoint takes a key too: one without (a proxy that adds its own
   // credential) would serve anyone's "key" on the operator's account.
@@ -26,6 +37,7 @@ export function selfHostedLink(
     const endpoint = deps.config.providers[provider.id];
     return endpoint === undefined || endpoint.apiKeyEnv !== undefined;
   });
+  const planKinds = deps.config.link?.plans ?? [];
   const requireGatewayKey = (apiKey: string) => {
     if (gatewayKeyIndex(deps.gatewayKeys, apiKey) === null) {
       throw new HttpError(401, "Missing or invalid gateway key.", "authentication_error");
@@ -35,12 +47,13 @@ export function selfHostedLink(
   // DARI_LINK_SESSION_SECRET; without it a process signs with a secret of its
   // own, and a restart forgets who connected which plans.
   const sessionSecret = deps.env.DARI_LINK_SESSION_SECRET?.trim() || randomBytes(32).toString("base64url");
-  // Other people's keys are taken only by a gateway that encrypts what it stores.
+  // Other people's plans and keys are taken only by a gateway that encrypts
+  // what it stores.
   const requireEncryption = () => {
     if (!deps.subscriptions.encrypted) {
       throw new HttpError(
         503,
-        "This gateway cannot keep API keys safely yet. Its operator must set DARI_GATEWAY_ENCRYPTION_KEY.",
+        "This gateway cannot keep plans or API keys safely yet. Its operator must set DARI_GATEWAY_ENCRYPTION_KEY.",
         "link_not_configured",
       );
     }
@@ -62,7 +75,7 @@ export function selfHostedLink(
     },
     completeThrough: (grantId) => linkCompleteThrough(grantId).toISOString(),
     async plans(subject) {
-      return deps.links.keys(subject).map(linkKey);
+      return [...deps.subscriptions.owned(subject).map(linkSubscription), ...deps.links.keys(subject).map(linkKey)];
     },
     plansWithIds: async (ids) => linkPlansWithIds(deps, ids),
     async addKey(subject, provider, apiKey) {
@@ -78,20 +91,113 @@ export function selfHostedLink(
         throw new HttpError(400, `${name} did not accept that key. Check it and try again.`, "invalid_request");
       }
       const owner = subject ?? newSubject();
-      return { subject: owner, credentialId: deps.links.addKey(owner, provider, apiKey).id };
+      const before = deps.links.keys(owner).find((key) => key.provider === provider);
+      const added = deps.links.addKey(owner, provider, apiKey);
+      try {
+        await deps.vault?.saveKey(added, before ?? null);
+      } catch (error) {
+        // A key the credential store did not take is not added here either.
+        if (before === undefined) deps.links.removeKey(owner, added.id);
+        else deps.links.addKey(owner, provider, before.apiKey);
+        throw error;
+      }
+      return { subject: owner, credentialId: added.id };
     },
-    // Plans live on users' own computers, which a self-hosted gateway does
-    // not reach: its Link offers API keys only.
-    connectable: [],
+    // The plans this gateway keeps for its users, which its operator chose.
+    connectable: planKinds,
+    stored: planKinds,
+    async startConnect(kind, subject) {
+      requireEncryption();
+      let authorization;
+      try {
+        authorization = await startOAuth(kind, { fetch: deps.fetch });
+      } catch (error) {
+        if (error instanceof SubscriptionOAuthProviderError) {
+          throw new HttpError(502, "The provider did not start a sign-in.", "provider_error");
+        }
+        throw error;
+      }
+      // A Link sign-in's owner is set; one with none is the gateway owner's.
+      // A user without a subject yet becomes this one when it completes.
+      const session = deps.subscriptions.createSession({
+        provider: kind,
+        flow: authorization.flow,
+        credentialName: null,
+        owner: subject ?? newSubject(),
+        movingFrom: null,
+        expiresAt: authorization.expiresAt,
+      });
+      return { session: session.token, authorizationUrl: authorization.authorizationUrl, userCode: authorization.userCode };
+    },
+    async completeConnect(subject, token, authorizationResponse) {
+      const session = deps.subscriptions.getSession(token);
+      if (session === null || session.owner === null || !planKinds.includes(session.provider) || session.expiresAt <= new Date()) {
+        throw new HttpError(400, "That sign-in ended. Start again.", "invalid_request");
+      }
+      let tokens;
+      try {
+        tokens = await completeOAuth(session.provider, session.flow, authorizationResponse, { fetch: deps.fetch });
+      } catch (error) {
+        if (error instanceof SubscriptionOAuthInputError) {
+          // The provider still waits on the user to approve its code.
+          if (isApprovalPending(error.message)) return null;
+          throw new HttpError(400, error.message, "invalid_request");
+        }
+        if (error instanceof SubscriptionOAuthProviderError) {
+          throw new HttpError(400, "The provider did not accept that sign-in. Try again.", "invalid_request");
+        }
+        throw error;
+      }
+      const owner = subject ?? session.owner;
+      let plan: SubscriptionCredential;
+      try {
+        plan = deps.subscriptions.connect(tokens, null, new Date(), owner)!;
+      } catch (error) {
+        if (error instanceof SubscriptionAccountConnectedError) throw new HttpError(409, error.message, "conflict_error");
+        throw error;
+      }
+      try {
+        await deps.vault?.addPlan(plan);
+      } catch (error) {
+        // A plan the credential store did not take is not connected here either.
+        deps.subscriptions.disconnect(plan.name, owner);
+        throw error;
+      }
+      deps.subscriptions.deleteSession(token);
+      return { subject: owner, credentialId: plan.id };
+    },
     async removePlan(subject, credentialId) {
-      return deps.links.removeKey(subject, credentialId);
+      const plan = deps.subscriptions.owned(subject).find((credential) => credential.id === credentialId);
+      const key = plan === undefined ? deps.links.keys(subject).find((candidate) => candidate.id === credentialId) : undefined;
+      if (plan === undefined && key === undefined) return false;
+      // From the credential store first, so one it could not remove stays here too.
+      await deps.vault?.remove((plan ?? key)!);
+      return plan !== undefined
+        ? deps.subscriptions.disconnect(plan.name, subject) !== null
+        : deps.links.removeKey(subject, credentialId);
     },
   });
 }
 
-/** The API keys with these ids, as Dari Link shows them. */
-export function linkPlansWithIds(deps: Pick<SelfHostedResolverDeps, "links">, ids: Iterable<string>): LinkSubscription[] {
-  return deps.links.keysWithIds(new Set(ids)).map(linkKey);
+/**
+ * The plans with these ids that Link serves: those a Link user connected, of a
+ * kind the config's `link.plans` still lists. Never the gateway owner's own.
+ */
+export function linkPlanCredentials(
+  deps: Pick<SelfHostedResolverDeps, "subscriptions" | "config">,
+  ids: ReadonlySet<string>,
+): SubscriptionCredential[] {
+  const kinds = deps.config.link?.plans ?? [];
+  return deps.subscriptions.withIds(ids).filter((credential) => credential.owner !== null && kinds.includes(credential.provider));
+}
+
+/** The users' plans and API keys with these ids, as Dari Link shows them. */
+export function linkPlansWithIds(
+  deps: Pick<SelfHostedResolverDeps, "subscriptions" | "links" | "config">,
+  ids: Iterable<string>,
+): LinkSubscription[] {
+  const wanted = new Set(ids);
+  return [...linkPlanCredentials(deps, wanted).map(linkSubscription), ...deps.links.keysWithIds(wanted).map(linkKey)];
 }
 
 // An API key as the approval page and the app see it: never the key itself.
@@ -105,5 +211,34 @@ function linkKey(key: LinkApiKey): LinkSubscription {
     accountEmail: null,
     unavailableUntil: null,
     usage: [],
+  };
+}
+
+// A plan as the approval page and the app see it: never its tokens.
+function linkSubscription(credential: SubscriptionCredential): LinkSubscription {
+  const now = new Date();
+  const usage = currentUsage(credential, now);
+  // Usage reported without per-window detail has only its binding window; it
+  // still counts against a plan's share limit, so it is one window here.
+  const windows = usage === null ? [] : usage.windows.length > 0 ? usage.windows : [{
+    minutes: Math.max(1, Math.ceil((usage.resetsAt.getTime() - now.getTime()) / 60_000)),
+    utilization: usage.utilization,
+    resetsAt: usage.resetsAt,
+  }];
+  return {
+    id: credential.id,
+    provider: credential.provider,
+    name: credential.name,
+    label: credential.label,
+    accountEmail: credential.accountEmail,
+    unavailableUntil: credential.unavailableUntil !== null && credential.unavailableUntil > now
+      ? credential.unavailableUntil.toISOString()
+      : null,
+    usage: windows.map((window) => ({
+      ...("modelFamily" in window && window.modelFamily !== undefined ? { modelFamily: window.modelFamily } : {}),
+      minutes: window.minutes,
+      utilization: window.utilization,
+      resetsAt: window.resetsAt.toISOString(),
+    })),
   };
 }

@@ -1,7 +1,7 @@
 import { activityError } from "../activity/params.js";
 import { bearerToken } from "../http/auth.js";
 import { errorCode } from "../http/errors.js";
-import { selfHostedLink } from "../link/self_hosted.js";
+import { linkPlanCredentials, selfHostedLink } from "../link/self_hosted.js";
 import type { GatewayPlatform } from "../platform/platform.js";
 import { subscriptionOAuthProviderFor } from "../providers/subscription_limits.js";
 import { SELF_HOSTED_BLOB_BUCKET, type ActivityStore } from "./activity_store.js";
@@ -34,6 +34,9 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
     ...deps,
     prefixHits: (args) => deps.prefixes.hits(args),
   };
+  // The plans a Link grant may be served on (see linkPlanCredentials).
+  const grantPlans = (grantId: string): ReadonlySet<string> =>
+    new Set(linkPlanCredentials(deps, deps.links.credentialIds(grantId)).map((credential) => credential.id));
   return {
     resolveRouter: (request) => resolveSelfHostedRouter(resolver, request),
     writePrefixState: async (write) => {
@@ -51,9 +54,7 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
     },
     async nextSubscription(request) {
       const plan = subscriptionOAuthProviderFor(request.provider, "subscription");
-      let only = request.linkGrantId === undefined
-        ? undefined
-        : deps.links.credentialIds(request.linkGrantId);
+      let only = request.linkGrantId === undefined ? undefined : grantPlans(request.linkGrantId);
       if (plan === "openai_codex") {
         // The retry is built for one sign-in's endpoint, OpenAI's API or the
         // Codex backend, so only a plan signed in the same way can take it over.
@@ -91,11 +92,7 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
       }
       // A grant's retry may use only its own subscriptions.
       const provider = deps.subscriptions.get(credentialId)?.provider;
-      return provider !== undefined && deps.subscriptions.activeCredential(
-        provider,
-        new Date(),
-        deps.links.credentialIds(linkGrantId),
-      ) !== null;
+      return provider !== undefined && deps.subscriptions.activeCredential(provider, new Date(), grantPlans(linkGrantId)) !== null;
     },
     async recordUsage() {
       // Resolution never reports a "managed" key source here.

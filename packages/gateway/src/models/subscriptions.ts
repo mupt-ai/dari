@@ -24,8 +24,9 @@ const SUBSCRIPTION_MODEL_PROVIDERS: Record<SubscriptionKind, readonly string[]> 
   vercel_token_pass: ["vercel-token-pass"],
 };
 
-// Every plan lives on the user's own computer; Dari Link reaches it through
-// the computer's relay connection.
+// Every kind of plan. On hosted Dari each lives on the user's own computer,
+// and Dari Link reaches it through the computer's relay connection; a
+// self-hosted gateway keeps the kinds its config's `link.plans` lists.
 export const DEVICE_PLAN_KINDS = Object.keys(SUBSCRIPTION_MODEL_PROVIDERS) as SubscriptionKind[];
 export type DevicePlanKind = SubscriptionKind;
 

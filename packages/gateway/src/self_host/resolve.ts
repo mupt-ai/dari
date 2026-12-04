@@ -43,9 +43,10 @@ import {
 import type { ActiveLinkGrant } from "../link/grants.js";
 import type { HostedConnection } from "./connected.js";
 import type { SqliteLinkStore } from "../link/sqlite_store.js";
-import { linkPlansWithIds } from "../link/self_hosted.js";
+import { linkPlanCredentials, linkPlansWithIds } from "../link/self_hosted.js";
 import { linkTokenGrant } from "../link/service.js";
 import { deviceGrant } from "./device_plan.js";
+import type { LinkCredentialVault } from "./credential_store.js";
 import type { RouterModelStore } from "./router_models.js";
 import { servedRouter, type RouterSpecStore } from "./router_specs.js";
 import { refreshedAccessToken } from "./subscriptions/access.js";
@@ -88,6 +89,9 @@ export type SelfHostedResolverDeps = {
   fetch: OAuthFetch;
   // Set on a gateway connected to hosted Dari (connected.ts).
   hosted?: HostedConnection;
+  // Set on a gateway whose operator keeps Dari Link users' plans and keys in
+  // a store of their own (credential_store.ts).
+  vault?: LinkCredentialVault;
   // Serve a request that came over the device relay (device_plan.ts): on this
   // one local plan alone, with no router, API key, or hosted Dari.
   devicePlan?: string;
@@ -134,9 +138,14 @@ export async function resolveSelfHostedRouter(
   }
 
   const routed = router === undefined ? [] : routerModelsFor(router, request.clientHarness);
-  // A relayed call is for the owner's own plans, never another user's.
-  const granted = grant === null ? [] : deps.subscriptions.withIds(grant.credentialIds)
-    .filter((credential) => deps.devicePlan === undefined || credential.owner === null);
+  // A relayed call is for the owner's own plans, never another user's; a Link
+  // grant's are its user's, never the owner's.
+  let granted: SubscriptionCredential[] = [];
+  if (deps.devicePlan !== undefined) {
+    granted = deps.subscriptions.withIds(grant!.credentialIds).filter((credential) => credential.owner === null);
+  } else if (grant !== null) {
+    granted = linkPlanCredentials(deps, grant.credentialIds);
+  }
   if (deps.devicePlan !== undefined && granted.length === 0) {
     throw new HttpError(404, "That plan is not on this computer.", "link_device_plan_missing");
   }

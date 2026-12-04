@@ -166,6 +166,11 @@ export type LinkUsers = {
   startConnect?(kind: SubscriptionKind, subject: string | null): Promise<LinkConnect>;
   /** See `LinkApprovalPage.connectable`: the platform's kill switch per kind. */
   connectable: readonly SubscriptionKind[];
+  /**
+   * The kinds of plan the platform keeps for its users itself, rather than on
+   * their computers. Absent on a platform that keeps none.
+   */
+  stored?: readonly SubscriptionKind[];
   /** See `LinkApprovalPage.devices`. */
   devices?(subject: string): Promise<LinkDevice[]>;
   /** See `LinkApprovalPage.pairDevice`. */
@@ -186,10 +191,12 @@ export type LinkUsers = {
 };
 
 export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): LinkPlatform {
-  // Link serves API keys and the plans on users' computers: a plan stored
-  // anywhere else stays out of every page and grant.
+  // Link serves API keys, the plans on users' computers, and the kinds of
+  // plan the platform keeps for them: any other stored plan stays out of
+  // every page and grant.
+  const stored: readonly string[] = platformUsers.stored ?? [];
   const linkable = (plans: LinkSubscription[]) =>
-    plans.filter((plan) => plan.apiKeyProvider !== undefined || plan.device !== undefined);
+    plans.filter((plan) => plan.apiKeyProvider !== undefined || plan.device !== undefined || stored.includes(plan.provider));
   const users: LinkUsers = {
     ...platformUsers,
     plans: async (subject) => linkable(await platformUsers.plans(subject)),

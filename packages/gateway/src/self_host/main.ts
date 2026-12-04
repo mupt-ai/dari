@@ -12,6 +12,7 @@ import { createAutoRoutingSelectorBackend } from "../strategies/auto_routing_sel
 import { createPrioritySelectorBackend } from "../strategies/priority_selector.js";
 import type { SelectorBackend } from "../strategies/routing.js";
 import { ActivityStore } from "./activity_store.js";
+import { LinkCredentialVault, type CredentialStore } from "./credential_store.js";
 import { DeviceRelay } from "./device_relay.js";
 import { deviceKeys, withDevicePlans } from "./device_plan.js";
 import { connectedHandler, createConnectedPlatform, hostedConnectionFromEnv, hostedRouters, type HostedConnection } from "./connected.js";
@@ -97,15 +98,32 @@ const PRUNE_INTERVAL_MS = 60 * 60_000;
  *   Dari Link apps through the relay (device_relay.ts).
  *   `DARI_GATEWAY_VERSION` names the build to it; `DARI_LINK_USER_EMAIL` is
  *   who paired it, for `/v1/device/status`.
+ *
+ * `options.credentialStore` keeps Dari Link users' plans and API keys in the
+ * operator's own storage (credential_store.ts).
  */
-export async function startSelfHostedGateway(env: Record<string, string> = process.env as Record<string, string>) {
+export async function startSelfHostedGateway(
+  env: Record<string, string> = process.env as Record<string, string>,
+  options: SelfHostedGatewayOptions = {},
+) {
   const hosted = hostedConnectionFromEnv(env);
+  if (hosted !== null && options.credentialStore !== undefined) {
+    throw new Error("A credential store is for a gateway that serves its own Dari Link, not one connected to hosted Dari.");
+  }
   const gatewayKeys = (env.DARI_GATEWAY_KEYS ?? "")
     .split(",")
     .map((key) => key.trim())
     .filter(Boolean);
   if (gatewayKeys.length === 0) {
     throw new Error("Set DARI_GATEWAY_KEYS to the comma-separated keys clients authenticate with.");
+  }
+  const secrets = secretBoxFromEnv(env.DARI_GATEWAY_ENCRYPTION_KEY);
+  let vault: LinkCredentialVault | null = null;
+  if (options.credentialStore !== undefined) {
+    if (secrets === null) {
+      throw new Error("A credential store needs DARI_GATEWAY_ENCRYPTION_KEY (openssl rand -base64 32): it holds only encrypted credentials.");
+    }
+    vault = new LinkCredentialVault(options.credentialStore, secrets);
   }
   const retentionDays = retentionDaysFromEnv(env.DARI_GATEWAY_RETENTION_DAYS);
   const config = await loadGatewayConfig(env.DARI_GATEWAY_CONFIG?.trim() || undefined);
@@ -116,13 +134,12 @@ export async function startSelfHostedGateway(env: Record<string, string> = proce
   const db = new Database(databasePath, { create: true });
   if (created) chmodSync(databasePath, 0o600);
   db.exec("PRAGMA journal_mode = WAL");
-  const secrets = secretBoxFromEnv(env.DARI_GATEWAY_ENCRYPTION_KEY);
   if (secrets === null) {
     console.warn(
       "dari-gateway stores subscription tokens unencrypted; set DARI_GATEWAY_ENCRYPTION_KEY (openssl rand -base64 32) to encrypt them",
     );
   }
-  const subscriptions = new SubscriptionStore(db, secrets);
+  const subscriptions = new SubscriptionStore(db, secrets, vault);
   const privateMode = new PrivateMode(db);
   // Plans marked private before private mode kept their requests out of
   // Activity; the gateway now keeps all of them out instead.
@@ -133,6 +150,7 @@ export async function startSelfHostedGateway(env: Record<string, string> = proce
   const routerSpecs = new RouterSpecStore(db, specFiles);
   const routers: ServedRouters = { config, routerModels, routerSpecs };
   const links = new SqliteLinkStore(db, secrets);
+  await vault?.load(subscriptions, links);
   const activity = new ActivityStore(db);
   // Activity lists the routers served, so it follows each saved spec.
   const syncActivityRouters = () => activity.syncDirectory(
@@ -167,6 +185,7 @@ export async function startSelfHostedGateway(env: Record<string, string> = proce
     autoRouting: Boolean(autoRoutingKey),
     env,
     fetch,
+    ...(vault === null ? {} : { vault }),
   };
   const keys = deviceKeys();
   const platform = withDevicePlans(
@@ -399,10 +418,16 @@ async function checkConfiguredProviderKeys(
   }
 }
 
+export type SelfHostedGatewayOptions = {
+  // Where Dari Link users' plans and API keys are kept, in place of only the
+  // gateway's database file.
+  credentialStore?: CredentialStore;
+};
+
 /** Run the gateway as a process: the `dari-gateway` bin and compiled binary. */
-export async function runSelfHostedGateway(): Promise<void> {
+export async function runSelfHostedGateway(options: SelfHostedGatewayOptions = {}): Promise<void> {
   // Startup errors are configuration mistakes: print the message, not a stack.
-  const started = await startSelfHostedGateway().catch((error: unknown) => {
+  const started = await startSelfHostedGateway(undefined, options).catch((error: unknown) => {
     console.error(`dari-gateway: ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);
   });

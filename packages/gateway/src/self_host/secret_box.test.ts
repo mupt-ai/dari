@@ -13,7 +13,7 @@ function dump(db: Database): string {
   return JSON.stringify(tables.map((table) => db.query(`SELECT * FROM ${table.name}`).all()));
 }
 
-test("with a key, no token, pending sign-in, or API key is readable in the database file", () => {
+test("with a key, no token, pending sign-in, or API key is readable in the database file", async () => {
   const db = new Database(":memory:");
   const box = new SecretBox([randomBytes(32)]);
   const subscriptions = new SubscriptionStore(db, box);
@@ -38,7 +38,7 @@ test("with a key, no token, pending sign-in, or API key is readable in the datab
   expect(subscriptions.getSession(session.token)!.flow).toEqual({ code_verifier: "verifier-secret" });
   expect(links.keysWithIds(new Set([key.id]))[0]!.apiKey).toBe("sk-or-secret");
   // Refreshed tokens are sealed too.
-  subscriptions.updateTokens(plan.id, tokens({ accessToken: "sk-ant-oat01-next", refreshToken: "sk-ant-ort01-next" }));
+  await subscriptions.updateTokens(plan.id, tokens({ accessToken: "sk-ant-oat01-next", refreshToken: "sk-ant-ort01-next" }));
   expect(dump(db)).not.toContain("sk-ant-oat01-next");
   expect(subscriptions.get(plan.id)!.accessToken).toBe("sk-ant-oat01-next");
 });

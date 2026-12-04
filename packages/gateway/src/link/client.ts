@@ -53,7 +53,10 @@
 
 export type LinkPlan = {
   id: string;
-  // "api_key", for an API key the user added: Link offers only API keys.
+  // "api_key", for an API key the user added; otherwise the kind of plan:
+  // "anthropic_claude_code", "openai_codex", "xai_grok", "meta_muse",
+  // "opencode_go", or "vercel_token_pass". A Claude plan serves only Claude
+  // Code and a Meta Muse plan only Muse Code; every other plan and key serves any app.
   kind: string;
   // What to call it on screen: "OpenRouter".
   title: string;
@@ -186,7 +189,8 @@ export async function registerClient(
 
 /**
  * The approval URL to send the user to, with a fresh PKCE verifier and state.
- * `plans` is `["api_key"]` or `"supported"`: Link offers only API keys.
+ * `plans` is `"supported"` or a list of kinds (`"api_key"` and plan kinds such
+ * as `"openai_codex"`); omitted, it offers every plan and API key.
  * `purposes.any_app` says what the app does with the keys,
  * shown beside them. The user shares at most one
  * account per provider unless `allowPooling`. `grantId` (update mode)
@@ -232,8 +236,9 @@ export type AuthorizeOptions = {
   clientId: string;
   redirectUri: string;
   state?: string;
-  // ["api_key"] or "supported": both offer every API key, as omitting it does.
-  // Link offers only API keys; a plan kind is refused.
+  // "supported", or the kinds to offer: "api_key" and plan kinds such as
+  // "openai_codex". Omitting it offers every plan and API key. A plan lives on
+  // the user's own computer; a self-hosted gateway offers API keys only.
   plans?: string[] | "supported";
   // The providers and gateways whose API keys the app can use, such as
   // ["anthropic", "openrouter"]; omit to offer every one.

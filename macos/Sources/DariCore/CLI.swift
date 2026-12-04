@@ -12,11 +12,22 @@ public struct LinkStatus: Decodable, Equatable {
         public let provider: String
         public let name: String?
         public let label: String?
+        public let accountEmail: String?
 
+        enum CodingKeys: String, CodingKey {
+            case id, provider, name, label
+            case accountEmail = "account_email"
+        }
+
+        /// What the menu calls it, as `dari accounts` does: the plan, then the
+        /// user's label, else the account's email ("ChatGPT · ada@example.com").
+        /// `name` is the gateway's credential name, such as
+        /// `OPENAI_CODEX_OAUTH_TOKEN`, which is never shown.
         public var title: String {
-            if let label, !label.isEmpty { return label }
-            if let name, !name.isEmpty { return name }
-            return Plan.providerNames[provider] ?? provider
+            let plan = Plan.providerNames[provider]
+                ?? provider.split(separator: "_").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+            let detail = [label, accountEmail].compactMap { $0 }.first { !$0.isEmpty }
+            return detail.map { "\(plan) · \($0)" } ?? plan
         }
 
         static let providerNames = [

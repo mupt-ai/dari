@@ -33,3 +33,16 @@ import Testing
     #expect(signInURL(base: "https://routing.dari.dev/", state: "s123").absoluteString
         == "https://routing.dari.dev/v1/link/devices/connect?state=s123")
 }
+
+// A plan shows as what it is, never as the gateway's credential name.
+@Test func plansAreNamedForTheirProvider() throws {
+    func plan(_ provider: String, name: String?, label: String?, email: String? = nil) -> LinkStatus.Plan {
+        let json = #"{"id":"p","provider":"\#(provider)","name":\#(name.map { "\"\($0)\"" } ?? "null"),"label":\#(label.map { "\"\($0)\"" } ?? "null"),"account_email":\#(email.map { "\"\($0)\"" } ?? "null")}"#
+        return try! JSONDecoder().decode(LinkStatus.Plan.self, from: Data(json.utf8))
+    }
+    #expect(plan("openai_codex", name: "OPENAI_CODEX_OAUTH_TOKEN", label: nil).title == "ChatGPT")
+    #expect(plan("openai_codex", name: "OPENAI_CODEX_OAUTH_TOKEN", label: nil, email: "ada@example.com").title == "ChatGPT · ada@example.com")
+    #expect(plan("openai_codex", name: "X", label: "Work", email: "ada@example.com").title == "ChatGPT · Work")
+    #expect(plan("anthropic_claude_code", name: "ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN", label: "Work").title == "Claude · Work")
+    #expect(plan("some_new_kind", name: "SOME_NEW_KIND_OAUTH_TOKEN", label: nil).title == "Some New Kind")
+}

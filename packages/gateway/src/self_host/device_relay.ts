@@ -65,7 +65,7 @@ export type DeviceStatus = {
   relay: "connected" | "connecting" | "off";
   user_email?: string;
   device: { id: string | null; name: string };
-  plans: Array<{ id: string; provider: string; name: string; label: string | null }>;
+  plans: Array<{ id: string; provider: string; name: string; label: string | null; account_email: string | null }>;
   serving: { active: number; last_at?: string };
   apps: [];
 };
@@ -138,7 +138,7 @@ export class DeviceRelay {
       relay: this.state,
       ...(this.options.userEmail === undefined ? {} : { user_email: this.options.userEmail }),
       device: { id, name },
-      plans: this.plans().map(({ id, provider, name, label }) => ({ id, provider, name, label })),
+      plans: this.plans().map(({ id, provider, name, label, account_email }) => ({ id, provider, name, label, account_email })),
       serving: {
         active: this.active.size,
         ...(this.lastServedAt === null ? {} : { last_at: this.lastServedAt.toISOString() }),

@@ -183,6 +183,11 @@ export type LinkPlatform = {
   /** The plans and API keys the user can grant. */
   plans(apiKey: string): Promise<LinkSubscription[]>;
   /**
+   * Remove one of the user's plans or API keys. Every grant stops sharing it
+   * first, and a grant left with nothing ends. False for one that is not theirs.
+   */
+  removePlan(request: { apiKey: string; credentialId: string }): Promise<boolean>;
+  /**
    * A personal endpoint: a grant the user makes for themselves on their chosen
    * plans and keys, and its key, returned this once, which an app that takes
    * the user's own key calls with. Throws HttpError(400) for a plan or key the

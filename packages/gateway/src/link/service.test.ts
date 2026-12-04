@@ -49,6 +49,11 @@ function platform() {
     async plansWithIds(ids: readonly string[]) {
       return PLANS.filter((entry) => ids.includes(entry.id));
     },
+    async removePlan(_subject: string, credentialId: string) {
+      const at = PLANS.findIndex((entry) => entry.id === credentialId);
+      if (at >= 0) PLANS.splice(at, 1);
+      return at >= 0;
+    },
     track(event: LinkEvent) {
       events.push(event);
     },
@@ -122,6 +127,32 @@ test("a personal endpoint is a grant of its own, called with a key that does not
   // Revoking it stops every key.
   expect(await link.revokeGrant({ apiKey: KEY, grantId: grant.id })).toBe(true);
   expect((await linkGrants(store).authenticate(key))?.status).toBe("revoked");
+});
+
+test("removing a key leaves every grant that shared it, and ends a grant left with nothing", async () => {
+  const { link, events } = platform();
+  const both = (await link.createEndpoint({
+    apiKey: KEY,
+    name: "Both",
+    credentialIds: ["key_openai", "key_anthropic"],
+    limits: [{ credentialId: "key_openai", monthlyUsd: 5 }],
+  })).grant;
+  const only = (await link.createEndpoint({ apiKey: KEY, name: "Only", credentialIds: ["key_openai"], limits: [] })).grant;
+
+  expect(await link.removePlan({ apiKey: KEY, credentialId: "key_openai" })).toBe(true);
+  const grants = await link.grants(KEY);
+  expect(grants.map((grant) => [grant.id, grant.credentialIds])).toEqual([[both.id, ["key_anthropic"]]]);
+  expect(grants[0]?.limits).toEqual([]);
+  expect((await link.plans(KEY)).map((entry) => entry.id)).not.toContain("key_openai");
+  expect(events.some((event) => event.name === "link.plan_removed")).toBe(true);
+  expect(only.id).not.toBe(both.id);
+
+  // Its limit went with it, and a plan on a computer is not removed here.
+  expect(await codeOf(() => link.removePlan({ apiKey: KEY, credentialId: "ldp_chatgpt" }))).toBe("invalid_request");
+
+  // Gone is gone, and someone else's key is not theirs to remove.
+  expect(await link.removePlan({ apiKey: KEY, credentialId: "key_openai" })).toBe(false);
+  expect(await codeOf(() => link.removePlan({ apiKey: "other", credentialId: "key_anthropic" }))).toBe("authentication_error");
 });
 
 test("an endpoint takes only the user's own keys, and limits only on them", async () => {

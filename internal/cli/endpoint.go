@@ -124,7 +124,7 @@ func newEndpointListCmd(gf *globalFlags) *cobra.Command {
 }
 
 func newEndpointPlansCmd(gf *globalFlags) *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "plans",
 		Short: "List the plans and API keys an endpoint can use",
 		Args:  cobra.NoArgs,
@@ -136,6 +136,19 @@ func newEndpointPlansCmd(gf *globalFlags) *cobra.Command {
 			return printJSON(resp)
 		},
 	}
+	cmd.AddCommand(&cobra.Command{
+		Use:   "remove <plan_id>",
+		Short: "Remove a plan or API key; endpoints and apps stop using it",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := linkRequest(cmd, gf, http.MethodDelete, "/v1/link/plans/"+url.PathEscape(args[0]), nil, nil); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Removed %s\n", args[0])
+			return nil
+		},
+	})
+	return cmd
 }
 
 func newEndpointCreateCmd(gf *globalFlags) *cobra.Command {

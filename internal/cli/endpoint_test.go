@@ -33,6 +33,8 @@ func endpointTestServer(t *testing.T, bodies map[string]map[string]any) *httptes
 			_, _ = w.Write([]byte(endpointGrantsJSON))
 		case "POST /v1/link/endpoints":
 			_, _ = w.Write([]byte(`{"grant":{"id":"lgr_new"},"key":"dlk_key_personal"}`))
+		case "DELETE /v1/link/plans/cred_key":
+			_, _ = w.Write([]byte(`{"id":"cred_key","removed":true}`))
 		case "PUT /v1/link/grants/lgr_me", "PUT /v1/link/grants/lgr_me/limits":
 			_, _ = w.Write([]byte(`{}`))
 		default:
@@ -122,6 +124,13 @@ func TestEndpointListShowsOnlyEndpoints(t *testing.T) {
 	}
 	if len(listed.Endpoints) != 1 || listed.Endpoints[0].ID != "lgr_me" {
 		t.Fatalf("endpoints = %#v", listed.Endpoints)
+	}
+}
+
+func TestEndpointPlansRemoveDeletesTheKey(t *testing.T) {
+	srv := endpointTestServer(t, map[string]map[string]any{})
+	if out := runEndpointCmd(t, srv, "plans", "remove", "cred_key"); !strings.Contains(out, "Removed cred_key") {
+		t.Fatalf("output = %q", out)
 	}
 }
 

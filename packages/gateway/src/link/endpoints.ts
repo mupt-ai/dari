@@ -28,6 +28,8 @@
    - PUT  /v1/link/grants/{id}/limits  the user sets the most the grant may
                                  spend on each of its plans and keys a month
    - GET  /v1/link/plans         the plans and keys the user can grant
+   - DELETE /v1/link/plans/{id}  the user removes an API key; every grant
+                                 stops sharing it, and one left with nothing ends
    - POST /v1/link/endpoints     the user makes a personal endpoint: a grant
                                  for themselves, and its key, which an app
                                  that takes their own key calls with
@@ -125,6 +127,7 @@ const MAX_REGISTRATION_BYTES = 8_192;
 // this many per minute.
 const MAX_REGISTRATIONS_PER_MINUTE = 20;
 const GRANT_ROUTE = /^\/v1\/link\/grants\/([^/]+)$/;
+const PLAN_ROUTE = /^\/v1\/link\/plans\/([^/]+)$/;
 const GRANT_BUDGET_ROUTE = /^\/v1\/link\/grants\/([^/]+)\/budget$/;
 const GRANT_LIMITS_ROUTE = /^\/v1\/link\/grants\/([^/]+)\/limits$/;
 const GRANT_KEYS_ROUTE = /^\/v1\/link\/grants\/([^/]+)\/keys$/;
@@ -293,7 +296,7 @@ export async function handleLinkRequest(request: Request, platform: GatewayPlatf
 
 function isManagementPath(pathname: string): boolean {
   return pathname === "/v1/link/grants" || pathname === "/v1/link/plans" || pathname === "/v1/link/endpoints"
-    || pathname.startsWith("/v1/link/grants/");
+    || pathname.startsWith("/v1/link/grants/") || pathname.startsWith("/v1/link/plans/");
 }
 
 // The user's own routes are called from Dari's web app too, with a bearer
@@ -374,6 +377,14 @@ async function manage(link: LinkPlatform, request: Request, pathname: string): P
     }
     if (pathname === "/v1/link/plans" && request.method === "GET") {
       return Response.json({ plans: (await link.plans(apiKey)).map(planBody) });
+    }
+    const planRoute = PLAN_ROUTE.exec(pathname);
+    if (planRoute !== null && request.method === "DELETE") {
+      const credentialId = decodeURIComponent(planRoute[1]!);
+      if (!(await link.removePlan({ apiKey, credentialId }))) {
+        throw new HttpError(404, `No plan or key ${credentialId}.`, "not_found");
+      }
+      return Response.json({ id: credentialId, removed: true });
     }
     if (pathname === "/v1/link/endpoints" && request.method === "POST") {
       const body = (await parseJsonRequest(request)) as Record<string, unknown> | null;

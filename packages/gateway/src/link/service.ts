@@ -282,6 +282,30 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
 
   const revoke = (grantId: string) => store.revokeGrant(grantId, "user", Date.now());
 
+  // Remove one of the user's plans or keys; false for one that is not theirs.
+  const removePlan = async (subject: string, credentialId: string): Promise<boolean> => {
+    const plan = (await users.plans(subject)).find((candidate) => candidate.id === credentialId);
+    if (plan === undefined) return false;
+    // Every app loses it first, and a grant left with nothing ends, so a
+    // failure part way never leaves a grant on a deleted plan.
+    for (const grant of await store.grants(subject)) {
+      if (!grant.credentialIds.includes(credentialId)) continue;
+      const left = grant.credentialIds.filter((id) => id !== credentialId);
+      if (left.length === 0) await revoke(grant.id);
+      else {
+        await store.updateGrant(grant.id, {
+          credentialIds: left,
+          limits: grant.limits.filter((limit) => limit.credentialId !== credentialId),
+        });
+      }
+    }
+    const removed = await users.removePlan(subject, credentialId);
+    if (removed) {
+      track({ name: "link.plan_removed", subject, clientId: null, session: null, properties: planProperties(plan) });
+    }
+    return removed;
+  };
+
   return {
     httpRedirectHosts: users.httpRedirectHosts ?? [],
     approval: {
@@ -308,23 +332,7 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
         if (users.completeConnect === undefined) throw noPlansHere();
         return await users.completeConnect(subject, session, response);
       },
-      async remove(subject, credentialId) {
-        const plan = (await users.plans(subject)).find((candidate) => candidate.id === credentialId);
-        if (plan === undefined) return false;
-        // Every app loses it first, and a grant left with nothing ends, so a
-        // failure part way never leaves a grant on a deleted plan.
-        for (const grant of await store.grants(subject)) {
-          if (!grant.credentialIds.includes(credentialId)) continue;
-          const left = grant.credentialIds.filter((id) => id !== credentialId);
-          if (left.length === 0) await revoke(grant.id);
-          else await store.updateGrant(grant.id, { credentialIds: left });
-        }
-        const removed = await users.removePlan(subject, credentialId);
-        if (removed) {
-          track({ name: "link.plan_removed", subject, clientId: null, session: null, properties: planProperties(plan) });
-        }
-        return removed;
-      },
+      remove: removePlan,
       async grant(subject, grantId) {
         const grant = await ownGrant(subject, grantId);
         return grant === null ? null : publicGrant(grant);
@@ -450,6 +458,16 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
     },
     async plans(apiKey) {
       return await users.plans(await endpointOwner(apiKey));
+    },
+    async removePlan({ apiKey, credentialId }) {
+      const subject = await endpointOwner(apiKey);
+      const plan = (await users.plans(subject)).find((candidate) => candidate.id === credentialId);
+      // A plan on the user's computer is removed there: it fails while that
+      // computer is offline, after its grants had already let it go.
+      if (plan !== undefined && plan.apiKeyProvider === undefined) {
+        throw new HttpError(400, "Only an API key is removed here; remove a plan on the computer it runs on.", "invalid_request");
+      }
+      return await removePlan(subject, credentialId);
     },
     async createEndpoint({ apiKey, name, credentialIds, limits }) {
       const subject = await endpointOwner(apiKey);

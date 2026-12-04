@@ -174,8 +174,8 @@ class DFlash:
     def propose(self, state, token, depth, temperature=0.0):
         """Draft *depth* tokens after *token*, the not-yet-consumed next token.
 
-        Returns the drafted ids and, when sampling, each row's distribution;
-        a greedy draft returns each id's probability in its place.
+        Returns the drafted ids and the probability of each; when sampling,
+        also each row's candidates and their distribution.
         """
         token = mx.array(token).reshape(1).astype(mx.int32)
         rows = self.rows(state, token)[1 : depth + 1]
@@ -192,18 +192,20 @@ class DFlash:
         before = before.astype(mx.float32) * (rows @ self.state)[:, None]
         after = self.successor[ids].astype(mx.float32).swapaxes(-2, -1)
         scores = SOFTCAP * mx.tanh((unary[:, None] + before @ after) / SOFTCAP)
-        at, tokens, sure = mx.array(0), [], []
+        at, tokens, sure, rows = mx.array(0), [], [], []
         for slot in range(depth):
             row = scores[slot, at]
             if temperature:
                 row = row / temperature
                 at = mx.random.categorical(row)
-                p = mx.zeros((VOCAB,), mx.float32)
-                sure.append(p.at[ids[slot]].add(mx.softmax(row)))
+                rows.append(mx.softmax(row))
+                sure.append(rows[-1][at])
             else:
                 at = mx.argmax(row)
                 sure.append(mx.softmax(row)[at])
             tokens.append(ids[slot, at].reshape(1))
         if not tokens:
             return mx.array([], mx.int32), None
+        if temperature:
+            return mx.concatenate(tokens), mx.stack(sure), (ids, mx.stack(rows))
         return mx.concatenate(tokens), mx.stack(sure)

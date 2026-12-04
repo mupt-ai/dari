@@ -27,7 +27,8 @@ class Handler(BaseHTTPRequestHandler):
         if body:
             request = json.loads(body)
             request["model"] = model
-            request.setdefault("temperature", 0)  # engines default differently; both greedy
+            if os.environ.get("BENCH_TEMPERATURE"):  # else each engine's own default
+                request["temperature"] = float(os.environ["BENCH_TEMPERATURE"])
             if os.environ.get("BENCH_EFFORT"):  # the same thinking effort for every engine
                 request["reasoning_effort"] = os.environ["BENCH_EFFORT"]
             record["max_tokens"] = request.get("max_tokens", request.get("max_completion_tokens"))

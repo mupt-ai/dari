@@ -16,13 +16,13 @@ import time
 from functools import partialmethod
 
 from dari_engine import cli
-from dari_engine.engines.inkling.runtime import Runtime
+from dari_engine.engines.inkling import backend
 
 log = open(sys.argv.pop(1), "a")
-generate, plan = Runtime.generate, Runtime.plan
 
 
 def timed(self, ids, limit, temperature):
+    generate = timed.__wrapped__
     start = time.perf_counter()
     first, count, self.rounds_seen, self.planned_at = None, 0, [], []
     try:
@@ -44,10 +44,25 @@ def timed(self, ids, limit, temperature):
 def planned(self, cursor, token, budget, temperature, rounds, *rest):
     self.rounds_seen = rounds
     self.planned_at.append(time.perf_counter())
+    plan = planned.__wrapped__
     return plan(self, cursor, token, budget, temperature, rounds, *rest)
 
 
-Runtime.generate, Runtime.plan = timed, planned
-if os.environ.get("DRAFT"):
-    Runtime.__init__ = partialmethod(Runtime.__init__, draft=os.environ["DRAFT"])
+load = backend.load
+
+
+def hooked(*args):
+    # The engine loads, and so imports its modules, on its own thread: MLX
+    # streams belong to the thread that made them.
+    from dari_engine.engines.inkling.runtime import Runtime
+
+    if not hasattr(Runtime.generate, "__wrapped__"):
+        timed.__wrapped__, planned.__wrapped__ = Runtime.generate, Runtime.plan
+        Runtime.generate, Runtime.plan = timed, planned
+        if os.environ.get("DRAFT"):
+            Runtime.__init__ = partialmethod(Runtime.__init__, draft=os.environ["DRAFT"])
+    return load(*args)
+
+
+backend.load = hooked
 cli.main()

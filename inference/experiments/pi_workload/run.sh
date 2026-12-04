@@ -1,6 +1,7 @@
 #!/bin/sh
 # Pi coding workload, one engine at a time, on this Mac.
 #   ENGINES="ours-official splash mlx-serve" TRIALS=5 LABEL=m5 BENCH_EFFORT=low sh run.sh
+# Requests sample at each engine's default temperature; BENCH_TEMPERATURE=0 makes them greedy.
 #   python3 summary.py $RESULTS/m5        (RESULTS defaults to $TMPDIR/pi_workload)
 # Needs pi on PATH, the engines installed (./dari-inference install; brew install
 # incoai/tap/splash; brew install ddalcu/mlx-serve/mlx-serve) and the official

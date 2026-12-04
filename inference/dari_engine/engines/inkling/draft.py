@@ -179,8 +179,9 @@ class Draft:
         self.folded = head @ w[m + "hidden_out.weight"]
         self.folded_bias = head @ w[m + "hidden_out.bias"]
         mx.eval(self.__dict__)
-        # One compiled graph per depth for the sequential greedy proposals.
+        # One compiled graph per depth for each kind of sequential proposals.
         self.greedy = mx.compile(self.chain)
+        self.sampled = mx.compile(self.draws)
 
     def recur(self, s, previous, context):
         """Advance the recurrent proposal state past a token (its *previous* row); return its latent."""
@@ -213,6 +214,28 @@ class Draft:
             tokens.append(candidates[i, best].reshape(1))
             sure.append(mx.softmax(mx.tanh(scores / SOFTCAP) * SOFTCAP)[best])
         return mx.concatenate(tokens), mx.stack(sure)
+
+    def draws(self, token, context, base, candidates, noise, temperature):
+        """Sampled proposals: each row drawn at *temperature* from the head's
+        softmax over its candidates given the previous draw, by the
+        Gumbel-max trick with *noise* (the graph takes its randomness as an
+        input). Returns the draws, each one's probability, and every row's
+        distribution over its candidates. A row's largest probability is the
+        head's confidence in it before the draw (``Sure.live``)."""
+        s = mx.zeros((1, self.step.shape[0] // 2), mx.float32)
+        folded, following = self.folded[candidates], self.previous[candidates]
+        previous, tokens, chances, rows = self.previous[token], [], [], []
+        for i in range(base.shape[0]):
+            s, latent = self.recur(s, previous, context[i])
+            scores = base[i] + (latent @ folded[i].T)[0]
+            scores = mx.tanh(scores / SOFTCAP) * SOFTCAP / temperature
+            q = mx.softmax(scores)
+            pick = mx.argmax(scores + noise[i])
+            previous = following[i, pick].reshape(1, -1)
+            tokens.append(candidates[i, pick].reshape(1))
+            chances.append(q[pick])
+            rows.append(q)
+        return mx.concatenate(tokens), mx.stack(chances), mx.stack(rows)
 
     def extend(self, state, features, keep=None):
         """Append context rows for the next committed positions to *state*:
@@ -256,8 +279,8 @@ class Draft:
     def propose(self, state, token, depth, temperature=0.0):
         """Draft *depth* tokens after *token*, the not-yet-consumed next token.
 
-        Returns the drafted ids and, when sampling, each row's distribution;
-        a greedy draft returns each id's probability in its place.
+        Returns the drafted ids and the head's probability of each; when
+        sampling, also each row's candidates and their distribution.
         """
         position = state["offset"]
         token = mx.array(token).reshape(1).astype(mx.int32)
@@ -319,18 +342,8 @@ class Draft:
         context = context.astype(mx.float32) @ weight + bias
         if not temperature:
             return self.greedy(token, context, base, candidates)
-        s = mx.zeros((1, self.step.shape[0] // 2), mx.float32)
-        last = token
-        tokens, probs = [], []
-        for i in range(depth):
-            s, latent = self.recur(s, self.previous[last], context[i])
-            scores = base[i] + (latent @ self.folded[candidates[i]].T)[0]
-            scores = mx.tanh(scores.astype(mx.float32) / SOFTCAP) * (
-                SOFTCAP / temperature
-            )
-            pick = mx.random.categorical(scores)
-            p = mx.zeros((VOCAB,), mx.float32)
-            probs.append(p.at[candidates[i]].add(mx.softmax(scores)))
-            last = candidates[i, pick].reshape(1)
-            tokens.append(last)
-        return mx.concatenate(tokens), mx.stack(probs) if probs else None
+        noise = mx.random.gumbel(base.shape)
+        drawn, chances, q = self.sampled(
+            token, context, base, candidates, noise, mx.array(temperature, mx.float32)
+        )
+        return drawn, chances, (candidates, q)

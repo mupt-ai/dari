@@ -34,6 +34,26 @@ class Gauge(unittest.TestCase):
         # Other confidence levels keep their own record.
         self.assertEqual(depth(sure, [0.999] * 7), 7)
 
+    def test_a_sampled_draft_is_tested_by_the_drafts_before_it(self):
+        def sampled(probabilities, costs=COSTS):
+            return Sure().live(mx.array(probabilities), costs, True).item() - 1
+
+        self.assertEqual(sampled([0.99] * 7), 7)
+        self.assertEqual(sampled([0.01] * 7), 0)
+        # Whether the fourth draft is tested follows from the drafts up to
+        # it: what the drafts after it say, which depend on its draw, changes
+        # nothing.
+        for fourth in (0.2, 0.4):
+            tested = {
+                sampled([0.99, 0.99, 0.99, fourth, *[later] * 3]) >= 4
+                for later in (0.99, 0.01)
+            }
+            self.assertEqual(len(tested), 1, fourth)
+        # A first row dearer than the ones after it does not stop a block
+        # that pays further on.
+        steep = [39, 80, 81, 82, 83, 84, 85, 86]
+        self.assertGreater(sampled([0.9] * 7, steep), 3)
+
     def test_only_drafts_up_to_the_first_rejection_count(self):
         sure = Sure()
         sure.observe([0.9, 0.99, 0.5, 0.5], 2)

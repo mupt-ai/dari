@@ -99,22 +99,45 @@ class Sure:
             self.held[b] = self.KEEP * self.held[b] + (i < accepted)
             self.seen[b] = self.KEEP * self.seen[b] + 1
 
-    def live(self, sure, costs):
+    def live(self, sure, costs, sampled=False):
         """How many of a block's rows to verify, its first (the token the
         drafts follow) included: the drafts that make the most expected
         tokens per millisecond, costs[d] being a round that verifies d of
         them.
 
-        *sure* is the head's probability of each draft, which may still be on
+        *sure* is the head's confidence in each draft, which may still be on
         its way from the GPU; the count is computed there too, as a
         one-element array, so a round need not wait for either.
+
+        Whether a *sampled* draft is tested must not depend on the draft
+        itself, or the tested drafts stop following the head's distribution
+        and acceptance no longer keeps the target's. Its confidence is the
+        head's before drawing it (``Draft.draws``), and the later drafts,
+        which follow from it, count only as an average one: a sampled block
+        goes on to a draft while some depth past it pays more than stopping
+        before it, by what the drafts so far tell.
         """
         bins = (-4 * mx.log10(mx.maximum(1 - sure, 1e-3))).astype(mx.int32)
         bins = mx.minimum(bins, self.BINS - 1)
         held, seen = mx.array(self.held)[bins], mx.array(self.seen)[bins]
-        # A draft counts only if every draft before it held.
-        alive = mx.cumprod((held + self.PRIOR * sure) / (seen + self.PRIOR))
-        tokens = mx.concatenate([mx.array([1.0]), 1 + mx.cumsum(alive)])
-        rates = tokens / mx.array(costs[: sure.shape[0] + 1])
-        depth = mx.argmax(rates >= rates.max() * (1 - self.TIE))
+        holds = (held + self.PRIOR * sure) / (seen + self.PRIOR)
+        costs = mx.array(costs[: sure.shape[0] + 1])
+        if not sampled:
+            # A draft counts only if every draft before it held.
+            alive = mx.cumprod(holds)
+            tokens = mx.concatenate([mx.array([1.0]), 1 + mx.cumsum(alive)])
+            rates = tokens / costs
+            depth = mx.argmax(rates >= rates.max() * (1 - self.TIE))
+            return depth.astype(mx.uint32).reshape(1) + 1
+        n = sure.shape[0]
+        average = (sum(self.held) + PRIOR * self.PRIOR) / (sum(self.seen) + self.PRIOR)
+        # Row k - 1: the rates of every depth knowing the first k drafts.
+        known = mx.arange(n)[None] < mx.arange(1, n + 1)[:, None]
+        alive = mx.cumprod(mx.where(known, holds[None], average), axis=1)
+        tokens = mx.concatenate([mx.ones((n, 1)), 1 + mx.cumsum(alive, axis=1)], 1)
+        rates = tokens / costs
+        later = mx.arange(n + 1)[None] >= mx.arange(1, n + 1)[:, None]
+        best = mx.where(later, rates, 0).max(axis=1)
+        stop = mx.take_along_axis(rates, mx.arange(n)[:, None], axis=1)[:, 0]
+        depth = mx.cumprod((best > stop).astype(mx.int32)).sum()
         return depth.astype(mx.uint32).reshape(1) + 1

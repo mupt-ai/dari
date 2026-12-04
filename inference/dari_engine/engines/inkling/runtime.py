@@ -18,7 +18,7 @@ from .dflash import DFlash
 from .draft import Draft
 from .inkling_model import rewind
 from .prefix_cache import Cursor, PrefixCache
-from .speculation import Depth, Sure
+from .speculation import PROBE_EVERY, Depth, Sure
 from .vision import Vision, decode
 
 # A prompt stands for an image's cells with ids no token has: IMAGE + key *
@@ -150,10 +150,19 @@ class Runtime:
 
         self.depths = Depth(costs(range(1, Draft.BLOCK + 1), True))
         self.copy_costs = costs(range(1, self.COPY + 2), False)
+        # What drafting a block adds to a round, measured once.
+        self.drafting = self.depths.costs[1] - self.copy_costs[1]
         self.graded()
         self.drafted = self.accepted = 0
         # How the head's probabilities have held up, and those of the last draft.
-        self.sure, self.unsure = Sure(), []
+        self.sure, self.unsure, self.probed = Sure(), [], False
+        # Sampled drafts hold less often, and sampled rounds cost more: they
+        # keep records of their own.
+        self.sampled = Depth(list(self.depths.costs)), Sure()
+
+    def policy(self, temperature):
+        """The depth and confidence records of greedy or of sampled rounds."""
+        return self.sampled if temperature else (self.depths, self.sure)
 
     def graded(self):
         """Start afresh how far copies hold, by the grade of their match."""
@@ -413,7 +422,14 @@ class Runtime:
                 mx.concatenate([mx.array([token]), drafted])[None], cursor.layers
             )
             journal = commit()
-            choice, p, proven = self.choose(logits, features, temperature)
+            if temperature:
+                # How many drafts hold and the token after them, decided on
+                # the GPU like the greedy picks.
+                held, following = self.accept(
+                    logits, drafted, q, temperature, gate[0] if gate else None
+                )
+            else:
+                choice, _, proven = self.choose(logits, features, 0)
             if gate:
                 # The draft, the count of rows worth verifying and the
                 # verification itself are all still on the GPU: start the
@@ -428,13 +444,21 @@ class Runtime:
                 # visits take no time to walk: with them started, the GPU
                 # has work while the host walks the rest.
                 mx.async_eval(cursor.layers[self.START]["post_mlp_convolution"])
-                mx.async_eval(choice, features, [] if proven is None else proven)
                 live, sure = gate
-                held = (choice[:-1] == drafted) & (mx.arange(self.DRAFTS) < live - 1)
-                kept = mx.cumprod(held.astype(mx.int32)).sum() + 1
+                if temperature:
+                    mx.async_eval(held, following, features)
+                else:
+                    mx.async_eval(choice, features, [] if proven is None else proven)
+                    agreed = choice[:-1] == drafted
+                    agreed &= mx.arange(self.DRAFTS) < live - 1
+                    held = mx.cumprod(agreed.astype(mx.int32)).sum()
+                    following = choice[held]
                 ahead = dict(cursor.draft)
-                self.draft.extend(ahead, features, kept)
-                ahead = ahead, *self.draft.propose(ahead, choice[kept - 1], self.DRAFTS)
+                self.draft.extend(ahead, features, held + 1)
+                ahead = (
+                    ahead,
+                    *self.draft.propose(ahead, following, self.DRAFTS, temperature),
+                )
                 mx.async_eval(*ahead[1:])
                 # Read back how much of the block this round verified. The
                 # GPU is on to the next draft by then: anything new asked of
@@ -443,12 +467,16 @@ class Runtime:
                 self.unsure = sure.tolist()[:depth]
                 rounds[-1][0], drafted = depth, mx.array(drafted.tolist()[:depth])
             block = [token, *drafted.tolist()]
-            settled = self.settled(choice, proven, features, depth + 1)
-            if settled is not choice:
-                # A draft started from a pick that was not proven goes too.
-                choice, ahead = settled, None
-            accepted, token = self.verify(choice, p, drafted, q, temperature)
-            self.price(rounds[-1][2], depth, planning + time.perf_counter() - began)
+            if temperature:
+                accepted, token = held.item(), following.item()
+            else:
+                settled = self.settled(choice, proven, features, depth + 1)
+                if settled is not choice:
+                    # A draft started from a pick that was not proven goes too.
+                    choice, ahead = settled, None
+                accepted, token = self.verify(choice, drafted)
+            seconds = planning + time.perf_counter() - began
+            self.price(rounds[-1][2], depth, seconds, temperature)
             self.drafted += depth
             self.accepted += accepted
             rounds[-1][1] = accepted
@@ -482,13 +510,13 @@ class Runtime:
                 produced += 1
         self.cache.tip = cursor
 
-    def price(self, copied, depth, seconds):
+    def price(self, copied, depth, seconds, temperature):
         """Move the round costs toward what a round just took.
 
         A round deep in a long context costs more than the ones timed at
         start, by about as much at every depth, so the whole table shifts.
         """
-        costs = self.copy_costs if copied else self.depths.costs
+        costs = self.copy_costs if copied else self.policy(temperature)[0].costs
         step = self.PRICE * (1000 * seconds - costs[depth])
         for i in range(len(costs)):
             costs[i] += step
@@ -503,18 +531,24 @@ class Runtime:
         request. Returns the proposal's depth and tokens, the draft's
         distributions when sampling, and the verification if already built.
         """
+        depths, sure = self.policy(temperature)
         if rounds:
             depth, accepted, copied = rounds[-1]
-            (self.copied if copied else self.depths).observe(depth, accepted)
-            if not copied:
-                self.sure.observe(self.unsure[:depth], accepted)
-        self.unsure = []
+            if copied:
+                self.copied.observe(depth, accepted)
+            else:
+                # A probe tests drafts the head was unsure of: they say how
+                # its confidence holds, not how drafts usually do.
+                if not self.probed:
+                    depths.observe(depth, accepted)
+                sure.observe(self.unsure[:depth], accepted)
+        self.unsure, self.probed = [], False
         if token == self.end and self.closing(cursor.tokens):
             # Only the end of the turn follows an answer's or a call's end: a
             # block drafted past it would be verified for nothing.
             rounds.append([0, 0, False])
             return 0, None, None, None, None
-        depth = self.depths.next() if self.depth is None else self.depth
+        depth = depths.next() if self.depth is None else self.depth
         depth = min(depth, budget)
         # Copy when the context's tail occurred before and copies of matches
         # this good have been paying off at least as well as the draft head.
@@ -524,20 +558,21 @@ class Runtime:
         found = list(takewhile(lambda proposed: proposed < IMAGE, found))
         holding = self.copies[copy.grade]
         copied = found[: holding.next()] if found else []
-        if copied and holding.rate_of(len(copied)) >= self.depths.rate_of(depth):
+        if copied and holding.rate_of(len(copied)) >= depths.rate_of(depth):
             self.copied = holding
             rounds.append([len(copied), 0, True])
             return len(copied), mx.array(copied), None, None, None
         if not depth:
             rounds.append([0, 0, False])
             return 0, None, None, None, None
-        ready = gate = None
-        if self.depth is None and not temperature:
+        ready = gate = q = None
+        if self.depth is None:
             depth = self.DRAFTS
-            drafted, ready, gate = self.gauge(cursor, token, budget, ahead)
-            q = None
+            drafted, q, ready, gate = self.gauge(
+                cursor, token, budget, temperature, ahead
+            )
         else:
-            drafted, q = self.draft.propose(cursor.draft, token, depth, temperature)
+            drafted, *q = self.draft.propose(cursor.draft, token, depth, temperature)
             mx.async_eval(drafted)
             q = q if temperature else None
         # A copy the draft head agrees with usually holds for another block.
@@ -561,7 +596,7 @@ class Runtime:
                 return token != self.thinking
         return False
 
-    def gauge(self, cursor, token, budget, ahead):
+    def gauge(self, cursor, token, budget, temperature, ahead):
         """Draft a whole block, unless *ahead* holds it, and build its
         verification, as much of it as the head is sure of and at most
         *budget* drafts.
@@ -573,20 +608,34 @@ class Runtime:
         together, and the block's rows past that count read no expert and
         attend to nothing. The block is always whole, so a row is computed
         the same way however many of its rows a round verifies. Returns the
-        drafts, the verification, and what the round reads back: that count
-        and the head's probabilities.
+        drafts, their distributions when sampling, the verification, and what
+        the round reads back: that count and the head's confidences.
         """
-        if ahead:
-            drafted, sure = ahead[1:]
-        else:
-            drafted, sure = self.draft.propose(cursor.draft, token, self.DRAFTS)
+        drafted, *q = (
+            ahead[1:]
+            if ahead
+            else self.draft.propose(cursor.draft, token, self.DRAFTS, temperature)
+        )
+        sure = q[0]
+        if temperature:
+            # Each row's confidence before its draw (``Sure.live``).
+            sure = q[1][1].max(axis=-1)
+        depths, record = self.policy(temperature)
         # Verifying none still paid for the draft.
-        costs = [self.depths.costs[0] + self.depths.costs[1] - self.copy_costs[1]]
-        live = self.sure.live(sure, costs + self.depths.costs[1:])
+        costs = [depths.costs[0] + self.drafting, *depths.costs[1:]]
+        live = record.live(sure, costs, sampled=temperature > 0)
+        # Halfway between the depth record's own probes, which it must see.
+        self.probed = temperature and depths.rounds % PROBE_EVERY == PROBE_EVERY // 2
+        if self.probed:
+            # Drafts never tested never correct an estimate that keeps them
+            # untested: now and then test one. The round count, not the
+            # drafts, decides, so sampling still keeps the target's law.
+            live = mx.maximum(live, 2)
         live = mx.minimum(live, budget + 1)
         mx.async_eval(drafted, sure, live)
         block = mx.concatenate([mx.array([token]), drafted])[None]
-        return drafted, self.model.verify(block, cursor.layers, live), (live, sure)
+        verified = self.model.verify(block, cursor.layers, live)
+        return drafted, q if temperature else None, verified, (live, sure)
 
     def settle(self, cursor, journal, block, logits, features, keep, ahead=None):
         """Consume the first *keep* rows of a verified block. A draft started
@@ -599,34 +648,46 @@ class Runtime:
         else:
             self.draft.extend(cursor.draft, features[:, :keep])
 
-    def verify(self, choice, p, drafted, q, temperature):
-        """Count the accepted drafts and choose the token after them, given
-        the target's sample of each row and, when sampling, its distribution.
+    def verify(self, choice, drafted):
+        """Count the drafts equal to the target's greedy picks *choice*, and
+        return the pick after them."""
+        choice, drafted = choice.tolist(), drafted.tolist()
+        accepted = 0
+        while accepted < len(drafted) and choice[accepted] == drafted[accepted]:
+            accepted += 1
+        return accepted, choice[accepted]
 
-        Greedy decoding accepts a draft equal to the target's argmax. Sampling
-        accepts with probability min(1, p/q) and corrects a rejection from the
-        normalized excess max(0, p - q), which keeps the target distribution.
-        A copied token is certain (q is one there), so it is accepted with p.
+    def accept(self, logits, drafted, q, temperature, live=None):
+        """How many sampled drafts hold and the token after them, both left
+        on the GPU: speculative sampling, which keeps the target's
+        distribution.
+
+        A draft holds with probability min(1, p/q), its probability under the
+        target over its probability under the draft. A rejected one is
+        replaced from the normalized excess max(0, p - q); after the last
+        draft, or the last of the first *live* rows the round verified, the
+        token comes from p itself. *q* holds each draft's probability and
+        each row's candidates with their distribution; a copied block has
+        none (None), being certain of each token.
         """
-        depth = drafted.shape[0]
-        if not temperature:
-            choice = choice.tolist()
-            drafted = drafted.tolist()
-            accepted = 0
-            while accepted < depth and choice[accepted] == drafted[accepted]:
-                accepted += 1
-            return accepted, choice[accepted]
-        rows = mx.arange(depth)
-        ratio = p[rows, drafted] if q is None else p[rows, drafted] / q[rows, drafted]
-        keep = (mx.random.uniform(shape=(depth,)) < ratio).tolist()
-        accepted = keep.index(False) if False in keep else depth
-        if accepted == depth:
-            return accepted, choice[depth].item()
+        rows = drafted.shape[0]
+        scores = logits[0, : rows + 1].astype(mx.float32)
+        scores = mx.tanh(scores / self.softcap) * (self.softcap / temperature)
+        p = mx.softmax(scores, axis=-1)
+        chances = mx.ones(rows) if q is None else q[0]
+        ratio = mx.take_along_axis(p[:rows], drafted[:, None], axis=-1)[:, 0] / chances
+        last = rows if live is None else live - 1
+        tested = mx.random.uniform(shape=(rows,)) < ratio
+        tested &= mx.arange(rows) < last
+        held = mx.cumprod(tested.astype(mx.int32)).sum()
+        at = mx.minimum(held, rows - 1)
         if q is None:
-            excess = p[accepted].at[drafted[accepted]].multiply(0)
+            draft = mx.zeros(p.shape[1]).at[drafted[at]].add(1.0)
         else:
-            excess = mx.maximum(p[accepted] - q[accepted], 0)
-        return accepted, mx.random.categorical(mx.log(excess)).item()
+            candidates, distribution = q[1]
+            draft = mx.zeros(p.shape[1]).at[candidates[at]].add(distribution[at])
+        excess = mx.maximum(p[held] - mx.where(held < last, draft, 0), 0)
+        return held, mx.random.categorical(mx.log(excess))
 
     def events(self, ids, limit, temperature, tool_names):
         return assistant_events(

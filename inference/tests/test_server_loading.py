@@ -38,7 +38,7 @@ class Backend:
             prompt=self.prompt,
         )
 
-    def prompt(self, messages, tools):
+    def prompt(self, messages, tools, effort=None):
         self.prompted.set()
         self.answer.wait()
         raise ValueError("done")

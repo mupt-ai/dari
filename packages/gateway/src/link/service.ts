@@ -16,6 +16,9 @@ import { HttpError } from "../http/errors.js";
 import type {
   LinkBudget,
   LinkBudgetStanding,
+  LinkConnect,
+  LinkDevice,
+  LinkDevicePairing,
   LinkEvent,
   LinkGrant,
   LinkKeyProvider,
@@ -27,6 +30,7 @@ import type {
   LinkSpend,
   LinkSubscription,
 } from "../platform/platform.js";
+import type { SubscriptionKind } from "../types.js";
 import {
   type BudgetUse,
   budgetStandings,
@@ -158,6 +162,18 @@ export type LinkUsers = {
   plansWithIds(ids: readonly string[]): Promise<LinkSubscription[]>;
   /** See `LinkApprovalPage.addKey`; the provider is one of `keyProviders`. */
   addKey(subject: string | null, provider: string, apiKey: string): Promise<LinkPlanAdded>;
+  /** See `LinkApprovalPage.startConnect`; absent on a platform that connects no plans. */
+  startConnect?(kind: SubscriptionKind, subject: string | null): Promise<LinkConnect>;
+  /** See `LinkApprovalPage.connectable`: the platform's kill switch per kind. */
+  connectable: readonly SubscriptionKind[];
+  /** See `LinkApprovalPage.devices`. */
+  devices?(subject: string): Promise<LinkDevice[]>;
+  /** See `LinkApprovalPage.pairDevice`. */
+  pairDevice?(subject: string): Promise<LinkDevicePairing>;
+  /** See `LinkApprovalPage.removeDevice`. */
+  removeDevice?(subject: string, deviceId: string): Promise<boolean>;
+  /** See `LinkApprovalPage.completeConnect`; absent on a platform that connects no plans. */
+  completeConnect?(subject: string | null, session: string, authorizationResponse: string): Promise<LinkPlanAdded | null>;
   /** Delete one of the user's plans or keys; false when they have none by that id. */
   removePlan(subject: string, credentialId: string): Promise<boolean>;
   /** Optional. Receive each step of Link for product analytics (see LinkEvent). */
@@ -165,9 +181,10 @@ export type LinkUsers = {
 };
 
 export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): LinkPlatform {
-  // Link serves only API keys: Dari holds no subscription plans, so a user's
-  // plans stay out of every page and grant.
-  const linkable = (plans: LinkSubscription[]) => plans.filter((plan) => plan.apiKeyProvider !== undefined);
+  // Link serves API keys and the plans on users' computers: a plan stored
+  // anywhere else stays out of every page and grant.
+  const linkable = (plans: LinkSubscription[]) =>
+    plans.filter((plan) => plan.apiKeyProvider !== undefined || plan.device !== undefined);
   const users: LinkUsers = {
     ...platformUsers,
     plans: async (subject) => linkable(await platformUsers.plans(subject)),
@@ -278,6 +295,18 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
           throw new HttpError(400, "Choose a provider to add a key for.", "invalid_request");
         }
         return await users.addKey(subject, provider, apiKey);
+      },
+      startConnect: async (kind, subject) => {
+        if (users.startConnect === undefined || !users.connectable.includes(kind)) throw noPlansHere();
+        return await users.startConnect(kind, subject);
+      },
+      ...(users.devices === undefined ? {} : { devices: users.devices }),
+      ...(users.pairDevice === undefined ? {} : { pairDevice: users.pairDevice }),
+      ...(users.removeDevice === undefined ? {} : { removeDevice: users.removeDevice }),
+      connectable: users.connectable,
+      completeConnect: async (subject, session, response) => {
+        if (users.completeConnect === undefined) throw noPlansHere();
+        return await users.completeConnect(subject, session, response);
       },
       async remove(subject, credentialId) {
         const plan = (await users.plans(subject)).find((candidate) => candidate.id === credentialId);
@@ -606,6 +635,10 @@ export async function linkTokenGrant(
     return plan === undefined ? [] : [{ plan, spend }];
   }));
   return { ...grant, credentialIds, limited };
+}
+
+function noPlansHere(): HttpError {
+  return new HttpError(400, "Plans of that kind cannot be connected here.", "invalid_request");
 }
 
 function endpointName(name: string): string {

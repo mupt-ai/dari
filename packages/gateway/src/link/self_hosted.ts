@@ -80,6 +80,9 @@ export function selfHostedLink(
       const owner = subject ?? newSubject();
       return { subject: owner, credentialId: deps.links.addKey(owner, provider, apiKey).id };
     },
+    // Plans live on users' own computers, which a self-hosted gateway does
+    // not reach: its Link offers API keys only.
+    connectable: [],
     async removePlan(subject, credentialId) {
       return deps.links.removeKey(subject, credentialId);
     },

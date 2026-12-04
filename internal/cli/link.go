@@ -1,0 +1,345 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/mupt-ai/dari/internal/api"
+	"github.com/mupt-ai/dari/internal/cli/agents"
+	"github.com/mupt-ai/dari/internal/gateway"
+)
+
+// Pairing this computer to Dari Link lets apps the user approves in Link use
+// the plans on it: hosted Dari forwards those requests over a relay to this
+// computer's gateway, which serves them with tokens that never leave it.
+
+// loadLoginItem starts the login item now. Tests replace it so none touches
+// this computer's launchd.
+var loadLoginItem = gateway.LoadLoginItem
+
+type linkPairing struct {
+	DeviceToken string `json:"device_token"`
+	RelayURL    string `json:"relay_url"`
+	User        struct {
+		Email string `json:"email"`
+	} `json:"user"`
+}
+
+func init() {
+	commandRegistrars = append(commandRegistrars, func(root *cobra.Command, _ *globalFlags) {
+		cmd := &cobra.Command{
+			Use:   "link",
+			Short: "Serve Dari Link apps from the plans on this computer",
+			Long: "Pair this computer with your Dari account so apps you approve in Dari Link can use\n" +
+				"the plans on it. Your plan tokens stay on this computer; it serves Link requests\n" +
+				"while it is on. Signed in with `dari auth login`, it serves them without pairing.",
+		}
+		var pairURL string
+		pair := &cobra.Command{
+			Use:   "pair CODE",
+			Short: "Pair this computer with the code Dari Link shows",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				return runLinkPair(cmd.Context(), args[0], pairURL, cmd.OutOrStdout(), cmd.ErrOrStderr())
+			},
+		}
+		pair.Flags().StringVar(&pairURL, "url", "", "Dari routing service to pair with")
+		var asJSON bool
+		status := &cobra.Command{
+			Use:   "status",
+			Short: "Show whether this computer serves Dari Link",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				return runLinkStatus(cmd.Context(), asJSON, cmd.OutOrStdout())
+			},
+		}
+		status.Flags().BoolVar(&asJSON, "json", false, "print JSON")
+		cmd.AddCommand(pair, status,
+			&cobra.Command{
+				Use:   "unpair",
+				Short: "Stop serving Dari Link and forget the pairing",
+				Args:  cobra.NoArgs,
+				RunE: func(cmd *cobra.Command, _ []string) error {
+					return runLinkUnpair(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+				},
+			},
+			&cobra.Command{
+				Use:   "pause",
+				Short: "Stop serving Dari Link until you resume",
+				Args:  cobra.NoArgs,
+				RunE: func(cmd *cobra.Command, _ []string) error {
+					return setLinkPaused(cmd.Context(), true, cmd.OutOrStdout(), cmd.ErrOrStderr())
+				},
+			},
+			&cobra.Command{
+				Use:   "resume",
+				Short: "Serve Dari Link again",
+				Args:  cobra.NoArgs,
+				RunE: func(cmd *cobra.Command, _ []string) error {
+					return setLinkPaused(cmd.Context(), false, cmd.OutOrStdout(), cmd.ErrOrStderr())
+				},
+			},
+		)
+		root.AddCommand(cmd)
+	})
+}
+
+func runLinkPair(ctx context.Context, code, base string, stdout, stderr io.Writer) error {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	if code == "" {
+		return errors.New("enter the pairing code Dari Link shows")
+	}
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	if base == "" {
+		base = routingBaseURL
+	}
+	if _, err := normalizeGatewayURL(base); err != nil {
+		return fmt.Errorf("--url: %w", err)
+	}
+	settings, err := hostedGatewaySettings()
+	if err != nil {
+		return err
+	}
+	if err := gateway.EnsureIdentity(&settings); err != nil {
+		return err
+	}
+	var pairing linkPairing
+	err = api.New(base).Do(ctx, http.MethodPost, "/v1/link/devices/pair", map[string]string{
+		"code":       code,
+		"gateway_id": settings.GatewayID,
+		"name":       gateway.ComputerName(),
+		"platform":   runtime.GOOS,
+		"version":    cliVersion,
+	}, &pairing)
+	var httpErr *api.HTTPError
+	if errors.As(err, &httpErr) && (httpErr.Status == http.StatusNotFound || httpErr.Status == http.StatusGone || httpErr.Status == http.StatusBadRequest) {
+		return errors.New("that code is expired or was already used; get a new one from Dari Link")
+	}
+	if err != nil {
+		return fmt.Errorf("pair this computer: %w", err)
+	}
+	if pairing.DeviceToken == "" || pairing.RelayURL == "" {
+		return errors.New("pair this computer: the response has no device token or relay URL")
+	}
+	settings.LinkURL = base
+	settings.LinkDeviceToken = pairing.DeviceToken
+	settings.LinkRelayURL = strings.TrimRight(pairing.RelayURL, "/")
+	settings.LinkUserEmail = pairing.User.Email
+	settings.LinkPaused = false
+	if err := gateway.Save(settings); err != nil {
+		return err
+	}
+	if err := startComputerGateway(ctx); err != nil {
+		return err
+	}
+	keepGatewayRunning(stderr)
+	if pairing.User.Email != "" {
+		fmt.Fprintf(stdout, "Paired with %s. This computer serves your Dari Link apps while it is on.\n", pairing.User.Email)
+	} else {
+		fmt.Fprintln(stdout, "Paired. This computer serves your Dari Link apps while it is on.")
+	}
+	return nil
+}
+
+// keepGatewayRunning makes launchd keep this computer's gateway running from
+// now on, so a paired computer serves Link without anyone starting it.
+func keepGatewayRunning(stderr io.Writer) {
+	executable, err := agents.StatusExecutable()
+	if err == nil {
+		_, err = installLoginItem(executable)
+	}
+	if err == nil {
+		err = loadLoginItem()
+	}
+	if err != nil {
+		agentPrintln(stderr, fmt.Sprintf("Could not keep this computer's gateway running (%v); run `dari gateway start` after a restart", err))
+	}
+}
+
+// linkStatus is `dari link status --json`, which the Dari menu bar app reads.
+type linkStatus struct {
+	// Paired is whether this computer has a pairing; SignedIn whether the CLI
+	// is signed in, which serves Link without one.
+	Paired   bool `json:"paired"`
+	SignedIn bool `json:"signed_in"`
+	Paused   bool `json:"paused"`
+	// Gateway is "running" or "stopped"; Relay "connected", "connecting",
+	// or "off", as the running gateway reports it.
+	Gateway   string          `json:"gateway"`
+	Relay     string          `json:"relay"`
+	UserEmail string          `json:"user_email,omitempty"`
+	Device    linkStatusOwner `json:"device"`
+	// AddPlanURL opens Dari Link's page for adding a plan to this computer.
+	AddPlanURL string          `json:"add_plan_url"`
+	Plans      json.RawMessage `json:"plans"`
+	Serving    json.RawMessage `json:"serving,omitempty"`
+}
+
+type linkStatusOwner struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// deviceStatus is the gateway's GET /v1/device/status.
+type deviceStatus struct {
+	Relay     string          `json:"relay"`
+	UserEmail string          `json:"user_email"`
+	Device    linkStatusOwner `json:"device"`
+	Plans     json.RawMessage `json:"plans"`
+	Serving   json.RawMessage `json:"serving"`
+}
+
+func readLinkStatus(ctx context.Context) (linkStatus, error) {
+	settings, _, err := gateway.Load()
+	if err != nil {
+		return linkStatus{}, err
+	}
+	base := settings.LinkURL
+	if base == "" {
+		base = routingBaseURL
+	}
+	status := linkStatus{
+		Paired:     settings.LinkDeviceToken != "",
+		SignedIn:   signedIn(),
+		Paused:     settings.LinkPaused,
+		Gateway:    "stopped",
+		Relay:      "off",
+		UserEmail:  settings.LinkUserEmail,
+		Device:     linkStatusOwner{ID: settings.GatewayID, Name: gateway.ComputerName()},
+		AddPlanURL: base + "/v1/link/connections/add",
+		Plans:      json.RawMessage("[]"),
+	}
+	if !gateway.Healthy(ctx) {
+		return status, nil
+	}
+	status.Gateway = "running"
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var device deviceStatus
+	if err := api.New(gateway.LocalURL()).WithBearer(settings.LocalKey).Do(ctx, http.MethodGet, "/v1/device/status", nil, &device); err != nil {
+		// A gateway without device status serves no Link.
+		return status, nil
+	}
+	status.Relay = cmpOr(device.Relay, "off")
+	status.UserEmail = cmpOr(status.UserEmail, device.UserEmail)
+	if device.Device.ID != "" {
+		status.Device = device.Device
+	}
+	if len(device.Plans) > 0 && string(device.Plans) != "null" {
+		status.Plans = device.Plans
+	}
+	status.Serving = device.Serving
+	return status, nil
+}
+
+func cmpOr(first, second string) string {
+	if first != "" {
+		return first
+	}
+	return second
+}
+
+func runLinkStatus(ctx context.Context, asJSON bool, stdout io.Writer) error {
+	status, err := readLinkStatus(ctx)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		encoder := json.NewEncoder(stdout)
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(status)
+	}
+	switch {
+	case !status.Paired && !status.SignedIn:
+		fmt.Fprintln(stdout, "Not paired. Run `dari link pair CODE` with the code Dari Link shows.")
+		return nil
+	case status.Paused:
+		fmt.Fprintln(stdout, "Link:      paused (`dari link resume` to serve again)")
+	case status.Gateway != "running":
+		fmt.Fprintln(stdout, "Link:      off (the gateway is stopped; `dari gateway start`)")
+	default:
+		fmt.Fprintf(stdout, "Link:      %s\n", status.Relay)
+	}
+	if status.UserEmail != "" {
+		fmt.Fprintf(stdout, "Account:   %s\n", status.UserEmail)
+	}
+	fmt.Fprintf(stdout, "Computer:  %s\n", status.Device.Name)
+	var plans []struct {
+		Provider string `json:"provider"`
+		Name     string `json:"name"`
+		Label    string `json:"label"`
+	}
+	_ = json.Unmarshal(status.Plans, &plans)
+	for index, plan := range plans {
+		label := "Plans:     "
+		if index > 0 {
+			label = "           "
+		}
+		fmt.Fprintf(stdout, "%s%s\n", label, cmpOr(plan.Label, cmpOr(plan.Name, plan.Provider)))
+	}
+	return nil
+}
+
+func runLinkUnpair(ctx context.Context, stdout, stderr io.Writer) error {
+	settings, ok, err := gateway.Load()
+	if err != nil {
+		return err
+	}
+	if !ok || settings.LinkDeviceToken == "" {
+		fmt.Fprintln(stdout, "This computer is not paired.")
+		return nil
+	}
+	base := cmpOr(settings.LinkURL, routingBaseURL)
+	err = api.New(base).WithBearer(settings.LinkDeviceToken).Do(ctx, http.MethodPost, "/v1/link/devices/unpair", nil, nil)
+	var httpErr *api.HTTPError
+	if err != nil && !(errors.As(err, &httpErr) && (httpErr.Status == http.StatusUnauthorized || httpErr.Status == http.StatusForbidden)) {
+		// Forget it here anyway: the token is no longer kept, and Dari Link
+		// can remove the computer from its connections page.
+		agentPrintln(stderr, fmt.Sprintf("Could not tell Dari this computer left (%v); remove it from Dari Link's connections page", err))
+	}
+	settings.LinkURL, settings.LinkDeviceToken, settings.LinkRelayURL, settings.LinkUserEmail = "", "", "", ""
+	settings.LinkPaused = false
+	if err := gateway.Save(settings); err != nil {
+		return err
+	}
+	if gateway.Healthy(ctx) {
+		if err := startComputerGateway(ctx); err != nil {
+			return err
+		}
+	}
+	syncLoginItem(ctx, stderr)
+	fmt.Fprintln(stdout, "Unpaired. This computer no longer serves Dari Link.")
+	return nil
+}
+
+func setLinkPaused(ctx context.Context, paused bool, stdout, stderr io.Writer) error {
+	settings, ok, err := gateway.Load()
+	if err != nil {
+		return err
+	}
+	if !ok {
+		settings = gateway.Settings{Mode: gateway.ModeHosted}
+	}
+	settings.LinkPaused = paused
+	if err := gateway.Save(settings); err != nil {
+		return err
+	}
+	if err := startComputerGateway(ctx); err != nil {
+		return err
+	}
+	if paused {
+		fmt.Fprintln(stdout, "Paused. This computer no longer serves Dari Link until you resume.")
+	} else {
+		fmt.Fprintln(stdout, "Resumed. This computer serves Dari Link again.")
+	}
+	return nil
+}

@@ -17,6 +17,17 @@ type HostedRefusal = {
   fields: Record<string, unknown>;
 };
 
+/** The `error.code` of hosted Dari's error response, if it has one. */
+export function hostedErrorCode(captured: CapturedProviderResponse | undefined): string | undefined {
+  if (captured === undefined) return undefined;
+  try {
+    const { error } = JSON.parse(captured.bodyText) as { error?: unknown };
+    return isRecord(error) && typeof error.code === "string" ? error.code : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Keep hosted Dari's own refusal on a failure, so a gateway connected to it
  * answers the client with hosted's status and words rather than wrapping

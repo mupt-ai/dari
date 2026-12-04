@@ -48,6 +48,16 @@ type Settings struct {
 	// generated once (EnsureIdentity) and kept across modes.
 	GatewayID     string `json:"gateway_id,omitempty"`
 	EncryptionKey string `json:"encryption_key,omitempty"`
+	// LinkURL, LinkDeviceToken, LinkRelayURL, and LinkUserEmail are what
+	// pairing this computer to Dari Link saved: the service it paired with,
+	// the credential the gateway serves Link requests with, where it
+	// connects, and whose computer it is. LinkPaused stops it serving Link
+	// without unpairing.
+	LinkURL         string `json:"link_url,omitempty"`
+	LinkDeviceToken string `json:"link_device_token,omitempty"`
+	LinkRelayURL    string `json:"link_relay_url,omitempty"`
+	LinkUserEmail   string `json:"link_user_email,omitempty"`
+	LinkPaused      bool   `json:"link_paused,omitempty"`
 	// Hosted connects the local gateway to hosted Dari for this start only:
 	// it syncs its plans and Activity there and forwards what it cannot
 	// serve. Never saved; nil starts it unconnected.

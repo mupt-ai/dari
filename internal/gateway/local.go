@@ -299,17 +299,31 @@ func command(settings Settings, out io.Writer) (*exec.Cmd, error) {
 	if settings.Hosted != nil {
 		// A connected gateway serves the user's hosted routers on its plans
 		// and hosted keys; local-mode routing settings do not apply.
-		hostname, _ := os.Hostname()
 		env["DARI_HOSTED_URL"] = settings.Hosted.URL
 		env["DARI_HOSTED_API_KEY"] = settings.Hosted.Key
 		env["DARI_GATEWAY_ID"] = settings.GatewayID
-		env["DARI_GATEWAY_NAME"] = hostname
+		env["DARI_GATEWAY_NAME"] = ComputerName()
 	} else {
 		if settings.AutoRoutingKey != "" {
 			env["DARI_AUTO_ROUTING_API_KEY"] = settings.AutoRoutingKey
 		}
 		for name, value := range settings.ProviderKeys {
 			env[name] = value
+		}
+	}
+	// Link requests for this computer's plans reach it over the relay its
+	// pairing named, with the device token, which wins over a signed-in key.
+	// A paused computer does not connect.
+	if !settings.LinkPaused {
+		if relay := linkRelayURL(settings); relay != "" {
+			env["DARI_LINK_RELAY_URL"] = relay
+			env["DARI_LINK_DEVICE_TOKEN"] = settings.LinkDeviceToken
+			env["DARI_GATEWAY_VERSION"] = InstalledVersion()
+			if settings.Hosted == nil {
+				// Not signed in: a paired computer still has an identity.
+				env["DARI_GATEWAY_ID"] = settings.GatewayID
+				env["DARI_GATEWAY_NAME"] = ComputerName()
+			}
 		}
 	}
 	cmd := exec.Command(p.binary)
@@ -329,6 +343,18 @@ func command(settings Settings, out io.Writer) (*exec.Cmd, error) {
 	cmd.Stdout = out
 	cmd.Stderr = out
 	return cmd, nil
+}
+
+// ComputerName is what this computer is called to its user, such as
+// "Ada's MacBook Air" on macOS, else its hostname.
+func ComputerName() string {
+	if out, err := exec.Command("scutil", "--get", "ComputerName").Output(); err == nil {
+		if name := strings.TrimSpace(string(out)); name != "" {
+			return name
+		}
+	}
+	hostname, _ := os.Hostname()
+	return hostname
 }
 
 // Start runs the local gateway in the background, detached from this process.
@@ -397,14 +423,29 @@ func clearRunning() {
 }
 
 // fingerprint is what a gateway start depends on beyond its binary: whether
-// it is connected, and to which account and gateway ID. A hash, so the
+// it is connected or serving Link, and to which account and gateway ID. A hash, so the
 // hosted key is never written down again.
 func fingerprint(settings Settings) string {
+	link := ""
+	if relay := linkRelayURL(settings); relay != "" && !settings.LinkPaused {
+		sum := sha256.Sum256([]byte(relay + "\n" + settings.LinkDeviceToken + "\n" + settings.GatewayID))
+		link = "+link:" + hex.EncodeToString(sum[:8])
+	}
 	if settings.Hosted == nil {
-		return "local"
+		return "local" + link
 	}
 	sum := sha256.Sum256([]byte(settings.Hosted.URL + "\n" + settings.Hosted.Key + "\n" + settings.GatewayID))
-	return "connected:" + hex.EncodeToString(sum[:8])
+	return "connected:" + hex.EncodeToString(sum[:8]) + link
+}
+
+// linkRelayURL is where this gateway connects to serve Link, "" when it does
+// not: the relay a paired computer's pairing named. A connected gateway that
+// is not paired looks its relay up from hosted Dari itself.
+func linkRelayURL(settings Settings) string {
+	if settings.LinkDeviceToken != "" {
+		return settings.LinkRelayURL
+	}
+	return ""
 }
 
 func fingerprintPath(p localPaths) string {

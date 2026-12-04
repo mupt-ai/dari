@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 
-import { handleLinkRequest, pkceChallenge } from "./endpoints.js";
+import { handleLinkRequest, linkUserCookie, pkceChallenge } from "./endpoints.js";
 import { parseGatewayConfig } from "../self_host/config.js";
 import { SqliteLinkStore } from "./sqlite_store.js";
 import { createSelfHostedPlatform } from "../self_host/platform.js";
@@ -14,7 +14,7 @@ import { SessionPinStore } from "../self_host/session_pin_store.js";
 import { SubscriptionStore } from "../self_host/subscriptions/index.js";
 import { fakeFetch, jsonResponse } from "../self_host/subscriptions/test_support.js";
 import { addTestApp, approveTestGrant } from "./test_support.js";
-import type { LinkEvent, LinkSignIn } from "../platform/platform.js";
+import type { LinkApprovalPage, LinkConnect, LinkDevice, LinkEvent, LinkPlanAdded, LinkSignIn, LinkSubscription } from "../platform/platform.js";
 import { HttpError } from "../http/errors.js";
 import { ActivityStore } from "../self_host/activity_store.js";
 
@@ -23,11 +23,13 @@ const REDIRECT_URI = "http://127.0.0.1:9999/callback";
 
 // A gateway whose provider sign-ins answer from `responses`, and a browser
 // that keeps the approval page's cookies; with `signIn`, a platform whose
-// users sign in with an account. `request` adds to the authorize request.
+// users sign in with an account. `request` adds to the authorize request, and
+// `approval` replaces what the platform's pages do.
 function gateway(
   responses: Array<() => Response>,
   signIn?: LinkSignIn,
   request: Record<string, string> = {},
+  approval: Partial<LinkApprovalPage> = {},
 ) {
   const db = new Database(":memory:");
   const secrets = new SecretBox([randomBytes(32)]);
@@ -53,7 +55,7 @@ function gateway(
   const track = (event: LinkEvent) => { events.push(event); };
   const withSignIn = (signIn: LinkSignIn | undefined) => ({
     ...selfHosted,
-    link: { ...selfHosted.link!, approval: { ...selfHosted.link!.approval, track, ...(signIn === undefined ? {} : { signIn }) } },
+    link: { ...selfHosted.link!, approval: { ...selfHosted.link!.approval, ...approval, track, ...(signIn === undefined ? {} : { signIn }) } },
   });
   let platform = withSignIn(signIn);
   const app = addTestApp(links, "Notes App", [REDIRECT_URI], false);
@@ -77,6 +79,11 @@ function gateway(
     }
     return response;
   };
+  const visit = async () => {
+    const open = () => send(new Request(`${BASE}/v1/link/authorize?${new URLSearchParams(params)}`));
+    const response = await open();
+    return response.status === 303 ? await open() : response;
+  };
   return {
     subscriptions,
     links,
@@ -85,12 +92,14 @@ function gateway(
     // The same gateway with a sign-in added or taken away.
     setSignIn: (next: LinkSignIn | undefined) => { platform = withSignIn(next); },
     get: async (path: string) => await send(new Request(`${BASE}${path}`)),
-    // The approval page as the browser lands on it, following its own redirect.
-    page: async () => {
-      const open = () => send(new Request(`${BASE}/v1/link/authorize?${new URLSearchParams(params)}`));
-      const response = await open();
-      return await (response.status === 303 ? await open() : response).text();
+    // The browser is this user's, as after a first plan made them one.
+    signInAs: (subject: string) => {
+      const [name, value] = linkUserCookie(selfHosted.link!.approval.sessionSecret(), subject).split("=");
+      cookies.set(name!, value!);
     },
+    // The approval page as the browser lands on it, following its own redirect.
+    visit,
+    page: async () => await (await visit()).text(),
     // Pairs repeat a field, as several ticked plans do.
     submit: async (form: Record<string, string> | Array<[string, string]>, headers: Record<string, string> = {}) =>
       await send(new Request(`${BASE}/v1/link/authorize`, {
@@ -99,6 +108,8 @@ function gateway(
         body: new URLSearchParams(Array.isArray(form) ? [...Object.entries(params), ...form] : { ...params, ...form }),
       })),
     connections: async () => await (await send(new Request(`${BASE}/v1/link/connections`))).text(),
+    addPlan: async (form: Record<string, string>) =>
+      await send(new Request(`${BASE}/v1/link/connections/add`, { method: "POST", body: new URLSearchParams(form) })),
     manage: async (form: Record<string, string>) =>
       await send(new Request(`${BASE}/v1/link/connections`, { method: "POST", body: new URLSearchParams(form) })),
     // The management API, with the gateway key.
@@ -109,18 +120,15 @@ function gateway(
 
 // Link offers only API keys: `plans=supported` and `plans=api_key` offer
 // every key, and any plan kind is refused, naming what Link offers.
-test("an app may ask for supported plans or API keys, and no plan kind", async () => {
-  for (const plans of ["supported", "api_key"]) {
+test("a self-hosted gateway offers only API keys, whatever plans the app asks for", async () => {
+  for (const plans of ["supported", "api_key", "supported openai_codex"]) {
     const browser = gateway([], undefined, { plans });
     expect(await browser.page()).toContain("Add the API key you already have.");
     const select = await (await browser.submit({ decision: "select" })).text();
     expect(select).not.toContain('name="connect"');
     expect(select).toContain('name="key" value="openai"');
   }
-  for (const plans of ["vercel_token_pass", "opencode_go", "anthropic_claude_code", "supported openai_codex"]) {
-    const refused = await gateway([], undefined, { plans }).page();
-    expect(refused).toContain("Dari Link offers only API keys.");
-  }
+  expect(await gateway([], undefined, { plans: "not_a_plan" }).page()).toContain("plans lists the kinds to offer");
 });
 
 // A self-hosted gateway needs no account: the user adds a key and allows the
@@ -132,10 +140,9 @@ test("a new user adds a key, then allows the app", async () => {
   expect(await browser.page()).toContain("Notes App Uses Dari To Connect Your AI API Keys");
   const select = await (await browser.submit({ decision: "select" })).text();
   expect(select).not.toContain('name="connect"');
-  // A form naming a plan only goes back to where the user stands.
+  // A form naming a plan starts nothing: this gateway connects none.
   for (const kind of ["vercel_token_pass", "opencode_go"]) {
-    const back = await browser.submit({ connect: kind });
-    expect(back.headers.get("location")).toStartWith("/v1/link/authorize?");
+    expect(await (await browser.submit({ connect: kind })).text()).not.toContain("Sign In To");
     expect(browser.cookies.size).toBe(0);
   }
   expect((await browser.submit({ decision: "add_key", key_provider: "openrouter", api_key: "sk-or-mine" })).status).toBe(303);
@@ -491,4 +498,232 @@ test("a browser Link remembered before it had accounts signs in", async () => {
   expect(await browser.page()).toContain("Notes App Uses Dari To Connect Your AI API Keys");
   expect(new URL((await browser.submit({ decision: "select" })).headers.get("location")!).pathname).toBe("/link/sign-in");
   expect(await browser.connections()).toContain('value="sign_in"');
+});
+
+// A platform that keeps some plans on its users' computers, as hosted Dari
+// does: `computers` are the user's, and a sign-in for a plan that lives on
+// one starts only with one online. `connected` is what the sign-in under way
+// came to; null while the provider still waits on the user.
+function computerPlatform() {
+  const macbook: LinkDevice = { id: "gw_mac", name: "Ada's MacBook", online: true };
+  const state = {
+    computers: [] as LinkDevice[],
+    plans: [] as LinkSubscription[],
+    connected: null as LinkPlanAdded | null,
+    // A relay that cannot be reached fails every start.
+    down: false,
+    pairings: 0,
+    completions: [] as string[],
+    removed: [] as string[],
+  };
+  const approval = {
+    connectable: ["openai_codex", "anthropic_claude_code"] as const,
+    subscriptions: async () => state.plans,
+    devices: async () => state.computers,
+    pairDevice: async () => {
+      state.pairings += 1;
+      const code = `K7Q-4X${state.pairings}`;
+      return {
+        code,
+        expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+        appUrl: `dari://pair?code=${code}&url=https%3A%2F%2Frouting.test`,
+        downloadUrl: "https://dari.test/download/mac",
+        command: `curl -fsSL https://dari.test/install.sh | bash -s -- --pair ${code}`,
+      };
+    },
+    startConnect: async (kind: string): Promise<LinkConnect> => {
+      if (state.down) throw new HttpError(503, "The relay is down.", "link_relay_unavailable");
+      const device = state.computers.find((computer) => computer.online);
+      if (device === undefined) {
+        throw state.computers.length === 0
+          ? new HttpError(409, "Pair a computer first.", "link_device_required")
+          : new HttpError(409, "Your computer is offline.", "link_device_offline");
+      }
+      return { session: `session-${kind}`, authorizationUrl: `https://provider.test/sign-in/${kind}`, userCode: null, onDevice: { device } };
+    },
+    completeConnect: async (_subject: string | null, _session: string, response: string) => {
+      state.completions.push(response);
+      return state.connected;
+    },
+    removeDevice: async (_subject: string, deviceId: string) => {
+      state.removed.push(deviceId);
+      state.computers = state.computers.filter((computer) => computer.id !== deviceId);
+      return true;
+    },
+  };
+  const browser = gateway([], undefined, {}, approval);
+  browser.signInAs("usr_ada");
+  return { browser, state, macbook };
+}
+
+const claudeOnMacbook = (device: LinkDevice): LinkSubscription => ({
+  id: "ldp_claude",
+  provider: "anthropic_claude_code",
+  name: "Claude",
+  label: null,
+  accountEmail: "ada@example.com",
+  unavailableUntil: null,
+  usage: [],
+  device,
+});
+
+// A ChatGPT plan lives on the user's computer. With none paired, the page
+// shows how to get Dari there and the code that pairs it, and asks again by
+// itself; once the computer is online the sign-in runs there, and the plan it
+// connects is the user's to share.
+test("a plan on the user's computer waits for Dari there, then signs in on it", async () => {
+  const { browser, state, macbook } = computerPlatform();
+  expect((await browser.submit({ connect: "openai_codex" })).status).toBe(303);
+  const pairing = await browser.visit();
+  const pair = await pairing.text();
+  expect(pair).toContain("Get Dari For Mac");
+  expect(pair).toContain('<p class="code">K7Q-4X1</p>');
+  expect(pair).toContain('href="dari://pair?code=K7Q-4X1&amp;url=https%3A%2F%2Frouting.test"');
+  expect(pair).toContain('href="https://dari.test/download/mac"');
+  expect(pair).toContain('data-copy="curl -fsSL https://dari.test/install.sh | bash -s -- --pair K7Q-4X1"');
+  // The page asks for itself again, and may: nothing else on it can call out.
+  const mark = pairing.headers.get("x-dari-link-page")!;
+  expect(pair).toContain(`!== "${mark}"`);
+  expect(pairing.headers.get("content-security-policy")).toContain("connect-src 'self'");
+
+  // Asked again with nothing changed, it is the same page with the same code,
+  // also through a failure that may pass, and while the computer it paired
+  // has yet to come online.
+  expect((await browser.visit()).headers.get("x-dari-link-page")).toBe(mark);
+  state.down = true;
+  const logged = console.error;
+  console.error = () => {};
+  try {
+    expect((await browser.visit()).status).toBe(503);
+  } finally {
+    console.error = logged;
+  }
+  state.down = false;
+  state.computers = [{ ...macbook, online: false }];
+  expect((await browser.visit()).headers.get("x-dari-link-page")).toBe(mark);
+  expect(state.pairings).toBe(1);
+
+  // Online: the sign-in starts there, and the page waits on it without a box to paste into.
+  state.computers = [macbook];
+  const waiting = await browser.visit();
+  const wait = await waiting.text();
+  expect(wait).toContain("Finish Signing In On Ada&#39;s MacBook");
+  expect(wait).toContain('href="https://provider.test/sign-in/openai_codex"');
+  expect(wait).not.toContain("authorization_response");
+  expect(waiting.headers.get("x-dari-link-page")).not.toBe(mark);
+  expect(waiting.headers.get("x-dari-link-page")).not.toBeNull();
+
+  // Each ask is whether the computer finished; once it has, the plan is there to share.
+  state.plans = [{ ...claudeOnMacbook(macbook), id: "ldp_chatgpt", provider: "openai_codex", name: "ChatGPT" }];
+  state.connected = { subject: "usr_ada", credentialId: "ldp_chatgpt" };
+  const choose = await browser.page();
+  expect(state.completions).toEqual(["", ""]);
+  expect(choose).toContain("Share With Notes App");
+  expect(choose).toContain('name="credential_id" value="ldp_chatgpt" checked');
+  expect(choose).toContain("ada@example.com &middot; On Ada&#39;s MacBook");
+  expect(browser.events.filter((event) => event.name.startsWith("link.plan_connect")).map((event) => event.name))
+    .toEqual(["link.plan_connect_started", "link.plan_connected"]);
+});
+
+// A paired computer that is off: the page names it and waits, and the user
+// can pair another instead.
+test("a plan whose computer is offline waits for it, or for another the user pairs", async () => {
+  const { browser, state, macbook } = computerPlatform();
+  state.computers = [{ ...macbook, online: false }];
+  await browser.submit({ connect: "anthropic_claude_code" });
+  const offline = await browser.visit();
+  const text = await offline.text();
+  expect(text).toContain("Your Mac Is Offline");
+  expect(text).toContain("Open Dari on <strong>Ada&#39;s MacBook</strong> to connect Claude.");
+  expect(offline.headers.get("x-dari-link-page")).not.toBeNull();
+  expect(state.pairings).toBe(0);
+
+  expect((await browser.submit({ decision: "pair" })).status).toBe(303);
+  expect(await browser.page()).toContain('<p class="code">K7Q-4X1</p>');
+
+  // Claude's sign-in gives a code to paste back, wherever the plan is kept:
+  // the page takes it, and asks nothing of the provider until it has one.
+  state.computers = [macbook];
+  const signIn = await browser.visit();
+  const paste = await signIn.text();
+  expect(paste).toContain("Sign In To Claude");
+  expect(paste).toContain("Your plan stays on Ada&#39;s MacBook.");
+  expect(paste).toContain('name="authorization_response"');
+  expect(signIn.headers.get("x-dari-link-page")).toBeNull();
+  expect(state.completions).toEqual([]);
+  state.connected = { subject: "usr_ada", credentialId: "ldp_claude" };
+  expect((await browser.submit({ decision: "complete", authorization_response: "code#state" })).status).toBe(303);
+  expect(state.completions).toEqual(["code#state"]);
+});
+
+// The user sees which computer each plan is on, and that one is offline; an
+// offline plan can still be shared. Their computers are theirs to remove.
+test("the pages name each plan's computer, mark an offline one, and remove a computer", async () => {
+  const { browser, state, macbook } = computerPlatform();
+  const off = { ...macbook, online: false };
+  state.computers = [off];
+  state.plans = [claudeOnMacbook(off)];
+  const choose = await browser.page();
+  expect(choose).toContain('<strong>Claude <span class="badge">Offline</span></strong>');
+  expect(choose).toContain("ada@example.com &middot; On Ada&#39;s MacBook");
+  expect(choose).toContain('name="credential_id" value="ldp_claude" checked');
+
+  const connections = await browser.connections();
+  expect(connections).toContain("Your Computers");
+  expect(connections).toContain('<strong>Ada&#39;s MacBook</strong><small>1 plan</small></span><span class="badge">Offline</span>');
+  state.computers = [macbook];
+  state.plans = [claudeOnMacbook(macbook)];
+  const online = await browser.connections();
+  expect(online).toContain('<span class="badge ok">Online</span>');
+  expect(online).not.toContain('<span class="badge">Offline</span>');
+
+  // Removing asks first, and needs the user's form token.
+  const csrf = /name="csrf" value="([^"]+)"/.exec(online)![1]!;
+  const confirm = await (await browser.manage({ decision: "remove_device", device_id: "gw_mac", csrf })).text();
+  expect(confirm).toContain("Remove This Computer");
+  expect(confirm).toContain("Ada&#39;s MacBook");
+  await browser.manage({ decision: "remove_device_confirmed", device_id: "gw_mac", csrf: "forged" });
+  expect(state.removed).toEqual([]);
+  const removed = await browser.manage({ decision: "remove_device_confirmed", device_id: "gw_mac", csrf });
+  expect(removed.headers.get("location")).toBe("/v1/link/connections#plans-and-keys");
+  expect(state.removed).toEqual(["gw_mac"]);
+});
+
+// Dari on the user's computer opens this page to add a plan there, for no app
+// yet: the same steps, ending on the connections page with the plan listed.
+test("a signed-in user adds a plan of their own from the connections page", async () => {
+  const { browser, state, macbook } = computerPlatform();
+  state.computers = [macbook];
+  const add = "/v1/link/connections/add";
+  const select = await (await browser.get(add)).text();
+  expect(select).toContain("Add A Plan");
+  expect(select).toContain('name="connect" value="openai_codex"');
+  const csrf = /name="csrf" value="([^"]+)"/.exec(select)![1]!;
+  const post = (form: Record<string, string>) => browser.addPlan(form);
+
+  // A forged form starts nothing.
+  await post({ connect: "openai_codex", csrf: "forged" });
+  expect(browser.cookies.has("dari_link_connect")).toBe(false);
+  const started = await post({ connect: "openai_codex", csrf });
+  expect(started.headers.get("location")).toBe(add);
+  // The sign-in is this page's: an app that asks does not pick it up.
+  expect(await browser.page()).not.toContain("Finish Signing In");
+  expect(await (await browser.get(add)).text()).toContain("Finish Signing In On Ada&#39;s MacBook");
+
+  state.plans = [{ ...claudeOnMacbook(macbook), id: "ldp_chatgpt", provider: "openai_codex", name: "ChatGPT" }];
+  state.connected = { subject: "usr_ada", credentialId: "ldp_chatgpt" };
+  const done = await browser.get(add);
+  expect(done.headers.get("location")).toBe("/v1/link/connections#plans-and-keys");
+  const connections = await browser.connections();
+  expect(connections).toContain("ada@example.com &middot; On Ada&#39;s MacBook");
+  expect(connections).toContain(`href="${add}"`);
+
+  // A user with no plans, computers or apps still finds the way to add one.
+  state.plans = [];
+  state.computers = [];
+  expect(await browser.connections()).toContain(`href="${add}"`);
+
+  // No one signed in: nothing is offered.
+  browser.cookies.clear();
+  expect((await browser.get(add)).headers.get("location")).toBe("/v1/link/connections");
 });

@@ -207,16 +207,16 @@ var (
 	removeLoginItem  = gateway.RemoveLoginItem
 )
 
-// syncLoginItem keeps this computer's gateway starting at login while an
-// agent set up to run directly routes through it, and stops that once none
-// does: after a removal, or a switch to a self-hosted gateway, which runs
+// syncLoginItem keeps this computer's gateway running while an agent set up
+// to run directly routes through it or the computer is paired to Dari Link,
+// and stops that once neither holds: after a removal, or a switch to a self-hosted gateway, which runs
 // elsewhere. A set-up agent has no launcher to start the gateway.
 func syncLoginItem(ctx context.Context, stderr io.Writer) {
 	selfHosted, err := selfHostedGateway()
 	if err != nil {
 		return
 	}
-	if selfHosted || len(setUpAgents(ctx)) == 0 {
+	if selfHosted || (len(setUpAgents(ctx)) == 0 && !linkPaired()) {
 		if removed, _ := removeLoginItem(); removed {
 			agentStep(stderr, "This computer's gateway no longer starts when you log in")
 		}
@@ -234,6 +234,12 @@ func syncLoginItem(ctx context.Context, stderr io.Writer) {
 	if added {
 		agentStep(stderr, "This computer's gateway now starts when you log in, so agents run directly find it running")
 	}
+}
+
+// linkPaired reports whether this computer is paired to Dari Link.
+func linkPaired() bool {
+	settings, _, err := gateway.Load()
+	return err == nil && settings.LinkDeviceToken != ""
 }
 
 func moveAgentSetup(ctx context.Context, name string, cli, desktop bool, stdin io.Reader, stderr io.Writer) error {

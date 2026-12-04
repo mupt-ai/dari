@@ -66,6 +66,9 @@ export type LinkPlan = {
   plan: string;
   label: string;
   account_email: string | null;
+  // For a plan kept on one of the user's computers: which, and whether it is
+  // online. The plan serves only while it is.
+  device?: { id: string; name: string; online: boolean };
   unavailable_until: string | null;
   // Quota windows the plan last reported, shortest first; empty when unknown.
   usage: Array<{ window_minutes: number; utilization: number; resets_at: string; model_family?: "fable" }>;

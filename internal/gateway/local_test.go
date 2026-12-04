@@ -206,3 +206,64 @@ func TestConnectedCommandSyncsToHostedAndRestartsOnChange(t *testing.T) {
 		t.Fatalf("identity not saved: %+v %v", saved, err)
 	}
 }
+
+// A paired computer serves Link over its pairing's relay with its device
+// token, signed in or not; a signed-in one that is not paired is left to look
+// its relay up itself; a paused one connects to no relay. Each change
+// restarts it.
+func TestCommandServesLinkOverTheRelay(t *testing.T) {
+	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
+	base := Settings{Mode: ModeHosted, LocalKey: "dgw_local"}
+	if err := EnsureIdentity(&base); err != nil {
+		t.Fatal(err)
+	}
+	paired := base
+	paired.LinkDeviceToken, paired.LinkRelayURL = "ldv_secret", "https://relay.example"
+	signedIn := base
+	signedIn.Hosted = &Hosted{URL: "https://routing.example", Key: "dari_routing"}
+	both := paired
+	both.Hosted = signedIn.Hosted
+	paused := paired
+	paused.LinkPaused = true
+	envOf := func(settings Settings) string {
+		cmd, err := command(settings, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(cmd.Env, "\n")
+	}
+	for name, test := range map[string]struct {
+		settings  Settings
+		want, not []string
+	}{
+		"paired, not signed in": {paired, []string{"DARI_LINK_RELAY_URL=https://relay.example", "DARI_LINK_DEVICE_TOKEN=ldv_secret", "DARI_GATEWAY_ID=" + base.GatewayID, "DARI_GATEWAY_NAME="}, []string{"DARI_HOSTED_URL"}},
+		"signed in":             {signedIn, []string{"DARI_HOSTED_API_KEY=dari_routing"}, []string{"DARI_LINK_RELAY_URL", "DARI_LINK_DEVICE_TOKEN"}},
+		"paired and signed in":  {both, []string{"DARI_LINK_RELAY_URL=https://relay.example", "DARI_LINK_DEVICE_TOKEN=ldv_secret", "DARI_HOSTED_API_KEY=dari_routing"}, nil},
+		"paused":                {paused, nil, []string{"DARI_LINK_RELAY_URL", "DARI_LINK_DEVICE_TOKEN"}},
+		"neither":               {base, nil, []string{"DARI_LINK_RELAY_URL"}},
+	} {
+		env := envOf(test.settings)
+		for _, want := range test.want {
+			if !strings.Contains(env, want) {
+				t.Errorf("%s: env lacks %s", name, want)
+			}
+		}
+		for _, not := range test.not {
+			if strings.Contains(env, not) {
+				t.Errorf("%s: env has %s", name, not)
+			}
+		}
+	}
+	prints := map[string]bool{}
+	for _, settings := range []Settings{base, paired, paused, signedIn, both} {
+		print := fingerprint(settings)
+		if strings.Contains(print, "ldv_secret") {
+			t.Fatalf("fingerprint holds the token: %q", print)
+		}
+		prints[print] = true
+	}
+	// Pausing returns to the unpaired gateway; every other change restarts it.
+	if len(prints) != 4 || fingerprint(paused) != fingerprint(base) {
+		t.Fatalf("fingerprints do not follow Link settings: %v", prints)
+	}
+}

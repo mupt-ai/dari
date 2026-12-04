@@ -81,8 +81,9 @@ test("http redirect URIs are allowed only on loopback and the hosts the gateway 
 
 // A plan lists the models it has an offering of, whoever makes them: an
 // OpenCode Go plan has none of its own, and a model two plans run is listed
-// under both.
-test("a plan lists the models it runs for other makers", async () => {
+// under both. A plan on the user's computer names it, so the app can say why
+// it is not serving.
+test("a plan lists the models it runs for other makers, and the computer it is on", async () => {
   const subscription = (id: string, provider: string) => ({
     id,
     provider,
@@ -102,7 +103,7 @@ test("a plan lists the models it runs for other makers", async () => {
       budget: [],
       spend: [],
       subscriptions: [
-        subscription("sub_go", "opencode_go"),
+        { ...subscription("sub_go", "opencode_go"), device: { id: "gw_mac", name: "Ada's MacBook", online: false } },
         subscription("sub_pass", "vercel_token_pass"),
         { ...subscription("key_fw", "fireworks"), apiKeyProvider: "fireworks" },
       ],
@@ -118,12 +119,14 @@ test("a plan lists the models it runs for other makers", async () => {
     platform,
   );
   expect(response.status).toBe(200);
-  const body = (await response.json()) as { plans: Array<{ id: string; models: Array<{ id: string }> }>; models: Array<{ id: string }> };
+  const body = (await response.json()) as { plans: Array<{ id: string; device?: unknown; models: Array<{ id: string }> }>; models: Array<{ id: string }> };
   const plan = (id: string) => body.plans.find((entry) => entry.id === id)!;
   const models = (id: string) => plan(id).models.map((model) => model.id);
   expect(models("sub_go")).toEqual(["dari/model/zai-org/GLM-5.3", "dari/model/moonshotai/Kimi-K3"]);
   // Token Pass runs GLM and Kimi K3 too: each is listed under every plan that runs it.
   expect(models("sub_pass")).toEqual(["dari/model/zai-org/GLM-5.3", "dari/model/moonshotai/Kimi-K3"]);
+  expect(plan("sub_go").device).toEqual({ id: "gw_mac", name: "Ada's MacBook", online: false });
+  expect(plan("sub_pass").device).toBeUndefined();
   // A key lists its own provider's models, none of which Fireworks makes.
   expect(models("key_fw")).toEqual([]);
   expect(body.models.map((model) => model.id)).toEqual(any.map((model) => `dari/model/${model}`));

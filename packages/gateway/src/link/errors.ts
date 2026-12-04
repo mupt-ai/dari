@@ -19,6 +19,8 @@
      allowed it in a window (per five hours or per week), or the plans and
      keys that serve the request are at the limits the user set for the app;
      `resets_at` (and Retry-After) says when it serves again.
+   - `link_device_offline`: the plans that can serve the request live on the
+     user's computers, and none of those is online; the user opens Dari there.
    - `model_not_granted`: no granted plan serves the model the request named,
      or any model the router lists. */
 
@@ -33,6 +35,7 @@ import type { LinkUnavailable, ResolvedRouter, SubscriptionKind } from "../types
 export const LINK_GRANT_ERROR_CODES = [
   "subscription_exhausted",
   "grant_budget_exhausted",
+  "link_device_offline",
   "model_not_granted",
 ] as const;
 
@@ -79,6 +82,16 @@ export function plansExhausted(plans: readonly SubscriptionKind[], resetsAt: Dat
     code: "subscription_exhausted",
     message: `The ${names(plans)} subscriptions this Dari Link grant may use are at their usage limits.${until}`,
     resets_at: resetsAt?.toISOString() ?? null,
+  };
+}
+
+/** The granted plans that can serve live on these computers, none of them online. */
+export function devicesOffline(computers: readonly string[]): LinkUnavailable {
+  const which = [...new Set(computers)].join(" and ");
+  const are = computers.length > 1 ? "are" : "is";
+  return {
+    code: "link_device_offline",
+    message: `${which} ${are} offline; open Dari on it to serve this Dari Link grant's plans.`,
   };
 }
 
@@ -177,8 +190,9 @@ export function linkNothingServed(
 
 // Of several reasons, the one that says most: a plan at its own usage limit
 // is back soonest, a plan or key at the user's limit next, and a plan that
-// serves only another client never serves this one.
-const LINK_UNAVAILABLE_ORDER: readonly string[] = ["subscription_exhausted", "grant_budget_exhausted"];
+// serves only another client never serves this one. A computer that is offline
+// has no time it is back.
+const LINK_UNAVAILABLE_ORDER: readonly string[] = ["subscription_exhausted", "grant_budget_exhausted", "link_device_offline"];
 
 export function mostTelling<T extends { code?: string }>(causes: readonly T[]): T | undefined {
   const rank = (cause: T) => {

@@ -24,8 +24,9 @@ const plan = (id: string, provider: string, apiKeyProvider?: string): LinkSubscr
 });
 
 // A platform whose one user, behind `KEY`, has an OpenAI and an Anthropic key,
-// and a Vercel Token Pass, a Claude and an OpenCode Go plan Link never offers,
-// and whose analytics receive `events`.
+// a ChatGPT plan on their computer, and a Vercel Token Pass, a Claude and an
+// OpenCode Go plan stored elsewhere that Link never offers, and whose
+// analytics receive `events`.
 function platform() {
   const events: LinkEvent[] = [];
   const store = new SqliteLinkStore(new Database(":memory:"));
@@ -35,6 +36,7 @@ function platform() {
     plan("key_anthropic", "api_key", "anthropic"),
     plan("sub_claude", "anthropic_claude_code"),
     plan("sub_go", "opencode_go"),
+    { ...plan("ldp_chatgpt", "openai_codex"), device: { id: "gw_ada", name: "Ada's MacBook", online: true } },
   ];
   const users = {
     async manager(apiKey: string) {
@@ -177,11 +179,13 @@ test("analytics hear of a connection when its app exchanges the code, and of who
   ]);
 });
 
-// Link lists, grants, and serves only API keys: Dari holds no subscription
-// plans, so no plan the user has elsewhere is ever one of them.
-test("Link offers only API keys", async () => {
+// Link lists, grants, and serves API keys and the plans on the user's
+// computers: a plan stored anywhere else is never one of them.
+test("Link offers API keys and the plans on the user's computers", async () => {
   const { link } = platform();
-  expect((await link.plans(KEY)).map((entry) => entry.id)).toEqual(["key_openai", "key_anthropic"]);
+  expect((await link.plans(KEY)).map((entry) => entry.id)).toEqual(["key_openai", "key_anthropic", "ldp_chatgpt"]);
+  const endpoint = await link.createEndpoint({ apiKey: KEY, name: "Mine", credentialIds: ["ldp_chatgpt"], limits: [] });
+  expect(endpoint.grant.credentialIds).toEqual(["ldp_chatgpt"]);
   for (const credential of ["sub_pass", "sub_claude", "sub_go"]) {
     expect(await codeOf(() => link.createEndpoint({ apiKey: KEY, name: "Mine", credentialIds: [credential], limits: [] })))
       .toBe("invalid_request");

@@ -1,5 +1,5 @@
 /* Dari Link: OAuth 2.0 authorization code grants with PKCE (S256) that let an
-   app send one user's requests on the API keys the user chose. The
+   app send one user's requests on the subscriptions the user chose. The
    gateway serves the protocol, the approval page, and the connections page
    on every platform; the platform (GatewayPlatform.link, made by
    link/service.ts) stores apps, grants, and tokens, and says who its users
@@ -43,6 +43,14 @@
                                  limits, shares more with it or disconnects
                                  it, and removes plans
    - POST /v1/link/connections   each of those changes
+   - GET  /v1/link/connections/add  the user adds a plan or key of their own,
+                                 for no app yet, in the approval page's steps
+   - POST /v1/link/connections/add  each of those steps
+
+   A plan Dari may not hold (Claude, ChatGPT, Grok, Meta Muse, OpenCode Go)
+   lives on the user's own computer, in the Dari app there. Connecting one
+   with no computer paired shows how to get the app and the code that pairs
+   it, and waits; with one online, the provider's sign-in runs there.
 
    A confidential client authenticates at the token and revocation endpoints
    with HTTP Basic (`client_id:client_secret`); a public one sends `client_id`
@@ -64,14 +72,17 @@ import { isReasoningEffort, providerForModel } from "@mupt-ai/dari-router/policy
 import { bearerToken } from "../http/auth.js";
 import { errorResponse, HttpError } from "../http/errors.js";
 import { linkUnavailableError, modelNotGranted, noSuchModel, SUBSCRIPTION_PLAN_LABELS } from "./errors.js";
-import { modelSubscriptions } from "../models/subscriptions.js";
+import { DEVICE_PLAN_KINDS, modelSubscriptions } from "../models/subscriptions.js";
 import type {
   GatewayPlatform,
   LinkApp,
   LinkApprovalPage,
   LinkLimit,
   LinkClient,
+  LinkConnect,
   LinkConnection,
+  LinkDevice,
+  LinkDevicePairing,
   LinkEvent,
   LinkEventName,
   LinkPlanAdded,
@@ -80,6 +91,7 @@ import type {
   LinkKeyProvider,
   LinkManagedGrant,
   LinkUsageTotals,
+  LinkUsageWindow,
   LinkPlatform,
   LinkPhoneSignIn,
   LinkSignIn,
@@ -123,14 +135,28 @@ const MAX_TAG_KEY_CHARS = 64;
 const USER_COOKIE = "dari_link_user";
 const USER_SECONDS = 365 * 24 * 60 * 60;
 const ACCOUNT_SECONDS = 30 * 24 * 60 * 60;
+// A provider sign-in under way, for as long as providers keep one open.
+const CONNECT_COOKIE = "dari_link_connect";
+const CONNECT_SECONDS = 15 * 60;
 // A sign-in at the platform under way: the state its ticket must carry.
 const SIGN_IN_COOKIE = "dari_link_sign_in";
 const SIGN_IN_SECONDS = 15 * 60;
 // How long after the platform signed the user in its ticket is good.
 const TICKET_MS = 2 * 60 * 1000;
 const SESSION_PATH = "/v1/link/session";
+// How often the page asks a provider whether the user approved its code.
+const DEVICE_POLL_SECONDS = 5;
+// How often a page waiting on the user's computer asks whether it is there.
+const COMPUTER_POLL_SECONDS = 2;
+// Names what a page shows, so a waiting page can tell when that changed.
+const PAGE_MARK_HEADER = "X-Dari-Link-Page";
 const AUTHORIZE_PATH = "/v1/link/authorize";
 const CONNECTIONS_PATH = "/v1/link/connections";
+// Where a signed-in user adds a plan or key of their own, for no app yet.
+const ADD_PATH = "/v1/link/connections/add";
+// Names, in the connect cookie, a sign-in for a plan that joins no app. No
+// grant has this id.
+const NO_APP = "+";
 // Where the pages' cookies are sent.
 const COOKIE_PATH = "/v1/link/";
 const CALLBACK_SCRIPT_PATH = "/v1/link/callback.js";
@@ -154,10 +180,15 @@ const CHILD_TOKEN_MAX_SECONDS = 12 * 60 * 60;
 const MAX_MODEL_CHARS = 200;
 const MAX_PURPOSE_CHARS = 200;
 const MAX_CHILD_MODELS = 16;
-// An API key, as a kind an app asks for in `plans` and reads on a grant. Link
-// offers only API keys: Dari holds no subscription plans.
+// Every kind of plan an app can ask for: the ones that live on the user's
+// computer, then the Cloud ones hosted Dari holds. The platform says which of
+// them it connects, and in what order (`LinkApprovalPage.connectable`).
+const PLAN_KINDS: readonly SubscriptionKind[] = DEVICE_PLAN_KINDS;
+// An API key, as a kind an app asks for in `plans` and reads on a grant.
 const API_KEY = "api_key";
-// `plans=supported` offers everything Link can: every API key.
+type OfferKind = SubscriptionKind | typeof API_KEY;
+const OFFER_KINDS: readonly OfferKind[] = [...PLAN_KINDS, API_KEY];
+// `plans=supported` offers every plan Link can, and every API key.
 const SUPPORTED = "supported";
 
 export const LINK_ROUTE_PREFIX = "/v1/link/";
@@ -205,6 +236,12 @@ export async function handleLinkRequest(request: Request, platform: GatewayPlatf
     }
     if (pathname === CONNECTIONS_PATH && request.method === "POST") {
       return await connectionsSubmit(link.approval, request, new URLSearchParams(await request.text()));
+    }
+    if (pathname === ADD_PATH && request.method === "GET") {
+      return await addPlan(link.approval, request, null);
+    }
+    if (pathname === ADD_PATH && request.method === "POST") {
+      return await addPlan(link.approval, request, new URLSearchParams(await request.text()));
     }
     if (request.method === "OPTIONS" && (CORS_PATHS.has(pathname) || USAGE_REQUEST_ROUTE.test(pathname))) {
       return withCors(new Response(null, { status: 204 }));
@@ -283,12 +320,19 @@ function planBody(plan: LinkSubscription) {
   return {
     id: plan.id,
     kind: keyFor === undefined ? kind : API_KEY,
-    title: plan.name,
+    title: keyFor === undefined ? KINDS[kind]?.name ?? kind : plan.name,
     ...(keyFor === undefined ? {} : { provider: keyFor }),
     plan: keyFor === undefined ? SUBSCRIPTION_PLAN_LABELS[kind] ?? kind : `${plan.name} API Key`,
     label: planLabel(plan),
     account_email: plan.accountEmail,
+    ...deviceBody(plan),
   };
+}
+
+// For a plan on one of the user's computers: which, and whether it is online
+// to serve.
+function deviceBody(plan: LinkSubscription) {
+  return plan.device === undefined ? {} : { device: { id: plan.device.id, name: plan.device.name, online: plan.device.online } };
 }
 
 // The credential ids a request names: distinct, and not too many.
@@ -969,14 +1013,15 @@ async function grantBody(platform: GatewayPlatform, request: Request, accessToke
         ...planState(subscription, spend, now),
         id: subscription.id,
         kind: keyFor === undefined ? kind : API_KEY,
-        // What to call it on screen: "OpenRouter".
-        title: subscription.name,
+        // What to call it on screen: "Vercel Token Pass", "OpenRouter".
+        title: keyFor === undefined ? KINDS[kind]?.name ?? kind : subscription.name,
         ...(keyFor === undefined ? {} : { provider: keyFor }),
         // A gateway key serves any model named with this prefix; `models` lists none.
         ...(keyFor !== undefined && gatewayFor(keyFor) !== undefined ? { model_prefix: `${keyFor}/` } : {}),
         plan: keyFor === undefined ? SUBSCRIPTION_PLAN_LABELS[kind] ?? kind : `${subscription.name} API Key`,
         label: planLabel(subscription),
         account_email: subscription.accountEmail,
+        ...deviceBody(subscription),
         unavailable_until: subscription.unavailableUntil,
         usage: subscription.usage.map((window) => ({
           ...(window.modelFamily === undefined ? {} : { model_family: window.modelFamily }),
@@ -990,7 +1035,7 @@ async function grantBody(platform: GatewayPlatform, request: Request, accessToke
         monthly_limit_usd: monthlyUsd,
         limit_resets_at: monthlyUsd === null ? null : nextMonthStart(new Date(now)).toISOString(),
         // A key's provider's models; a plan's are the ones it has an offering
-        // of, whoever makes them.
+        // of, whoever makes them (every Vercel Token Pass model is another maker's).
         models: servedModels
           .filter((model) => keyFor === undefined ? modelSubscriptions(model).includes(kind) : providerForModel(model) === keyFor)
           .map(namedModel),
@@ -1190,6 +1235,8 @@ type AuthorizeRequest = {
   // Post the result to the opener instead of redirecting.
   webMessage: boolean;
   codeChallenge: string;
+  // The plan kinds, and `api_key` for API keys, the app asks to connect; null offers every kind.
+  plans: OfferKind[] | null;
   // The providers and gateways whose API keys the app can use; null is every one.
   keyProviders: string[] | null;
   // What the app says it does with the plans, shown beside them.
@@ -1252,9 +1299,9 @@ async function authorizeRequest(link: LinkPlatform, params: URLSearchParams): Pr
   if (scope !== null && scope.trim() !== "" && scope.trim() !== LINK_SCOPE) {
     return badRequest(`The only scope is ${LINK_SCOPE}.`);
   }
-  // Link offers only API keys, so `plans` may ask for nothing else.
-  if (!listParam(params.get("plans")).every((plan) => plan === SUPPORTED || plan === API_KEY)) {
-    return badRequest(`plans lists the kinds to offer: ${SUPPORTED} or ${API_KEY}. Dari Link offers only API keys.`);
+  const plans = [...new Set(listParam(params.get("plans")).flatMap((plan): string[] => plan === SUPPORTED ? [...OFFER_KINDS] : [plan]))];
+  if (!plans.every((plan) => (OFFER_KINDS as readonly string[]).includes(plan))) {
+    return badRequest(`plans lists the kinds to offer: ${SUPPORTED}, or any of ${OFFER_KINDS.join(", ")}.`);
   }
   const keyProviders = listParam(params.get("key_providers"));
   if (!keyProviders.every((provider) => /^[a-z0-9-]{1,64}$/.test(provider))) {
@@ -1275,6 +1322,7 @@ async function authorizeRequest(link: LinkPlatform, params: URLSearchParams): Pr
     state,
     webMessage,
     codeChallenge,
+    plans: plans.length === 0 ? null : plans as OfferKind[],
     keyProviders: keyProviders.length === 0 ? null : keyProviders,
     purpose,
     allowPooling: allowPooling === "true",
@@ -1286,10 +1334,16 @@ async function authorizePage(link: LinkPlatform, request: Request, params: URLSe
   const authorize = await authorizeRequest(link, params);
   if (authorize instanceof Response) return authorize;
   const approval = link.approval;
-  return await homePage(approval, authorize, sessionFrom(request, approval));
+  const session = sessionFrom(request, approval);
+  // On a platform with accounts, only a signed-in user has a provider sign-in under way.
+  const under = session === null && approval.signIn !== undefined
+    ? null
+    : await connectUnderWay(approval, request, approvalFlow(approval, authorize), approvalSteps(approval, request, authorize, session));
+  return under ?? await homePage(approval, authorize, session);
 }
 
-// Where the user stands: choosing among the keys they added, or at the start.
+// Where the user stands without a sign-in under way: choosing among the plans
+// they connected, or at the start.
 async function homePage(approval: LinkApprovalPage, authorize: AuthorizeRequest, session: Session | null): Promise<Response> {
   const current = await grantToUpdate(approval, authorize, session);
   if (current instanceof Response) return current;
@@ -1344,16 +1398,17 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
     track("link.sign_in_started", { method: "dari" });
     return signIn(request, approval.signIn, secret, `${AUTHORIZE_PATH}?${authorizeQuery(authorize)}`);
   }
+  const endConnect = clearCookie(request, CONNECT_COOKIE);
   const decision = form.get("decision");
   if (decision === "deny") {
     track("link.denied", {});
-    return redirect(back, { error: "access_denied" });
+    return redirect(back, { error: "access_denied" }, [endConnect]);
   }
   if (decision === "sign_out") return signOut(request, approval, `${AUTHORIZE_PATH}?${authorizeQuery(authorize)}`);
-  const step = await connectStep(approval, form, approvalFlow(approval, authorize), approvalSteps(approval, request, authorize, session));
+  const step = await connectStep(approval, request, form, approvalFlow(approval, authorize), approvalSteps(approval, request, authorize, session));
   if (step !== null) return step;
   // Anything else goes back to where the user stands.
-  if (decision !== "approve" || session === null) return seeAuthorize(authorize, []);
+  if (decision !== "approve" || session === null) return seeAuthorize(authorize, [endConnect]);
   if (!sameText(form.get("csrf") ?? "", session.csrf)) {
     return page("Approval Expired", `<div class="body"><h1>Approval Expired</h1><p>This approval is no longer valid. Go back to the app and start again.</p></div>`, { status: 403 });
   }
@@ -1392,7 +1447,7 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
       plan_count: credentialIds.length,
       limit_count: limits.length,
     });
-    return redirect(back, { code });
+    return redirect(back, { code }, [endConnect]);
   } catch (error) {
     if (error instanceof HttpError && error.status === 400) {
       return await choosePage(approval, authorize, session, subscriptions, current, error.message);
@@ -1406,8 +1461,10 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
 // a first plan makes the user.
 type ConnectSteps = {
   subject: string | null;
-  // The user's app that the plan joins, on the connections page.
+  // The user's app that the plan joins, on the connections page; `NO_APP`
+  // there for a plan that joins none.
   grantId: string | null;
+  next: (cookies: string[]) => Response;
   added: (plan: LinkPlanAdded) => Promise<Response>;
   // Report a step to analytics; `subject` once a first plan makes the user.
   track: (name: LinkEventName, properties: LinkEvent["properties"], subject?: string) => void;
@@ -1417,32 +1474,45 @@ function approvalSteps(approval: LinkApprovalPage, request: Request, authorize: 
   return {
     subject: session?.subject ?? null,
     grantId: null,
+    next: (cookies) => seeAuthorize(authorize, cookies),
     // The cookie remembers the user a first plan made.
-    added: async (plan) => seeAuthorize(authorize, [userCookie(request, approval, plan.subject)]),
+    added: async (plan) => seeAuthorize(authorize, [userCookie(request, approval, plan.subject), clearCookie(request, CONNECT_COOKIE)]),
     track: (name, properties, subject) => approvalTrack(approval, authorize, subject ?? session?.subject ?? null)(name, properties),
   };
 }
 
-// The steps that add an API key, for an app that asks and for one of the
-// user's apps alike: a key provider's row is its own submit button. Null for a
-// submission that is none of them.
+// The steps that connect a plan or add an API key, for an app that asks and
+// for one of the user's apps alike: a plan's or a key provider's row is its
+// own submit button. Null for a submission that is none of them.
 async function connectStep(
   approval: LinkApprovalPage,
+  request: Request,
   form: URLSearchParams,
   flow: Flow,
   steps: ConnectSteps,
 ): Promise<Response | null> {
+  const endConnect = clearCookie(request, CONNECT_COOKIE);
+  const kind = form.get("connect");
   const decision = form.get("decision");
   const keyProvider = flow.keys.find((provider) => provider.id === (form.get("key") ?? form.get("key_provider")));
   if (form.get("key") !== null && decision === null) {
-    if (keyProvider === undefined) return selectPage(flow, "Choose a provider to add a key for.", true);
+    if (keyProvider === undefined) return selectPage(flow, "Choose a provider to add a key for.", [endConnect], true);
     steps.track("link.plan_connect_started", { plan: API_KEY, key_provider: keyProvider.id });
-    return keyPage(flow, keyProvider);
+    return keyPage(flow, keyProvider, undefined, [endConnect]);
   }
-  if (decision === "select") return selectPage(flow);
-  if (decision === "keys") return selectPage(flow, undefined, true);
+  if (kind !== null) {
+    if (!flow.kinds.includes(kind as SubscriptionKind)) return selectPage(flow, "Choose a subscription to connect.", [endConnect]);
+    return await connectKind(approval, request, flow, steps, { kind: kind as SubscriptionKind, pairing: null }, true);
+  }
+  // From the page that waits on a computer that is offline: pair another.
+  const waiting = deviceWaitFrom(request, approval.sessionSecret(), steps.grantId);
+  if (decision === "pair" && waiting !== null && steps.subject !== null && approval.pairDevice !== undefined) {
+    return steps.next([connectCookie(request, approval, steps, waiting.kind, { wait: true, pairing: await approval.pairDevice(steps.subject) })]);
+  }
+  if (decision === "select") return selectPage(flow, undefined, [endConnect]);
+  if (decision === "keys") return selectPage(flow, undefined, [endConnect], true);
   if (decision === "add_key") {
-    if (keyProvider === undefined) return selectPage(flow, "Choose a provider to add a key for.", true);
+    if (keyProvider === undefined) return selectPage(flow, "Choose a provider to add a key for.", [endConnect], true);
     const apiKey = form.get("api_key")?.trim() ?? "";
     if (!apiKey) return keyPage(flow, keyProvider, `Paste your ${keyProvider.name} API key.`);
     let added;
@@ -1456,13 +1526,120 @@ async function connectStep(
     steps.track("link.plan_connected", { plan: API_KEY, key_provider: keyProvider.id }, added.subject);
     return await steps.added(added);
   }
+  const connect = connectFrom(request, approval.sessionSecret(), steps.grantId);
+  if (decision === "complete" && connect !== null) {
+    return await finishConnect(approval, request, flow, connect, form.get("authorization_response")?.trim() ?? "", steps);
+  }
   return null;
+}
+
+// What starting a plan of some kind came to: the provider's sign-in, or for a
+// plan that lives on the user's computer with none online, the wait for one:
+// to be paired with `pairing`'s code, or for `device` to come back.
+type DeviceWaiting = { pairing: LinkDevicePairing; device: null } | { pairing: null; device: LinkDevice };
+
+async function beginConnect(
+  approval: LinkApprovalPage,
+  subject: string | null,
+  wait: DeviceWait,
+): Promise<LinkConnect | DeviceWaiting> {
+  try {
+    return await approval.startConnect(wait.kind, subject);
+  } catch (error) {
+    if (!(error instanceof HttpError) || subject === null) throw error;
+    // A code the user is pairing with stays until it runs out.
+    const pairing = wait.pairing !== null && Date.parse(wait.pairing.expiresAt) > Date.now() ? wait.pairing : null;
+    if (error.code === "link_device_offline" && pairing === null) {
+      const device = (await approval.devices?.(subject))?.[0];
+      if (device !== undefined) return { pairing: null, device };
+    }
+    if ((error.code === "link_device_offline" || error.code === "link_device_required") && approval.pairDevice !== undefined) {
+      return { pairing: pairing ?? await approval.pairDevice(subject), device: null };
+    }
+    throw error;
+  }
+}
+
+// One step toward a plan of a kind: `clicked`, the user chose it; otherwise
+// the page that waits on their computer asks again. A choice goes on by GET,
+// so the page it reaches can be asked again.
+async function connectKind(
+  approval: LinkApprovalPage,
+  request: Request,
+  flow: Flow,
+  steps: ConnectSteps,
+  wait: DeviceWait,
+  clicked: boolean,
+): Promise<Response> {
+  const { kind } = wait;
+  let begun: LinkConnect | DeviceWaiting;
+  try {
+    begun = await beginConnect(approval, steps.subject, wait);
+  } catch (error) {
+    // A page that waits keeps waiting through a failure that may pass.
+    if (!(error instanceof HttpError) || (!clicked && error.status >= 500)) throw error;
+    // A gateway that cannot take subscriptions says why; anything else is the provider.
+    const reason = error.code === "link_not_configured" ? error.message : `Could not reach ${KINDS[kind].at}. Try again.`;
+    steps.track("link.plan_connect_failed", { plan: kind, key_provider: null, reason: error.code ?? "provider_unreachable" });
+    return selectPage(flow, reason, [clearCookie(request, CONNECT_COOKIE)]);
+  }
+  if (clicked) steps.track("link.plan_connect_started", { plan: kind, key_provider: null });
+  if ("session" in begun) {
+    return steps.next([connectCookie(request, approval, steps, kind, {
+      session: begun.session,
+      url: begun.authorizationUrl,
+      code: begun.userCode,
+      ...(begun.onDevice === undefined ? {} : { device: begun.onDevice.device.name }),
+    })]);
+  }
+  const cookie = connectCookie(request, approval, steps, kind, { wait: true, pairing: begun.pairing });
+  if (clicked) return steps.next([cookie]);
+  return devicePage(flow, kind, begun, begun.pairing === wait.pairing ? [] : [cookie]);
+}
+
+// The page for a sign-in or a wait under way, on a visit; null for none. A
+// sign-in that finishes without the user bringing anything back is asked
+// whether it has.
+async function connectUnderWay(approval: LinkApprovalPage, request: Request, flow: Flow, steps: ConnectSteps): Promise<Response | null> {
+  const secret = approval.sessionSecret();
+  const wait = deviceWaitFrom(request, secret, steps.grantId);
+  if (wait !== null) return await connectKind(approval, request, flow, steps, wait, false);
+  const connect = connectFrom(request, secret, steps.grantId);
+  if (connect === null) return null;
+  return finishesAlone(connect) ? await finishConnect(approval, request, flow, connect, "", steps) : providerPage(flow, connect);
+}
+
+// Finish a provider sign-in: with the code the user pasted, or by asking the
+// provider whether the user approved the code it gave them.
+async function finishConnect(
+  approval: LinkApprovalPage,
+  request: Request,
+  flow: Flow,
+  connect: Connect,
+  authorizationResponse: string,
+  steps: ConnectSteps,
+): Promise<Response> {
+  let connected: LinkPlanAdded | null;
+  try {
+    connected = await approval.completeConnect(steps.subject, connect.session, authorizationResponse);
+  } catch (error) {
+    if (!(error instanceof HttpError) || error.status !== 400) throw error;
+    steps.track("link.plan_connect_failed", { plan: connect.kind, key_provider: null, reason: error.code ?? "invalid_request" });
+    // A pasted code can be pasted again; a sign-in the provider ended starts over.
+    return finishesAlone(connect)
+      ? selectPage(flow, error.message, [clearCookie(request, CONNECT_COOKIE)])
+      : providerPage(flow, connect, error.message);
+  }
+  if (connected === null) return providerPage(flow, connect);
+  steps.track("link.plan_connected", { plan: connect.kind, key_provider: null }, connected.subject);
+  return await steps.added(connected);
 }
 
 /**
  * The connections page: the apps the browser's user connected, with what each
  * shares and used so far, its budget, and Disconnect; then the user's plans
- * and keys, each of which they can remove.
+ * and keys, each of which they can remove, and the way to add one, which a
+ * user with nothing yet sees too.
  */
 async function connectionsPage(approval: LinkApprovalPage, request: Request, error?: string, grantId?: string): Promise<Response> {
   const session = sessionFrom(request, approval);
@@ -1475,9 +1652,10 @@ async function connectionsPage(approval: LinkApprovalPage, request: Request, err
   }
   const adding = new URL(request.url).searchParams.get("grant");
   if (adding !== null) return await addToGrant(approval, request, session, adding, null);
-  const [connections, plans] = await Promise.all([
+  const [connections, plans, devices] = await Promise.all([
     approval.connections(session.subject),
     approval.subscriptions(session.subject),
+    approval.devices?.(session.subject) ?? [],
   ]);
   const csrf = `<input type="hidden" name="csrf" value="${session.csrf}">`;
   // The pane a failed save came from stays open, with the reason in it.
@@ -1490,18 +1668,29 @@ async function connectionsPage(approval: LinkApprovalPage, request: Request, err
   const removable = plans.map((plan) => {
     const apps = connections.filter((connection) => connection.subscriptions.some((shared) => shared.id === plan.id)).length;
     return `<form class="srow" method="post" action="${CONNECTIONS_PATH}">${csrf}
-<input type="hidden" name="remove_id" value="${escapeHtml(plan.id)}">${logo(plan.apiKeyProvider ?? plan.provider, planName(plan))}<span class="grow"><strong>${escapeHtml(planName(plan))}</strong><small>${escapeHtml(plan.apiKeyProvider === undefined ? planLabel(plan) : redacted(plan))}</small></span><small>${apps} ${apps === 1 ? "app" : "apps"}</small><button class="nav drop" type="submit" name="decision" value="remove" aria-label="Remove">${ICONS.trash}</button></form>`;
+<input type="hidden" name="remove_id" value="${escapeHtml(plan.id)}">${logo(plan.apiKeyProvider ?? plan.provider, planName(plan))}<span class="grow"><strong>${escapeHtml(planName(plan))}${offline(plan)}</strong><small>${escapeHtml(plan.apiKeyProvider === undefined ? planLabel(plan) : redacted(plan))}${where(plan)}</small></span><small>${apps} ${apps === 1 ? "app" : "apps"}</small><button class="nav drop" type="submit" name="decision" value="remove" aria-label="Remove">${ICONS.trash}</button></form>`;
+  });
+  // The user's computers, which hold the plans Dari may not: each one's plans
+  // serve only while it is online.
+  const removes = approval.removeDevice !== undefined;
+  const computers = devices.map((device) => {
+    const held = plans.filter((plan) => plan.device?.id === device.id).length;
+    return `<form class="srow" method="post" action="${CONNECTIONS_PATH}">${csrf}
+<input type="hidden" name="device_id" value="${escapeHtml(device.id)}">${ICONS.laptop}<span class="grow"><strong>${escapeHtml(device.name)}</strong><small>${held} ${held === 1 ? "plan" : "plans"}</small></span>${device.online ? `<span class="badge ok">Online</span>` : `<span class="badge">Offline</span>`}${removes ? `<button class="nav drop" type="submit" name="decision" value="remove_device" aria-label="Remove">${ICONS.trash}</button>` : ""}</form>`;
   });
   const back = `<a class="nav back" href="${CONNECTIONS_PATH}" aria-label="Back">${ICONS.back}</a>`;
   return page(
     title,
     `<div class="apps"><nav class="side"><h1>${title}</h1>
 ${connections.length === 0 ? "<p>No apps are connected.</p>" : connections.map((connection) => link(connection.id, `<span class="tile sm">${escapeHtml(connection.appName.trim().charAt(0).toUpperCase())}</span>`, `${connection.appName}${connection.endpoint ? " (Endpoint)" : ""}`, connectionSummary(connection))).join("\n")}
-${plans.length === 0 ? "" : `<hr>${link(PLANS_PANE, `<span class="tile sm">${ICONS.key}</span>`, "Your Plans And Keys", `${plans.length} connected`)}`}
+<hr>${link(PLANS_PANE, `<span class="tile sm">${ICONS.key}</span>`, "Your Plans And Keys", `${plans.length} connected`)}
 ${session.account ? `<form method="post" action="${CONNECTIONS_PATH}">${csrf}${SIGN_OUT}</form>` : ""}</nav>
 ${connections.map((connection) => connectionCard(connection, csrf, back, shown(connection.id), alert(connection.id))).join("\n")}
-${plans.length === 0 ? "" : `<div class="app${shown(PLANS_PANE)}" id="${PLANS_PANE}">${back}<div class="body"><h1>Your Plans And Keys</h1>${alert(PLANS_PANE)}
-<div class="list">${removable.join("\n")}</div></div></div>`}
+<div class="app${shown(PLANS_PANE)}" id="${PLANS_PANE}">${back}<div class="body"><h1>Your Plans And Keys</h1>${alert(PLANS_PANE)}
+${plans.length === 0 ? "" : `<div class="list">${removable.join("\n")}</div>`}
+${devices.length === 0 ? "" : `<p class="label">Your Computers</p>
+<div class="list">${computers.join("\n")}</div>`}
+<div class="quiet"><a href="${ADD_PATH}">${ICONS.plus}Add A Plan</a></div></div></div>
 </div>`,
     { wide: true },
   );
@@ -1522,12 +1711,14 @@ async function addToGrant(
   grantId: string,
   form: URLSearchParams | null,
 ): Promise<Response> {
+  const endConnect = clearCookie(request, CONNECT_COOKIE);
   const flow = await grantFlow(approval, session, grantId);
-  if (flow === null) return seeOther(CONNECTIONS_PATH);
-  const done = seeOther(`${CONNECTIONS_PATH}#${encodeURIComponent(grantId)}`);
+  if (flow === null) return seeOther(CONNECTIONS_PATH, [endConnect]);
+  const done = seeOther(`${CONNECTIONS_PATH}#${encodeURIComponent(grantId)}`, [endConnect]);
   const steps: ConnectSteps = {
     subject: session.subject,
     grantId,
+    next: (cookies) => seeOther(`${CONNECTIONS_PATH}?${new URLSearchParams({ grant: grantId })}`, cookies),
     added: async (plan) => {
       await approval.share(session.subject, grantId, [plan.credentialId]);
       return done;
@@ -1535,14 +1726,54 @@ async function addToGrant(
     track: (name, properties) =>
       approval.track({ name, subject: session.subject, clientId: null, session: null, properties: { ...properties, grant_id: grantId, page: "connections" } }),
   };
-  if (form === null) return selectPage(flow);
+  if (form === null) return await connectUnderWay(approval, request, flow, steps) ?? selectPage(flow);
   const shared = form.get("share");
   if (shared !== null) {
     return flow.shareable.some((plan) => plan.id === shared)
       ? await steps.added({ subject: session.subject, credentialId: shared })
       : selectPage(flow, "Choose a plan or key to share.");
   }
-  return await connectStep(approval, form, flow, steps) ?? done;
+  return await connectStep(approval, request, form, flow, steps) ?? done;
+}
+
+/**
+ * Adding a plan or key of the user's own, for no app yet: the approval page's
+ * steps, ending on the connections page with it listed. Dari on the user's
+ * computer opens this to add a plan there. `form` is a step's submission;
+ * null, a visit.
+ */
+async function addPlan(approval: LinkApprovalPage, request: Request, form: URLSearchParams | null): Promise<Response> {
+  if (form !== null && crossSite(request)) {
+    return page("Request Refused", `<div class="body"><h1>Request Refused</h1><p>Open the connections page again.</p></div>`, { status: 403 });
+  }
+  const session = sessionFrom(request, approval);
+  if (session === null) {
+    return approval.signIn === undefined ? seeOther(CONNECTIONS_PATH) : signIn(request, approval.signIn, approval.sessionSecret(), ADD_PATH);
+  }
+  const done = seeOther(`${CONNECTIONS_PATH}#${PLANS_PANE}`, [clearCookie(request, CONNECT_COOKIE)]);
+  if (form !== null && !sameText(form.get("csrf") ?? "", session.csrf)) return done;
+  const plans = await approval.subscriptions(session.subject);
+  const flow: Flow = {
+    action: ADD_PATH,
+    fields: `<input type="hidden" name="csrf" value="${session.csrf}">`,
+    appName: "An app",
+    title: "Add A Plan",
+    adding: true,
+    kinds: approval.connectable,
+    // A provider's key the user has would be replaced for every app.
+    keys: approval.keyProviders.filter((provider) => !plans.some((plan) => plan.apiKeyProvider === provider.id)),
+    shareable: [],
+  };
+  const steps: ConnectSteps = {
+    subject: session.subject,
+    grantId: NO_APP,
+    next: (cookies) => seeOther(ADD_PATH, cookies),
+    added: async () => done,
+    track: (name, properties) =>
+      approval.track({ name, subject: session.subject, clientId: null, session: null, properties: { ...properties, page: "connections" } }),
+  };
+  if (form === null) return await connectUnderWay(approval, request, flow, steps) ?? selectPage(flow);
+  return await connectStep(approval, request, form, flow, steps) ?? done;
 }
 
 // What the user can add to one of their apps. An app gets one account per
@@ -1562,6 +1793,7 @@ async function grantFlow(approval: LinkApprovalPage, session: Session, grantId: 
     appName: name,
     title: `Add To ${name}`,
     adding: true,
+    kinds: approval.connectable.filter(open),
     keys: approval.keyProviders.filter((provider) => !plans.some((plan) => plan.apiKeyProvider === provider.id)),
     shareable: plans.filter((plan) => !grant.credentialIds.includes(plan.id) && open(pool(plan))),
   };
@@ -1608,7 +1840,7 @@ function connectionCard(connection: LinkConnection, csrf: string, back: string, 
         ? `<span class="mx">Not reported</span>`
         : `<span class="mx${percent >= 100 ? " full" : ""}"><span class="bar" role="meter" aria-label="Quota Used" aria-valuenow="${percent}" aria-valuemin="0" aria-valuemax="100"><span style="width:${Math.max(percent, 1)}%"></span>${value == null ? "" : `<i class="tick" aria-hidden="true" style="left:${Math.min(value, 100)}%"></i>`}</span><span class="pct">${percent}%</span></span>`;
     const name = escapeHtml(planName(plan));
-    return `<label class="trow">${logo(plan.apiKeyProvider ?? plan.provider, planName(plan))}<span class="grow"><strong>${name}</strong><small>${escapeHtml(plan.apiKeyProvider === undefined ? planLabel(plan) : redacted(plan))}${spend?.reached ? ", at the limit" : ""}</small></span>${used}
+    return `<label class="trow">${logo(plan.apiKeyProvider ?? plan.provider, planName(plan))}<span class="grow"><strong>${name}${offline(plan)}</strong><small>${escapeHtml(plan.apiKeyProvider === undefined ? planLabel(plan) : redacted(plan))}${where(plan)}${spend?.reached ? ", at the limit" : ""}</small></span>${used}
 <span class="ub">${key ? "<i>$</i>" : ""}<input type="text" inputmode="decimal" name="${field}" value="${value ?? ""}" placeholder="None" aria-label="${name}${twice(plan) ? ` (${escapeHtml(planLabel(plan))})` : ""} ${key ? "Monthly Limit ($)" : "Most Of Plan (%)"}" autocomplete="off"><i>${key ? "/ Mo" : "%"}</i></span></label>`;
   };
   const shares = connection.subscriptions.length > 0;
@@ -1656,13 +1888,40 @@ async function connectionsSubmit(approval: LinkApprovalPage, request: Request, f
 <span class="who">${logo(plan.apiKeyProvider ?? plan.provider, name)}</span>
 <h1>Remove ${escapeHtml(name)}</h1>
 <p>${escapeHtml(planLabel(plan))}</p>
-<p>Dari deletes ${plan.apiKeyProvider === undefined ? "the sign-in it holds for this plan" : "this key"}. Every app you shared it with stops using it.</p>
+<p>Dari ${plan.device !== undefined ? `signs this plan out on ${escapeHtml(plan.device.name)}` : `deletes ${plan.apiKeyProvider === undefined ? "the sign-in it holds for this plan" : "this key"}`}. Every app you shared it with stops using it.</p>
 <input type="hidden" name="csrf" value="${session.csrf}">
 <input type="hidden" name="remove_id" value="${escapeHtml(plan.id)}">
 </div><div class="foot"><button class="btn danger" type="submit" name="decision" value="remove_confirmed">Remove</button></div></form>`);
   }
-  if (plan !== undefined && decision === "remove_confirmed") await approval.remove(session.subject, plan.id);
-  return plan === undefined ? back : new Response(null, { status: 303, headers: { Location: `${CONNECTIONS_PATH}#${PLANS_PANE}`, "Cache-Control": "no-store" } });
+  if (plan !== undefined && decision === "remove_confirmed") {
+    try {
+      await approval.remove(session.subject, plan.id);
+    } catch (error) {
+      // A plan on a computer is signed out there, so the computer must be on.
+      if (!(error instanceof HttpError) || error.code !== "link_device_offline") throw error;
+      return page("Your Computer Is Offline", `<div class="body">
+<span class="who">${ICONS.laptop}</span>
+<h1>Your Computer Is Offline</h1>
+<p>${escapeHtml(error.message)} The plan stays until then.</p>
+</div><div class="foot"><a class="btn primary" href="${CONNECTIONS_PATH}#${PLANS_PANE}">Back</a></div>`);
+    }
+  }
+  const deviceId = form.get("device_id");
+  const device = deviceId === null || approval.removeDevice === undefined
+    ? undefined
+    : (await approval.devices?.(session.subject))?.find((candidate) => candidate.id === deviceId);
+  if (device !== undefined && decision === "remove_device") {
+    return page("Remove This Computer", `<form method="post" action="${CONNECTIONS_PATH}"><div class="body">
+<span class="who">${ICONS.laptop}</span>
+<h1>Remove This Computer</h1>
+<p>${escapeHtml(device.name)}</p>
+<p>Its plans stop serving your apps until you pair it again.</p>
+<input type="hidden" name="csrf" value="${session.csrf}">
+<input type="hidden" name="device_id" value="${escapeHtml(device.id)}">
+</div><div class="foot"><button class="btn danger" type="submit" name="decision" value="remove_device_confirmed">Remove</button></div></form>`);
+  }
+  if (device !== undefined && decision === "remove_device_confirmed") await approval.removeDevice?.(session.subject, device.id);
+  return plan === undefined && device === undefined ? back : new Response(null, { status: 303, headers: { Location: `${CONNECTIONS_PATH}#${PLANS_PANE}`, "Cache-Control": "no-store" } });
 }
 
 function dollars(value: number): string {
@@ -1671,7 +1930,9 @@ function dollars(value: number): string {
 
 // What a plan or key is called: "Claude", or "OpenRouter API Key".
 function planName(subscription: LinkSubscription): string {
-  return subscription.apiKeyProvider !== undefined ? `${subscription.name} API Key` : subscription.name;
+  return subscription.apiKeyProvider !== undefined
+    ? `${subscription.name} API Key`
+    : KINDS[subscription.provider as SubscriptionKind]?.name ?? subscription.name;
 }
 
 // Back to the approval page by GET, so no form is left to resubmit.
@@ -1685,17 +1946,27 @@ function seeOther(location: string, cookies: string[] = []): Response {
   return new Response(null, { status: 303, headers });
 }
 
-// Whose API key the user can add for this app: only the providers it named
-// when it named some.
+// The kinds of plan the user can connect for this app: those it asked for and can use.
+function connectKinds(approval: LinkApprovalPage, authorize: AuthorizeRequest): SubscriptionKind[] {
+  return approval.connectable.filter((kind) => authorize.plans === null || authorize.plans.includes(kind));
+}
+
+// Whose API key the user can add for this app: none when it asked only for
+// plans, and only the providers it named when it named some.
 function keyProviders(approval: LinkApprovalPage, authorize: AuthorizeRequest): readonly LinkKeyProvider[] {
+  if (authorize.plans !== null && !authorize.plans.includes(API_KEY)) return [];
   return approval.keyProviders.filter((provider) => authorize.keyProviders === null || authorize.keyProviders.includes(provider.id));
 }
 
-// The user's API keys the app can use. A key serves any app.
+// The user's plans and API keys the app asked for and can use. A key serves any app.
 function shareable(authorize: AuthorizeRequest, subscriptions: LinkSubscription[]): LinkSubscription[] {
-  return subscriptions.filter((subscription) =>
-    subscription.apiKeyProvider !== undefined
-    && (authorize.keyProviders === null || authorize.keyProviders.includes(subscription.apiKeyProvider)));
+  return subscriptions.filter((subscription) => {
+    if (subscription.apiKeyProvider !== undefined) {
+      return (authorize.plans === null || authorize.plans.includes(API_KEY))
+        && (authorize.keyProviders === null || authorize.keyProviders.includes(subscription.apiKeyProvider));
+    }
+    return authorize.plans === null || authorize.plans.includes(subscription.provider as SubscriptionKind);
+  });
 }
 
 // The user the cookie remembers, and the form token that ties an approval to
@@ -1711,6 +1982,62 @@ function sessionFrom(request: Request, approval: LinkApprovalPage): Session | nu
   // A platform with accounts knows only users its sign-in made.
   if (typeof user?.sub !== "string" || (approval.signIn !== undefined && user.account !== true)) return null;
   return { subject: user.sub, csrf: sign(secret, `csrf\0${user.sub}`), account: approval.signIn !== undefined };
+}
+
+// A provider sign-in under way; `device` names the user's computer it runs on.
+type Connect = { session: string; kind: SubscriptionKind; url: string; userCode: string | null; device: string | null };
+
+// A plan of this kind waits on the user's computer: on the one being paired
+// with `pairing`'s code, or without one on a paired computer that is offline.
+type DeviceWait = { kind: SubscriptionKind; pairing: LinkDevicePairing | null };
+
+// What the connect cookie holds for an app that asks (`grantId` null), or for
+// one of the user's apps on the connections page; null for nothing, or
+// something for the other.
+function connectValue(request: Request, secret: string, grantId: string | null): Record<string, unknown> | null {
+  const value = readSigned(request, secret, CONNECT_COOKIE);
+  return value === null || !(PLAN_KINDS as readonly unknown[]).includes(value.kind) || (value.grant ?? null) !== grantId ? null : value;
+}
+
+function connectFrom(request: Request, secret: string, grantId: string | null): Connect | null {
+  const value = connectValue(request, secret, grantId);
+  if (value === null || typeof value.session !== "string" || typeof value.url !== "string") return null;
+  return {
+    session: value.session,
+    kind: value.kind as SubscriptionKind,
+    url: value.url,
+    userCode: typeof value.code === "string" ? value.code : null,
+    device: typeof value.device === "string" ? value.device : null,
+  };
+}
+
+function deviceWaitFrom(request: Request, secret: string, grantId: string | null): DeviceWait | null {
+  const value = connectValue(request, secret, grantId);
+  if (value === null || value.wait !== true) return null;
+  // The cookie is signed, so the pairing is the one this page put there.
+  return { kind: value.kind as SubscriptionKind, pairing: (value.pairing ?? null) as LinkDevicePairing | null };
+}
+
+function connectCookie(
+  request: Request,
+  approval: LinkApprovalPage,
+  steps: ConnectSteps,
+  kind: SubscriptionKind,
+  value: Record<string, unknown>,
+): string {
+  return signedCookie(
+    request,
+    approval.sessionSecret(),
+    CONNECT_COOKIE,
+    { kind, ...(steps.grantId === null ? {} : { grant: steps.grantId }), ...value },
+    CONNECT_SECONDS,
+  );
+}
+
+// A sign-in the page asks about instead of the user bringing a code back: the
+// provider gave them a code to enter, or it ends on their computer.
+function finishesAlone(connect: Connect): boolean {
+  return connect.userCode !== null || (connect.device !== null && KINDS[connect.kind].onComputer === true);
 }
 
 // Send the user to the platform's sign-in, which returns them to `next` (a
@@ -1794,7 +2121,8 @@ function userCookie(request: Request, approval: LinkApprovalPage, subject: strin
     : signedCookie(request, approval.sessionSecret(), USER_COOKIE, { sub: subject, account: true }, ACCOUNT_SECONDS);
 }
 
-// Signing out leaves nothing of the user's. A platform with accounts ends its own sign-in too, then
+// Signing out leaves nothing of the user's: not who they are, nor a provider
+// sign-in under way. A platform with accounts ends its own sign-in too, then
 // returns the user to `next`, so the next sign-in can be another account.
 function signOut(request: Request, approval: LinkApprovalPage, next: string): Response {
   let location = next;
@@ -1805,6 +2133,7 @@ function signOut(request: Request, approval: LinkApprovalPage, next: string): Re
   }
   const headers = new Headers({ Location: location, "Cache-Control": "no-store" });
   headers.append("Set-Cookie", clearCookie(request, USER_COOKIE));
+  headers.append("Set-Cookie", clearCookie(request, CONNECT_COOKIE));
   return new Response(null, { status: 303, headers });
 }
 
@@ -1900,6 +2229,19 @@ function approvalTrack(approval: LinkApprovalPage, authorize: AuthorizeRequest, 
       properties: { app_name: authorize.app.name, update: authorize.grantId !== null, ...properties },
     });
 }
+
+// How a kind of plan reads on the page, and whose sign-in connects it. A
+// `pastedKey` plan connects with a key the user creates there instead. An
+// `onComputer` sign-in started on the user's computer ends there, in the
+// browser it opens, with nothing to bring back.
+const KINDS: Record<SubscriptionKind, { name: string; plan: string; at: string; pastedKey?: true; onComputer?: true }> = {
+  anthropic_claude_code: { name: "Claude", plan: "Pro, Max or Ultra plan", at: "Claude" },
+  openai_codex: { name: "ChatGPT", plan: "Plus or Pro plan", at: "OpenAI", onComputer: true },
+  xai_grok: { name: "Grok", plan: "SuperGrok plan", at: "xAI" },
+  meta_muse: { name: "Meta Muse", plan: "Muse Code plan", at: "Meta" },
+  opencode_go: { name: "OpenCode Go", plan: "Go plan", at: "OpenCode" },
+  vercel_token_pass: { name: "Vercel Token Pass", plan: "Token Pass", at: "Vercel", pastedKey: true },
+};
 
 // The first page a new user sees: what connecting means, and one button.
 // Signing in by text message, on the intro card: a number, then the code
@@ -1997,13 +2339,17 @@ function introPage(
   phone?: { number?: string; error?: string },
 ): Response {
   const app = escapeHtml(authorize.app.name);
-  if (keyProviders(approval, authorize).length === 0) {
+  const kinds = connectKinds(approval, authorize);
+  const keys = keyProviders(approval, authorize);
+  if (kinds.length === 0 && keys.length === 0) {
     return page(
       `Connect ${authorize.app.name}`,
-      `<div class="body"><h1>Nothing To Connect</h1><p><strong>${app}</strong> asks for an API key Dari cannot connect here.</p></div>`,
+      `<div class="body"><h1>Nothing To Connect</h1><p><strong>${app}</strong> asks for a kind of subscription Dari cannot connect here.</p></div>`,
       { event: eventFor(authorize, "connect_subscription") },
     );
   }
+  const names = [...kinds.map((kind) => KINDS[kind].name), ...(keys.length > 0 ? ["an API key"] : [])];
+  const ways = names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names.at(-1)}` : names[0]!;
   const pair = `<div class="pair"><span class="tile">${escapeHtml(authorize.app.name.trim().charAt(0).toUpperCase())}</span><span class="join"></span>${DARI_MARK}</div>`;
   const sms = approval.signIn?.phone;
   if (phone !== undefined && sms !== undefined) {
@@ -2033,7 +2379,7 @@ ${captcha}`,
       error: phone.error,
       captcha: siteKey !== null,
       body: `${pair}
-<h1 class="lead">${app} Uses Dari To Connect Your AI API Keys</h1>
+<h1 class="lead">${app} Uses Dari To Connect Your AI ${kinds.length > 0 ? "Subscriptions" : "API Keys"}</h1>
 <p class="returns">Returns to ${escapeHtml(new URL(authorize.redirectUri).host)}</p>
 <label class="field" for="number">Phone Number</label>
 <div class="phone"><input id="country" type="tel" name="country" aria-label="Country Code" inputmode="tel" value="+1" maxlength="5" required><input id="number" name="number" type="tel" inputmode="tel" autocomplete="tel-national" placeholder="Phone Number" required autofocus></div>
@@ -2047,57 +2393,62 @@ ${captcha}`,
     title: `Connect ${authorize.app.name}`,
     step: "connect_subscription",
     body: `<div class="pair"><span class="tile">${escapeHtml(authorize.app.name.trim().charAt(0).toUpperCase())}</span><span class="join"></span>${DARI_MARK}</div>
-<h1 class="lead">${app} Uses Dari To Connect Your AI API Keys</h1>
+<h1 class="lead">${app} Uses Dari To Connect Your AI ${kinds.length > 0 ? "Subscriptions" : "API Keys"}</h1>
 <p class="returns">Returns to ${escapeHtml(new URL(authorize.redirectUri).host)}</p>
 <ul class="points">
-<li>${ICONS.zap}<div><strong>Connect In Seconds</strong><p>Add the API key you already have.</p></div></li>
-<li>${ICONS.shield}<div><strong>You Stay In Control</strong><p>${app} can only send model requests on the keys you share. It never sees a key, and you can disconnect it any time.</p></div></li>
+<li>${ICONS.zap}<div><strong>Connect In Seconds</strong><p>${kinds.length > 0 ? `Use what you already pay for: ${escapeHtml(ways)}.` : "Add the API key you already have."}</p></div></li>
+<li>${ICONS.shield}<div><strong>You Stay In Control</strong><p>${app} can only send model requests on what you share. It sees each shared plan's account email, never a key or your other plans, and you can disconnect it any time.</p></div></li>
 </ul>`,
     footer: `<button class="btn primary" type="submit" name="decision" value="select">Continue</button>`,
   });
 }
 
-// What to connect: one row opens the providers that take an API key, as a step
-// of its own. Adding to one of the user's apps, the keys they have that it
-// does not share come first, each shared with a click.
-function selectPage(flow: Flow, error?: string, keysStep = false): Response {
-  const { keys, shareable } = flow;
-  const row = (name: string, value: string, mark: string, label: string, detail = "", icon = ICONS.right) =>
-    `<button class="nrow" type="submit" name="${name}" value="${escapeHtml(value)}" formnovalidate>${mark}<strong class="grow">${escapeHtml(label)}</strong>${detail}${icon}</button>`;
-  if (keysStep || (shareable.length === 0 && keys.length > 0)) {
+// What to connect: each kind of plan starts its provider's sign-in, and one
+// row below opens the providers that take an API key, as a step of its own.
+// Adding to one of the user's apps, the plans and keys they have that it does
+// not share come first, each shared with a click.
+function selectPage(flow: Flow, error?: string, cookies: string[] = [], keysStep = false): Response {
+  const { kinds, keys, shareable } = flow;
+  const row = (name: string, value: string, mark: string, label: string, detail = "") =>
+    `<button class="nrow" type="submit" name="${name}" value="${escapeHtml(value)}" formnovalidate>${mark}<strong class="grow">${escapeHtml(label)}</strong>${detail}${ICONS.right}</button>`;
+  if (keysStep || (kinds.length === 0 && shareable.length === 0 && keys.length > 0)) {
     return pane(flow, {
       title: flow.title,
       step: "connect_subscription",
-      back: shareable.length === 0 ? "home" : "select",
+      back: kinds.length === 0 && shareable.length === 0 ? "home" : "select",
       error,
+      cookies,
       body: `<h1>Add An API Key</h1>
 <div class="list">${keys.map((provider) => row("key", provider.id, logo(provider.id, provider.name), provider.name)).join("")}</div>`,
     });
   }
-  const heading = flow.adding ? flow.title : "Choose What To Connect";
-  const more = keys.length > 0;
+  const heading = flow.adding ? flow.title : keys.length === 0 ? "Select Your Subscription" : "Choose What To Connect";
+  const more = kinds.length > 0 || keys.length > 0;
   return pane(flow, {
     title: flow.title,
     step: "connect_subscription",
     back: "home",
     error,
+    cookies,
     body: `<h1>${escapeHtml(heading)}</h1>
-${shareable.length === 0 ? "" : `<p class="label">Your Keys</p>
-<div class="list">${shareable.map((plan) => row("share", plan.id, logo(plan.apiKeyProvider ?? plan.provider, planName(plan)), planName(plan), `<small>${escapeHtml(plan.apiKeyProvider === undefined ? planLabel(plan) : redacted(plan))}</small>`, ICONS.plus)).join("")}</div>
+${shareable.length === 0 ? "" : `<p class="label">Your Plans And Keys</p>
+<div class="list">${shareable.map((plan) => `<button class="nrow" type="submit" name="share" value="${escapeHtml(plan.id)}" formnovalidate>${logo(plan.apiKeyProvider ?? plan.provider, planName(plan))}<span class="grow"><strong>${escapeHtml(planName(plan))}${offline(plan)}</strong><small>${escapeHtml(plan.apiKeyProvider === undefined ? planLabel(plan) : redacted(plan))}${where(plan)}</small></span>${ICONS.plus}</button>`).join("")}</div>
 ${more ? `<p class="label">Connect Another</p>` : ""}`}
+${kinds.length === 0 ? "" : `<div class="list">${kinds.map((kind) => row("connect", kind, logo(kind, KINDS[kind].name), KINDS[kind].name, `<small>${KINDS[kind].plan}</small>`)).join("")}</div>`}
 ${keys.length === 0 ? "" : `<div class="list">${row("decision", "keys", ICONS.key.replace('class="icon"', 'class="logo"'), "Use An API Key", `<span class="stack">${keys.slice(0, 5).map((provider) => logo(provider.id, provider.name)).join("")}</span>`)}</div>`}
 ${more || shareable.length > 0 ? "" : `<p>${escapeHtml(flow.appName)} already shares everything you can add.</p>`}`,
   });
 }
 
 // One provider's API key, pasted once.
-function keyPage(flow: Flow, provider: LinkKeyProvider, error?: string): Response {
+function keyPage(flow: Flow, provider: LinkKeyProvider, error?: string, cookies: string[] = []): Response {
   const name = escapeHtml(provider.name);
   return pane(flow, {
     title: `Add Your ${provider.name} API Key`,
     step: "connect_subscription",
     back: "keys",
     error,
+    cookies,
     body: `<span class="who">${logo(provider.id, provider.name)}</span>
 <h1>Add Your ${name} API Key</h1>
 <input type="hidden" name="key_provider" value="${escapeHtml(provider.id)}">
@@ -2105,6 +2456,112 @@ function keyPage(flow: Flow, provider: LinkKeyProvider, error?: string): Respons
 <input id="api_key" type="password" name="api_key" autocomplete="off" spellcheck="false" placeholder="Paste Key" required>
 <p class="hint">Dari keeps the key and uses it only for the apps you allow. ${escapeHtml(flow.appName)} never sees it.</p>`,
     footer: `<button class="btn primary" type="submit" name="decision" value="add_key">Continue</button>`,
+  });
+}
+
+// The provider's sign-in: a link to it, and the code to bring back or take
+// there; or, for a plan that is a key, where to create the key to paste back.
+function providerPage(flow: Flow, connect: Connect, error?: string): Response {
+  const { name, at, pastedKey, onComputer } = KINDS[connect.kind];
+  const open = (style: string) =>
+    `<a class="btn ${style}" href="${escapeHtml(connect.url)}" target="_blank" rel="noopener noreferrer">Open ${pastedKey ? at : name}${ICONS.external}</a>`;
+  if (pastedKey) {
+    return pane(flow, {
+      title: `Add Your ${name} Key`,
+      step: "connect_subscription",
+      back: "select",
+      error,
+      body: `<span class="who">${logo(connect.kind, name)}</span>
+<h1>Add Your ${name} Key</h1>
+<div class="step"><span class="n">1</span><div><p>Create a ${name} key at ${at}.</p>${open("outline")}</div></div>
+<div class="step"><span class="n">2</span><div><label for="authorization_response">Paste the key.</label><input id="authorization_response" type="password" name="authorization_response" autocomplete="off" spellcheck="false" placeholder="Paste Key" required></div></div>`,
+      footer: `<button class="btn primary" type="submit" name="decision" value="complete">Continue</button>`,
+    });
+  }
+  if (connect.device !== null && onComputer) {
+    // The computer opened the sign-in in its own browser and finishes it
+    // there; the link opens it again for a user who lost the tab.
+    const title = `Finish Signing In On ${connect.device}`;
+    return pane(flow, {
+      title,
+      step: "connect_subscription",
+      back: "select",
+      error,
+      poll: COMPUTER_POLL_SECONDS,
+      body: `<span class="who">${logo(connect.kind, name)}</span>
+<h1>${escapeHtml(title)}</h1>
+<p>${name} opened in the browser there. Sign in and approve.</p>
+<p class="wait"><span class="spin"></span>Waiting for your sign-in. This window continues on its own.</p>`,
+      footer: open("outline wide"),
+    });
+  }
+  const head = `<span class="who">${logo(connect.kind, name)}</span>
+<h1>Sign In To ${name}</h1>${connect.device === null ? "" : `
+<p>Your plan stays on ${escapeHtml(connect.device)}.</p>`}`;
+  if (connect.userCode === null) {
+    return pane(flow, {
+      title: `Sign In To ${name}`,
+      step: "connect_subscription",
+      back: "select",
+      error,
+      body: `${head}
+<div class="step"><span class="n">1</span><div><p>Sign in at ${at} and approve.</p>${open("outline")}</div></div>
+<div class="step"><span class="n">2</span><div><label for="authorization_response">Paste the code ${at} shows you.</label><input id="authorization_response" type="text" name="authorization_response" autocomplete="off" spellcheck="false" placeholder="Paste Code" required></div></div>`,
+      footer: `<button class="btn primary" type="submit" name="decision" value="complete">Continue</button>`,
+    });
+  }
+  return pane(flow, {
+    title: `Sign In To ${name}`,
+    step: "connect_subscription",
+    back: "select",
+    error,
+    refresh: DEVICE_POLL_SECONDS,
+    body: `${head}
+<p>Enter this code at ${at} to approve.</p>
+<p class="code">${escapeHtml(connect.userCode)}</p>
+<p class="wait"><span class="spin"></span>Waiting for your approval. This window continues on its own.</p>`,
+    footer: open("primary"),
+  });
+}
+
+// Waiting on the user's computer, where plans of this kind live: how to get
+// Dari there and the code that pairs it, or the paired computer that is
+// offline. Open Dari fills the code into the app, where the user confirms it
+// with Pair: a web page alone never pairs a computer. Either way the page goes on by itself once a computer is online.
+function devicePage(flow: Flow, kind: SubscriptionKind, waiting: DeviceWaiting, cookies: string[]): Response {
+  const { name } = KINDS[kind];
+  const wait = (what: string) => `<p class="wait"><span class="spin"></span>Waiting for ${what}. This window continues on its own.</p>`;
+  if (waiting.pairing === null) {
+    return pane(flow, {
+      title: "Your Mac Is Offline",
+      step: "connect_subscription",
+      back: "select",
+      cookies,
+      poll: COMPUTER_POLL_SECONDS,
+      body: `<span class="who">${ICONS.laptop}</span>
+<h1>Your Mac Is Offline</h1>
+<p>Open Dari on <strong>${escapeHtml(waiting.device.name)}</strong> to connect ${name}.</p>
+${wait("it to come online")}`,
+      footer: `<button class="link-alt" type="submit" name="decision" value="pair" formnovalidate>Use Another Computer</button>`,
+    });
+  }
+  const { code, appUrl, downloadUrl, command } = waiting.pairing;
+  return pane(flow, {
+    title: "Get Dari For Mac",
+    step: "connect_subscription",
+    back: "select",
+    cookies,
+    poll: COMPUTER_POLL_SECONDS,
+    body: `<span class="who">${ICONS.laptop}</span>
+<h1>Get Dari For Mac</h1>
+<p>${name} plans stay on your own computer. Dari connects yours from there.</p>
+<div class="step"><span class="n">1</span><div><p>Download Dari and open it.</p></div></div>
+<div class="step"><span class="n">2</span><div><p>Open Dari from here and click Pair. The app shows this code.</p><a class="btn outline" href="${escapeHtml(appUrl)}">Open Dari</a></div></div>
+<p class="code">${escapeHtml(code)}</p>
+<p class="label">Or From The Terminal</p>
+<div class="cmd"><code>${escapeHtml(command)}</code><button class="copy" type="button" data-copy="${escapeHtml(command)}" aria-label="Copy Command">${ICONS.copy}${ICONS.check}</button></div>
+${wait("your Mac")}`,
+    footer: `<a class="btn primary" href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer">${ICONS.download}Download Dari</a>`,
   });
 }
 
@@ -2156,20 +2613,22 @@ function pool(subscription: LinkSubscription): string {
   return subscription.apiKeyProvider === undefined ? subscription.provider : `api_key:${subscription.apiKeyProvider}`;
 }
 
-// A key to tick, on one line with its limit: what the app may spend on it in
-// a month. The limit opens the amounts to pick from underneath, one key's at a
-// time so the list stays short.
+// A plan or key to tick, on one line with its limit: how much of a plan's
+// quota may be used before the app stops, or what the app may spend on a key
+// in a month. The limit opens the amounts to pick from underneath, one plan's
+// at a time so the list stays short.
 function planOption(authorize: AuthorizeRequest, subscription: LinkSubscription, ticked: boolean, limit: number | undefined, spentUsd: number): string {
-  const label = escapeHtml(subscription.name);
-  const name = `usd_${escapeHtml(subscription.id)}`;
-  const amount = (value: number) => `$${value}`;
-  const presets = [10, 25, 50];
+  const key = subscription.apiKeyProvider !== undefined;
+  const label = escapeHtml(key ? subscription.name : KINDS[subscription.provider as SubscriptionKind].name);
+  const name = `${key ? "usd" : "pct"}_${escapeHtml(subscription.id)}`;
+  const amount = (value: number) => key ? `$${value}` : `${value}%`;
+  const presets = key ? [10, 25, 50] : [50, 75, 90];
   const custom = limit !== undefined && !presets.includes(limit);
   const preset = (value: number | undefined) =>
     `<label><input type="radio" name="${name}" value="${value ?? ""}"${!custom && value === limit ? " checked" : ""}><span>${value === undefined ? "None" : amount(value)}</span></label>`;
   return `<div class="plan">${planRow(authorize, subscription, ticked, spentUsd)}
 <details class="cap" name="limit"><summary aria-label="${label} Limit"><span class="v${limit === undefined ? " none" : ""}">${limit === undefined ? "Limit" : amount(limit)}</span>${ICONS.chevron}</summary>
-<div class="seg" role="radiogroup" aria-label="${label} Limit">${[undefined, ...presets].map(preset).join("")}<input type="text" inputmode="decimal" name="${name}" value="${custom ? limit : ""}" placeholder="Custom" aria-label="${label} Monthly Limit ($)" autocomplete="off"></div></details></div>`;
+<div class="seg" role="radiogroup" aria-label="${label} Limit">${[undefined, ...presets].map(preset).join("")}<input type="text" inputmode="decimal" name="${name}" value="${custom ? limit : ""}" placeholder="Custom" aria-label="${label} ${key ? "Monthly Limit ($)" : "Most Of Plan (%)"}" autocomplete="off"></div></details></div>`;
 }
 
 // The row to tick, with room on its right for the limit laid over it.
@@ -2177,15 +2636,51 @@ function planRow(authorize: AuthorizeRequest, subscription: LinkSubscription, ti
   // Without pooling, ticking one of a pool unticks the rest (see `page`).
   const pooled = authorize.allowPooling ? "" : ` data-pool="${escapeHtml(pool(subscription))}"`;
   const box = `<span class="room"></span><input type="checkbox"${pooled} name="credential_id" value="${escapeHtml(subscription.id)}"${ticked ? " checked" : ""}>`;
-  // What the app says it does with the key, on hover.
+  // What the app says it does with the plan or key, on hover.
   const purpose = authorize.purpose === undefined ? "" : ` title="${escapeHtml(authorize.purpose)}"`;
-  return `<label class="option pick"${purpose}>${logo(subscription.apiKeyProvider ?? subscription.provider, subscription.name)}<span class="grow"><strong>${escapeHtml(subscription.name)}</strong><small>${escapeHtml(redacted(subscription))} &middot; ${dollars(spentUsd)} used</small></span>${box}</label>`;
+  if (subscription.apiKeyProvider !== undefined) {
+    return `<label class="option pick"${purpose}>${logo(subscription.apiKeyProvider, subscription.name)}<span class="grow"><strong>${escapeHtml(subscription.name)}</strong><small>${escapeHtml(redacted(subscription))} &middot; ${dollars(spentUsd)} used</small></span>${box}</label>`;
+  }
+  const kind = subscription.provider as SubscriptionKind;
+  return `<label class="option pick"${purpose}>${logo(kind, KINDS[kind].name)}<span class="grow"><strong>${KINDS[kind].name}${offline(subscription)}</strong><small>${escapeHtml(planLabel(subscription))}${where(subscription)}${used(subscription)}</small></span>${box}</label>`;
+}
+
+// After the account of a plan on one of the user's computers: which computer.
+function where(plan: LinkSubscription): string {
+  return plan.device === undefined ? "" : ` &middot; On ${escapeHtml(plan.device.name)}`;
+}
+
+// Beside the name of a plan whose computer is offline. It can still be shared,
+// and serves once the computer is back.
+function offline(plan: LinkSubscription): string {
+  return plan.device === undefined || plan.device.online ? "" : ` <span class="badge">Offline</span>`;
 }
 
 // A key as its last characters show it: "Key ending a1b2" reads "••••a1b2".
 function redacted(key: LinkSubscription): string {
   const ending = /^Key ending (.+)$/.exec(key.label ?? "")?.[1];
   return ending === undefined ? planLabel(key) : `\u2022\u2022\u2022\u2022${ending}`;
+}
+
+// How much of the plan's quota it used, after its account, as the dashboard
+// shows it; red at the limit, with when it resets on hover.
+function used(subscription: LinkSubscription): string {
+  const shown = quotaUsed(subscription);
+  if (shown === null) return "";
+  const full = shown.percent >= 100;
+  return ` &middot; <span class="pct${full ? " full" : ""}" title="${full ? "Until" : "Resets"} ${escapeHtml(new Date(shown.until).toUTCString())}">${full ? "Limit reached" : `${shown.percent}% used`}</span>`;
+}
+
+// The plan's fullest shared window that has not reset, or 100% while the
+// plan is held at its limit; null before any usage is reported.
+function quotaUsed(subscription: LinkSubscription): { percent: number; until: string } | null {
+  const now = Date.now();
+  const held = subscription.unavailableUntil !== null && Date.parse(subscription.unavailableUntil) > now ? subscription.unavailableUntil : null;
+  if (held !== null) return { percent: 100, until: held };
+  const fullest = subscription.usage
+    .filter((window) => window.modelFamily === undefined && Date.parse(window.resetsAt) > now)
+    .reduce<LinkUsageWindow | null>((most, window) => most === null || window.utilization > most.utilization ? window : most, null);
+  return fullest === null ? null : { percent: Math.min(100, Math.round(fullest.utilization * 100)), until: fullest.resetsAt };
 }
 
 // A provider's mark, or without one the first letter of its name.
@@ -2202,6 +2697,7 @@ function authorizeFields(authorize: AuthorizeRequest): Record<string, string> {
     code_challenge_method: "S256",
     ...(authorize.state !== null ? { state: authorize.state } : {}),
     ...(authorize.webMessage ? { response_mode: WEB_MESSAGE } : {}),
+    ...(authorize.plans !== null ? { plans: authorize.plans.join(" ") } : {}),
     ...(authorize.keyProviders !== null ? { key_providers: authorize.keyProviders.join(" ") } : {}),
     ...(authorize.allowPooling ? { allow_pooling: "true" } : {}),
     ...(authorize.purpose !== undefined ? { purpose_any_app: authorize.purpose } : {}),
@@ -2231,6 +2727,7 @@ type Flow = {
   appName: string;
   title: string;
   adding: boolean;
+  kinds: readonly SubscriptionKind[];
   keys: readonly LinkKeyProvider[];
   // Plans and keys the user has that the app does not share.
   shareable: readonly LinkSubscription[];
@@ -2244,6 +2741,7 @@ function approvalFlow(approval: LinkApprovalPage, authorize: AuthorizeRequest): 
     appName: authorize.app.name,
     title: `Connect ${authorize.app.name}`,
     adding: false,
+    kinds: connectKinds(approval, authorize),
     keys: keyProviders(approval, authorize),
     shareable: [],
     event: (step) => eventFor(authorize, step),
@@ -2264,6 +2762,9 @@ function pane(
     footer?: string;
     back?: "home" | "select" | "keys";
     error?: string;
+    cookies?: string[];
+    refresh?: number;
+    poll?: number;
     // The page shows a Cloudflare Turnstile challenge.
     captcha?: boolean;
   },
@@ -2280,16 +2781,21 @@ ${options.footer === undefined ? "" : `<div class="foot">${options.footer}</div>
 ${options.back === undefined ? "" : `<button class="nav back" type="submit" name="decision" value="${options.back}" formnovalidate aria-label="Back">${ICONS.back}</button>`}
 <button class="nav close" type="submit" name="decision" value="deny" formnovalidate aria-label="Close">${ICONS.close}</button>
 </form>`,
-    { event: flow.event?.(options.step), captcha: options.captcha },
+    { cookies: options.cookies, event: flow.event?.(options.step), refresh: options.refresh, poll: options.poll, captcha: options.captcha },
   );
 }
 
 function page(
   title: string,
   body: string,
-  // `wide`: the page uses a wide window, as two panes side by side.
-  options: { status?: number; cookies?: string[]; scriptNonce?: string; event?: PageEvent; captcha?: boolean; wide?: boolean } = {},
+  // `wide`: the page uses a wide window, as two panes side by side. `poll`:
+  // the page waits on something elsewhere, and every so many seconds asks for
+  // itself again and goes on to what it gets once that differs. Unlike
+  // `refresh` it keeps what the user typed and never reloads under a click.
+  options: { status?: number; cookies?: string[]; scriptNonce?: string; event?: PageEvent; refresh?: number; poll?: number; captcha?: boolean; wide?: boolean } = {},
 ): Response {
+  // What the page shows, before the scripts and their nonces.
+  const mark = options.poll === undefined ? undefined : createHash("sha256").update(body).digest("base64url").slice(0, 16);
   // Every page: a pressed button shows it is working until the next page loads.
   const busyNonce = options.scriptNonce ?? randomUUID();
   body += `\n<script nonce="${busyNonce}">document.addEventListener("submit", (event) => {
@@ -2315,9 +2821,10 @@ document.addEventListener("input", (event) => {
     if (typed !== custom.value) custom.value = typed;
     for (const preset of cap.querySelectorAll("input[type=radio]")) preset.checked = typed === "" && preset.value === "";
   }
+  const key = field.name.startsWith("usd_");
   const amount = field.value;
   const stated = cap.querySelector(".v");
-  stated.textContent = amount === "" ? "Limit" : "$" + amount;
+  stated.textContent = amount === "" ? "Limit" : key ? "$" + amount : amount + "%";
   stated.classList.toggle("none", amount === "");
 });
 // The connections page marks the pane its address opens; with none, the first.
@@ -2327,8 +2834,27 @@ const marked = () => {
   for (const link of links) link.classList.toggle("on", link === open);
 };
 if (document.querySelector(".side")) { addEventListener("hashchange", marked); marked(); }
+// A copy button copies what it names, and shows that it did.
+document.addEventListener("click", async (event) => {
+  const button = event.target instanceof Element ? event.target.closest("[data-copy]") : null;
+  if (!button) return;
+  await navigator.clipboard.writeText(button.dataset.copy);
+  button.classList.add("copied");
+  setTimeout(() => button.classList.remove("copied"), 2000);
+});
 // An error under a long list would open out of sight, below what scrolls.
 document.querySelector("[role=alert]")?.scrollIntoView({ block: "nearest" });</script>`;
+  if (mark !== undefined) {
+    // A failed ask is asked again: the page keeps waiting.
+    body += `\n<script nonce="${busyNonce}">const ask = () => setTimeout(async () => {
+  try {
+    const next = await fetch(location.href, { cache: "no-store" });
+    if (next.ok && next.headers.get("${PAGE_MARK_HEADER}") !== "${mark}") return location.replace(next.url);
+  } catch {}
+  ask();
+}, ${options.poll! * 1000});
+ask();</script>`;
+  }
   options = { ...options, scriptNonce: busyNonce };
   if (options.event !== undefined) {
     const nonce = options.scriptNonce ?? randomUUID();
@@ -2342,7 +2868,7 @@ if (window.opener) window.opener.postMessage(event, eventOrigin);</script>`;
   const captchaOrigin = new URL(TURNSTILE_SCRIPT).origin;
   const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(title)}</title>
+${options.refresh === undefined ? "" : `<meta http-equiv="refresh" content="${options.refresh}">\n`}<title>${escapeHtml(title)}</title>
 <style>${PAGE_STYLE}</style>
 </head><body><main><section${options.wide ? ` class="wide"` : ""}><header>${DARI_MARK}</header>
 ${body}
@@ -2350,12 +2876,13 @@ ${body}
   const headers = new Headers({
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": "no-store",
-    "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; ${options.scriptNonce ? `script-src 'nonce-${options.scriptNonce}'${options.captcha ? ` ${captchaOrigin}` : ""}; ` : ""}${options.captcha ? `frame-src ${captchaOrigin}; connect-src ${captchaOrigin}; ` : ""}frame-ancestors 'none'`,
+    "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; ${options.scriptNonce ? `script-src 'nonce-${options.scriptNonce}'${options.captcha ? ` ${captchaOrigin}` : ""}; ` : ""}${options.captcha ? `frame-src ${captchaOrigin}; connect-src ${captchaOrigin}; ` : ""}${mark === undefined ? "" : "connect-src 'self'; "}frame-ancestors 'none'`,
     "X-Frame-Options": "DENY",
     // No other site sees these pages' URLs. Not no-referrer: under it a form
     // posts Origin: null, which an http gateway (sent no Sec-Fetch-Site) refuses.
     "Referrer-Policy": "same-origin",
   });
+  if (mark !== undefined) headers.set(PAGE_MARK_HEADER, mark);
   for (const cookie of options.cookies ?? []) headers.append("Set-Cookie", cookie);
   return new Response(html, { status: options.status ?? 200, headers });
 }
@@ -2404,6 +2931,14 @@ input[type=checkbox]{appearance:none;-webkit-appearance:none;flex:none;display:g
 input[type=checkbox]:hover{border-color:rgba(237,237,237,.55)}
 input[type=checkbox]:checked{border-color:#c4c4c8;background:#c4c4c8}
 input[type=checkbox]:checked::after{content:"";width:8px;height:4px;margin-top:-2px;border:solid var(--card);border-width:0 0 1.5px 1.5px;transform:rotate(-45deg)}
+.who .icon{width:20px;height:20px;color:var(--muted)}
+.badge{display:inline-block;margin-left:4px;padding:1px 5px;border:1px solid rgba(214,173,103,.4);border-radius:4px;background:rgba(214,173,103,.1);color:#d6ad67;font-size:11px;font-weight:550;line-height:1.4;vertical-align:1px;white-space:nowrap}
+.badge.ok{border-color:rgba(142,230,189,.4);background:rgba(142,230,189,.1);color:var(--mint)}
+.cmd{display:flex;align-items:center;gap:8px;margin:0 0 16px;padding:6px 6px 6px 12px;border:1px solid var(--rule);border-radius:8px;background:rgba(237,237,237,.03)}
+.cmd code{flex:1;min-width:0;overflow-x:auto;white-space:nowrap;color:var(--ink);font:12px/28px "Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;user-select:all;scrollbar-width:none}
+.copy{flex:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--muted);cursor:pointer}.copy:hover{background:rgba(237,237,237,.06);color:var(--ink)}
+.copy .icon+.icon,.copy.copied .icon:first-child{display:none}.copy.copied .icon+.icon{display:block;color:var(--mint)}
+.step+.code{margin-top:-4px}.srow>.icon{color:var(--muted)}.srow>.badge{flex:none;margin:0}
 .who{display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;margin:0 0 16px;border:1px solid var(--rule);border-radius:6px;background:var(--page)}
 .step{display:flex;gap:12px;margin:0 0 20px}.step>div{flex:1;min-width:0}.step p,.step label{display:block;color:var(--muted);margin:0 0 10px}
 .n{flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:4px;background:rgba(237,237,237,.07);color:var(--muted);font-size:12px}

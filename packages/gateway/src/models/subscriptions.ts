@@ -24,6 +24,16 @@ const SUBSCRIPTION_MODEL_PROVIDERS: Record<SubscriptionKind, readonly string[]> 
   vercel_token_pass: ["vercel-token-pass"],
 };
 
+// Every plan lives on the user's own computer; Dari Link reaches it through
+// the computer's relay connection.
+export const DEVICE_PLAN_KINDS = Object.keys(SUBSCRIPTION_MODEL_PROVIDERS) as SubscriptionKind[];
+export type DevicePlanKind = SubscriptionKind;
+
+/** Whether this is a kind of plan, which lives on the user's own computer. */
+export function isDevicePlanKind(kind: string): kind is DevicePlanKind {
+  return (DEVICE_PLAN_KINDS as readonly string[]).includes(kind);
+}
+
 // The client each plan is limited to, as its provider limits it: a Claude Code
 // plan serves only Claude Code, and a Muse Code plan only Muse Code.
 const SUBSCRIPTION_CLIENTS: Partial<Record<SubscriptionKind, ClientHarness>> = {

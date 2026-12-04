@@ -56,7 +56,7 @@ import {
 import type { NextSubscription } from "../platform/platform.js";
 import { providerResponseCaptureFromError, type ProviderResponseCapture } from "./response_capture.js";
 import { createStreamFinalizer } from "./stream_finalization.js";
-import { failureWithHostedRefusal, hostedRefusalError } from "./hosted_refusal.js";
+import { failureWithHostedRefusal, hostedErrorCode, hostedRefusalError } from "./hosted_refusal.js";
 import { readCodexModelLimitReset, readCodexUsage } from "./codex_usage.js";
 import {
   detectSubscriptionUsageLimit,
@@ -824,6 +824,9 @@ async function providerFailedAttempt(
     const planRefused = execution.providerKeySource === "subscription" && (status === 401 || status === 403);
     // The user's own key ran out (rate limit or quota): Dari's key may serve.
     const keyLimited = execution.providerKeySource === "user" && status === 429;
+    // A plan on a user's computer that is offline: the next candidate serves.
+    const deviceOffline = execution.provider === HOSTED_DARI_PROVIDER && status === 503
+      && hostedErrorCode(responseCapture?.last) === "link_device_offline";
     return {
       kind: "provider_failed",
       message: rejected
@@ -833,7 +836,7 @@ async function providerFailedAttempt(
           : failureWithStatus(message, status),
       latencyMs,
       retryable: !isPromptPolicyRejection(message),
-      ...(planRefused || rejected || keyLimited ? { failover: true as const } : {}),
+      ...(planRefused || rejected || keyLimited || deviceOffline ? { failover: true as const } : {}),
     };
   }
   const limit = servedByCodexBackend(execution) && detected.model === undefined

@@ -4,6 +4,48 @@ set -euo pipefail
 repo="mupt-ai/dari"
 version="${DARI_CLI_VERSION:-}"
 install_dir="${DARI_INSTALL_DIR:-${INSTALL_DIR:-}}"
+pair_code=""
+pair_url=""
+
+# --pair CODE pairs this computer with Dari Link once installed, with the
+# Dari service --url names (default: production):
+#   curl -fsSL https://dari.dev/install.sh | sh -s -- --pair K7Q-4XP
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --pair)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "--pair needs the code Dari Link shows" >&2
+        exit 1
+      fi
+      pair_code="$2"
+      shift 2
+      ;;
+    --pair=*)
+      pair_code="${1#--pair=}"
+      shift
+      ;;
+    --url)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "--url needs the Dari service to pair with" >&2
+        exit 1
+      fi
+      pair_url="$2"
+      shift 2
+      ;;
+    --url=*)
+      pair_url="${1#--url=}"
+      shift
+      ;;
+    *)
+      echo "unknown option: $1" >&2
+      exit 1
+      ;;
+  esac
+done
+if [[ -n "$pair_url" && -z "$pair_code" ]]; then
+  echo "--url applies only with --pair" >&2
+  exit 1
+fi
 
 need() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -103,3 +145,10 @@ if ! command -v dari >/dev/null 2>&1; then
   echo "Add ${install_dir} to your PATH to run 'dari' from anywhere."
 fi
 "${install_dir}/dari" --version
+if [[ -n "$pair_code" ]]; then
+  if [[ -n "$pair_url" ]]; then
+    "${install_dir}/dari" link pair "$pair_code" --url "$pair_url"
+  else
+    "${install_dir}/dari" link pair "$pair_code"
+  fi
+fi

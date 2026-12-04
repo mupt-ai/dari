@@ -150,7 +150,7 @@ export type ModelFallback = {
 
 /** Why a Dari Link grant cannot serve one provider's models now. */
 export type LinkUnavailable = {
-  code: "subscription_exhausted" | "grant_budget_exhausted";
+  code: "subscription_exhausted" | "grant_budget_exhausted" | "link_device_offline";
   message: string;
   resets_at?: string | null;
 };

@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { chmodSync, existsSync } from "node:fs";
+import { hostname as hostName } from "node:os";
 import { Database } from "bun:sqlite";
 import { builtinModels } from "@mupt-ai/pi-ai/providers/all";
 
@@ -11,7 +12,9 @@ import { createAutoRoutingSelectorBackend } from "../strategies/auto_routing_sel
 import { createPrioritySelectorBackend } from "../strategies/priority_selector.js";
 import type { SelectorBackend } from "../strategies/routing.js";
 import { ActivityStore } from "./activity_store.js";
-import { connectedHandler, createConnectedPlatform, hostedConnectionFromEnv, hostedRouters } from "./connected.js";
+import { DeviceRelay } from "./device_relay.js";
+import { deviceKeys, withDevicePlans } from "./device_plan.js";
+import { connectedHandler, createConnectedPlatform, hostedConnectionFromEnv, hostedRouters, type HostedConnection } from "./connected.js";
 import { HostedSync, readHostedAccounts } from "./hosted_sync.js";
 import { createSelfHostedPlatform } from "./platform.js";
 import { checkProviderKey } from "../providers/key_check.js";
@@ -45,6 +48,8 @@ import { refreshStaleUsage } from "./subscriptions/usage.js";
 const SUBSCRIPTION_ROUTES = "/v1/organizations/current/credentials";
 // The models Dari serves, which the Dari CLI's model picker offers.
 const CANONICAL_MODELS_ROUTE = "/v1/canonical-models";
+// This computer's Dari Link relay connection, for the menu bar app.
+const DEVICE_STATUS_ROUTE = "/v1/device/status";
 // How often a connected gateway reads idle plans' usage, so their meters move
 // without a request here.
 const IDLE_USAGE_INTERVAL_MS = 5 * 60_000;
@@ -86,6 +91,12 @@ const PRUNE_INTERVAL_MS = 60 * 60_000;
  *   its own plans and then on hosted Dari, and syncs its requests there unless
  *   private mode is on (`/v1/gateway/private`); Dari Link and Activity are
  *   hosted's.
+ * - `DARI_LINK_RELAY_URL` and `DARI_LINK_DEVICE_TOKEN` (a computer paired to
+ *   Dari Link), with `DARI_GATEWAY_ID`; or a gateway connected to hosted Dari,
+ *   which asks hosted for the relay: keep this computer's plans reachable by
+ *   Dari Link apps through the relay (device_relay.ts).
+ *   `DARI_GATEWAY_VERSION` names the build to it; `DARI_LINK_USER_EMAIL` is
+ *   who paired it, for `/v1/device/status`.
  */
 export async function startSelfHostedGateway(env: Record<string, string> = process.env as Record<string, string>) {
   const hosted = hostedConnectionFromEnv(env);
@@ -157,9 +168,13 @@ export async function startSelfHostedGateway(env: Record<string, string> = proce
     env,
     fetch,
   };
-  const platform = hosted === null || sync === null || hostedRouter === null
-    ? createSelfHostedPlatform(platformDeps)
-    : createConnectedPlatform({ ...platformDeps, hosted, sync, hostedRouter });
+  const keys = deviceKeys();
+  const platform = withDevicePlans(
+    hosted === null || sync === null || hostedRouter === null
+      ? createSelfHostedPlatform(platformDeps)
+      : createConnectedPlatform({ ...platformDeps, hosted, sync, hostedRouter }),
+    { keys, subscriptions, resolver: { ...platformDeps, prefixHits: (args) => prefixes.hits(args) } },
+  );
   // A model without a credential is dropped at request time, so a missing key
   // would otherwise surface only as a 424 on the first request.
   const warnWithoutCredentials = async (routerId: string, router: RouterConfig) => {
@@ -195,6 +210,28 @@ export async function startSelfHostedGateway(env: Record<string, string> = proce
     ? routed
     : connectedHandler({ gateway: routed, gatewayKeys, hosted, hostedRouter, privateMode, fetch });
 
+  const subscriptionApi = (request: Request) => handleSubscriptionRequest(request, {
+    store: subscriptions,
+    fetch,
+    baseUrls,
+    ...(hosted === null ? {} : { hostedAccounts: () => readHostedAccounts(hosted, fetch) }),
+  });
+  const deviceRelay = new DeviceRelay({
+    relay: deviceRelayFromEnv(env, hosted),
+    ...(env.DARI_LINK_USER_EMAIL?.trim() ? { userEmail: env.DARI_LINK_USER_EMAIL.trim() } : {}),
+    gateway: {
+      id: hosted?.gatewayId ?? (env.DARI_GATEWAY_ID?.trim() || null),
+      name: hosted?.gatewayName ?? (env.DARI_GATEWAY_NAME?.trim() || hostName()),
+      version: env.DARI_GATEWAY_VERSION?.trim() || "dev",
+    },
+    subscriptions,
+    keys,
+    // Not the connected handler: a relayed call is hosted Dari's, already
+    // answered for, and never goes back to it.
+    serve: routed,
+    manage: subscriptionApi,
+  });
+
   // Subscriptions, model lists, and router specs are managed with any gateway
   // key; every other path is the gateway's own.
   const handler = async (request: Request): Promise<Response> => {
@@ -204,7 +241,8 @@ export async function startSelfHostedGateway(env: Record<string, string> = proce
       || pathname === CANONICAL_MODELS_ROUTE
       || ROUTER_MODELS_ROUTE.test(pathname)
       || ROUTERS_ROUTE.test(pathname)
-      || pathname === PRIVATE_MODE_ROUTE;
+      || pathname === PRIVATE_MODE_ROUTE
+      || pathname === DEVICE_STATUS_ROUTE;
     if (!manages) return await gateway(request);
     try {
       if (gatewayKeyIndex(gatewayKeys, bearerToken(request.headers)) === null) {
@@ -213,16 +251,16 @@ export async function startSelfHostedGateway(env: Record<string, string> = proce
     } catch (error) {
       return errorResponse(error);
     }
+    if (pathname === DEVICE_STATUS_ROUTE) {
+      return request.method === "GET"
+        ? Response.json(deviceRelay.status(), { headers: { "Cache-Control": "no-store" } })
+        : errorResponse(new HttpError(405, "Method not allowed", "method_not_allowed"));
+    }
     if (pathname === PRIVATE_MODE_ROUTE) return await handlePrivateModeRequest(request, privateMode).catch(errorResponse);
     if (pathname === CANONICAL_MODELS_ROUTE && request.method === "GET") {
       return Response.json({ data: CANONICAL_MODELS }, { headers: { "Cache-Control": "no-store" } });
     }
-    return (await handleSubscriptionRequest(request, {
-      store: subscriptions,
-      fetch,
-      baseUrls,
-      ...(hosted === null ? {} : { hostedAccounts: () => readHostedAccounts(hosted, fetch) }),
-    }))
+    return (await subscriptionApi(request))
       ?? (await handleRouterModelsRequest(request, routers))
       ?? (await handleRouterSpecsRequest(request, { ...routers, changed: routersChanged }))
       ?? errorResponse(new HttpError(404, "Not found", "not_found"));
@@ -249,6 +287,7 @@ export async function startSelfHostedGateway(env: Record<string, string> = proce
   );
   if (env.DARI_SESSION_PORT_FILE) await Bun.write(env.DARI_SESSION_PORT_FILE, String(server.port));
   sync?.start();
+  deviceRelay.start();
   // A batch at a time, so a large backlog never holds up requests.
   let closed = false;
   let pruned: Promise<void> | null = null;
@@ -277,9 +316,44 @@ export async function startSelfHostedGateway(env: Record<string, string> = proce
       clearInterval(pruning);
       if (idleUsage !== null) clearInterval(idleUsage);
       sync?.stop();
+      deviceRelay.stop();
       db.close();
     },
   };
+}
+
+/**
+ * Where this computer's relay connection goes, and with what credential. A
+ * paired computer has `DARI_LINK_RELAY_URL` and its device token, which wins
+ * over a Dari key. A gateway connected to hosted Dari otherwise connects with
+ * its Dari key, at `DARI_LINK_RELAY_URL` or the relay hosted Dari names
+ * (`GET /v1/link/devices/relay`). Null for neither.
+ */
+function deviceRelayFromEnv(
+  env: Record<string, string | undefined>,
+  hosted: HostedConnection | null,
+): { url: string | (() => Promise<string>); credential: string } | null {
+  const url = env.DARI_LINK_RELAY_URL?.trim();
+  const token = env.DARI_LINK_DEVICE_TOKEN?.trim();
+  if (token) {
+    if (!url) throw new Error("DARI_LINK_DEVICE_TOKEN needs DARI_LINK_RELAY_URL.");
+    if (!hosted && !env.DARI_GATEWAY_ID?.trim()) throw new Error("DARI_LINK_DEVICE_TOKEN needs DARI_GATEWAY_ID.");
+    return { url, credential: token };
+  }
+  if (hosted !== null) return { url: url || (() => hostedRelayUrl(hosted)), credential: hosted.apiKey };
+  if (url) throw new Error("DARI_LINK_RELAY_URL needs DARI_LINK_DEVICE_TOKEN or a gateway connected to hosted Dari.");
+  return null;
+}
+
+async function hostedRelayUrl(hosted: HostedConnection): Promise<string> {
+  const response = await fetch(`${hosted.url}/v1/link/devices/relay`, {
+    headers: { authorization: `Bearer ${hosted.apiKey}` },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const { relay_url: relayUrl } = await response.json() as { relay_url?: unknown };
+  if (typeof relayUrl !== "string" || !relayUrl) throw new Error("hosted Dari named no relay");
+  return relayUrl;
 }
 
 /** DARI_GATEWAY_RETENTION_DAYS as a whole number of days; unset, the default. */

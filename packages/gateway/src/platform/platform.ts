@@ -283,8 +283,34 @@ export type LinkApprovalPage = {
    * HttpError(400) for a key the provider refuses.
    */
   addKey(subject: string | null, provider: string, apiKey: string): Promise<LinkPlanAdded>;
-  /** The API keys this user added, which an approval chooses among. */
+  /** The plans on this user's computers and the API keys they added, which an approval chooses among. */
   subscriptions(subject: string): Promise<LinkSubscription[]>;
+  /** The kinds of plan the page offers to connect, in the order offered. */
+  connectable: readonly SubscriptionKind[];
+  /**
+   * Start the provider's sign-in for a plan of this kind. For a kind that
+   * lives on the user's computer it runs on one of `subject`'s online
+   * computers; throws HttpError(409, `link_device_offline`) with none online
+   * and `link_device_required` with none paired.
+   */
+  startConnect(kind: SubscriptionKind, subject: string | null): Promise<LinkConnect>;
+  /** The user's paired computers; absent on a platform with none. */
+  devices?(subject: string): Promise<LinkDevice[]>;
+  /** Start pairing a computer to this user; absent on a platform with none. */
+  pairDevice?(subject: string): Promise<LinkDevicePairing>;
+  /**
+   * Unpair one of the user's computers: its credential is revoked and its
+   * plans leave Link. False when they have none by that id.
+   */
+  removeDevice?(subject: string, deviceId: string): Promise<boolean>;
+  /**
+   * Finish a sign-in `startConnect` began: with the code the provider showed
+   * the user, or for a provider that shows the user a code to enter, with
+   * nothing. Without a subject, the plan makes a new user. Null while the
+   * provider still waits on the user. Throws HttpError(400) for a code the
+   * provider refuses or a sign-in that ended.
+   */
+  completeConnect(subject: string | null, session: string, authorizationResponse: string): Promise<LinkPlanAdded | null>;
   /**
    * Forget one of the user's plans or API keys: its stored tokens or key are
    * deleted, every app loses it, and a grant left with nothing is revoked.
@@ -356,6 +382,42 @@ export type LinkConnection = LinkGrantDetail & { usage: LinkUsageTotals };
 
 /** A model provider or gateway whose API key a user can add on the approval page. */
 export type LinkKeyProvider = { id: string; name: string };
+
+/** A provider sign-in under way on the approval page. */
+export type LinkConnect = {
+  // Names the sign-in to `completeConnect`.
+  session: string;
+  // Where the user signs in to the provider.
+  authorizationUrl: string;
+  // The code the user enters at the provider; null when the provider instead
+  // shows the user a code to bring back.
+  userCode: string | null;
+  // Set when the sign-in runs on the user's computer: the device opened the
+  // provider page in its own browser (or will finish on its own), so the popup
+  // only waits; `authorizationUrl` is still shown as a fallback link.
+  onDevice?: { device: LinkDevice };
+};
+
+/** A computer a user paired to Link: their own local dari gateway. */
+export type LinkDevice = {
+  // The gateway's id, `gw_...`.
+  id: string;
+  // What the user knows it as, such as "Ada's MacBook".
+  name: string;
+  online: boolean;
+};
+
+/** A one-time code that pairs a computer to a user. */
+export type LinkDevicePairing = {
+  // Such as "K7Q-4XP"; good once, for 10 minutes.
+  code: string;
+  expiresAt: string;
+  // `dari://pair?code=...&url=<hosted base>`, which opens the menu bar app.
+  appUrl: string;
+  downloadUrl: string;
+  // For developers: the install command that pairs as it installs.
+  command: string;
+};
 
 /**
  * The most tokens a grant's app may use in a rolling window, across all of
@@ -438,6 +500,9 @@ export type LinkSubscription = {
   unavailableUntil: string | null;
   // Quota windows the plan last reported, shortest first; empty when unknown.
   usage: LinkUsageWindow[];
+  // Set for a plan that lives on one of the user's computers: served only
+  // while that computer is online.
+  device?: LinkDevice;
 };
 
 export type LinkApproval = {

@@ -255,11 +255,9 @@ test("Link never offers a plan, and refuses one an app names", async () => {
   })).text();
   expect(select).not.toContain('name="connect"');
   expect(select).toContain('name="key" value="anthropic"');
-  // An app that asks for one is told what Link offers.
+  // Nor to an app that asks for plans: this gateway connects none.
   for (const plans of ["openai_codex", "anthropic_claude_code", "opencode_go", "vercel_token_pass"]) {
-    const asked = await pageFor({ ...params, plans });
-    expect(asked.status).toBe(400);
-    expect(await asked.text()).toContain("Dari Link offers only API keys.");
+    expect(await (await pageFor({ ...params, plans })).text()).not.toContain('name="connect"');
   }
 });
 
@@ -1080,8 +1078,8 @@ test("an API key the user adds on the page serves a plain app on its grant", asy
   const some = await (await submit({ decision: "keys", key_providers: "anthropic openrouter" })).text();
   expect(some).toContain('name="key" value="openrouter"');
   expect(some).not.toContain('name="key" value="openai"');
-  // An app that asks for a plan kind is refused: Link offers only keys.
-  expect((await submit({ decision: "select", plans: "vercel_token_pass" })).status).toBe(400);
+  // An app that asks for a plan kind is offered no plan: this gateway connects none.
+  expect(await (await submit({ decision: "select", plans: "vercel_token_pass" })).text()).not.toContain('name="connect"');
   expect(await (await submit({ key: "anthropic" })).text()).toContain("Add Your Anthropic API Key");
 
   const added = await submit({ decision: "add_key", key_provider: "anthropic", api_key: "sk-ant-api03-test-1234" });

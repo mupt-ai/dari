@@ -20,10 +20,10 @@ import {
   subscriptionClient,
   subscriptionModelProvider,
 } from "../models/subscriptions.js";
-import { CANONICAL_MODELS, providerModel } from "../models/canonical.js";
+import { CANONICAL_MODELS, otherModelProviders, providerModel } from "../models/canonical.js";
 import { gatewayFor } from "../models/gateways.js";
 import { candidatesFor, DEFAULT_RESET_MIN_HOURS, SELF_HOSTED_DEFAULT_SOURCES, type PlanOption, type Source } from "../models/sources.js";
-import { linkNothingServed, plansExhausted, withUserLimits } from "../link/errors.js";
+import { linkNothingServed, plansExhausted, providersUnavailable, withUserLimits } from "../link/errors.js";
 import { buildModel, pi, registeredModelPrice } from "../providers/pi.js";
 import type {
   LinkUnavailable,
@@ -45,6 +45,7 @@ import type { HostedConnection } from "./connected.js";
 import type { SqliteLinkStore } from "../link/sqlite_store.js";
 import { linkPlansWithIds } from "../link/self_hosted.js";
 import { linkTokenGrant } from "../link/service.js";
+import { deviceGrant } from "./device_plan.js";
 import type { RouterModelStore } from "./router_models.js";
 import { servedRouter, type RouterSpecStore } from "./router_specs.js";
 import { refreshedAccessToken } from "./subscriptions/access.js";
@@ -87,6 +88,9 @@ export type SelfHostedResolverDeps = {
   fetch: OAuthFetch;
   // Set on a gateway connected to hosted Dari (connected.ts).
   hosted?: HostedConnection;
+  // Serve a request that came over the device relay (device_plan.ts): on this
+  // one local plan alone, with no router, API key, or hosted Dari.
+  devicePlan?: string;
 };
 
 // One way to serve a model: a connected plan, its provider's API key, or
@@ -115,7 +119,9 @@ export async function resolveSelfHostedRouter(
   request: ResolveRouterRequest,
 ): Promise<ResolvedRouter> {
   const keyIndex = gatewayKeyIndex(deps.gatewayKeys, request.apiKey);
-  const grant = keyIndex === null ? await linkTokenGrant(deps.links, { plansWithIds: async (ids) => linkPlansWithIds(deps, ids) }, request.apiKey) : null;
+  const grant = deps.devicePlan !== undefined
+    ? deviceGrant(deps.devicePlan)
+    : keyIndex === null ? await linkTokenGrant(deps.links, { plansWithIds: async (ids) => linkPlansWithIds(deps, ids) }, request.apiKey) : null;
   if (keyIndex === null && grant === null) {
     throw new HttpError(401, "Missing or invalid gateway key or Dari Link access token.", "authentication_error");
   }
@@ -128,13 +134,18 @@ export async function resolveSelfHostedRouter(
   }
 
   const routed = router === undefined ? [] : routerModelsFor(router, request.clientHarness);
-  // A Link grant serves only its API keys: Link offers no plans. Its keys, by
-  // the provider or gateway each is a key for.
+  // A relayed call is for the owner's own plans, never another user's.
+  const granted = grant === null ? [] : deps.subscriptions.withIds(grant.credentialIds)
+    .filter((credential) => deps.devicePlan === undefined || credential.owner === null);
+  if (deps.devicePlan !== undefined && granted.length === 0) {
+    throw new HttpError(404, "That plan is not on this computer.", "link_device_plan_missing");
+  }
+  // A grant's API keys, by the provider or gateway each is a key for.
   const grantKeys = grant === null ? [] : deps.links.keysWithIds(grant.credentialIds);
   const grantedKeys = new Map(grantKeys.map((key) => [key.provider, key.apiKey]));
-  const listed = grant === null ? routed : grantModels(grant, routed, grantedKeys);
+  const listed = grant === null ? routed : grantModels(grant, routed, granted, grantedKeys);
   const now = new Date();
-  const servable = grant === null ? undefined : new Set<string>();
+  const servable = grant === null ? undefined : new Set(granted.map((credential) => credential.id));
   // The plan of each kind that serves this conversation, chosen once.
   const conversationPlans = new Map<SubscriptionProvider, SubscriptionCredential | null>();
   const conversationPlan = (kind: SubscriptionProvider) => {
@@ -252,7 +263,7 @@ export async function resolveSelfHostedRouter(
     // On a gateway connected to hosted Dari, Dari serves what no plan on this
     // computer does: its own plans after this computer's, the router's key,
     // and managed credits.
-    const hosted = deps.hosted;
+    const hosted = deps.devicePlan === undefined ? deps.hosted : undefined;
     if (hosted !== undefined) {
       const dari = async () => hostedCandidate(hosted, request, model.id);
       plans.push({ servesClient: true, candidate: dari });
@@ -310,8 +321,20 @@ export async function resolveSelfHostedRouter(
     resolved.provider_keys[provider] = key;
     resolved.provider_key_sources![provider] = "user";
   }
-  // Why the grant's keys serve less than the request wanted.
-  const linkUnavailable = grant === null ? {} : { ...withUserLimits({}, grant.limited), ...modelsUnavailable };
+  // A provider the request wanted that no granted plan served.
+  const linkUnavailable = grant === null
+    ? {}
+    : {
+        ...withUserLimits(
+          providersUnavailable(
+            granted.map((credential) => ({ kind: credential.provider, unavailableUntil: credential.unavailableUntil })),
+            unserved,
+            now,
+          ),
+          grant.limited,
+        ),
+        ...modelsUnavailable,
+      };
 
   const gatewayKeyed = [...grantedKeys.keys()].some((provider) => gatewayFor(provider) !== undefined);
   if (models.length === 0 && !gatewayKeyed) {
@@ -356,15 +379,25 @@ export async function resolveSelfHostedRouter(
 function grantModels(
   grant: ActiveLinkGrant,
   routed: readonly RouterModelConfig[],
+  granted: readonly SubscriptionCredential[],
   grantedKeys: ReadonlyMap<string, string>,
 ): RouterModelConfig[] {
+  const providers = new Set([
+    ...granted.map((credential) => subscriptionModelProvider(credential.provider)),
+    ...grantedKeys.keys(),
+  ]);
+  const kinds = new Set(granted.map((credential) => credential.provider));
   const routedIds = new Set(routed.map((model) => model.id));
   const models = [
     ...routed,
-    ...CANONICAL_MODELS.flatMap((model): RouterModelConfig[] =>
-      !routedIds.has(model.id) && grantedKeys.has(providerForModel(model.id)) && registeredModelPrice(model.id) !== null
-        ? [{ id: model.id }]
-        : []),
+    ...CANONICAL_MODELS.flatMap((model): RouterModelConfig[] => {
+      if (routedIds.has(model.id)) return [];
+      if (providers.has(providerForModel(model.id))) return registeredModelPrice(model.id) !== null ? [{ id: model.id }] : [];
+      if (!modelSubscriptions(model.id).some((kind) => kinds.has(kind))) return [];
+      // The plans serve it first, then a granted key of a provider that runs it.
+      const keyed = otherModelProviders(model.id).find((provider) => grantedKeys.has(provider) && gatewayFor(provider) === undefined);
+      return [keyed === undefined ? { id: model.id } : { id: model.id, provider: keyed }];
+    }),
   ];
   if (grant.pins === undefined) return models;
   // A pinned level replaces the router's own choice of levels for the model.

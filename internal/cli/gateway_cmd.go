@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -60,6 +63,15 @@ func init() {
 				},
 			},
 			&cobra.Command{
+				Use:    "run",
+				Short:  "Keep this computer's gateway running (what the login item runs)",
+				Hidden: true,
+				Args:   cobra.NoArgs,
+				RunE: func(cmd *cobra.Command, _ []string) error {
+					return keepComputerGatewayRunning(cmd.Context(), cmd.ErrOrStderr())
+				},
+			},
+			&cobra.Command{
 				Use:   "stop",
 				Short: "Stop this computer's gateway",
 				Args:  cobra.NoArgs,
@@ -84,6 +96,25 @@ func init() {
 		root.AddCommand(cmd)
 	})
 }
+
+// keepComputerGatewayRunning starts this computer's gateway, and again
+// whenever it stops or its settings change, until ctx ends. launchd runs it
+// at login and restarts it if it exits.
+func keepComputerGatewayRunning(ctx context.Context, stderr io.Writer) error {
+	for {
+		if err := startComputerGateway(ctx); err != nil {
+			fmt.Fprintln(stderr, err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(gatewayCheckInterval):
+		}
+	}
+}
+
+// gatewayCheckInterval is how often the login item checks the gateway.
+var gatewayCheckInterval = 15 * time.Second
 
 // localGateway is the saved local gateway, or an error naming how to choose
 // one.

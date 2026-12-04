@@ -20,27 +20,28 @@ async function runStub(args: string[]) {
 
 test("models takes canonical ids, served on a child token, and refuses others with a clear error", async () => {
   await expect(startStubGateway({ models: ["gpt-6.1-sol"] })).rejects.toThrow(/canonical "provider\/model" ids.*gpt-6\.1-sol/);
-  const gateway = await startStubGateway({ plans: ["vercel_token_pass"], models: ["zai-org/GLM-5.3"] });
+  const gateway = await startStubGateway({ models: ["openai/gpt-6.2-astra"] });
   try {
     const { code, codeVerifier } = await gateway.connect();
     const { refreshToken } = await exchange({ ...gateway.app, code, codeVerifier });
-    const child = await childToken({ ...gateway.app, refreshToken, models: [{ model: "zai-org/GLM-5.3" }] });
+    const child = await childToken({ ...gateway.app, refreshToken, models: [{ model: "openai/gpt-6.2-astra" }] });
     expect(child.accessToken).toBeString();
   } finally {
     await gateway.stop();
   }
 });
 
-test("the stub process takes --port 0 and a loopback http redirect, and offers Link only its OpenCode Go plans", async () => {
+test("the stub process takes --port 0 and a loopback http redirect, and offers Link only its user's API keys, never its own plans", async () => {
   const { stub, started } = await runStub([
     "--plans", "anthropic_claude_code,vercel_token_pass", "--port", "0", "--redirect-uri", "http://127.0.0.1:3000/callback",
   ]);
   try {
     expect(new URL(started.baseUrl).port).not.toBe("0");
     expect(started.app.redirectUri).toBe("http://127.0.0.1:3000/callback");
-    // Link offers no Claude plan: an app asking only for one has nothing to
-    // approve, and the stub says so briefly.
-    const hidden = await fetch(`${started.controlUrl}/connect`, { method: "POST", body: JSON.stringify({ plans: ["api_key"] }) });
+    // Link offers no plan, the gateway's Claude plan included: an app asking
+    // only for a key the user has not added has nothing to approve, and the
+    // stub says so briefly.
+    const hidden = await fetch(`${started.controlUrl}/connect`, { method: "POST", body: JSON.stringify({ key_providers: ["anthropic"] }) });
     expect(hidden.status).toBe(400);
     const { error } = (await hidden.json()) as { error: string };
     expect(error).not.toContain("<");

@@ -18,7 +18,6 @@ import {
   type LinkTokenSet,
 } from "./client.js";
 import { startStubGateway, type StubGateway, type StubLinkApp } from "../self_host/stub_gateway.js";
-import { anthropicReply, chatReply } from "../self_host/stub_gateway.js";
 
 let stop: (() => Promise<void>) | undefined;
 afterEach(async () => {
@@ -27,17 +26,9 @@ afterEach(async () => {
 });
 
 const REDIRECT_URI = "http://127.0.0.1:9999/callback";
-const GLM = "dari/model/zai-org/GLM-5.3";
+const GLM = "dari/model/openai/gpt-6.2-astra";
 
 type Gateway = { baseUrl: string; planIds: string[]; userCookie: string };
-
-// Vercel's refusal of a Token Pass at its limit: a 429 with when to retry.
-function usageLimitRefusal(): Response {
-  return Response.json(
-    { type: "error", error: { type: "rate_limit_error", message: "Token Pass limit reached" } },
-    { status: 429, headers: { "retry-after": "3600" } },
-  );
-}
 
 async function registerApp(gateway: Gateway): Promise<string> {
   const response = await fetch(`${gateway.baseUrl}/v1/link/register`, {
@@ -73,7 +64,7 @@ async function approve(
   const page = await fetch(`${gateway.baseUrl}/v1/link/authorize?${new URLSearchParams(params)}`);
   expect(page.status).toBe(200);
   const intro = await page.text();
-  expect(intro).toContain("Notes App Uses Dari To Connect Your AI Subscriptions");
+  expect(intro).toContain("Notes App Uses Dari To Connect Your AI API Keys");
   expect(intro).toContain('name="decision" value="select">Continue');
   expect(intro).not.toContain("credential_id");
 
@@ -151,13 +142,14 @@ async function registerConfidentialApp(gateway: Gateway): Promise<{ clientId: st
   return { clientId: body.client_id, clientSecret: body.client_secret };
 }
 
-// A Vercel Token Pass serves any app: a plain OpenAI chat/completions client
-// runs on it, sees only its models, and learns its grant from the token response.
-test("a Vercel Token Pass serves a plain chat/completions app on its grant", async () => {
-  const gateway: StubGateway = await startStubGateway({ plans: ["vercel_token_pass"] });
+// An API key serves any app: a plain OpenAI chat/completions client runs on
+// it, sees only its provider's models, and learns its grant from the token
+// response.
+test("an OpenAI key serves a plain chat/completions app on its grant", async () => {
+  const gateway: StubGateway = await startStubGateway();
   stop = gateway.stop;
-  const [pass] = gateway.planIds;
-  const { tokens } = await link(gateway, [pass!]);
+  const [key] = gateway.keyIds;
+  const { tokens } = await link(gateway, [key!]);
   expect(tokens).toMatchObject({
     token_type: "Bearer",
     scope: "route",
@@ -165,23 +157,24 @@ test("a Vercel Token Pass serves a plain chat/completions app on its grant", asy
     app_name: "Notes App",
     routes: true,
     plans: [{
-      id: pass,
-      kind: "vercel_token_pass",
-      plan: "Vercel Token Pass",
-      // A person's name for the plan, never its stored name.
-      label: "a@example.com",
-      account_email: "a@example.com",
+      id: key,
+      kind: "api_key",
+      provider: "openai",
+      plan: "OpenAI API Key",
+      // Never the key itself.
+      label: "Key ending enai",
+      account_email: null,
       unavailable_until: null,
       usage: [],
     }],
   });
-  // Every catalog model the plan serves, apart from any router, each by the
+  // Every catalog model the key serves, apart from any router, each by the
   // name a request uses, with the catalog's display name.
   const named = tokens.models as unknown as Array<{ id: string; name: string }>;
-  expect(named).toContainEqual({ id: GLM, name: "GLM 5.3" });
+  expect(named).toContainEqual({ id: GLM, name: "GPT-6.2 Astra" });
   const models = named.map((model) => model.id);
-  expect(models).toContain("dari/model/deepseek-ai/DeepSeek-V4.1-Flash");
-  expect(models.some((model) => model.startsWith("dari/model/openai/") || model.startsWith("dari/model/anthropic/"))).toBe(false);
+  expect(models).toContain("dari/model/openai/gpt-6.1-sol");
+  expect(models.every((model) => model.startsWith("dari/model/openai/"))).toBe(true);
 
   const response = await chat(gateway, tokens.access_token!);
   expect(response.status).toBe(200);
@@ -193,39 +186,39 @@ test("a Vercel Token Pass serves a plain chat/completions app on its grant", asy
     cache_read_tokens: 0,
     cache_write_tokens: 0,
   });
-  expect(gateway.served).toEqual(["vtp-a"]);
+  expect(gateway.served).toEqual(["stub-key-openai"]);
 
   const listed = await fetch(`${gateway.baseUrl}/v1/models`, { headers: { authorization: `Bearer ${tokens.access_token}` } });
   expect(((await listed.json()) as { data: Array<{ id: string }> }).data.map((model) => model.id))
     .toEqual(["dari/routing", ...models]);
 
   // A catalog model the router does not list is served when named.
-  const unlisted = await chat(gateway, tokens.access_token!, "dari/model/deepseek-ai/DeepSeek-V4.1-Flash");
+  const unlisted = await chat(gateway, tokens.access_token!, "dari/model/openai/gpt-6.1-sol");
   expect(unlisted.status).toBe(200);
-  expect(unlisted.headers.get("x-dari-selected-model")).toBe("deepseek-ai/DeepSeek-V4.1-Flash");
-  expect(gateway.calls.at(-1)!.model).toBe("deepseek/deepseek-v4.1-flash");
+  expect(unlisted.headers.get("x-dari-selected-model")).toBe("openai/gpt-6.1-sol");
+  expect(gateway.calls.at(-1)!.model).toBe("gpt-6.1-sol");
 
   const grant = await fetch(`${gateway.baseUrl}/v1/link/grant`, { headers: { authorization: `Bearer ${tokens.access_token}` } });
   expect(grant.status).toBe(200);
-  expect(await grant.json()).toMatchObject({ grant_id: tokens.grant_id, plans: [{ id: pass }] });
+  expect(await grant.json()).toMatchObject({ grant_id: tokens.grant_id, plans: [{ id: key }] });
 
   // A model the grant cannot serve.
   const claude = await chat(gateway, tokens.access_token!, "dari/model/anthropic/claude-sonnet-5-5");
   expect(claude.status).toBe(424);
   expect((await errorOf(claude)).code).toBe("model_not_granted");
   // A name no catalog model has fails.
-  const unknown = await chat(gateway, tokens.access_token!, "glm-nonexistent");
+  const unknown = await chat(gateway, tokens.access_token!, "gpt-nonexistent");
   expect(unknown.status).toBe(424);
   expect((await errorOf(unknown)).code).toBe("model_not_granted");
 });
 
-// Link offers only Cloud plans and API keys: a user's Claude, ChatGPT and
-// OpenCode Go plans are never shown, connectable, or shareable, whatever the
+// Link offers only API keys: the gateway's own Claude, ChatGPT and Vercel
+// Token Pass plans are never shown, connectable, or shareable, whatever the
 // app asks.
-test("Link never offers a Claude, ChatGPT or OpenCode Go plan, and refuses one an app names", async () => {
+test("Link never offers a plan, and refuses one an app names", async () => {
   const gateway = await startStubGateway({ plans: ["anthropic_claude_code", "openai_codex", "vercel_token_pass"] });
   stop = gateway.stop;
-  const [claude, codex, pass] = gateway.planIds;
+  const [key] = gateway.keyIds;
   const clientId = await registerApp(gateway);
   const verifier = randomBytes(32).toString("base64url");
   const params = {
@@ -242,69 +235,51 @@ test("Link never offers a Claude, ChatGPT or OpenCode Go plan, and refuses one a
   const pageFor = async (query: Record<string, string>) =>
     await fetch(`${gateway.baseUrl}/v1/link/authorize?${new URLSearchParams(query)}`, { headers: { cookie } });
   const html = await (await pageFor(params)).text();
-  expect(html).toContain(`value="${pass}" checked`);
+  expect(html).toContain(`value="${key}" checked`);
   expect(html).toContain('title="Runs &lt;your&gt; agents"');
-  expect(html).not.toContain(claude!);
-  expect(html).not.toContain(codex!);
+  for (const plan of gateway.planIds) expect(html).not.toContain(plan);
   const csrf = /name="csrf" value="([^"]+)"/.exec(html)![1]!;
   const refused = await fetch(`${gateway.baseUrl}/v1/link/authorize`, {
     method: "POST",
     redirect: "manual",
     headers: { cookie },
-    body: new URLSearchParams({ ...params, csrf, decision: "approve", credential_id: claude! }),
+    body: new URLSearchParams({ ...params, csrf, decision: "approve", credential_id: gateway.planIds[0]! }),
   });
   expect(refused.status).toBe(200);
   expect(await refused.text()).toContain("cannot use one of the plans");
-  // Nor is it offered either kind to connect.
+  // Nor is any plan offered to connect.
   const select = await (await fetch(`${gateway.baseUrl}/v1/link/authorize`, {
     method: "POST",
     headers: { cookie },
     body: new URLSearchParams({ ...params, decision: "select" }),
   })).text();
-  expect(select).toContain('name="connect" value="vercel_token_pass"');
-  expect(select).not.toContain('value="anthropic_claude_code"');
-  expect(select).not.toContain('value="openai_codex"');
-  expect(select).not.toContain('value="opencode_go"');
-  // An app that asks for one is told the kinds Link offers.
-  for (const plans of ["openai_codex", "anthropic_claude_code", "opencode_go"]) {
+  expect(select).not.toContain('name="connect"');
+  expect(select).toContain('name="key" value="anthropic"');
+  // An app that asks for one is told what Link offers.
+  for (const plans of ["openai_codex", "anthropic_claude_code", "opencode_go", "vercel_token_pass"]) {
     const asked = await pageFor({ ...params, plans });
     expect(asked.status).toBe(400);
-    expect(await asked.text()).toContain("vercel_token_pass");
+    expect(await asked.text()).toContain("Dari Link offers only API keys.");
   }
 });
 
-// The grant names plan a. When plan a is exhausted the app's requests fail:
-// neither plan b nor an API key serves them. The user's plans serve only
-// their grants, never the gateway key.
-test("a linked app is served only by the subscriptions it was granted", async () => {
-  let aExhausted = false;
-  const gateway = await startStubGateway({
-    plans: ["vercel_token_pass", "vercel_token_pass"],
-    upstream: (call) => {
-      if (call.kind !== "vercel_token_pass") return anthropicReply();
-      return call.token === "vtp-a" && aExhausted ? usageLimitRefusal() : chatReply(call.model);
-    },
-  });
+// The grant names the OpenAI key. The user's Anthropic key, which it does not
+// name, and the gateway's own Claude plan never serve it.
+test("a linked app is served only by the keys it was granted", async () => {
+  const gateway = await startStubGateway({ plans: ["anthropic_claude_code"], keys: ["openai", "anthropic"] });
   stop = gateway.stop;
-  const [a] = gateway.planIds;
-  const { tokens } = await link(gateway, [a!]);
+  const [openai] = gateway.keyIds;
+  const { tokens } = await link(gateway, [openai!]);
 
   expect((await chat(gateway, tokens.access_token!, GLM)).status).toBe(200);
-  expect(gateway.served).toEqual(["vtp-a"]);
+  expect(gateway.served).toEqual(["stub-key-openai"]);
 
-  aExhausted = true;
-  expect((await chat(gateway, tokens.access_token!, GLM)).status).not.toBe(200);
-  expect(gateway.served).toEqual(["vtp-a", "vtp-a"]);
+  const claude = await chat(gateway, tokens.access_token!, "dari/model/anthropic/claude-sonnet-5-5");
+  expect(claude.status).toBe(424);
+  expect((await errorOf(claude)).code).toBe("model_not_granted");
+  expect(gateway.served).toHaveLength(1);
 
-  const held = await chat(gateway, tokens.access_token!, GLM);
-  expect(held.status).toBe(424);
-  expect(held.headers.get("retry-after")).not.toBeNull();
-  const body = (await held.json()) as { error: { code: string; resets_at: string } };
-  expect(body.error.code).toBe("subscription_exhausted");
-  expect(Date.parse(body.error.resets_at)).toBeGreaterThan(Date.now());
-  expect(gateway.served).toHaveLength(2);
-
-  // The gateway key reaches neither plan: the gateway's own provider key serves it.
+  // The gateway key reaches no user's key: the gateway's own provider key serves it.
   expect((await chat(gateway, "k", "dari/model/anthropic/claude-sonnet-5-5")).status).toBe(200);
   expect(gateway.served.at(-1)).toBe("stub-operator-key");
 });
@@ -312,7 +287,7 @@ test("a linked app is served only by the subscriptions it was granted", async ()
 test("codes are single-use, access tokens outlive a refresh, and revoking a grant stops its tokens", async () => {
   const gateway = await startStubGateway();
   stop = gateway.stop;
-  const [a] = gateway.planIds;
+  const [a] = gateway.keyIds;
   const clientId = await registerApp(gateway);
   const verifier = randomBytes(32).toString("base64url");
   const code = await approve(gateway, clientId, verifier, [a!]);
@@ -360,9 +335,9 @@ test("codes are single-use, access tokens outlive a refresh, and revoking a gran
 });
 
 test("a refresh that loses a rotation race is refused without revoking the grant", async () => {
-  const gateway = await startStubGateway({ plans: ["vercel_token_pass"] });
+  const gateway = await startStubGateway();
   stop = gateway.stop;
-  const { clientId, tokens: first } = await link(gateway, [gateway.planIds[0]!]);
+  const { clientId, tokens: first } = await link(gateway, [gateway.keyIds[0]!]);
   // Two instances refresh the same token at once: one wins.
   const [a, b] = await Promise.all([1, 2].map(() =>
     token(gateway, { grant_type: "refresh_token", refresh_token: first.refresh_token!, client_id: clientId })));
@@ -376,13 +351,13 @@ test("a refresh that loses a rotation race is refused without revoking the grant
 });
 
 test("a confidential client proves its secret and keeps one refresh token", async () => {
-  const gateway = await startStubGateway({ plans: ["vercel_token_pass"] });
+  const gateway = await startStubGateway();
   stop = gateway.stop;
   const { clientId, clientSecret } = await registerConfidentialApp(gateway);
   const client = { gatewayUrl: gateway.baseUrl, clientId, clientSecret };
-  const { url, codeVerifier, state } = await authorizeUrl({ ...client, redirectUri: REDIRECT_URI, plans: ["vercel_token_pass"] });
-  expect(new URL(url).searchParams.get("plans")).toBe("vercel_token_pass");
-  const code = await approve(gateway, clientId, codeVerifier, [gateway.planIds[0]!], { state, scope: "route", plans: "vercel_token_pass" });
+  const { url, codeVerifier, state } = await authorizeUrl({ ...client, redirectUri: REDIRECT_URI, plans: ["api_key"] });
+  expect(new URL(url).searchParams.get("plans")).toBe("api_key");
+  const code = await approve(gateway, clientId, codeVerifier, [gateway.keyIds[0]!], { state, scope: "route", plans: "api_key" });
 
   // Without the secret, or with a wrong one, the code is not redeemed.
   const exchangeArgs = { ...client, redirectUri: REDIRECT_URI, code, codeVerifier };
@@ -419,46 +394,46 @@ test("a confidential client proves its secret and keeps one refresh token", asyn
 test("a child token serves its models, each at its pinned level, and nothing else", async () => {
   const gateway = await startStubGateway({ plans: ["vercel_token_pass", "anthropic_claude_code"] });
   stop = gateway.stop;
-  const { clientId, tokens } = await link(gateway, [gateway.planIds[0]!]);
+  const { clientId, tokens } = await link(gateway, [gateway.keyIds[0]!]);
   const client = { gatewayUrl: gateway.baseUrl, clientId };
   const child = await childToken({
     ...client,
     accessToken: tokens.access_token!,
-    models: [{ model: GLM, thinking: "high" }, { model: "deepseek-ai/DeepSeek-V4.1-Flash" }],
+    models: [{ model: GLM, thinking: "high" }, { model: "openai/gpt-6.1-sol" }],
     expiresIn: 12 * 60 * 60,
     tags: { run: "r1", trial: "7" },
   });
   expect(child.accessToken).toStartWith("dlk_ct_");
   expect(child.models).toEqual([
     { model: GLM, thinking: "high" },
-    { model: "dari/model/deepseek-ai/DeepSeek-V4.1-Flash", thinking: null },
+    { model: "dari/model/openai/gpt-6.1-sol", thinking: null },
   ]);
   expect(child.expiresAt - Date.now()).toBeGreaterThan(11 * 60 * 60_000);
 
   // Its model, at its level, whatever level the request names.
   const served = await chat(gateway, child.accessToken, GLM, { reasoning_effort: "low" });
   expect(served.status).toBe(200);
-  expect(served.headers.get("x-dari-selected-model")).toBe("zai-org/GLM-5.3");
+  expect(served.headers.get("x-dari-selected-model")).toBe("openai/gpt-6.2-astra");
   expect(served.headers.get("x-dari-thinking-level")).toBe("high");
-  expect(gateway.calls.at(-1)).toMatchObject({ model: "zai/glm-5.3", effort: "high" });
+  expect(gateway.calls.at(-1)).toMatchObject({ model: "gpt-6.2-astra", effort: "high" });
   // Its unpinned model is served at whatever the request asks.
-  const unpinned = await chat(gateway, child.accessToken, "dari/model/deepseek-ai/DeepSeek-V4.1-Flash", { reasoning_effort: "high" });
+  const unpinned = await chat(gateway, child.accessToken, "dari/model/openai/gpt-6.1-sol", { reasoning_effort: "high" });
   expect(unpinned.status).toBe(200);
   expect(unpinned.headers.get("x-dari-thinking-level")).toBe("high");
-  expect(gateway.calls.at(-1)).toMatchObject({ model: "deepseek/deepseek-v4.1-flash" });
+  expect(gateway.calls.at(-1)).toMatchObject({ model: "gpt-6.1-sol" });
 
   const listed = await fetch(`${gateway.baseUrl}/v1/models`, { headers: { authorization: `Bearer ${child.accessToken}` } });
   expect(((await listed.json()) as { data: Array<{ id: string }> }).data.map((model) => model.id).sort())
-    .toEqual(["dari/model/deepseek-ai/DeepSeek-V4.1-Flash", GLM]);
+    .toEqual(["dari/model/openai/gpt-6.1-sol", GLM]);
 
   // No other model, no routing, no grant, no minting, no refreshing.
-  for (const model of ["dari/model/zai-org/GLM-5.3-Flash", "dari/routing"]) {
+  for (const model of ["dari/model/openai/gpt-6-luna", "dari/routing"]) {
     const other = await chat(gateway, child.accessToken, model);
     expect(other.status).toBe(424);
     expect((await errorOf(other)).code).toBe("model_not_granted");
   }
   expect((await fetch(`${gateway.baseUrl}/v1/link/grant`, { headers: { authorization: `Bearer ${child.accessToken}` } })).status).toBe(403);
-  expect(await childToken({ ...client, accessToken: child.accessToken, models: [{ model: "zai-org/GLM-5.3" }] }).catch((error: unknown) => error))
+  expect(await childToken({ ...client, accessToken: child.accessToken, models: [{ model: "openai/gpt-6.2-astra" }] }).catch((error: unknown) => error))
     .toMatchObject({ code: "invalid_grant" });
   expect(await refreshTokens({ ...client, refreshToken: child.accessToken }).catch((error: unknown) => error))
     .toMatchObject({ code: "invalid_grant" });
@@ -467,7 +442,7 @@ test("a child token serves its models, each at its pinned level, and nothing els
   expect(await childToken({
     ...client,
     accessToken: tokens.access_token!,
-    models: [{ model: "zai-org/GLM-5.3" }, { model: "anthropic/claude-sonnet-5-5" }],
+    models: [{ model: "openai/gpt-6.2-astra" }, { model: "anthropic/claude-sonnet-5-5" }],
   }).catch((error: unknown) => error)).toMatchObject({
     code: "model_not_granted",
     status: 400,
@@ -478,7 +453,7 @@ test("a child token serves its models, each at its pinned level, and nothing els
     client_id: clientId,
     subject_token: tokens.access_token!,
     subject_token_type: "urn:ietf:params:oauth:token-type:access_token",
-    model: "zai-org/GLM-5.3",
+    model: "openai/gpt-6.2-astra",
     thinking: "high",
   });
   expect(mismatched.status).toBe(200);
@@ -489,8 +464,8 @@ test("a child token serves its models, each at its pinned level, and nothing els
       ["client_id", clientId],
       ["subject_token", tokens.access_token!],
       ["subject_token_type", "urn:ietf:params:oauth:token-type:access_token"],
-      ["model", "zai-org/GLM-5.3"],
-      ["model", "deepseek-ai/DeepSeek-V4.1-Flash"],
+      ["model", "openai/gpt-6.2-astra"],
+      ["model", "openai/gpt-6.1-sol"],
       ["thinking", "high"],
       ["thinking", "low"],
       ["thinking", "low"],
@@ -509,32 +484,32 @@ test("a child token serves its models, each at its pinned level, and nothing els
 // is chosen for it, a named level is served exactly, and one the model does
 // not offer is refused, never replaced.
 test("a link token's named model is served exactly as the client asked", async () => {
-  const gateway = await startStubGateway({ plans: ["vercel_token_pass"] });
+  const gateway = await startStubGateway();
   stop = gateway.stop;
-  const { tokens } = await link(gateway, gateway.planIds);
+  const { tokens } = await link(gateway, gateway.keyIds);
   const access = tokens.access_token!;
 
   const unnamed = await chat(gateway, access, GLM);
   expect(unnamed.status).toBe(200);
   expect(unnamed.headers.get("x-dari-thinking-level")).toBe("default");
-  expect(gateway.calls.at(-1)).toMatchObject({ model: "zai/glm-5.3", effort: null });
+  expect(gateway.calls.at(-1)).toMatchObject({ model: "gpt-6.2-astra", effort: null });
 
   const named = await chat(gateway, access, GLM, { reasoning_effort: "high" });
   expect(named.headers.get("x-dari-thinking-level")).toBe("high");
-  expect(gateway.calls.at(-1)).toMatchObject({ model: "zai/glm-5.3", effort: "high" });
+  expect(gateway.calls.at(-1)).toMatchObject({ model: "gpt-6.2-astra", effort: "high" });
 
-  // DeepSeek V4.1 Flash offers no xhigh level: refused, not served at another.
-  const missing = await chat(gateway, access, "dari/model/deepseek-ai/DeepSeek-V4.1-Flash", { reasoning_effort: "xhigh" });
+  // GPT-6.2 Astra offers no off level: refused, not served at another.
+  const missing = await chat(gateway, access, GLM, { reasoning_effort: "none" });
   expect(missing.status).toBe(400);
-  expect(gateway.calls.at(-1)).toMatchObject({ model: "zai/glm-5.3" });
+  expect(gateway.calls.at(-1)).toMatchObject({ model: "gpt-6.2-astra" });
 });
 
 // An app reads back what its grant's requests used, in one shape whatever
 // protocol served them, streamed or not, and narrows it by tag and time.
 test("an app reads back its grant's usage by tag, in one shape for every protocol", async () => {
-  const gateway = await startStubGateway({ plans: ["vercel_token_pass"] });
+  const gateway = await startStubGateway();
   stop = gateway.stop;
-  const { clientId, tokens } = await link(gateway, gateway.planIds);
+  const { clientId, tokens } = await link(gateway, gateway.keyIds);
   const access = tokens.access_token!;
   const send = async (path: string, body: Record<string, unknown>, tags: string) => {
     const response = await fetch(`${gateway.baseUrl}${path}`, {
@@ -582,8 +557,8 @@ test("an app reads back its grant's usage by tag, in one shape for every protoco
     cache_write_tokens: 0,
     complete_through: expect.any(String),
     by_model: [
-      { model: "zai-org/GLM-5.3", thinking: "default", requests: 6, errors: 0, input_tokens: 84, output_tokens: 12, cache_read_tokens: 0, cache_write_tokens: 0 },
-      { model: "zai-org/GLM-5.3", thinking: "high", requests: 1, errors: 0, input_tokens: 14, output_tokens: 2, cache_read_tokens: 0, cache_write_tokens: 0 },
+      { model: "openai/gpt-6.2-astra", thinking: "default", requests: 6, errors: 0, input_tokens: 84, output_tokens: 12, cache_read_tokens: 0, cache_write_tokens: 0 },
+      { model: "openai/gpt-6.2-astra", thinking: "high", requests: 1, errors: 0, input_tokens: 14, output_tokens: 2, cache_read_tokens: 0, cache_write_tokens: 0 },
     ],
   });
   // With nothing in flight, every request until moments ago is counted.
@@ -599,9 +574,9 @@ test("an app reads back its grant's usage by tag, in one shape for every protoco
   expect((await filtered("?tag=run%3Dr1")).requests).toBe(6);
   expect(await filtered("?tag=run%3Dr1&tag=trial%3D6")).toMatchObject({
     requests: 1,
-    by_model: [{ model: "zai-org/GLM-5.3", requests: 1 }],
+    by_model: [{ model: "openai/gpt-6.2-astra", requests: 1 }],
   });
-  expect(await filtered("?tag=run%3Dr2")).toMatchObject({ requests: 1, by_model: [{ model: "zai-org/GLM-5.3" }] });
+  expect(await filtered("?tag=run%3Dr2")).toMatchObject({ requests: 1, by_model: [{ model: "openai/gpt-6.2-astra" }] });
   expect((await filtered(`?since=${encodeURIComponent(new Date(Date.now() + 60_000).toISOString())}`)).requests).toBe(0);
   expect((await filtered(`?until=${encodeURIComponent(new Date(Date.now() + 60_000).toISOString())}`)).requests).toBe(7);
 
@@ -629,7 +604,7 @@ test("an app reads back its grant's usage by tag, in one shape for every protoco
   };
   const storage = { gatewayUrl: gateway.baseUrl, clientId, loadTokens: () => stored, saveTokens: (next: LinkTokenSet) => { stored = next; } };
   const viaClient = await linkUsage({ ...storage, tags: { run: "r1", trial: "3" } });
-  expect(viaClient).toMatchObject({ requests: 1, inputTokens: 14, byModel: [{ model: "zai-org/GLM-5.3", thinking: "high", cacheReadTokens: 0 }] });
+  expect(viaClient).toMatchObject({ requests: 1, inputTokens: 14, byModel: [{ model: "openai/gpt-6.2-astra", thinking: "high", cacheReadTokens: 0 }] });
   expect(viaClient.completeThrough).toEqual(expect.any(String));
   // Or through the app's own linkFetch, sharing its refresh.
   const viaFetcher = await linkUsage({ fetcher: linkFetch(storage), groupByTag: "trial", tags: { run: "r2" } });
@@ -639,9 +614,9 @@ test("an app reads back its grant's usage by tag, in one shape for every protoco
 // A budget caps the tokens the app may use per window, counted from the
 // grant's own recorded requests.
 test("a grant stops at the token budget the user set until the user lifts it", async () => {
-  const gateway = await startStubGateway({ plans: ["vercel_token_pass"] });
+  const gateway = await startStubGateway();
   stop = gateway.stop;
-  const { tokens } = await link(gateway, gateway.planIds);
+  const { tokens } = await link(gateway, gateway.keyIds);
   const access = tokens.access_token!;
   // A connection starts without a budget; the gateway's owner sets one with a key.
   expect(tokens.budget as unknown).toEqual([]);
@@ -700,7 +675,7 @@ test("a grant stops at the token budget the user set until the user lifts it", a
 });
 
 test("an app discovers the endpoints, registers itself, and revokes its own grant", async () => {
-  const gateway = await startStubGateway({ plans: ["vercel_token_pass"] });
+  const gateway = await startStubGateway();
   stop = gateway.stop;
   const metadata = await fetch(`${gateway.baseUrl}/.well-known/oauth-authorization-server`);
   expect(metadata.headers.get("access-control-allow-origin")).toBe("*");
@@ -743,7 +718,7 @@ test("an app discovers the endpoints, registers itself, and revokes its own gran
   expect(noSecret.status).toBe(401);
   expect(noSecret.body.error).toBe("invalid_client");
 
-  const { clientId, tokens } = await link(gateway, [gateway.planIds[0]!]);
+  const { clientId, tokens } = await link(gateway, [gateway.keyIds[0]!]);
   // Another client's revoke does nothing; the owner's ends the grant.
   await revokeToken({ gatewayUrl: gateway.baseUrl, clientId: await registerApp(gateway), token: tokens.refresh_token! });
   expect((await chat(gateway, tokens.access_token!)).status).toBe(200);
@@ -759,13 +734,13 @@ test("an app discovers the endpoints, registers itself, and revokes its own gran
 });
 
 test("the link client authorizes, exchanges, and refreshes for an app", async () => {
-  const gateway = await startStubGateway({ plans: ["vercel_token_pass"] });
+  const gateway = await startStubGateway();
   stop = gateway.stop;
   const clientId = await registerApp(gateway);
   const { url, codeVerifier, state } = await authorizeUrl({ gatewayUrl: gateway.baseUrl, clientId, redirectUri: REDIRECT_URI });
   const params = Object.fromEntries(new URL(url).searchParams);
   expect(params).toMatchObject({ state, scope: "route", code_challenge: pkceChallenge(codeVerifier) });
-  const code = await approve(gateway, clientId, codeVerifier, [gateway.planIds[0]!], { state, scope: "route" });
+  const code = await approve(gateway, clientId, codeVerifier, [gateway.keyIds[0]!], { state, scope: "route" });
   const tokens = await exchange({ gatewayUrl: gateway.baseUrl, clientId, redirectUri: REDIRECT_URI, code, codeVerifier });
   expect(tokens.models.map((model) => model.id)).toContain(GLM);
 
@@ -825,7 +800,7 @@ test("the link client authorizes, exchanges, and refreshes for an app", async ()
 // A server stores one string per user: every call takes the refresh token and
 // makes its own access tokens.
 test("a server app runs on the refresh token alone", async () => {
-  const gateway = await startStubGateway({ plans: ["vercel_token_pass"] });
+  const gateway = await startStubGateway();
   stop = gateway.stop;
   let refreshes = 0;
   const counting = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -842,14 +817,14 @@ test("a server app runs on the refresh token alone", async () => {
   const call = () => linkFetch({ ...client, refreshToken })("/v1/chat/completions", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model: "zai-org/GLM-5.3", messages: [{ role: "user", content: "hi" }] }),
+    body: JSON.stringify({ model: "openai/gpt-6.2-astra", messages: [{ role: "user", content: "hi" }] }),
   });
   expect((await Promise.all([call(), call()])).map((response) => response.status)).toEqual([200, 200]);
   const held = await linkGrant({ ...client, refreshToken });
-  expect(held).toMatchObject({ grantId, state: "ready", plans: [{ id: gateway.planIds[0], kind: "vercel_token_pass", state: "ready" }] });
+  expect(held).toMatchObject({ grantId, state: "ready", plans: [{ id: gateway.keyIds[0], kind: "api_key", state: "ready" }] });
   expect(held.manageUrl).toEndWith(`#${grantId}`);
-  const child = await childToken({ ...client, refreshToken, models: [{ model: "zai-org/GLM-5.3" }], tags: { trial: "1" } });
-  expect((await chat(gateway, child.accessToken, "zai-org/GLM-5.3")).status).toBe(200);
+  const child = await childToken({ ...client, refreshToken, models: [{ model: "openai/gpt-6.2-astra" }], tags: { trial: "1" } });
+  expect((await chat(gateway, child.accessToken, "openai/gpt-6.2-astra")).status).toBe(200);
   expect(refreshes).toBe(1);
   // An access token near its expiry is replaced.
   await linkGrant({ ...client, refreshToken, now: () => Date.now() + 2 * 3_600_000 });
@@ -862,14 +837,14 @@ test("a server app runs on the refresh token alone", async () => {
   await revokeToken({ ...client, token: refreshToken });
   const gone = await linkGrant({ ...client, refreshToken }).catch((error: unknown) => error);
   expect(gone).toMatchObject({ code: "grant_revoked", unlinked: true });
-  expect(await childToken({ ...client, refreshToken: `${refreshToken}x`, models: [{ model: "zai-org/GLM-5.3" }] }).catch((error: unknown) => error))
+  expect(await childToken({ ...client, refreshToken: `${refreshToken}x`, models: [{ model: "openai/gpt-6.2-astra" }] }).catch((error: unknown) => error))
     .toMatchObject({ code: "invalid_grant", unlinked: true });
 });
 
 test("a child token is minted from token storage, by the names a request uses", async () => {
-  const gateway = await startStubGateway({ plans: ["vercel_token_pass"] });
+  const gateway = await startStubGateway();
   stop = gateway.stop;
-  const { clientId, tokens } = await link(gateway, gateway.planIds);
+  const { clientId, tokens } = await link(gateway, gateway.keyIds);
   const client = { gatewayUrl: gateway.baseUrl, clientId };
   // An expired set is refreshed and saved before minting.
   let stored: LinkTokenSet | null = {
@@ -878,7 +853,7 @@ test("a child token is minted from token storage, by the names a request uses", 
     expiresAt: 0,
   } as LinkTokenSet;
   const storage = { loadTokens: () => stored, saveTokens: (next: LinkTokenSet) => { stored = next; } };
-  const child = await childToken({ ...client, ...storage, models: [{ model: "zai-org/GLM-5.3" }] });
+  const child = await childToken({ ...client, ...storage, models: [{ model: "openai/gpt-6.2-astra" }] });
   expect(child.models).toEqual([{ model: GLM, thinking: null }]);
   expect(stored!.accessToken).not.toBe(tokens.access_token);
   const listed = await fetch(`${gateway.baseUrl}/v1/models`, { headers: { authorization: `Bearer ${child.accessToken}` } });
@@ -890,11 +865,11 @@ test("a child token is minted from token storage, by the names a request uses", 
     .toMatchObject({ code: "model_not_granted" });
   expect(await childToken({ ...client, ...storage, models: [{ model: "gpt-nonexistent" }] }).catch((error: unknown) => error))
     .toMatchObject({ code: "model_not_granted", message: expect.stringContaining("No catalog model is named 'gpt-nonexistent'.") });
-  expect(await childToken({ ...client, ...storage, models: [{ model: "deepseek-ai/DeepSeek-V4.1-Flash", thinking: "low" }] })
+  expect(await childToken({ ...client, ...storage, models: [{ model: "openai/gpt-6.2-astra", thinking: "off" }] })
     .catch((error: unknown) => error)).toMatchObject({ code: "invalid_target" });
 
   stored = null;
-  expect(await childToken({ ...client, ...storage, models: [{ model: "zai-org/GLM-5.3" }] }).catch((error: unknown) => error))
+  expect(await childToken({ ...client, ...storage, models: [{ model: "openai/gpt-6.2-astra" }] }).catch((error: unknown) => error))
     .toMatchObject({ code: "not_linked" });
 });
 
@@ -926,7 +901,7 @@ test("the approval page approves only for the plans' user, with their form token
 
   // Approving as nobody, as a cookie this gateway did not sign, or without
   // the user's form token is refused: the first two start over as a new user.
-  const [a] = gateway.planIds;
+  const [a] = gateway.keyIds;
   for (const headers of [{}, { cookie: `${gateway.userCookie.slice(0, -4)}AAAA` }] as Array<Record<string, string>>) {
     const stranger = await fetch(`${gateway.baseUrl}/v1/link/authorize`, {
       method: "POST",
@@ -976,7 +951,7 @@ async function until(condition: () => boolean): Promise<void> {
 }
 
 test("a Connect button opens a popup and gets the code posted back", async () => {
-  const gateway = await startStubGateway({ plans: ["vercel_token_pass"] });
+  const gateway = await startStubGateway();
   stop = gateway.stop;
   const clientId = await registerApp(gateway);
   const client = { gatewayUrl: gateway.baseUrl, clientId, redirectUri: REDIRECT_URI };
@@ -1000,7 +975,7 @@ test("a Connect button opens a popup and gets the code posted back", async () =>
     method: "POST",
     redirect: "manual",
     headers: { cookie },
-    body: new URLSearchParams({ ...params, csrf, decision: "approve", credential_id: gateway.planIds[0]! }),
+    body: new URLSearchParams({ ...params, csrf, decision: "approve", credential_id: gateway.keyIds[0]! }),
   });
   expect(approved.status).toBe(200);
   const nonce = /script-src 'nonce-([^']+)'/.exec(approved.headers.get("content-security-policy")!)![1]!;
@@ -1073,8 +1048,8 @@ test("a Connect button opens a popup and gets the code posted back", async () =>
   expect(await viaRedirect).toMatchObject({ code: "dlk_code_x", state: lostState });
 });
 
-// A user without a plan adds an API key instead: it serves its provider's
-// models to any app.
+// A user adds an API key on the page: it serves its provider's models to any
+// app.
 test("an API key the user adds on the page serves a plain app on its grant", async () => {
   const gateway = await startStubGateway({ plans: [] });
   stop = gateway.stop;
@@ -1095,8 +1070,8 @@ test("an API key the user adds on the page serves a plain app on its grant", asy
       body: new URLSearchParams({ ...params, ...form }),
     });
 
-  // API keys are one row on the select page, opening the providers as a step.
-  expect(await (await submit({ decision: "select" })).text()).toContain('name="decision" value="keys"');
+  // A user with no key goes straight to the providers to add one.
+  expect(await (await submit({ decision: "select" })).text()).toContain('name="key" value="openai"');
   const select = await (await submit({ decision: "keys" })).text();
   for (const provider of ["anthropic", "openai", "openrouter", "vercel-ai-gateway"]) {
     expect(select).toContain(`name="key" value="${provider}"`);
@@ -1105,8 +1080,8 @@ test("an API key the user adds on the page serves a plain app on its grant", asy
   const some = await (await submit({ decision: "keys", key_providers: "anthropic openrouter" })).text();
   expect(some).toContain('name="key" value="openrouter"');
   expect(some).not.toContain('name="key" value="openai"');
-  // An app that asks only for plans is offered no keys.
-  expect(await (await submit({ decision: "select", plans: "vercel_token_pass" })).text()).not.toContain('value="keys"');
+  // An app that asks for a plan kind is refused: Link offers only keys.
+  expect((await submit({ decision: "select", plans: "vercel_token_pass" })).status).toBe(400);
   expect(await (await submit({ key: "anthropic" })).text()).toContain("Add Your Anthropic API Key");
 
   const added = await submit({ decision: "add_key", key_provider: "anthropic", api_key: "sk-ant-api03-test-1234" });
@@ -1179,7 +1154,7 @@ test("the stub gives its user API keys, and a gateway key serves any model of it
 // The stub gateway as a process, for test runners that are not Bun: one JSON
 // line to find it by, and the provider calls it made at /served.
 test("the stub gateway runs as a process and reports the calls it served", async () => {
-  const stub = Bun.spawn([process.execPath, new URL("../self_host/stub_main.ts", import.meta.url).pathname, "--plans", "vercel_token_pass"], {
+  const stub = Bun.spawn([process.execPath, new URL("../self_host/stub_main.ts", import.meta.url).pathname, "--keys", "openai"], {
     stdout: "pipe",
     stderr: "inherit",
   });
@@ -1194,21 +1169,22 @@ test("the stub gateway runs as a process and reports the calls it served", async
     if (done) break;
     line += new TextDecoder().decode(value);
   }
-  const started = JSON.parse(line) as { planIds: string[]; controlUrl: string; app: StubLinkApp };
-  expect(started.planIds).toHaveLength(1);
+  const started = JSON.parse(line) as { planIds: string[]; keyIds: string[]; controlUrl: string; app: StubLinkApp };
+  expect(started.planIds).toEqual([]);
+  expect(started.keyIds).toHaveLength(1);
   // The stub's own app, approved by its user: what Connect with Dari hands a page.
   const connected = (await (await fetch(`${started.controlUrl}/connect`, { method: "POST" })).json()) as { code: string; code_verifier: string };
   const tokens = await exchange({ ...started.app, code: connected.code, codeVerifier: connected.code_verifier });
   const response = await chat({ baseUrl: started.app.gatewayUrl }, tokens.accessToken, GLM);
   expect(response.status).toBe(200);
   const served = (await (await fetch(`${started.controlUrl}/served`)).json()) as { calls: Array<Record<string, unknown>> };
-  expect(served.calls).toEqual([expect.objectContaining({ kind: "vercel_token_pass", model: "zai/glm-5.3", path: "/vercel-token-pass/chat/completions" })]);
+  expect(served.calls).toEqual([expect.objectContaining({ kind: "api_key", provider: "openai", model: "gpt-6.2-astra", path: "/openai/chat/completions" })]);
 });
 
 test("a browser app calls the model endpoints from its own origin", async () => {
-  const gateway = await startStubGateway({ plans: ["vercel_token_pass"] });
+  const gateway = await startStubGateway();
   stop = gateway.stop;
-  const { tokens } = await link(gateway, [gateway.planIds[0]!]);
+  const { tokens } = await link(gateway, [gateway.keyIds[0]!]);
   const origin = "https://app.example";
 
   // The preflight a browser sends first, for each endpoint and the headers each client sends.
@@ -1261,9 +1237,9 @@ test("a browser app calls the model endpoints from its own origin", async () => 
 });
 
 test("every protocol reports the request's cost in usage, streamed or not", async () => {
-  const gateway = await startStubGateway({ plans: ["vercel_token_pass"] });
+  const gateway = await startStubGateway();
   stop = gateway.stop;
-  const { tokens } = await link(gateway, [gateway.planIds[0]!]);
+  const { tokens } = await link(gateway, [gateway.keyIds[0]!]);
   const post = (path: string, body: Record<string, unknown>) => fetch(`${gateway.baseUrl}${path}`, {
     method: "POST",
     headers: { authorization: `Bearer ${tokens.access_token!}`, "content-type": "application/json" },
@@ -1296,11 +1272,11 @@ test("every protocol reports the request's cost in usage, streamed or not", asyn
   expect(message.usage).toEqual(expect.objectContaining({ input_tokens: expect.any(Number), output_tokens: expect.any(Number) }));
 });
 
-test("a plan or key at the limit the user set for the app reads user_limit until it resets", async () => {
-  const gateway = await startStubGateway({ plans: ["vercel_token_pass"], keys: ["anthropic"] });
+test("a key at the limit the user set for the app reads user_limit until it resets", async () => {
+  const gateway = await startStubGateway({ keys: ["openai", "anthropic"] });
   stop = gateway.stop;
-  const [planId, keyId] = [gateway.planIds[0]!, gateway.keyIds[0]!];
-  const { tokens } = await link(gateway, [planId, keyId]);
+  const [openaiId, anthropicId] = [gateway.keyIds[0]!, gateway.keyIds[1]!];
+  const { tokens } = await link(gateway, [openaiId, anthropicId]);
   const ask = () => chat(gateway, tokens.access_token!, GLM);
   const states = async () => {
     const response = await fetch(`${gateway.baseUrl}/v1/link/grant`, { headers: { authorization: `Bearer ${tokens.access_token!}` } });
@@ -1318,53 +1294,45 @@ test("a plan or key at the limit the user set for the app reads user_limit until
     body: JSON.stringify({ limits }),
   });
 
-  // The plan reports 90% of its week used, on its next reply.
-  gateway.setState({ weekly: 0.9 });
   expect((await ask()).status).toBe(200);
-  expect(await states()).toEqual({ [planId]: ["ready", null], [keyId]: ["ready", null] });
+  expect(await states()).toEqual({ [openaiId]: ["ready", null], [anthropicId]: ["ready", null] });
 
-  // Capped at 70% of the plan and $0 on the key: neither serves the app.
-  expect((await limit([{ credential_id: planId, max_percent: 70 }, { credential_id: keyId, monthly_usd: 0 }])).status).toBe(200);
+  // $0 on the OpenAI key: it no longer serves the app; the other key does.
+  expect((await limit([{ credential_id: openaiId, monthly_usd: 0 }])).status).toBe(200);
   const capped = await states();
-  expect(capped[planId]).toEqual(["user_limit", expect.any(String)]);
-  expect(capped[keyId]).toEqual(["user_limit", expect.any(String)]);
-  // Only the key has a dollar limit: the grant reports it, its spend, and the
-  // next month's start, when the key serves again.
+  expect(capped[openaiId]).toEqual(["user_limit", expect.any(String)]);
+  expect(capped[anthropicId]).toEqual(["ready", null]);
+  // The grant reports the limit, the key's spend, and the next month's start,
+  // when the key serves again.
   const dollars = await dollarLimits();
-  expect(dollars[planId]).toEqual([expect.any(Number), null, null]);
-  expect(dollars[keyId]).toEqual([0, 0, capped[keyId]![1]]);
+  expect(dollars[openaiId]).toEqual([expect.any(Number), 0, capped[openaiId]![1]]);
+  expect(dollars[anthropicId]).toEqual([0, null, null]);
   const now = new Date();
-  expect(capped[keyId]![1]).toBe(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString());
+  expect(capped[openaiId]![1]).toBe(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString());
   const refused = await ask();
   expect(refused.status).toBe(424);
   const error = await errorOf(refused);
   expect(error.code).toBe("grant_budget_exhausted");
-  // The request is back when the first of them is.
-  expect([capped[planId]![1], capped[keyId]![1]]).toContain(error.resets_at ?? null);
+  expect(error.resets_at).toBe(capped[openaiId]![1] as string);
 
-  // Raised above what is used, it serves again.
-  expect((await limit([{ credential_id: planId, max_percent: 95 }])).status).toBe(200);
-  expect(await states()).toEqual({ [planId]: ["ready", null], [keyId]: ["ready", null] });
+  // Raised above what is spent, it serves again.
+  expect((await limit([{ credential_id: openaiId, monthly_usd: 5 }])).status).toBe(200);
+  expect(await states()).toEqual({ [openaiId]: ["ready", null], [anthropicId]: ["ready", null] });
   expect((await ask()).status).toBe(200);
-
-  // The plan's own limit still reads plan_limit, capped by the user or not.
-  expect((await limit([{ credential_id: planId, max_percent: 70 }])).status).toBe(200);
-  gateway.setState({ limited: true });
-  expect((await states())[planId]![0]).toBe("plan_limit");
 });
 
 // A model the grant cannot serve now says why, the same at mint as on a
 // request: never only that the grant has no such model.
 test("a model a grant cannot serve says why, at mint and on a request", async () => {
-  const gateway = await startStubGateway({ plans: ["vercel_token_pass"], keys: ["anthropic", "openrouter"] });
+  const gateway = await startStubGateway({ keys: ["openai", "anthropic", "openrouter"] });
   stop = gateway.stop;
-  const [planId, keyId, openRouterId] = [gateway.planIds[0]!, gateway.keyIds[0]!, gateway.keyIds[1]!];
-  const { clientId, tokens } = await link(gateway, [planId, keyId, openRouterId]);
+  const [openaiId, keyId, openRouterId] = gateway.keyIds as [string, string, string];
+  const { clientId, tokens } = await link(gateway, [openaiId, keyId, openRouterId]);
   const client = { gatewayUrl: gateway.baseUrl, clientId, accessToken: tokens.access_token! };
   const mint = (model: string) => childToken({ ...client, models: [{ model }] }).catch((error: unknown) => error as LinkError);
   const claude = "anthropic/claude-sonnet-5-5";
 
-  // Keys at the limit the user set: their models say so, the plan's still serve.
+  // Keys at the limit the user set: their models say so, the OpenAI key's still serve.
   await fetch(`${gateway.baseUrl}/v1/link/grants/${tokens.grant_id}/limits`, {
     method: "PUT",
     headers: { authorization: `Bearer ${gateway.gatewayKey}`, "content-type": "application/json" },
@@ -1387,18 +1355,9 @@ test("a model a grant cannot serve says why, at mint and on a request", async ()
   expect(await mint("openrouter")).toMatchObject({ code: "model_not_granted", status: 400 });
   expect((await chat(gateway, tokens.access_token!, GLM)).status).toBe(200);
 
-  // The plan at its own usage limit.
-  gateway.setState({ limited: true });
-  expect(await mint("zai-org/GLM-5.3")).toMatchObject({
-    code: "subscription_exhausted",
-    message: expect.stringContaining("The Vercel Token Pass subscriptions this Dari Link grant may use are at their usage limits."),
-    detail: { resets_at: expect.any(String) },
-  });
-  gateway.setState({});
-
   // A revoked grant says who ended it.
   await revokeToken({ gatewayUrl: gateway.baseUrl, clientId, token: tokens.refresh_token! });
-  const revoked = await mint("zai-org/GLM-5.3");
+  const revoked = await mint("openai/gpt-6.2-astra");
   expect(revoked).toMatchObject({ code: "grant_revoked", message: "The app revoked this Dari Link grant. The user must link again." });
   expect((revoked as LinkError).unlinked).toBe(true);
 });

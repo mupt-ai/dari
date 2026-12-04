@@ -13,16 +13,14 @@ export { anthropicReply };
  * with a helper for Claude Code requests. `upstream` answers each provider
  * call given the plan's token and the native model it asks for. The router
  * lists `models`. The plans are the gateway owner's, which serve the gateway
- * key, or with `owner: "link_user"` the approval page's user's.
+ * key.
  */
 export async function startSubscriptionGateway(
   upstream: (token: string, model: string) => Response,
   models: string[] = ["anthropic/claude-sonnet-5-5"],
-  owner: "link_user" | "gateway" = "gateway",
 ) {
   const gateway = await startStubGateway({
     plans: ["anthropic_claude_code", "anthropic_claude_code"],
-    owner,
     models,
     upstream: ({ token, model }) => upstream(token, model),
   });

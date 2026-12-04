@@ -137,7 +137,7 @@ export async function executeNonStreaming(args: {
 // a response used, with `input_tokens` excluding cache reads and writes. A
 // stream carries its usage in the protocol's own final event instead.
 function linkUsageHeaders(result: CompletedNonStreamingExecution): Record<string, string> {
-  if (!result.choice.execution.subscriptionLinkGrantId) return {};
+  if (result.choice.execution.linkGrantId === undefined) return {};
   const usage = result.output.usage;
   return {
     "X-Dari-Usage": JSON.stringify({

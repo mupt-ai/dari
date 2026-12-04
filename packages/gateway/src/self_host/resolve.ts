@@ -17,14 +17,13 @@ import {
   chatgptPlanModelConfig,
   codexModelConfig,
   modelSubscriptions,
-  isCloudPlanKind,
   subscriptionClient,
   subscriptionModelProvider,
 } from "../models/subscriptions.js";
-import { CANONICAL_MODELS, otherModelProviders, providerModel } from "../models/canonical.js";
+import { CANONICAL_MODELS, providerModel } from "../models/canonical.js";
 import { gatewayFor } from "../models/gateways.js";
 import { candidatesFor, DEFAULT_RESET_MIN_HOURS, SELF_HOSTED_DEFAULT_SOURCES, type PlanOption, type Source } from "../models/sources.js";
-import { linkNothingServed, plansExhausted, providersUnavailable, withUserLimits } from "../link/errors.js";
+import { linkNothingServed, plansExhausted, withUserLimits } from "../link/errors.js";
 import { buildModel, pi, registeredModelPrice } from "../providers/pi.js";
 import type {
   LinkUnavailable,
@@ -129,16 +128,13 @@ export async function resolveSelfHostedRouter(
   }
 
   const routed = router === undefined ? [] : routerModelsFor(router, request.clientHarness);
-  // A Link grant serves only its Cloud plans, the only plans Link offers.
-  const granted = grant === null
-    ? []
-    : deps.subscriptions.withIds(grant.credentialIds).filter((credential) => isCloudPlanKind(credential.provider));
-  // A grant's API keys, by the provider or gateway each is a key for.
+  // A Link grant serves only its API keys: Link offers no plans. Its keys, by
+  // the provider or gateway each is a key for.
   const grantKeys = grant === null ? [] : deps.links.keysWithIds(grant.credentialIds);
   const grantedKeys = new Map(grantKeys.map((key) => [key.provider, key.apiKey]));
-  const listed = grant === null ? routed : grantModels(grant, routed, granted, grantedKeys);
+  const listed = grant === null ? routed : grantModels(grant, routed, grantedKeys);
   const now = new Date();
-  const servable = grant === null ? undefined : new Set(granted.map((credential) => credential.id));
+  const servable = grant === null ? undefined : new Set<string>();
   // The plan of each kind that serves this conversation, chosen once.
   const conversationPlans = new Map<SubscriptionProvider, SubscriptionCredential | null>();
   const conversationPlan = (kind: SubscriptionProvider) => {
@@ -314,20 +310,8 @@ export async function resolveSelfHostedRouter(
     resolved.provider_keys[provider] = key;
     resolved.provider_key_sources![provider] = "user";
   }
-  // A provider the request wanted that no granted plan served.
-  const linkUnavailable = grant === null
-    ? {}
-    : {
-        ...withUserLimits(
-          providersUnavailable(
-            granted.map((credential) => ({ kind: credential.provider, unavailableUntil: credential.unavailableUntil })),
-            unserved,
-            now,
-          ),
-          grant.limited,
-        ),
-        ...modelsUnavailable,
-      };
+  // Why the grant's keys serve less than the request wanted.
+  const linkUnavailable = grant === null ? {} : { ...withUserLimits({}, grant.limited), ...modelsUnavailable };
 
   const gatewayKeyed = [...grantedKeys.keys()].some((provider) => gatewayFor(provider) !== undefined);
   if (models.length === 0 && !gatewayKeyed) {
@@ -372,25 +356,15 @@ export async function resolveSelfHostedRouter(
 function grantModels(
   grant: ActiveLinkGrant,
   routed: readonly RouterModelConfig[],
-  granted: readonly SubscriptionCredential[],
   grantedKeys: ReadonlyMap<string, string>,
 ): RouterModelConfig[] {
-  const providers = new Set([
-    ...granted.map((credential) => subscriptionModelProvider(credential.provider)),
-    ...grantedKeys.keys(),
-  ]);
-  const kinds = new Set(granted.map((credential) => credential.provider));
   const routedIds = new Set(routed.map((model) => model.id));
   const models = [
     ...routed,
-    ...CANONICAL_MODELS.flatMap((model): RouterModelConfig[] => {
-      if (routedIds.has(model.id)) return [];
-      if (providers.has(providerForModel(model.id))) return registeredModelPrice(model.id) !== null ? [{ id: model.id }] : [];
-      if (!modelSubscriptions(model.id).some((kind) => kinds.has(kind))) return [];
-      // The plans serve it first, then a granted key of a provider that runs it.
-      const keyed = otherModelProviders(model.id).find((provider) => grantedKeys.has(provider) && gatewayFor(provider) === undefined);
-      return [keyed === undefined ? { id: model.id } : { id: model.id, provider: keyed }];
-    }),
+    ...CANONICAL_MODELS.flatMap((model): RouterModelConfig[] =>
+      !routedIds.has(model.id) && grantedKeys.has(providerForModel(model.id)) && registeredModelPrice(model.id) !== null
+        ? [{ id: model.id }]
+        : []),
   ];
   if (grant.pins === undefined) return models;
   // A pinned level replaces the router's own choice of levels for the model.

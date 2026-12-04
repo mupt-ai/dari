@@ -3,11 +3,11 @@
  * The stub gateway as a process, for test runners that are not Bun:
  *
  * ```sh
- * dari-gateway-stub --plans vercel_token_pass
+ * dari-gateway-stub --keys openai
  * ```
  *
  * It prints one JSON line, `{"baseUrl", "gatewayKey", "planIds", "keyIds",
- * "userCookie", "controlUrl", "app"}`, then serves until it is killed. The plans are the approval
+ * "userCookie", "controlUrl", "app"}`, then serves until it is killed. The API keys are the approval
  * page's user's: `userCookie` is the `Cookie` header that opens the page as them. `app` is a server
  * app registered on the gateway (`gatewayUrl`, `clientId`, `clientSecret`, `redirectUri`), and
  * `POST <controlUrl>/connect` (with `{"credential_ids"?, "deny"?, "plans"?,
@@ -20,8 +20,8 @@
  * <controlUrl>/messages` lists; `POST <controlUrl>/state` with `{"limited"?,
  * "five_hour"?, "weekly"?}` forces plan error states (see stub_gateway.ts).
  * Options: `--plans` (comma-separated
- * `vercel_token_pass`, `openai_codex`, and `anthropic_claude_code`; Dari Link offers only `vercel_token_pass`), `--keys` (comma-separated
- * `anthropic`, `openai`, and `openrouter`: an API key of the plans' user for each), `--models` (the default
+ * `vercel_token_pass`, `openai_codex`, and `anthropic_claude_code`: the gateway owner's, which Dari Link never offers), `--keys` (comma-separated
+ * `anthropic`, `openai`, and `openrouter`: an API key of the page's user for each; default `openai`), `--models` (the default
  * router's models), `--key` (the gateway key), `--port` (the gateway's port; 0 or none picks a free one),
  * `--redirect-uri` (the redirect URI `app` is registered with),
  * and `--allow-http-redirect-host` (repeatable: a host apps may register http

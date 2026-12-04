@@ -16,8 +16,9 @@ import (
 	"github.com/mupt-ai/dari/internal/gateway"
 )
 
-// subscriptionPlace is where a plan's token lives: on hosted Dari (Cloud) or
-// on this computer's gateway (Local).
+// subscriptionPlace is where a plan's token lives: on this computer's gateway
+// (Local), or on hosted Dari (Cloud), which holds no plans now but still lists
+// the ones it stored until they are deleted.
 type subscriptionPlace string
 
 const (
@@ -54,16 +55,6 @@ func sameAccount(left, right planAccount) bool {
 	return strings.EqualFold(left.email, right.email)
 }
 
-var placeOptions = map[subscriptionPlace]agentChoiceOption{
-	placeComputer: {label: "Local", description: "Token stays on this computer; Activity syncs to Dari"},
-	placeDari:     {label: "Cloud", description: "Works everywhere, including Link apps and cloud agents"},
-}
-
-// cloudPlans are the plans hosted Dari may hold (Cloud); every other plan
-// connects only on this computer. The gateway's CLOUD_PLAN_KINDS lists the
-// same.
-var cloudPlans = map[string]bool{vercelTokenPassSubscription.id: true}
-
 // parseSubscriptionPlace reads --on: cloud or local, with dari and computer
 // kept as aliases for scripts.
 func parseSubscriptionPlace(value string) (subscriptionPlace, error) {
@@ -78,48 +69,25 @@ func parseSubscriptionPlace(value string) (subscriptionPlace, error) {
 	return "", fmt.Errorf("--on must be cloud or local, got %q", value)
 }
 
-// subscriptionPlaces are the places a plan can live, in the order offered:
-// a Cloud plan on Dari first, and every other plan only on this computer.
-func subscriptionPlaces(provider agentSubscriptionProvider) []subscriptionPlace {
-	if !cloudPlans[provider.id] {
-		return []subscriptionPlace{placeComputer}
-	}
-	return []subscriptionPlace{placeDari, placeComputer}
-}
-
-// errNotOnCloud is the refusal for a plan Dari may not hold.
+// errNotOnCloud is the refusal for a plan on Dari's cloud, which holds none.
 func errNotOnCloud(provider agentSubscriptionProvider) error {
-	return fmt.Errorf("%s plans can no longer be connected on Dari's cloud; connect it on this computer with --on local", provider.name)
+	return fmt.Errorf("Dari no longer holds subscription plans; connect %s on this computer with --on local", provider.name)
 }
 
 // placeNames are the places as the user sees them.
 var placeNames = map[subscriptionPlace]string{placeDari: "Cloud", placeComputer: "Local"}
 
-// chooseSubscriptionPlace is --on when given, else the picker in a terminal,
-// else the provider's default.
-func chooseSubscriptionPlace(stdin io.Reader, stderr io.Writer, provider agentSubscriptionProvider, flag string) (subscriptionPlace, error) {
-	places := subscriptionPlaces(provider)
-	if flag != "" {
-		place, err := parseSubscriptionPlace(flag)
-		if err == nil && !slices.Contains(places, place) {
-			return "", errNotOnCloud(provider)
-		}
-		return place, err
+// chooseSubscriptionPlace is --on when given, else this computer: Dari holds
+// no subscription plans, so a plan connects only here.
+func chooseSubscriptionPlace(provider agentSubscriptionProvider, flag string) (subscriptionPlace, error) {
+	if flag == "" {
+		return placeComputer, nil
 	}
-	if len(places) == 1 || !agentInputIsTerminal(stdin) {
-		return places[0], nil
+	place, err := parseSubscriptionPlace(flag)
+	if err == nil && place != placeComputer {
+		return "", errNotOnCloud(provider)
 	}
-	agentSubtitle = "Where your plans live"
-	options := make([]agentChoiceOption, len(places))
-	for index, place := range places {
-		options[index] = placeOptions[place]
-	}
-	options[0].label += " (Default)"
-	choice, err := runAgentChoiceTUI(stdin, stderr, "Where Should "+provider.name+" Live?", []string{"You can change this later."}, options)
-	if err != nil {
-		return "", err
-	}
-	return places[choice], nil
+	return place, err
 }
 
 // selfHostedGateway reports whether subscriptions go to a gateway the user
@@ -250,13 +218,6 @@ func connectOrMove(ctx context.Context, gf *globalFlags, provider agentSubscript
 		if move {
 			return moveSubscription(ctx, gf, s, place, stdin, stderr)
 		}
-	}
-	if place == placeDari {
-		client, err := hostedSubscriptionClient(gf)
-		if err != nil {
-			return err
-		}
-		return connectAgentPersonalSubscription(ctx, provider, client, stdin, stderr, "")
 	}
 	return connectOnComputer(ctx, provider, stdin, stderr)
 }
@@ -464,12 +425,8 @@ func moveSubscription(ctx context.Context, gf *globalFlags, s placedSubscription
 	if err != nil {
 		return err
 	}
-	var dest *api.Client
-	if to == placeDari {
-		dest, err = hostedSubscriptionClient(gf)
-	} else {
-		dest, err = computerClient(ctx, stdin, stderr, true)
-	}
+	// Dari holds no plans, so a plan moves only to this computer.
+	dest, err := computerClient(ctx, stdin, stderr, true)
 	if err != nil {
 		return err
 	}

@@ -100,7 +100,6 @@ test("the catalog lists each model's context window, not a default", async () =>
   const gateway = await startStubGateway({
     plans: ["openai_codex"],
     keys: ["anthropic"],
-    owner: "gateway",
     models: ["anthropic/claude-sonnet-5-5", "openai/gpt-6.2-astra"],
   });
   stop = gateway.stop;

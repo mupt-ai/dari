@@ -23,8 +23,8 @@ afterEach(async () => {
 
 const REDIRECT_URI = "http://127.0.0.1:9999/callback";
 
-async function start(plans: Array<"vercel_token_pass">): Promise<StubGateway & { clientId: string }> {
-  const gateway = await startStubGateway({ plans });
+async function start(keys: Array<"openai" | "anthropic" | "openrouter"> = ["openai"]): Promise<StubGateway & { clientId: string }> {
+  const gateway = await startStubGateway({ keys });
   stop = gateway.stop;
   const response = await fetch(`${gateway.baseUrl}/v1/link/register`, {
     method: "POST",
@@ -66,7 +66,7 @@ async function chat(gateway: StubGateway, accessToken: string) {
 }
 
 test("a link token opens Link, and its code redeems with the client secret alone", async () => {
-  const gateway = await startStubGateway({ plans: ["vercel_token_pass"] });
+  const gateway = await startStubGateway();
   stop = gateway.stop;
   const registered = await fetch(`${gateway.baseUrl}/v1/link/register`, {
     method: "POST",
@@ -101,14 +101,14 @@ test("a link token opens Link, and its code redeems with the client secret alone
 });
 
 test("update mode changes a grant's plans in place, and its tokens keep working", async () => {
-  const gateway = await start(["vercel_token_pass", "vercel_token_pass"]);
-  const [a, b] = gateway.planIds as [string, string];
+  const gateway = await start(["openai", "anthropic"]);
+  const [a, b] = gateway.keyIds as [string, string];
   const first = await connect(gateway, { credentialIds: [a] });
   expect(first.grantId).toStartWith("lgr_");
   // The user manages the grant on the gateway's connections page.
   expect(first.manageUrl).toBe(`${gateway.baseUrl}/v1/link/connections#${first.grantId}`);
 
-  // The page opens on the grant as it stands: titled for an update, its plan ticked.
+  // The page opens on the grant as it stands: titled for an update, its key ticked.
   const request = await authorizeUrl({ gatewayUrl: gateway.baseUrl, clientId: gateway.clientId, redirectUri: REDIRECT_URI, grantId: first.grantId! });
   const cookie = gateway.userCookie;
   const page = await (await fetch(request.url, { headers: { cookie } })).text();
@@ -120,7 +120,7 @@ test("update mode changes a grant's plans in place, and its tokens keep working"
 
   const updated = await connect(gateway, { credentialIds: [b], grantId: first.grantId! });
   expect(updated.grantId).toBe(first.grantId);
-  // The first tokens still work, now on the new plan only.
+  // The first tokens still work, now on the new key only.
   expect((await chat(gateway, first.accessToken)).status).toBe(200);
   expect((await grantOf(gateway, first.accessToken)).plans.map((plan) => plan.id)).toEqual([b]);
 
@@ -135,17 +135,15 @@ test("update mode changes a grant's plans in place, and its tokens keep working"
   expect((await grantOf(gateway, first.accessToken)).plans.map((plan) => plan.id)).toEqual([b]);
 });
 
-test("each plan says whether it serves the app now, and the stub forces each state", async () => {
-  const gateway = await start(["vercel_token_pass"]);
+test("each key says whether it serves the app now, and a request's usage reads back by its id", async () => {
+  const gateway = await start();
   const tokens = await connect(gateway);
   expect(gateway.messages).toHaveLength(1);
   const listed = (await (await fetch(`${gateway.controlUrl}/messages`)).json()) as { messages: unknown[] };
   expect(listed.messages).toHaveLength(1);
   expect((await grantOf(gateway, tokens.accessToken)).plans[0]).toMatchObject({ state: "ready", available_at: null });
 
-  // A reply reporting usage fills the plan's windows, and the request's own
-  // usage is readable by its X-Request-Id once recorded.
-  gateway.setState({ weekly: 0.1 });
+  // The request's own usage is readable by its X-Request-Id once recorded.
   const served = await chat(gateway, tokens.accessToken);
   expect(served.status).toBe(200);
   const requestId = served.headers.get("x-request-id")!;
@@ -159,7 +157,6 @@ test("each plan says whether it serves the app now, and the stub forces each sta
   expect(recorded.status).toBe(200);
   expect(await recorded.json()).toMatchObject({ requests: 1, input_tokens: 14, by_model: [{ requests: 1 }] });
   expect((await one("not-a-request")).status).toBe(404);
-  expect((await grantOf(gateway, tokens.accessToken)).plans[0]!.usage[0]!.utilization).toBeCloseTo(0.1);
 
   // Past the user's token budget: the grant is at budget_limit until it rolls on.
   const put = await fetch(`${gateway.baseUrl}/v1/link/grants/${tokens.grantId}/budget`, {
@@ -175,56 +172,14 @@ test("each plan says whether it serves the app now, and the stub forces each sta
   expect(capped.status).toBe(424);
   expect(((await capped.json()) as { error: { code: string } }).error.code).toBe("grant_budget_exhausted");
 
-  // At the plan's own limit: plan_limit.
+  // Lifting it serves again at once.
   await fetch(`${gateway.baseUrl}/v1/link/grants/${tokens.grantId}/budget`, {
     method: "PUT",
     headers: { authorization: "Bearer k", "content-type": "application/json" },
     body: JSON.stringify({ budget: [] }),
   });
-  // A forced limit shows at once, with when the plan is back.
-  await fetch(`${gateway.controlUrl}/state`, { method: "POST", body: JSON.stringify({ limited: true }) });
-  const plan = (await grantOf(gateway, tokens.accessToken)).plans[0]!;
-  expect(plan.state).toBe("plan_limit");
-  expect(Date.parse(plan.available_at!)).toBeGreaterThan(Date.now());
-  // Every refusal is the one contract: 424 subscription_exhausted, an ISO
-  // resets_at and Retry-After, and no Dari CLI advice.
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const exhausted = await chat(gateway, tokens.accessToken);
-    expect(exhausted.status).toBe(424);
-    expect(Number(exhausted.headers.get("retry-after"))).toBeGreaterThan(0);
-    const { error } = (await exhausted.json()) as { error: { code: string; message: string; resets_at: string } };
-    expect(error.code).toBe("subscription_exhausted");
-    expect(error.resets_at).toBe(plan.available_at!);
-    expect(error.message).not.toContain("dari accounts");
-  }
-  // Clearing it serves again at once.
-  gateway.setState({ limited: false });
-  expect((await grantOf(gateway, tokens.accessToken)).plans[0]).toMatchObject({ state: "ready", available_at: null });
+  expect((await grantOf(gateway, tokens.accessToken))).toMatchObject({ state: "ready", plans: [{ state: "ready", available_at: null }] });
   expect((await chat(gateway, tokens.accessToken)).status).toBe(200);
-});
-
-// A Link request a plan refuses mid-flight gets the same contract as one
-// refused up front.
-test("a plan refusing a Link request answers 424 subscription_exhausted", async () => {
-  const reset = new Date(Date.now() + 7_200_000);
-  const refusing = await startStubGateway({
-    plans: ["vercel_token_pass"],
-    // A Token Pass has no usage-limit signature of its own: a 429 holds it
-    // until the reset it gives.
-    upstream: () => Response.json(
-      { type: "error", error: { type: "rate_limit_error", message: "limit" } },
-      { status: 429, headers: { "retry-after": "7200" } },
-    ),
-  });
-  stop = refusing.stop;
-  const { code, codeVerifier } = await refusing.connect();
-  const own = await exchange({ ...refusing.app, code, codeVerifier });
-  const refused = await chat(refusing, own.accessToken);
-  expect(refused.status).toBe(424);
-  const { error } = (await refused.json()) as { error: { code: string; message: string; resets_at: string } };
-  expect(error.code).toBe("subscription_exhausted");
-  expect(Math.abs(Date.parse(error.resets_at) - reset.getTime())).toBeLessThan(5_000);
-  expect(error.message).not.toContain("dari accounts");
 });
 
 // The parts of a window a popup test needs, posting what the gateway's pages post.
@@ -253,7 +208,7 @@ function stepEvent(html: string): [Record<string, string>, string] {
 }
 
 test("the popup tells the app each step the user reached and where they left", async () => {
-  const gateway = await start(["vercel_token_pass"]);
+  const gateway = await start();
   const origin = new URL(gateway.baseUrl).origin;
   const { browser, popup, post } = fakeBrowser();
   const steps: LinkStep[] = [];
@@ -307,7 +262,7 @@ test("the popup tells the app each step the user reached and where they left", a
 });
 
 test("the gateway serves the callback script, and the stub approves through its control URL", async () => {
-  const gateway = await start(["vercel_token_pass"]);
+  const gateway = await start();
   const metadata = (await (await fetch(`${gateway.baseUrl}/.well-known/oauth-authorization-server`)).json()) as Record<string, unknown>;
   expect(metadata.callback_script).toBe(`${gateway.baseUrl}/v1/link/callback.js`);
   expect(metadata.connected_apps_uri).toBe(`${gateway.baseUrl}/v1/link/connections`);
@@ -357,7 +312,7 @@ test("renderButton draws the Connect with Dari button and wires its click", () =
 // A server app makes the PKCE pair itself: the page needs no Web Crypto and
 // never sees the verifier.
 test("DariLink.open takes a challenge and state from the server, and refuses an insecure page without one", async () => {
-  const gateway = await start(["vercel_token_pass"]);
+  const gateway = await start();
   const client = { gatewayUrl: gateway.baseUrl, clientId: gateway.clientId, redirectUri: REDIRECT_URI };
   const origin = new URL(gateway.baseUrl).origin;
 
@@ -393,12 +348,12 @@ test("an app gets one account per provider unless it allows pooling", async () =
   const { app } = gateway;
 
   const single = await exchange({ ...app, ...(await gateway.connect()) });
-  expect(single.plans.map((plan) => plan.id)).toEqual([gateway.planIds[0]!]);
+  expect(single.plans.map((plan) => plan.id)).toEqual([gateway.keyIds[0]!]);
 
   const { linkToken } = await createLinkToken({ ...app, allowPooling: true });
   const { message } = await gateway.approve(`${app.gatewayUrl}/v1/link/authorize?link_token=${encodeURIComponent(linkToken)}`);
   const pooled = await exchange({ ...app, code: message.code! });
-  expect(pooled.plans.map((plan) => plan.id).sort()).toEqual([...gateway.planIds].sort());
+  expect(pooled.plans.map((plan) => plan.id).sort()).toEqual([...gateway.keyIds].sort());
 
   // Reopened without pooling, the pooled grant opens with one ticked, and saves as it opens.
   const update = await createLinkToken({ ...app, grantId: pooled.grantId });

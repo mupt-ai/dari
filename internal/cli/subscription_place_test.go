@@ -16,43 +16,20 @@ import (
 	"github.com/mupt-ai/dari/internal/gateway"
 )
 
-func TestSubscriptionPlacesOfferEachProvidersDefaultFirst(t *testing.T) {
-	// Only Cloud plans may live on Dari; every other plan lives on this computer.
-	for provider, want := range map[agentSubscriptionProvider]string{
-		claudeSubscription:          "computer",
-		museSubscription:            "computer",
-		codexSubscription:           "computer",
-		grokSubscription:            "computer",
-		opencodeGoSubscription:      "computer",
-		vercelTokenPassSubscription: "dari computer",
-	} {
-		places := []string{}
-		for _, place := range subscriptionPlaces(provider) {
-			places = append(places, string(place))
-		}
-		if got := strings.Join(places, " "); got != want {
-			t.Fatalf("%s: %s, want %s", provider.name, got, want)
-		}
-		// Without a terminal the default is taken.
-		place, err := chooseSubscriptionPlace(strings.NewReader(""), &strings.Builder{}, provider, "")
-		if err != nil || string(place) != strings.Fields(want)[0] {
+func TestEveryPlanConnectsOnThisComputer(t *testing.T) {
+	// Dari holds no subscription plans: every plan connects here, and
+	// --on cloud is refused with where to connect it instead.
+	for _, provider := range []agentSubscriptionProvider{claudeSubscription, codexSubscription, museSubscription, grokSubscription, opencodeGoSubscription, vercelTokenPassSubscription} {
+		if place, err := chooseSubscriptionPlace(provider, ""); err != nil || place != placeComputer {
 			t.Fatalf("%s: %s %v", provider.name, place, err)
 		}
-	}
-}
-
-func TestOnCloudRefusesAPlanDariMayNotHold(t *testing.T) {
-	for _, provider := range []agentSubscriptionProvider{claudeSubscription, codexSubscription, museSubscription, grokSubscription, opencodeGoSubscription} {
-		_, err := chooseSubscriptionPlace(strings.NewReader(""), &strings.Builder{}, provider, "cloud")
+		if place, err := chooseSubscriptionPlace(provider, "local"); err != nil || place != placeComputer {
+			t.Fatalf("%s --on local: %s %v", provider.name, place, err)
+		}
+		_, err := chooseSubscriptionPlace(provider, "cloud")
 		if err == nil || !strings.Contains(err.Error(), "--on local") {
 			t.Fatalf("%s --on cloud: %v", provider.name, err)
 		}
-		if place, err := chooseSubscriptionPlace(strings.NewReader(""), &strings.Builder{}, provider, "local"); err != nil || place != placeComputer {
-			t.Fatalf("%s --on local: %s %v", provider.name, place, err)
-		}
-	}
-	if place, err := chooseSubscriptionPlace(strings.NewReader(""), &strings.Builder{}, vercelTokenPassSubscription, "cloud"); err != nil || place != placeDari {
-		t.Fatalf("Vercel Token Pass --on cloud: %s %v", place, err)
 	}
 }
 

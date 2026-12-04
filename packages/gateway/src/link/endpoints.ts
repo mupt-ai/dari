@@ -1,5 +1,5 @@
 /* Dari Link: OAuth 2.0 authorization code grants with PKCE (S256) that let an
-   app send one user's requests on the subscriptions the user chose. The
+   app send one user's requests on the API keys the user chose. The
    gateway serves the protocol, the approval page, and the connections page
    on every platform; the platform (GatewayPlatform.link, made by
    link/service.ts) stores apps, grants, and tokens, and says who its users
@@ -64,14 +64,13 @@ import { isReasoningEffort, providerForModel } from "@mupt-ai/dari-router/policy
 import { bearerToken } from "../http/auth.js";
 import { errorResponse, HttpError } from "../http/errors.js";
 import { linkUnavailableError, modelNotGranted, noSuchModel, SUBSCRIPTION_PLAN_LABELS } from "./errors.js";
-import { CLOUD_PLAN_KINDS, modelSubscriptions, type CloudPlanKind } from "../models/subscriptions.js";
+import { modelSubscriptions } from "../models/subscriptions.js";
 import type {
   GatewayPlatform,
   LinkApp,
   LinkApprovalPage,
   LinkLimit,
   LinkClient,
-  LinkConnect,
   LinkConnection,
   LinkEvent,
   LinkEventName,
@@ -81,7 +80,6 @@ import type {
   LinkKeyProvider,
   LinkManagedGrant,
   LinkUsageTotals,
-  LinkUsageWindow,
   LinkPlatform,
   LinkPhoneSignIn,
   LinkSignIn,
@@ -99,7 +97,7 @@ import { catalogModelFor } from "./grant_access.js";
 import { registeredRedirect } from "./grants.js";
 import { planProperties } from "./service.js";
 import { requestTags } from "../runtime/request_tags.js";
-import type { ResolvedRouter } from "../types.js";
+import type { ResolvedRouter, SubscriptionKind } from "../types.js";
 import { parseJsonRequest } from "../ingress/json.js";
 import { DARI_MARK, ICONS, linkLogo } from "./assets.js";
 import { GEIST_WOFF2 } from "./font.js";
@@ -125,17 +123,12 @@ const MAX_TAG_KEY_CHARS = 64;
 const USER_COOKIE = "dari_link_user";
 const USER_SECONDS = 365 * 24 * 60 * 60;
 const ACCOUNT_SECONDS = 30 * 24 * 60 * 60;
-// A provider sign-in under way, for as long as providers keep one open.
-const CONNECT_COOKIE = "dari_link_connect";
-const CONNECT_SECONDS = 15 * 60;
 // A sign-in at the platform under way: the state its ticket must carry.
 const SIGN_IN_COOKIE = "dari_link_sign_in";
 const SIGN_IN_SECONDS = 15 * 60;
 // How long after the platform signed the user in its ticket is good.
 const TICKET_MS = 2 * 60 * 1000;
 const SESSION_PATH = "/v1/link/session";
-// How often the page asks a provider whether the user approved its code.
-const DEVICE_POLL_SECONDS = 5;
 const AUTHORIZE_PATH = "/v1/link/authorize";
 const CONNECTIONS_PATH = "/v1/link/connections";
 // Where the pages' cookies are sent.
@@ -161,13 +154,10 @@ const CHILD_TOKEN_MAX_SECONDS = 12 * 60 * 60;
 const MAX_MODEL_CHARS = 200;
 const MAX_PURPOSE_CHARS = 200;
 const MAX_CHILD_MODELS = 16;
-// Link offers only Cloud plans, the ones hosted Dari may hold, and API keys.
-const PLAN_KINDS: readonly CloudPlanKind[] = CLOUD_PLAN_KINDS;
-// An API key, as a kind an app asks for in `plans` and reads on a grant.
+// An API key, as a kind an app asks for in `plans` and reads on a grant. Link
+// offers only API keys: Dari holds no subscription plans.
 const API_KEY = "api_key";
-type OfferKind = CloudPlanKind | typeof API_KEY;
-const OFFER_KINDS: readonly OfferKind[] = [...PLAN_KINDS, API_KEY];
-// `plans=supported` offers every plan Link can, and every API key.
+// `plans=supported` offers everything Link can: every API key.
 const SUPPORTED = "supported";
 
 export const LINK_ROUTE_PREFIX = "/v1/link/";
@@ -289,11 +279,11 @@ function managedGrantBody(grant: LinkManagedGrant) {
 // A plan or key the user can grant, as the grant body names its plans.
 function planBody(plan: LinkSubscription) {
   const keyFor = plan.apiKeyProvider;
-  const kind = plan.provider as CloudPlanKind;
+  const kind = plan.provider as SubscriptionKind;
   return {
     id: plan.id,
     kind: keyFor === undefined ? kind : API_KEY,
-    title: keyFor === undefined ? KINDS[kind]?.name ?? kind : plan.name,
+    title: plan.name,
     ...(keyFor === undefined ? {} : { provider: keyFor }),
     plan: keyFor === undefined ? SUBSCRIPTION_PLAN_LABELS[kind] ?? kind : `${plan.name} API Key`,
     label: planLabel(plan),
@@ -972,15 +962,15 @@ async function grantBody(platform: GatewayPlatform, request: Request, accessToke
     plans: detail.subscriptions.map((subscription) => {
       // An API key serves its provider's models to any app.
       const keyFor = subscription.apiKeyProvider;
-      const kind = subscription.provider as CloudPlanKind;
+      const kind = subscription.provider as SubscriptionKind;
       const spend = detail.spend.find((entry) => entry.credentialId === subscription.id);
       const monthlyUsd = spend?.monthlyUsd ?? null;
       return {
         ...planState(subscription, spend, now),
         id: subscription.id,
         kind: keyFor === undefined ? kind : API_KEY,
-        // What to call it on screen: "Vercel Token Pass", "OpenRouter".
-        title: keyFor === undefined ? KINDS[kind]?.name ?? kind : subscription.name,
+        // What to call it on screen: "OpenRouter".
+        title: subscription.name,
         ...(keyFor === undefined ? {} : { provider: keyFor }),
         // A gateway key serves any model named with this prefix; `models` lists none.
         ...(keyFor !== undefined && gatewayFor(keyFor) !== undefined ? { model_prefix: `${keyFor}/` } : {}),
@@ -1000,7 +990,7 @@ async function grantBody(platform: GatewayPlatform, request: Request, accessToke
         monthly_limit_usd: monthlyUsd,
         limit_resets_at: monthlyUsd === null ? null : nextMonthStart(new Date(now)).toISOString(),
         // A key's provider's models; a plan's are the ones it has an offering
-        // of, whoever makes them (every Vercel Token Pass model is another maker's).
+        // of, whoever makes them.
         models: servedModels
           .filter((model) => keyFor === undefined ? modelSubscriptions(model).includes(kind) : providerForModel(model) === keyFor)
           .map(namedModel),
@@ -1052,7 +1042,7 @@ function namedModel(model: string): { id: string; name: string } {
 // A person's name for a plan: their label, else the account, else the plan.
 function planLabel(subscription: LinkSubscription): string {
   if (subscription.apiKeyProvider !== undefined) return subscription.label ?? subscription.name;
-  const kind = subscription.provider as CloudPlanKind;
+  const kind = subscription.provider as SubscriptionKind;
   return subscription.label ?? subscription.accountEmail ?? SUBSCRIPTION_PLAN_LABELS[kind] ?? kind;
 }
 
@@ -1200,8 +1190,6 @@ type AuthorizeRequest = {
   // Post the result to the opener instead of redirecting.
   webMessage: boolean;
   codeChallenge: string;
-  // The plan kinds, and `api_key` for API keys, the app asks to connect; null offers every kind.
-  plans: OfferKind[] | null;
   // The providers and gateways whose API keys the app can use; null is every one.
   keyProviders: string[] | null;
   // What the app says it does with the plans, shown beside them.
@@ -1264,9 +1252,9 @@ async function authorizeRequest(link: LinkPlatform, params: URLSearchParams): Pr
   if (scope !== null && scope.trim() !== "" && scope.trim() !== LINK_SCOPE) {
     return badRequest(`The only scope is ${LINK_SCOPE}.`);
   }
-  const plans = [...new Set(listParam(params.get("plans")).flatMap((plan): string[] => plan === SUPPORTED ? [...OFFER_KINDS] : [plan]))];
-  if (!plans.every((plan) => (OFFER_KINDS as readonly string[]).includes(plan))) {
-    return badRequest(`plans lists the kinds to offer: ${SUPPORTED}, or any of ${OFFER_KINDS.join(", ")}.`);
+  // Link offers only API keys, so `plans` may ask for nothing else.
+  if (!listParam(params.get("plans")).every((plan) => plan === SUPPORTED || plan === API_KEY)) {
+    return badRequest(`plans lists the kinds to offer: ${SUPPORTED} or ${API_KEY}. Dari Link offers only API keys.`);
   }
   const keyProviders = listParam(params.get("key_providers"));
   if (!keyProviders.every((provider) => /^[a-z0-9-]{1,64}$/.test(provider))) {
@@ -1287,7 +1275,6 @@ async function authorizeRequest(link: LinkPlatform, params: URLSearchParams): Pr
     state,
     webMessage,
     codeChallenge,
-    plans: plans.length === 0 ? null : plans as OfferKind[],
     keyProviders: keyProviders.length === 0 ? null : keyProviders,
     purpose,
     allowPooling: allowPooling === "true",
@@ -1299,22 +1286,10 @@ async function authorizePage(link: LinkPlatform, request: Request, params: URLSe
   const authorize = await authorizeRequest(link, params);
   if (authorize instanceof Response) return authorize;
   const approval = link.approval;
-  const secret = approval.sessionSecret();
-  const session = sessionFrom(request, approval);
-  // On a platform with accounts, only a signed-in user has a provider sign-in under way.
-  const connect = session === null && approval.signIn !== undefined ? null : connectFrom(request, secret, null);
-  if (connect !== null) {
-    // A provider that gave the user a code to enter is asked whether they approved.
-    const flow = approvalFlow(approval, authorize);
-    return connect.userCode === null
-      ? providerPage(flow, connect)
-      : await finishConnect(approval, request, flow, connect, "", approvalSteps(approval, request, authorize, session));
-  }
-  return await homePage(approval, authorize, session);
+  return await homePage(approval, authorize, sessionFrom(request, approval));
 }
 
-// Where the user stands without a sign-in under way: choosing among the plans
-// they connected, or at the start.
+// Where the user stands: choosing among the keys they added, or at the start.
 async function homePage(approval: LinkApprovalPage, authorize: AuthorizeRequest, session: Session | null): Promise<Response> {
   const current = await grantToUpdate(approval, authorize, session);
   if (current instanceof Response) return current;
@@ -1369,17 +1344,16 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
     track("link.sign_in_started", { method: "dari" });
     return signIn(request, approval.signIn, secret, `${AUTHORIZE_PATH}?${authorizeQuery(authorize)}`);
   }
-  const endConnect = clearCookie(request, CONNECT_COOKIE);
   const decision = form.get("decision");
   if (decision === "deny") {
     track("link.denied", {});
-    return redirect(back, { error: "access_denied" }, [endConnect]);
+    return redirect(back, { error: "access_denied" });
   }
   if (decision === "sign_out") return signOut(request, approval, `${AUTHORIZE_PATH}?${authorizeQuery(authorize)}`);
-  const step = await connectStep(approval, request, form, approvalFlow(approval, authorize), approvalSteps(approval, request, authorize, session));
+  const step = await connectStep(approval, form, approvalFlow(approval, authorize), approvalSteps(approval, request, authorize, session));
   if (step !== null) return step;
   // Anything else goes back to where the user stands.
-  if (decision !== "approve" || session === null) return seeAuthorize(authorize, [endConnect]);
+  if (decision !== "approve" || session === null) return seeAuthorize(authorize, []);
   if (!sameText(form.get("csrf") ?? "", session.csrf)) {
     return page("Approval Expired", `<div class="body"><h1>Approval Expired</h1><p>This approval is no longer valid. Go back to the app and start again.</p></div>`, { status: 403 });
   }
@@ -1418,7 +1392,7 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
       plan_count: credentialIds.length,
       limit_count: limits.length,
     });
-    return redirect(back, { code }, [endConnect]);
+    return redirect(back, { code });
   } catch (error) {
     if (error instanceof HttpError && error.status === 400) {
       return await choosePage(approval, authorize, session, subscriptions, current, error.message);
@@ -1434,7 +1408,6 @@ type ConnectSteps = {
   subject: string | null;
   // The user's app that the plan joins, on the connections page.
   grantId: string | null;
-  next: (cookies: string[]) => Response;
   added: (plan: LinkPlanAdded) => Promise<Response>;
   // Report a step to analytics; `subject` once a first plan makes the user.
   track: (name: LinkEventName, properties: LinkEvent["properties"], subject?: string) => void;
@@ -1444,65 +1417,32 @@ function approvalSteps(approval: LinkApprovalPage, request: Request, authorize: 
   return {
     subject: session?.subject ?? null,
     grantId: null,
-    next: (cookies) => seeAuthorize(authorize, cookies),
     // The cookie remembers the user a first plan made.
-    added: async (plan) => seeAuthorize(authorize, [userCookie(request, approval, plan.subject), clearCookie(request, CONNECT_COOKIE)]),
+    added: async (plan) => seeAuthorize(authorize, [userCookie(request, approval, plan.subject)]),
     track: (name, properties, subject) => approvalTrack(approval, authorize, subject ?? session?.subject ?? null)(name, properties),
   };
 }
 
-// The steps that connect a plan or add an API key, for an app that asks and
-// for one of the user's apps alike: a plan's or a key provider's row is its
-// own submit button. Null for a submission that is none of them.
+// The steps that add an API key, for an app that asks and for one of the
+// user's apps alike: a key provider's row is its own submit button. Null for a
+// submission that is none of them.
 async function connectStep(
   approval: LinkApprovalPage,
-  request: Request,
   form: URLSearchParams,
   flow: Flow,
   steps: ConnectSteps,
 ): Promise<Response | null> {
-  const endConnect = clearCookie(request, CONNECT_COOKIE);
-  const kind = form.get("connect");
   const decision = form.get("decision");
   const keyProvider = flow.keys.find((provider) => provider.id === (form.get("key") ?? form.get("key_provider")));
   if (form.get("key") !== null && decision === null) {
-    if (keyProvider === undefined) return selectPage(flow, "Choose a provider to add a key for.", [endConnect], true);
+    if (keyProvider === undefined) return selectPage(flow, "Choose a provider to add a key for.", true);
     steps.track("link.plan_connect_started", { plan: API_KEY, key_provider: keyProvider.id });
-    return keyPage(flow, keyProvider, undefined, [endConnect]);
+    return keyPage(flow, keyProvider);
   }
-  if (kind !== null) {
-    if (!flow.kinds.includes(kind as CloudPlanKind)) return selectPage(flow, "Choose a subscription to connect.", [endConnect]);
-    let started: LinkConnect;
-    try {
-      started = await approval.startConnect(kind as CloudPlanKind);
-    } catch (error) {
-      if (!(error instanceof HttpError)) throw error;
-      // A gateway that cannot take subscriptions says why; anything else is the provider.
-      const reason = error.code === "link_not_configured" ? error.message : `Could not reach ${KINDS[kind as CloudPlanKind].at}. Try again.`;
-      steps.track("link.plan_connect_failed", { plan: kind, key_provider: null, reason: error.code ?? "provider_unreachable" });
-      return selectPage(flow, reason, [endConnect]);
-    }
-    steps.track("link.plan_connect_started", { plan: kind, key_provider: null });
-    return steps.next([
-      signedCookie(
-        request,
-        approval.sessionSecret(),
-        CONNECT_COOKIE,
-        {
-          session: started.session,
-          kind,
-          url: started.authorizationUrl,
-          code: started.userCode,
-          ...(steps.grantId === null ? {} : { grant: steps.grantId }),
-        },
-        CONNECT_SECONDS,
-      ),
-    ]);
-  }
-  if (decision === "select") return selectPage(flow, undefined, [endConnect]);
-  if (decision === "keys") return selectPage(flow, undefined, [endConnect], true);
+  if (decision === "select") return selectPage(flow);
+  if (decision === "keys") return selectPage(flow, undefined, true);
   if (decision === "add_key") {
-    if (keyProvider === undefined) return selectPage(flow, "Choose a provider to add a key for.", [endConnect], true);
+    if (keyProvider === undefined) return selectPage(flow, "Choose a provider to add a key for.", true);
     const apiKey = form.get("api_key")?.trim() ?? "";
     if (!apiKey) return keyPage(flow, keyProvider, `Paste your ${keyProvider.name} API key.`);
     let added;
@@ -1516,37 +1456,7 @@ async function connectStep(
     steps.track("link.plan_connected", { plan: API_KEY, key_provider: keyProvider.id }, added.subject);
     return await steps.added(added);
   }
-  const connect = connectFrom(request, approval.sessionSecret(), steps.grantId);
-  if (decision === "complete" && connect !== null) {
-    return await finishConnect(approval, request, flow, connect, form.get("authorization_response")?.trim() ?? "", steps);
-  }
   return null;
-}
-
-// Finish a provider sign-in: with the code the user pasted, or by asking the
-// provider whether the user approved the code it gave them.
-async function finishConnect(
-  approval: LinkApprovalPage,
-  request: Request,
-  flow: Flow,
-  connect: Connect,
-  authorizationResponse: string,
-  steps: ConnectSteps,
-): Promise<Response> {
-  let connected: LinkPlanAdded | null;
-  try {
-    connected = await approval.completeConnect(steps.subject, connect.session, authorizationResponse);
-  } catch (error) {
-    if (!(error instanceof HttpError) || error.status !== 400) throw error;
-    steps.track("link.plan_connect_failed", { plan: connect.kind, key_provider: null, reason: error.code ?? "invalid_request" });
-    // A pasted code can be pasted again; a sign-in the provider ended starts over.
-    return connect.userCode === null
-      ? providerPage(flow, connect, error.message)
-      : selectPage(flow, error.message, [clearCookie(request, CONNECT_COOKIE)]);
-  }
-  if (connected === null) return providerPage(flow, connect);
-  steps.track("link.plan_connected", { plan: connect.kind, key_provider: null }, connected.subject);
-  return await steps.added(connected);
 }
 
 /**
@@ -1612,14 +1522,12 @@ async function addToGrant(
   grantId: string,
   form: URLSearchParams | null,
 ): Promise<Response> {
-  const endConnect = clearCookie(request, CONNECT_COOKIE);
   const flow = await grantFlow(approval, session, grantId);
-  if (flow === null) return seeOther(CONNECTIONS_PATH, [endConnect]);
-  const done = seeOther(`${CONNECTIONS_PATH}#${encodeURIComponent(grantId)}`, [endConnect]);
+  if (flow === null) return seeOther(CONNECTIONS_PATH);
+  const done = seeOther(`${CONNECTIONS_PATH}#${encodeURIComponent(grantId)}`);
   const steps: ConnectSteps = {
     subject: session.subject,
     grantId,
-    next: (cookies) => seeOther(`${CONNECTIONS_PATH}?${new URLSearchParams({ grant: grantId })}`, cookies),
     added: async (plan) => {
       await approval.share(session.subject, grantId, [plan.credentialId]);
       return done;
@@ -1627,19 +1535,14 @@ async function addToGrant(
     track: (name, properties) =>
       approval.track({ name, subject: session.subject, clientId: null, session: null, properties: { ...properties, grant_id: grantId, page: "connections" } }),
   };
-  if (form === null) {
-    const connect = connectFrom(request, approval.sessionSecret(), grantId);
-    if (connect === null) return selectPage(flow);
-    // A provider that gave the user a code to enter is asked whether they approved.
-    return connect.userCode === null ? providerPage(flow, connect) : await finishConnect(approval, request, flow, connect, "", steps);
-  }
+  if (form === null) return selectPage(flow);
   const shared = form.get("share");
   if (shared !== null) {
     return flow.shareable.some((plan) => plan.id === shared)
       ? await steps.added({ subject: session.subject, credentialId: shared })
       : selectPage(flow, "Choose a plan or key to share.");
   }
-  return await connectStep(approval, request, form, flow, steps) ?? done;
+  return await connectStep(approval, form, flow, steps) ?? done;
 }
 
 // What the user can add to one of their apps. An app gets one account per
@@ -1659,7 +1562,6 @@ async function grantFlow(approval: LinkApprovalPage, session: Session, grantId: 
     appName: name,
     title: `Add To ${name}`,
     adding: true,
-    kinds: PLAN_KINDS.filter(open),
     keys: approval.keyProviders.filter((provider) => !plans.some((plan) => plan.apiKeyProvider === provider.id)),
     shareable: plans.filter((plan) => !grant.credentialIds.includes(plan.id) && open(pool(plan))),
   };
@@ -1769,9 +1671,7 @@ function dollars(value: number): string {
 
 // What a plan or key is called: "Claude", or "OpenRouter API Key".
 function planName(subscription: LinkSubscription): string {
-  return subscription.apiKeyProvider !== undefined
-    ? `${subscription.name} API Key`
-    : KINDS[subscription.provider as CloudPlanKind]?.name ?? subscription.name;
+  return subscription.apiKeyProvider !== undefined ? `${subscription.name} API Key` : subscription.name;
 }
 
 // Back to the approval page by GET, so no form is left to resubmit.
@@ -1785,27 +1685,17 @@ function seeOther(location: string, cookies: string[] = []): Response {
   return new Response(null, { status: 303, headers });
 }
 
-// The kinds of plan the user can connect for this app: those it asked for and can use.
-function connectKinds(authorize: AuthorizeRequest): CloudPlanKind[] {
-  return PLAN_KINDS.filter((kind) => authorize.plans === null || authorize.plans.includes(kind));
-}
-
-// Whose API key the user can add for this app: none when it asked only for
-// plans, and only the providers it named when it named some.
+// Whose API key the user can add for this app: only the providers it named
+// when it named some.
 function keyProviders(approval: LinkApprovalPage, authorize: AuthorizeRequest): readonly LinkKeyProvider[] {
-  if (authorize.plans !== null && !authorize.plans.includes(API_KEY)) return [];
   return approval.keyProviders.filter((provider) => authorize.keyProviders === null || authorize.keyProviders.includes(provider.id));
 }
 
-// The user's plans and API keys the app asked for and can use. A key serves any app.
+// The user's API keys the app can use. A key serves any app.
 function shareable(authorize: AuthorizeRequest, subscriptions: LinkSubscription[]): LinkSubscription[] {
-  return subscriptions.filter((subscription) => {
-    if (subscription.apiKeyProvider !== undefined) {
-      return (authorize.plans === null || authorize.plans.includes(API_KEY))
-        && (authorize.keyProviders === null || authorize.keyProviders.includes(subscription.apiKeyProvider));
-    }
-    return authorize.plans === null || authorize.plans.includes(subscription.provider as CloudPlanKind);
-  });
+  return subscriptions.filter((subscription) =>
+    subscription.apiKeyProvider !== undefined
+    && (authorize.keyProviders === null || authorize.keyProviders.includes(subscription.apiKeyProvider)));
 }
 
 // The user the cookie remembers, and the form token that ties an approval to
@@ -1821,27 +1711,6 @@ function sessionFrom(request: Request, approval: LinkApprovalPage): Session | nu
   // A platform with accounts knows only users its sign-in made.
   if (typeof user?.sub !== "string" || (approval.signIn !== undefined && user.account !== true)) return null;
   return { subject: user.sub, csrf: sign(secret, `csrf\0${user.sub}`), account: approval.signIn !== undefined };
-}
-
-// A provider sign-in under way.
-type Connect = { session: string; kind: CloudPlanKind; url: string; userCode: string | null };
-
-// The sign-in under way for an app that asks (`grantId` null), or for one of
-// the user's apps on the connections page; null for none, or one for the other.
-function connectFrom(request: Request, secret: string, grantId: string | null): Connect | null {
-  const value = readSigned(request, secret, CONNECT_COOKIE);
-  if (
-    value === null || typeof value.session !== "string" || typeof value.url !== "string"
-    || !(PLAN_KINDS as readonly unknown[]).includes(value.kind) || (value.grant ?? null) !== grantId
-  ) {
-    return null;
-  }
-  return {
-    session: value.session,
-    kind: value.kind as CloudPlanKind,
-    url: value.url,
-    userCode: typeof value.code === "string" ? value.code : null,
-  };
 }
 
 // Send the user to the platform's sign-in, which returns them to `next` (a
@@ -1925,8 +1794,7 @@ function userCookie(request: Request, approval: LinkApprovalPage, subject: strin
     : signedCookie(request, approval.sessionSecret(), USER_COOKIE, { sub: subject, account: true }, ACCOUNT_SECONDS);
 }
 
-// Signing out leaves nothing of the user's: not who they are, nor a provider
-// sign-in under way. A platform with accounts ends its own sign-in too, then
+// Signing out leaves nothing of the user's. A platform with accounts ends its own sign-in too, then
 // returns the user to `next`, so the next sign-in can be another account.
 function signOut(request: Request, approval: LinkApprovalPage, next: string): Response {
   let location = next;
@@ -1937,7 +1805,6 @@ function signOut(request: Request, approval: LinkApprovalPage, next: string): Re
   }
   const headers = new Headers({ Location: location, "Cache-Control": "no-store" });
   headers.append("Set-Cookie", clearCookie(request, USER_COOKIE));
-  headers.append("Set-Cookie", clearCookie(request, CONNECT_COOKIE));
   return new Response(null, { status: 303, headers });
 }
 
@@ -2033,12 +1900,6 @@ function approvalTrack(approval: LinkApprovalPage, authorize: AuthorizeRequest, 
       properties: { app_name: authorize.app.name, update: authorize.grantId !== null, ...properties },
     });
 }
-
-// How a kind of plan reads on the page, and whose sign-in connects it. A
-// `pastedKey` plan connects with a key the user creates there instead.
-const KINDS: Record<CloudPlanKind, { name: string; plan: string; at: string; pastedKey?: true }> = {
-  vercel_token_pass: { name: "Vercel Token Pass", plan: "Token Pass", at: "Vercel", pastedKey: true },
-};
 
 // The first page a new user sees: what connecting means, and one button.
 // Signing in by text message, on the intro card: a number, then the code
@@ -2136,17 +1997,13 @@ function introPage(
   phone?: { number?: string; error?: string },
 ): Response {
   const app = escapeHtml(authorize.app.name);
-  const kinds = connectKinds(authorize);
-  const keys = keyProviders(approval, authorize);
-  if (kinds.length === 0 && keys.length === 0) {
+  if (keyProviders(approval, authorize).length === 0) {
     return page(
       `Connect ${authorize.app.name}`,
-      `<div class="body"><h1>Nothing To Connect</h1><p><strong>${app}</strong> asks for a kind of subscription Dari cannot connect here.</p></div>`,
+      `<div class="body"><h1>Nothing To Connect</h1><p><strong>${app}</strong> asks for an API key Dari cannot connect here.</p></div>`,
       { event: eventFor(authorize, "connect_subscription") },
     );
   }
-  const names = [...kinds.map((kind) => KINDS[kind].name), ...(keys.length > 0 ? ["an API key"] : [])];
-  const ways = names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names.at(-1)}` : names[0]!;
   const pair = `<div class="pair"><span class="tile">${escapeHtml(authorize.app.name.trim().charAt(0).toUpperCase())}</span><span class="join"></span>${DARI_MARK}</div>`;
   const sms = approval.signIn?.phone;
   if (phone !== undefined && sms !== undefined) {
@@ -2176,7 +2033,7 @@ ${captcha}`,
       error: phone.error,
       captcha: siteKey !== null,
       body: `${pair}
-<h1 class="lead">${app} Uses Dari To Connect Your AI ${kinds.length > 0 ? "Subscriptions" : "API Keys"}</h1>
+<h1 class="lead">${app} Uses Dari To Connect Your AI API Keys</h1>
 <p class="returns">Returns to ${escapeHtml(new URL(authorize.redirectUri).host)}</p>
 <label class="field" for="number">Phone Number</label>
 <div class="phone"><input id="country" type="tel" name="country" aria-label="Country Code" inputmode="tel" value="+1" maxlength="5" required><input id="number" name="number" type="tel" inputmode="tel" autocomplete="tel-national" placeholder="Phone Number" required autofocus></div>
@@ -2190,62 +2047,57 @@ ${captcha}`,
     title: `Connect ${authorize.app.name}`,
     step: "connect_subscription",
     body: `<div class="pair"><span class="tile">${escapeHtml(authorize.app.name.trim().charAt(0).toUpperCase())}</span><span class="join"></span>${DARI_MARK}</div>
-<h1 class="lead">${app} Uses Dari To Connect Your AI ${kinds.length > 0 ? "Subscriptions" : "API Keys"}</h1>
+<h1 class="lead">${app} Uses Dari To Connect Your AI API Keys</h1>
 <p class="returns">Returns to ${escapeHtml(new URL(authorize.redirectUri).host)}</p>
 <ul class="points">
-<li>${ICONS.zap}<div><strong>Connect In Seconds</strong><p>${kinds.length > 0 ? `Use what you already pay for: ${escapeHtml(ways)}.` : "Add the API key you already have."}</p></div></li>
-<li>${ICONS.shield}<div><strong>You Stay In Control</strong><p>${app} can only send model requests on what you share. It sees each shared plan's account email, never a key or your other plans, and you can disconnect it any time.</p></div></li>
+<li>${ICONS.zap}<div><strong>Connect In Seconds</strong><p>Add the API key you already have.</p></div></li>
+<li>${ICONS.shield}<div><strong>You Stay In Control</strong><p>${app} can only send model requests on the keys you share. It never sees a key, and you can disconnect it any time.</p></div></li>
 </ul>`,
     footer: `<button class="btn primary" type="submit" name="decision" value="select">Continue</button>`,
   });
 }
 
-// What to connect: each kind of plan starts its provider's sign-in, and one
-// row below opens the providers that take an API key, as a step of its own.
-// Adding to one of the user's apps, the plans and keys they have that it does
-// not share come first, each shared with a click.
-function selectPage(flow: Flow, error?: string, cookies: string[] = [], keysStep = false): Response {
-  const { kinds, keys, shareable } = flow;
+// What to connect: one row opens the providers that take an API key, as a step
+// of its own. Adding to one of the user's apps, the keys they have that it
+// does not share come first, each shared with a click.
+function selectPage(flow: Flow, error?: string, keysStep = false): Response {
+  const { keys, shareable } = flow;
   const row = (name: string, value: string, mark: string, label: string, detail = "", icon = ICONS.right) =>
     `<button class="nrow" type="submit" name="${name}" value="${escapeHtml(value)}" formnovalidate>${mark}<strong class="grow">${escapeHtml(label)}</strong>${detail}${icon}</button>`;
-  if (keysStep || (kinds.length === 0 && shareable.length === 0 && keys.length > 0)) {
+  if (keysStep || (shareable.length === 0 && keys.length > 0)) {
     return pane(flow, {
       title: flow.title,
       step: "connect_subscription",
-      back: kinds.length === 0 && shareable.length === 0 ? "home" : "select",
+      back: shareable.length === 0 ? "home" : "select",
       error,
-      cookies,
       body: `<h1>Add An API Key</h1>
 <div class="list">${keys.map((provider) => row("key", provider.id, logo(provider.id, provider.name), provider.name)).join("")}</div>`,
     });
   }
-  const heading = flow.adding ? flow.title : keys.length === 0 ? "Select Your Subscription" : "Choose What To Connect";
-  const more = kinds.length > 0 || keys.length > 0;
+  const heading = flow.adding ? flow.title : "Choose What To Connect";
+  const more = keys.length > 0;
   return pane(flow, {
     title: flow.title,
     step: "connect_subscription",
     back: "home",
     error,
-    cookies,
     body: `<h1>${escapeHtml(heading)}</h1>
-${shareable.length === 0 ? "" : `<p class="label">Your Plans And Keys</p>
+${shareable.length === 0 ? "" : `<p class="label">Your Keys</p>
 <div class="list">${shareable.map((plan) => row("share", plan.id, logo(plan.apiKeyProvider ?? plan.provider, planName(plan)), planName(plan), `<small>${escapeHtml(plan.apiKeyProvider === undefined ? planLabel(plan) : redacted(plan))}</small>`, ICONS.plus)).join("")}</div>
 ${more ? `<p class="label">Connect Another</p>` : ""}`}
-${kinds.length === 0 ? "" : `<div class="list">${kinds.map((kind) => row("connect", kind, logo(kind, KINDS[kind].name), KINDS[kind].name, `<small>${KINDS[kind].plan}</small>`)).join("")}</div>`}
 ${keys.length === 0 ? "" : `<div class="list">${row("decision", "keys", ICONS.key.replace('class="icon"', 'class="logo"'), "Use An API Key", `<span class="stack">${keys.slice(0, 5).map((provider) => logo(provider.id, provider.name)).join("")}</span>`)}</div>`}
 ${more || shareable.length > 0 ? "" : `<p>${escapeHtml(flow.appName)} already shares everything you can add.</p>`}`,
   });
 }
 
 // One provider's API key, pasted once.
-function keyPage(flow: Flow, provider: LinkKeyProvider, error?: string, cookies: string[] = []): Response {
+function keyPage(flow: Flow, provider: LinkKeyProvider, error?: string): Response {
   const name = escapeHtml(provider.name);
   return pane(flow, {
     title: `Add Your ${provider.name} API Key`,
     step: "connect_subscription",
     back: "keys",
     error,
-    cookies,
     body: `<span class="who">${logo(provider.id, provider.name)}</span>
 <h1>Add Your ${name} API Key</h1>
 <input type="hidden" name="key_provider" value="${escapeHtml(provider.id)}">
@@ -2253,53 +2105,6 @@ function keyPage(flow: Flow, provider: LinkKeyProvider, error?: string, cookies:
 <input id="api_key" type="password" name="api_key" autocomplete="off" spellcheck="false" placeholder="Paste Key" required>
 <p class="hint">Dari keeps the key and uses it only for the apps you allow. ${escapeHtml(flow.appName)} never sees it.</p>`,
     footer: `<button class="btn primary" type="submit" name="decision" value="add_key">Continue</button>`,
-  });
-}
-
-// The provider's sign-in: a link to it, and the code to bring back or take
-// there; or, for a plan that is a key, where to create the key to paste back.
-function providerPage(flow: Flow, connect: Connect, error?: string): Response {
-  const { name, at, pastedKey } = KINDS[connect.kind];
-  const open = (style: string) =>
-    `<a class="btn ${style}" href="${escapeHtml(connect.url)}" target="_blank" rel="noopener noreferrer">Open ${pastedKey ? at : name}${ICONS.external}</a>`;
-  if (pastedKey) {
-    return pane(flow, {
-      title: `Add Your ${name} Key`,
-      step: "connect_subscription",
-      back: "select",
-      error,
-      body: `<span class="who">${logo(connect.kind, name)}</span>
-<h1>Add Your ${name} Key</h1>
-<div class="step"><span class="n">1</span><div><p>Create a ${name} key at ${at}.</p>${open("outline")}</div></div>
-<div class="step"><span class="n">2</span><div><label for="authorization_response">Paste the key.</label><input id="authorization_response" type="password" name="authorization_response" autocomplete="off" spellcheck="false" placeholder="Paste Key" required></div></div>`,
-      footer: `<button class="btn primary" type="submit" name="decision" value="complete">Continue</button>`,
-    });
-  }
-  const head = `<span class="who">${logo(connect.kind, name)}</span>
-<h1>Sign In To ${name}</h1>`;
-  if (connect.userCode === null) {
-    return pane(flow, {
-      title: `Sign In To ${name}`,
-      step: "connect_subscription",
-      back: "select",
-      error,
-      body: `${head}
-<div class="step"><span class="n">1</span><div><p>Sign in at ${at} and approve.</p>${open("outline")}</div></div>
-<div class="step"><span class="n">2</span><div><label for="authorization_response">Paste the code ${at} shows you.</label><input id="authorization_response" type="text" name="authorization_response" autocomplete="off" spellcheck="false" placeholder="Paste Code" required></div></div>`,
-      footer: `<button class="btn primary" type="submit" name="decision" value="complete">Continue</button>`,
-    });
-  }
-  return pane(flow, {
-    title: `Sign In To ${name}`,
-    step: "connect_subscription",
-    back: "select",
-    error,
-    refresh: DEVICE_POLL_SECONDS,
-    body: `${head}
-<p>Enter this code at ${at} to approve.</p>
-<p class="code">${escapeHtml(connect.userCode)}</p>
-<p class="wait"><span class="spin"></span>Waiting for your approval. This window continues on its own.</p>`,
-    footer: open("primary"),
   });
 }
 
@@ -2351,22 +2156,20 @@ function pool(subscription: LinkSubscription): string {
   return subscription.apiKeyProvider === undefined ? subscription.provider : `api_key:${subscription.apiKeyProvider}`;
 }
 
-// A plan or key to tick, on one line with its limit: how much of a plan's
-// quota may be used before the app stops, or what the app may spend on a key
-// in a month. The limit opens the amounts to pick from underneath, one plan's
-// at a time so the list stays short.
+// A key to tick, on one line with its limit: what the app may spend on it in
+// a month. The limit opens the amounts to pick from underneath, one key's at a
+// time so the list stays short.
 function planOption(authorize: AuthorizeRequest, subscription: LinkSubscription, ticked: boolean, limit: number | undefined, spentUsd: number): string {
-  const key = subscription.apiKeyProvider !== undefined;
-  const label = escapeHtml(key ? subscription.name : KINDS[subscription.provider as CloudPlanKind].name);
-  const name = `${key ? "usd" : "pct"}_${escapeHtml(subscription.id)}`;
-  const amount = (value: number) => key ? `$${value}` : `${value}%`;
-  const presets = key ? [10, 25, 50] : [50, 75, 90];
+  const label = escapeHtml(subscription.name);
+  const name = `usd_${escapeHtml(subscription.id)}`;
+  const amount = (value: number) => `$${value}`;
+  const presets = [10, 25, 50];
   const custom = limit !== undefined && !presets.includes(limit);
   const preset = (value: number | undefined) =>
     `<label><input type="radio" name="${name}" value="${value ?? ""}"${!custom && value === limit ? " checked" : ""}><span>${value === undefined ? "None" : amount(value)}</span></label>`;
   return `<div class="plan">${planRow(authorize, subscription, ticked, spentUsd)}
 <details class="cap" name="limit"><summary aria-label="${label} Limit"><span class="v${limit === undefined ? " none" : ""}">${limit === undefined ? "Limit" : amount(limit)}</span>${ICONS.chevron}</summary>
-<div class="seg" role="radiogroup" aria-label="${label} Limit">${[undefined, ...presets].map(preset).join("")}<input type="text" inputmode="decimal" name="${name}" value="${custom ? limit : ""}" placeholder="Custom" aria-label="${label} ${key ? "Monthly Limit ($)" : "Most Of Plan (%)"}" autocomplete="off"></div></details></div>`;
+<div class="seg" role="radiogroup" aria-label="${label} Limit">${[undefined, ...presets].map(preset).join("")}<input type="text" inputmode="decimal" name="${name}" value="${custom ? limit : ""}" placeholder="Custom" aria-label="${label} Monthly Limit ($)" autocomplete="off"></div></details></div>`;
 }
 
 // The row to tick, with room on its right for the limit laid over it.
@@ -2374,40 +2177,15 @@ function planRow(authorize: AuthorizeRequest, subscription: LinkSubscription, ti
   // Without pooling, ticking one of a pool unticks the rest (see `page`).
   const pooled = authorize.allowPooling ? "" : ` data-pool="${escapeHtml(pool(subscription))}"`;
   const box = `<span class="room"></span><input type="checkbox"${pooled} name="credential_id" value="${escapeHtml(subscription.id)}"${ticked ? " checked" : ""}>`;
-  if (subscription.apiKeyProvider !== undefined) {
-    return `<label class="option pick">${logo(subscription.apiKeyProvider, subscription.name)}<span class="grow"><strong>${escapeHtml(subscription.name)}</strong><small>${escapeHtml(redacted(subscription))} &middot; ${dollars(spentUsd)} used</small></span>${box}</label>`;
-  }
-  const kind = subscription.provider as CloudPlanKind;
-  // What the app says it does with the plan, on hover.
-  const purpose = authorize.purpose;
-  return `<label class="option pick"${purpose === undefined ? "" : ` title="${escapeHtml(purpose)}"`}>${logo(kind, KINDS[kind].name)}<span class="grow"><strong>${KINDS[kind].name}</strong><small>${escapeHtml(planLabel(subscription))}${used(subscription)}</small></span>${box}</label>`;
+  // What the app says it does with the key, on hover.
+  const purpose = authorize.purpose === undefined ? "" : ` title="${escapeHtml(authorize.purpose)}"`;
+  return `<label class="option pick"${purpose}>${logo(subscription.apiKeyProvider ?? subscription.provider, subscription.name)}<span class="grow"><strong>${escapeHtml(subscription.name)}</strong><small>${escapeHtml(redacted(subscription))} &middot; ${dollars(spentUsd)} used</small></span>${box}</label>`;
 }
 
 // A key as its last characters show it: "Key ending a1b2" reads "••••a1b2".
 function redacted(key: LinkSubscription): string {
   const ending = /^Key ending (.+)$/.exec(key.label ?? "")?.[1];
   return ending === undefined ? planLabel(key) : `\u2022\u2022\u2022\u2022${ending}`;
-}
-
-// How much of the plan's quota it used, after its account, as the dashboard
-// shows it; red at the limit, with when it resets on hover.
-function used(subscription: LinkSubscription): string {
-  const shown = quotaUsed(subscription);
-  if (shown === null) return "";
-  const full = shown.percent >= 100;
-  return ` &middot; <span class="pct${full ? " full" : ""}" title="${full ? "Until" : "Resets"} ${escapeHtml(new Date(shown.until).toUTCString())}">${full ? "Limit reached" : `${shown.percent}% used`}</span>`;
-}
-
-// The plan's fullest shared window that has not reset, or 100% while the
-// plan is held at its limit; null before any usage is reported.
-function quotaUsed(subscription: LinkSubscription): { percent: number; until: string } | null {
-  const now = Date.now();
-  const held = subscription.unavailableUntil !== null && Date.parse(subscription.unavailableUntil) > now ? subscription.unavailableUntil : null;
-  if (held !== null) return { percent: 100, until: held };
-  const fullest = subscription.usage
-    .filter((window) => window.modelFamily === undefined && Date.parse(window.resetsAt) > now)
-    .reduce<LinkUsageWindow | null>((most, window) => most === null || window.utilization > most.utilization ? window : most, null);
-  return fullest === null ? null : { percent: Math.min(100, Math.round(fullest.utilization * 100)), until: fullest.resetsAt };
 }
 
 // A provider's mark, or without one the first letter of its name.
@@ -2424,7 +2202,6 @@ function authorizeFields(authorize: AuthorizeRequest): Record<string, string> {
     code_challenge_method: "S256",
     ...(authorize.state !== null ? { state: authorize.state } : {}),
     ...(authorize.webMessage ? { response_mode: WEB_MESSAGE } : {}),
-    ...(authorize.plans !== null ? { plans: authorize.plans.join(" ") } : {}),
     ...(authorize.keyProviders !== null ? { key_providers: authorize.keyProviders.join(" ") } : {}),
     ...(authorize.allowPooling ? { allow_pooling: "true" } : {}),
     ...(authorize.purpose !== undefined ? { purpose_any_app: authorize.purpose } : {}),
@@ -2454,7 +2231,6 @@ type Flow = {
   appName: string;
   title: string;
   adding: boolean;
-  kinds: readonly CloudPlanKind[];
   keys: readonly LinkKeyProvider[];
   // Plans and keys the user has that the app does not share.
   shareable: readonly LinkSubscription[];
@@ -2468,7 +2244,6 @@ function approvalFlow(approval: LinkApprovalPage, authorize: AuthorizeRequest): 
     appName: authorize.app.name,
     title: `Connect ${authorize.app.name}`,
     adding: false,
-    kinds: connectKinds(authorize),
     keys: keyProviders(approval, authorize),
     shareable: [],
     event: (step) => eventFor(authorize, step),
@@ -2489,8 +2264,6 @@ function pane(
     footer?: string;
     back?: "home" | "select" | "keys";
     error?: string;
-    cookies?: string[];
-    refresh?: number;
     // The page shows a Cloudflare Turnstile challenge.
     captcha?: boolean;
   },
@@ -2507,7 +2280,7 @@ ${options.footer === undefined ? "" : `<div class="foot">${options.footer}</div>
 ${options.back === undefined ? "" : `<button class="nav back" type="submit" name="decision" value="${options.back}" formnovalidate aria-label="Back">${ICONS.back}</button>`}
 <button class="nav close" type="submit" name="decision" value="deny" formnovalidate aria-label="Close">${ICONS.close}</button>
 </form>`,
-    { cookies: options.cookies, event: flow.event?.(options.step), refresh: options.refresh, captcha: options.captcha },
+    { event: flow.event?.(options.step), captcha: options.captcha },
   );
 }
 
@@ -2515,7 +2288,7 @@ function page(
   title: string,
   body: string,
   // `wide`: the page uses a wide window, as two panes side by side.
-  options: { status?: number; cookies?: string[]; scriptNonce?: string; event?: PageEvent; refresh?: number; captcha?: boolean; wide?: boolean } = {},
+  options: { status?: number; cookies?: string[]; scriptNonce?: string; event?: PageEvent; captcha?: boolean; wide?: boolean } = {},
 ): Response {
   // Every page: a pressed button shows it is working until the next page loads.
   const busyNonce = options.scriptNonce ?? randomUUID();
@@ -2542,10 +2315,9 @@ document.addEventListener("input", (event) => {
     if (typed !== custom.value) custom.value = typed;
     for (const preset of cap.querySelectorAll("input[type=radio]")) preset.checked = typed === "" && preset.value === "";
   }
-  const key = field.name.startsWith("usd_");
   const amount = field.value;
   const stated = cap.querySelector(".v");
-  stated.textContent = amount === "" ? "Limit" : key ? "$" + amount : amount + "%";
+  stated.textContent = amount === "" ? "Limit" : "$" + amount;
   stated.classList.toggle("none", amount === "");
 });
 // The connections page marks the pane its address opens; with none, the first.
@@ -2570,7 +2342,7 @@ if (window.opener) window.opener.postMessage(event, eventOrigin);</script>`;
   const captchaOrigin = new URL(TURNSTILE_SCRIPT).origin;
   const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-${options.refresh === undefined ? "" : `<meta http-equiv="refresh" content="${options.refresh}">\n`}<title>${escapeHtml(title)}</title>
+<title>${escapeHtml(title)}</title>
 <style>${PAGE_STYLE}</style>
 </head><body><main><section${options.wide ? ` class="wide"` : ""}><header>${DARI_MARK}</header>
 ${body}

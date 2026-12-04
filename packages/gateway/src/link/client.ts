@@ -53,16 +53,16 @@
 
 export type LinkPlan = {
   id: string;
-  // A plan kind such as "vercel_token_pass", or "api_key" for an API key the user added.
+  // "api_key", for an API key the user added: Link offers only API keys.
   kind: string;
-  // What to call it on screen: "Vercel Token Pass", "OpenRouter".
+  // What to call it on screen: "OpenRouter".
   title: string;
   // For an API key: the model provider or gateway it is a key for, such as "openrouter".
   provider?: string;
   // For a gateway's API key: it serves any model named with this prefix, such
   // as "openrouter/" for `openrouter/anthropic/claude-sonnet-4.5`; `models` lists none.
   model_prefix?: string;
-  // Such as "Vercel Token Pass".
+  // Such as "OpenRouter API Key".
   plan: string;
   label: string;
   account_email: string | null;
@@ -183,8 +183,8 @@ export async function registerClient(
 
 /**
  * The approval URL to send the user to, with a fresh PKCE verifier and state.
- * `plans` limits the page to those plan kinds, such as `vercel_token_pass`, or
- * `"supported"`. `purposes.any_app` says what the app does with the plans,
+ * `plans` is `["api_key"]` or `"supported"`: Link offers only API keys.
+ * `purposes.any_app` says what the app does with the keys,
  * shown beside them. The user shares at most one
  * account per provider unless `allowPooling`. `grantId` (update mode)
  * opens the page on that existing grant: the user changes its plans in place,
@@ -229,15 +229,15 @@ export type AuthorizeOptions = {
   clientId: string;
   redirectUri: string;
   state?: string;
-  // Plan kinds to offer, such as ["vercel_token_pass", "api_key"], or "supported"
-  // for every plan and API key Link offers, as omitting it does.
+  // ["api_key"] or "supported": both offer every API key, as omitting it does.
+  // Link offers only API keys; a plan kind is refused.
   plans?: string[] | "supported";
   // The providers and gateways whose API keys the app can use, such as
   // ["anthropic", "openrouter"]; omit to offer every one.
   keyProviders?: string[];
   purposes?: { any_app?: string };
-  // Let the user share several accounts of one provider, such as two
-  // Vercel Token Passes, which Dari pools; by default they share at most one per provider.
+  // Let the user share several keys of one provider; by default they share
+  // at most one per provider.
   allowPooling?: boolean;
   grantId?: string;
   // `web_message` posts the result to the window that opened the page.

@@ -16,7 +16,6 @@ import { HttpError } from "../http/errors.js";
 import type {
   LinkBudget,
   LinkBudgetStanding,
-  LinkConnect,
   LinkEvent,
   LinkGrant,
   LinkKeyProvider,
@@ -28,7 +27,6 @@ import type {
   LinkSpend,
   LinkSubscription,
 } from "../platform/platform.js";
-import { isCloudPlanKind, type CloudPlanKind } from "../models/subscriptions.js";
 import {
   type BudgetUse,
   budgetStandings,
@@ -160,8 +158,6 @@ export type LinkUsers = {
   plansWithIds(ids: readonly string[]): Promise<LinkSubscription[]>;
   /** See `LinkApprovalPage.addKey`; the provider is one of `keyProviders`. */
   addKey(subject: string | null, provider: string, apiKey: string): Promise<LinkPlanAdded>;
-  startConnect(kind: CloudPlanKind): Promise<LinkConnect>;
-  completeConnect(subject: string | null, session: string, authorizationResponse: string): Promise<LinkPlanAdded | null>;
   /** Delete one of the user's plans or keys; false when they have none by that id. */
   removePlan(subject: string, credentialId: string): Promise<boolean>;
   /** Optional. Receive each step of Link for product analytics (see LinkEvent). */
@@ -169,10 +165,9 @@ export type LinkUsers = {
 };
 
 export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): LinkPlatform {
-  // Link serves only Cloud plans and API keys: a user's other plans stay out
-  // of every page and grant.
-  const linkable = (plans: LinkSubscription[]) =>
-    plans.filter((plan) => plan.apiKeyProvider !== undefined || isCloudPlanKind(plan.provider));
+  // Link serves only API keys: Dari holds no subscription plans, so a user's
+  // plans stay out of every page and grant.
+  const linkable = (plans: LinkSubscription[]) => plans.filter((plan) => plan.apiKeyProvider !== undefined);
   const users: LinkUsers = {
     ...platformUsers,
     plans: async (subject) => linkable(await platformUsers.plans(subject)),
@@ -284,8 +279,6 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
         }
         return await users.addKey(subject, provider, apiKey);
       },
-      startConnect: (kind) => users.startConnect(kind),
-      completeConnect: (subject, session, response) => users.completeConnect(subject, session, response),
       async remove(subject, credentialId) {
         const plan = (await users.plans(subject)).find((candidate) => candidate.id === credentialId);
         if (plan === undefined) return false;

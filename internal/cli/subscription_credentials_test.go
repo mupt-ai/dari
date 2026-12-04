@@ -145,12 +145,20 @@ func TestSubscriptionCommandsNeedANameWhenSeveralAreConnected(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 
+	// Dari's cloud holds no plans now: one it stored can only be disconnected.
 	for _, args := range [][]string{
 		{"accounts", "subscription", "mark-available", "openai_codex_oauth_token"},
+		{"accounts", "subscription", "rename", "muse-code", "Muse Max"},
+	} {
+		cmd := newRootCmd("dev")
+		cmd.SetArgs(append([]string{"--api-url", srv.URL}, args...))
+		if err := captureStdout(t, cmd.Execute); err == nil || !strings.Contains(err.Error(), "no longer holds subscription plans") {
+			t.Fatalf("dari %v: %v", args, err)
+		}
+	}
+	for _, args := range [][]string{
 		// The only Claude Code subscription is found by its provider alias.
 		{"accounts", "subscription", "disconnect", "claude-code"},
-		{"accounts", "subscription", "mark-available", "muse-code"},
-		{"accounts", "subscription", "rename", "muse-code", "Muse Max"},
 		{"accounts", "subscription", "disconnect", "muse-code"},
 	} {
 		cmd := newRootCmd("dev")
@@ -160,43 +168,31 @@ func TestSubscriptionCommandsNeedANameWhenSeveralAreConnected(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"POST /v1/organizations/current/credentials/OPENAI_CODEX_OAUTH_TOKEN/mark-available",
 		"DELETE /v1/organizations/current/credentials/ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN",
-		"POST /v1/organizations/current/credentials/META_MUSE_OAUTH_TOKEN/mark-available",
-		"PUT /v1/organizations/current/credentials/META_MUSE_OAUTH_TOKEN/label",
 		"DELETE /v1/organizations/current/credentials/META_MUSE_OAUTH_TOKEN",
 	} {
 		if _, ok := seen[want]; !ok {
 			t.Fatalf("did not see request %s", want)
 		}
 	}
+	for request := range seen {
+		if strings.HasSuffix(request, "/mark-available") || strings.HasSuffix(request, "/label") {
+			t.Fatalf("sent %s to Dari's cloud", request)
+		}
+	}
 }
 
-func TestSubscriptionConnectAddsAnotherOrReconnectsOne(t *testing.T) {
+func TestSubscriptionConnectNeverConnectsOnDarisCloud(t *testing.T) {
 	useTestAPIKey(t)
-	original := openAgentBrowser
-	openAgentBrowser = func(string) bool { return false }
-	t.Cleanup(func() { openAgentBrowser = original })
-
 	for _, tc := range []struct {
 		args []string
-		want map[string]any
+		want string
 	}{
-		// A Cloud plan connects on Dari by default.
-		{[]string{"vercel-token-pass"}, map[string]any{"provider": "vercel_token_pass"}},
-		{[]string{"vercel-token-pass", "--on", "dari"}, map[string]any{"provider": "vercel_token_pass"}},
-		{
-			[]string{"muse-code", "--reconnect", "meta_muse_oauth_token"},
-			map[string]any{"provider": "meta_muse", "credential_name": "META_MUSE_OAUTH_TOKEN"},
-		},
-		{
-			[]string{"codex", "--reconnect", "openai_codex_oauth_token_2"},
-			map[string]any{"provider": "openai_codex", "credential_name": "OPENAI_CODEX_OAUTH_TOKEN_2", "sign_in": "codex"},
-		},
-		{
-			[]string{"codex", "--reconnect", "openai_codex_oauth_token_2", "--sign-in", "chatgpt"},
-			map[string]any{"provider": "openai_codex", "credential_name": "OPENAI_CODEX_OAUTH_TOKEN_2", "sign_in": "chatgpt"},
-		},
+		{[]string{"vercel-token-pass", "--on", "dari"}, "--on local"},
+		{[]string{"vercel-token-pass", "--on", "cloud"}, "--on local"},
+		{[]string{"muse-code", "--reconnect", "meta_muse_oauth_token"}, "no longer holds subscription plans"},
+		// Without --on a plan connects on this computer's gateway.
+		{[]string{"vercel-token-pass"}, "tests never start this computer's gateway"},
 	} {
 		seen := map[string]map[string]any{}
 		srv := multipleSubscriptionsServer(t, seen)
@@ -204,38 +200,13 @@ func TestSubscriptionConnectAddsAnotherOrReconnectsOne(t *testing.T) {
 		cmd.SetIn(strings.NewReader("\n"))
 		cmd.SetErr(&strings.Builder{})
 		cmd.SetArgs(append([]string{"--api-url", srv.URL, "accounts", "subscription", "connect"}, tc.args...))
-		if err := captureStdout(t, cmd.Execute); err != nil {
-			t.Fatalf("connect %v: %v", tc.args, err)
-		}
+		err := captureStdout(t, cmd.Execute)
 		srv.Close()
-		started := seen["POST /v1/organizations/current/credentials/oauth/sessions"]
-		if len(started) != len(tc.want) {
-			t.Fatalf("start body = %#v, want %#v", started, tc.want)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("connect %v: %v, want %q", tc.args, err, tc.want)
 		}
-		for key, value := range tc.want {
-			if started[key] != value {
-				t.Fatalf("start body = %#v, want %#v", started, tc.want)
-			}
+		if _, ok := seen["POST /v1/organizations/current/credentials/oauth/sessions"]; ok {
+			t.Fatalf("connect %v started a sign-in on Dari's cloud", tc.args)
 		}
-		if _, ok := seen["POST /v1/organizations/current/credentials/oauth/sessions/complete"]; !ok {
-			t.Fatalf("connect %v did not complete the session", tc.args)
-		}
-	}
-}
-
-func TestSubscriptionRenameSendsTheLabel(t *testing.T) {
-	useTestAPIKey(t)
-	seen := map[string]map[string]any{}
-	srv := multipleSubscriptionsServer(t, seen)
-	defer srv.Close()
-
-	cmd := newRootCmd("dev")
-	cmd.SetArgs([]string{"--api-url", srv.URL, "accounts", "subscription", "rename", "claude-code", " Work Max "})
-	if err := captureStdout(t, cmd.Execute); err != nil {
-		t.Fatal(err)
-	}
-	body := seen["PUT /v1/organizations/current/credentials/ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN/label"]
-	if body["label"] != "Work Max" {
-		t.Fatalf("rename body = %#v", body)
 	}
 }

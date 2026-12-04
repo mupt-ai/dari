@@ -1,12 +1,12 @@
 /**
- * A self-hosted gateway on stand-in plans, for testing an app's Dari Link
- * integration without a real subscription or any paid call. It needs Bun.
+ * A self-hosted gateway on stand-in providers, for testing an app's Dari Link
+ * integration without a real API key or any paid call. It needs Bun.
  *
  * From a Bun test:
  *
  * ```ts
  * import { startStubGateway } from "@mupt-ai/dari-gateway/self_host/stub_gateway";
- * const gateway = await startStubGateway({ plans: ["vercel_token_pass"] });
+ * const gateway = await startStubGateway(); // one stand-in OpenAI API key
  * // Your app's Dari Link settings in the test: gateway.app.
  * // The user clicks Connect with Dari and approves:
  * const { code, codeVerifier } = await gateway.connect();
@@ -26,35 +26,37 @@
  *
  * To drive an approval for an app you registered yourself:
  * `gateway.approve(authorizeUrl)` (or `POST <controlUrl>/approve` with
- * `{"url"}`) opens the approval page as the user who connected the stand-in
- * plans, keeps the plans the page ticks (or ticks `credentialIds`), approves (or
+ * `{"url"}`) opens the approval page as the user who added the stand-in API
+ * keys, keeps the keys the page ticks (or ticks `credentialIds`), approves (or
  * denies with `deny`), and returns what the page hands the app:
  * `{message, targetOrigin}`, the `web_message` post or the redirect's query.
  * Each lands in `gateway.messages` and `GET <controlUrl>/messages`.
  *
- * Error states on demand: `gateway.setState({...})` (or `POST
- * <controlUrl>/state`): `limited: true` holds every plan at its usage limit
- * for an hour at once (`plans[].state` `plan_limit` with `available_at`) and
- * makes every provider call a usage-limit refusal, so Link requests get 424
- * `subscription_exhausted`; `limited: false` (or a state without it) clears it; `five_hour` and `weekly` (0 to 1) are the plan
- * usage each default reply reports, which fills `plans[].usage`. A grant's
- * token budget, once its replies' tokens reach it, leads to 424
- * `grant_budget_exhausted`.
+ * A grant's token budget, once its replies' tokens reach it, leads to 424
+ * `grant_budget_exhausted`, and a key's monthly limit the user set to
+ * `plans[].state` `user_limit`.
  *
- * API keys: `keys: ["anthropic", "openai", "openrouter"]` gives the plans'
- * user an API key for each (`stub-key-<provider>`, ids in `gateway.keyIds`),
- * which `approve` ticks like a plan. Their calls go to the stand-in too: an
- * OpenAI or OpenRouter key's as chat completions, so a grant on an OpenRouter
- * key can be asked for any `openrouter/<id>` model.
+ * API keys: `keys: ["anthropic", "openai", "openrouter"]` gives the approval
+ * page's user an API key for each (`stub-key-<provider>`, ids in
+ * `gateway.keyIds`), which `approve` ticks. Default: an OpenAI key. Their
+ * calls go to the stand-in: an OpenAI or OpenRouter key's as chat
+ * completions, so a grant on an OpenRouter key can be asked for any
+ * `openrouter/<id>` model.
  *
- * The gateway runs through its own entrypoint as a separate process, with
- * connected plans whose provider calls go to a local stand-in: Vercel Token
- * Pass plans (keys `vtp-a`, `vtp-b`, ...) to a stand-in Vercel AI Gateway, Claude
- * Code plans (`sk-ant-oat01-a`, ...) to a stand-in Anthropic, and ChatGPT
- * plans to a stand-in OpenAI Responses API. Dari Link offers only the Vercel Token
- * Pass plans; the others serve the gateway's own keys (`owner: "gateway"`). `upstream` answers each
- * provider call; by default every call gets a short streamed "hi". `calls`
- * records what each provider call carried, and `served` just its plan token.
+ * Plans: Dari Link offers only API keys, so `plans` are the gateway owner's,
+ * serving the gateway key: Vercel Token Pass plans (keys `vtp-a`, `vtp-b`,
+ * ...) to a stand-in Vercel AI Gateway, Claude Code plans (`sk-ant-oat01-a`,
+ * ...) to a stand-in Anthropic, and ChatGPT plans to a stand-in OpenAI
+ * Responses API. `gateway.setState({...})` (or `POST <controlUrl>/state`)
+ * forces their states: `limited: true` holds every plan at its usage limit for
+ * an hour and makes every plan call a usage-limit refusal; `limited: false`
+ * (or a state without it) clears it; `five_hour` and `weekly` (0 to 1) are the
+ * usage each default reply reports.
+ *
+ * The gateway runs through its own entrypoint as a separate process.
+ * `upstream` answers each provider call; by default every call gets a short
+ * streamed "hi". `calls` records what each provider call carried, and `served`
+ * just its token.
  */
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
@@ -98,14 +100,12 @@ export type StubUpstreamCall = {
 };
 
 export type StubGatewayOptions = {
-  // One connected plan per entry, in order. Default: one Vercel Token Pass plan.
+  // One plan of the gateway owner's per entry, in order, serving the gateway
+  // key. Default: none.
   plans?: Array<"vercel_token_pass" | "anthropic_claude_code" | "openai_codex">;
-  // An API key of the plans' user for each of these providers. Default: none.
+  // An API key of the approval page's user for each of these providers.
+  // Default: an OpenAI key, which serves `dari/routing` on the OpenAI models.
   keys?: Array<"anthropic" | "openai" | "openrouter">;
-  // Whose the plans are. Default: the approval page's user's (`userCookie`),
-  // which serve only the grants that user approves. `"gateway"` connects them
-  // as the gateway owner's instead, which serve the gateway key.
-  owner?: "link_user" | "gateway";
   // The default router's models, as canonical `provider/model` ids (a
   // `dari/model/` prefix is dropped). Default: Kimi K3, Claude Sonnet, and GPT-6.2.
   models?: string[];
@@ -124,9 +124,9 @@ export type StubGatewayOptions = {
 export type StubLinkApp = { gatewayUrl: string; clientId: string; clientSecret: string; redirectUri: string };
 
 export type StubConnectOptions = {
-  // The plans and keys the user shares. Default: those the page ticks, every
-  // one the app can use (one per provider without `allowPooling`), or in
-  // update mode the ones the grant shares now.
+  // The keys the user shares. Default: those the page ticks, every one the
+  // app can use (one per provider without `allowPooling`), or in update mode
+  // the ones the grant shares now.
   credentialIds?: string[];
   deny?: boolean;
   // As `DariLink.open` takes them.
@@ -151,11 +151,11 @@ export type StubState = {
 export type StubGateway = {
   baseUrl: string;
   gatewayKey: string;
-  // The connected plans' ids, in the order of `plans`.
+  // The gateway owner's plans' ids, in the order of `plans`.
   planIds: string[];
   // The ids of the user's API keys, in the order of `keys`.
   keyIds: string[];
-  // The `Cookie` header that makes a request to the approval page the plans' user's.
+  // The `Cookie` header that makes a request to the approval page the keys' user's.
   userCookie: string;
   // The key the gateway's database is encrypted with (`DARI_GATEWAY_ENCRYPTION_KEY`).
   encryptionKey: string;
@@ -177,12 +177,11 @@ export type StubGateway = {
   stop(): Promise<void>;
 };
 
-// The approval page's user who connected the stand-in plans.
+// The approval page's user who added the stand-in API keys.
 const STUB_USER = "stub-user";
 
 export async function startStubGateway(options: StubGatewayOptions = {}): Promise<StubGateway> {
-  // A plain stub serves any Link app: Link offers only Vercel Token Pass of these plans.
-  const kinds = options.plans ?? ["vercel_token_pass"];
+  const kinds = options.plans ?? [];
   const models = (options.models ?? ["moonshotai/Kimi-K3", "anthropic/claude-sonnet-5-5", "openai/gpt-6.2-astra"]).map((model) => model.replace(/^dari\/model\//, ""));
   const unknown = models.filter((model) => !CANONICAL_MODELS.some((entry) => entry.id === model));
   if (unknown.length > 0) {
@@ -342,11 +341,11 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
       expiresAt,
       accountId: kind === "openai_codex" ? `acct_${letter}` : null,
       accountEmail: `${letter}@example.com`,
-    }, null, new Date(), options.owner === "gateway" ? null : STUB_USER)!.id;
+    }, null, new Date(), null)!.id;
   });
   holdPlans = (until) => {
     for (const id of planIds) {
-      if (until === null) store.markAvailable(store.get(id)!.name, new Date(), options.owner === "gateway" ? null : STUB_USER);
+      if (until === null) store.markAvailable(store.get(id)!.name, new Date(), null);
       else store.markUnavailable(id, until, "The stub gateway's forced usage limit.");
     }
   };
@@ -359,7 +358,7 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
     const plan = planIds.map((id) => store.get(id)!).find((credential) => credential.accessToken === token);
     if (usage !== null && plan !== undefined) store.recordUsage(plan.id, usage, now);
   };
-  const keys = options.keys ?? [];
+  const keys = options.keys ?? ["openai"];
   const links = new SqliteLinkStore(new Database(dbPath), secrets);
   const keyIds = keys.map((key) => links.addKey(STUB_USER, key, `stub-key-${key}`).id);
   const stubUrl = `http://127.0.0.1:${provider.port}`;
@@ -489,7 +488,7 @@ async function driveApproval(
   if (csrf === undefined) {
     throw new Error(
       "The approval page offers this app nothing to approve: none of the stub user's plans or keys serves it. "
-        + "Dari Link offers only Vercel Token Pass plans and API keys.",
+        + "Dari Link offers only API keys.",
     );
   }
   const ticked = [...choose.matchAll(/name="credential_id" value="([^"]+)"[^>]* checked>/g)].map((match) => match[1]!);

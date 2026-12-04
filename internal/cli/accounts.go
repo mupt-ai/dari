@@ -537,22 +537,11 @@ func (page accountsPage) addSubscription(ctx context.Context, subscriptions []su
 			return agentSubscriptionProvider{}, false, err
 		}
 	}
-	// On hosted Dari a plan can live there or on this computer, as with
-	// `dari accounts subscription connect`.
-	place := placeDari
-	if page.hosted {
-		if place, err = chooseSubscriptionPlace(stdin, stderr, selected.provider, ""); err != nil {
-			if errors.Is(err, errAgentChoiceCanceled) {
-				err = nil
-			}
-			return agentSubscriptionProvider{}, false, err
-		}
-	}
 	if page.hosted {
 		// As `dari accounts subscription connect`, which first offers to move
 		// a plan already on Dari or on this computer.
 		// The same API the page lists from, --api-url included.
-		err = connectOrMove(ctx, &globalFlags{apiURL: page.client.BaseURL}, selected.provider, place, stdin, stderr)
+		err = connectOrMove(ctx, &globalFlags{apiURL: page.client.BaseURL}, selected.provider, placeComputer, stdin, stderr)
 	} else {
 		err = connectAgentPersonalSubscription(ctx, selected.provider, page.client, stdin, stderr, "")
 	}
@@ -570,7 +559,10 @@ func (page accountsPage) manageSubscription(ctx context.Context, subscription su
 	provider := subscriptionProviderFor(subscription.OAuthProvider)
 	path := "/v1/organizations/current/credentials/" + url.PathEscape(subscription.Name)
 	client := page.clientFor(subscription)
-	resettable := hasBankedResets(subscription)
+	// Dari's cloud holds no plans now: one it stored serves nothing and can
+	// only be disconnected.
+	onDari := page.hosted && (subscription.place == "" || subscription.place == placeDari)
+	resettable := !onDari && hasBankedResets(subscription)
 	var resets []subscriptionReset
 	var resetsErr error
 	readAt := ""
@@ -601,6 +593,9 @@ func (page accountsPage) manageSubscription(ctx context.Context, subscription su
 	rows := summary(subscription)
 	rows[0] += strings.Repeat(" ", max(0, boxWidth-ansiVisibleWidth(rows[0])))
 	details := []string{}
+	if onDari {
+		details = append(details, "", "  "+ansiGray+"Removed: Dari no longer holds subscription plans. Connect it on this computer with `dari accounts subscription connect --on local`."+ansiReset)
+	}
 	if resettable && resetsErr != nil {
 		details = append(details, "", "  "+ansiGray+"Couldn't read banked resets: "+resetsErr.Error()+ansiReset)
 	} else if resettable && len(resets) == 0 {
@@ -648,23 +643,25 @@ func (page accountsPage) manageSubscription(ctx context.Context, subscription su
 				return false, nil
 			})
 		}
-		add(agentChoiceOption{label: "Rename"}, func() (bool, error) {
-			return runAgentTextInputTUI(stdin, stderr, "Rename "+name, []string{"Empty shows the account email."}, name, func(label string) error {
-				var updated map[string]any
-				return api.HumanError(client.Do(ctx, http.MethodPut, path+"/label", map[string]string{"label": strings.TrimSpace(label)}, &updated))
+		if !onDari {
+			add(agentChoiceOption{label: "Rename"}, func() (bool, error) {
+				return runAgentTextInputTUI(stdin, stderr, "Rename "+name, []string{"Empty shows the account email."}, name, func(label string) error {
+					var updated map[string]any
+					return api.HumanError(client.Do(ctx, http.MethodPut, path+"/label", map[string]string{"label": strings.TrimSpace(label)}, &updated))
+				})
 			})
-		})
-		if subscriptionStatus(subscription) == "held" || len(activeModelHolds(subscription, time.Now())) > 0 {
-			add(agentChoiceOption{label: "Mark Available"}, func() (bool, error) {
-				var updated map[string]any
-				return true, api.HumanError(client.Do(ctx, http.MethodPost, path+"/mark-available", nil, &updated))
+			if subscriptionStatus(subscription) == "held" || len(activeModelHolds(subscription, time.Now())) > 0 {
+				add(agentChoiceOption{label: "Mark Available"}, func() (bool, error) {
+					var updated map[string]any
+					return true, api.HumanError(client.Do(ctx, http.MethodPost, path+"/mark-available", nil, &updated))
+				})
+			}
+			// Reconnect and Disconnect, the connection's own actions, sit together.
+			add(agentChoiceOption{label: "Reconnect"}, func() (bool, error) {
+				err := connectAgentPersonalSubscription(ctx, provider, client, stdin, stderr, subscription.Name)
+				return err == nil, err
 			})
 		}
-		// Reconnect and Disconnect, the connection's own actions, sit together.
-		add(agentChoiceOption{label: "Reconnect"}, func() (bool, error) {
-			err := connectAgentPersonalSubscription(ctx, provider, client, stdin, stderr, subscription.Name)
-			return err == nil, err
-		})
 		disconnected := false
 		add(agentChoiceOption{label: "Disconnect"}, func() (bool, error) {
 			details := []string{"Routing stops using it."}

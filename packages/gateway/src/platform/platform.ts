@@ -1,5 +1,4 @@
 import type { Source } from "../models/sources.js";
-import type { CloudPlanKind } from "../models/subscriptions.js";
 import type { ActivityPlatform } from "../activity/http.js";
 import type {
   Provider,
@@ -284,18 +283,8 @@ export type LinkApprovalPage = {
    * HttpError(400) for a key the provider refuses.
    */
   addKey(subject: string | null, provider: string, apiKey: string): Promise<LinkPlanAdded>;
-  /** The plans this user connected and the API keys they added, which an approval chooses among. */
+  /** The API keys this user added, which an approval chooses among. */
   subscriptions(subject: string): Promise<LinkSubscription[]>;
-  /** Start the provider's sign-in for a plan of this kind. */
-  startConnect(kind: CloudPlanKind): Promise<LinkConnect>;
-  /**
-   * Finish a sign-in `startConnect` began: with the code the provider showed
-   * the user, or for a provider that shows the user a code to enter, with
-   * nothing. Without a subject, the plan makes a new user. Null while the
-   * provider still waits on the user. Throws HttpError(400) for a code the
-   * provider refuses or a sign-in that ended.
-   */
-  completeConnect(subject: string | null, session: string, authorizationResponse: string): Promise<LinkPlanAdded | null>;
   /**
    * Forget one of the user's plans or API keys: its stored tokens or key are
    * deleted, every app loses it, and a grant left with nothing is revoked.
@@ -367,17 +356,6 @@ export type LinkConnection = LinkGrantDetail & { usage: LinkUsageTotals };
 
 /** A model provider or gateway whose API key a user can add on the approval page. */
 export type LinkKeyProvider = { id: string; name: string };
-
-/** A provider sign-in under way on the approval page. */
-export type LinkConnect = {
-  // Names the sign-in to `completeConnect`.
-  session: string;
-  // Where the user signs in to the provider.
-  authorizationUrl: string;
-  // The code the user enters at the provider; null when the provider instead
-  // shows the user a code to bring back.
-  userCode: string | null;
-};
 
 /**
  * The most tokens a grant's app may use in a rolling window, across all of

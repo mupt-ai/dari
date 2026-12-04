@@ -43,6 +43,7 @@
                                  limits, shares more with it or disconnects
                                  it, and removes plans
    - POST /v1/link/connections   each of those changes
+   - GET  /v1/link/devices/connect  Dari for Mac's sign-in, which pairs the Mac
    - GET  /v1/link/connections/add  the user adds a plan or key of their own,
                                  for no app yet, in the approval page's steps
    - POST /v1/link/connections/add  each of those steps
@@ -154,6 +155,9 @@ const AUTHORIZE_PATH = "/v1/link/authorize";
 const CONNECTIONS_PATH = "/v1/link/connections";
 // Where a signed-in user adds a plan or key of their own, for no app yet.
 const ADD_PATH = "/v1/link/connections/add";
+const DEVICE_CONNECT_PATH = "/v1/link/devices/connect";
+// The state Dari for Mac sends, which it matches when the browser hands back.
+const APP_STATE = /^[A-Za-z0-9_-]{16,128}$/;
 // Names, in the connect cookie, a sign-in for a plan that joins no app. No
 // grant has this id.
 const NO_APP = "+";
@@ -236,6 +240,9 @@ export async function handleLinkRequest(request: Request, platform: GatewayPlatf
     }
     if (pathname === CONNECTIONS_PATH && request.method === "POST") {
       return await connectionsSubmit(link.approval, request, new URLSearchParams(await request.text()));
+    }
+    if (pathname === DEVICE_CONNECT_PATH && request.method === "GET") {
+      return await connectDevice(link.approval, request, url.searchParams);
     }
     if (pathname === ADD_PATH && request.method === "GET") {
       return await addPlan(link.approval, request, null);
@@ -1734,6 +1741,36 @@ async function addToGrant(
       : selectPage(flow, "Choose a plan or key to share.");
   }
   return await connectStep(approval, request, form, flow, steps) ?? done;
+}
+
+/**
+ * Dari for Mac's "Sign In": the user signs in to Dari here, and the browser
+ * hands the Mac a pairing code with the `state` the app sent, which the app
+ * matches and pairs with by itself, so there is no code to type.
+ */
+async function connectDevice(approval: LinkApprovalPage, request: Request, params: URLSearchParams): Promise<Response> {
+  const state = params.get("state") ?? "";
+  if (!APP_STATE.test(state) || approval.pairDevice === undefined) {
+    return page("Open Dari Again", `<div class="body"><h1>Open Dari Again</h1><p>Start from Sign In in Dari on your Mac.</p></div>`, { status: 400 });
+  }
+  const session = sessionFrom(request, approval);
+  if (session === null) {
+    if (approval.signIn === undefined) return seeOther(CONNECTIONS_PATH);
+    return signIn(request, approval.signIn, approval.sessionSecret(), `${DEVICE_CONNECT_PATH}?${new URLSearchParams({ state })}`);
+  }
+  const pairing = await approval.pairDevice(session.subject);
+  const appUrl = new URL(pairing.appUrl);
+  appUrl.searchParams.set("state", state);
+  const nonce = randomUUID();
+  // `<` is escaped so the string cannot close the script element.
+  const href = JSON.stringify(appUrl.toString()).replaceAll("<", "\\u003c");
+  return page(
+    "Back To Dari",
+    `<div class="body center"><span class="who">${ICONS.laptop}</span><h1>Back To Dari</h1><p>Dari finishes setting up this Mac. You can close this tab.</p></div>
+<div class="foot"><a class="btn primary" href="${escapeHtml(appUrl.toString())}">Open Dari</a></div>
+<script nonce="${nonce}">window.location.replace(${href});</script>`,
+    { scriptNonce: nonce },
+  );
 }
 
 /**

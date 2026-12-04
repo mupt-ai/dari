@@ -41,6 +41,8 @@ lipo -create -output "$app/Contents/MacOS/Dari" \
   "$here/.build/arm64-apple-macosx/release/Dari" \
   "$here/.build/x86_64-apple-macosx/release/Dari"
 install -m 0755 "$dari_binary" "$app/Contents/Resources/dari"
+# The app icon and the menu bar mark, rendered from the Dari logo (Resources/*.svg).
+install -m 0644 "$here/Resources/AppIcon.icns" "$here/Resources/MenuBarIcon.png" "$here/Resources/MenuBarIcon@2x.png" "$app/Contents/Resources/"
 sed "s/__VERSION__/$version/g" "$here/Info.plist" > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 

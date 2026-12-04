@@ -6,7 +6,7 @@ import ServiceManagement
 /// the plans on it, and the few controls a non-developer needs.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
     private let pairWindow = PairWindowController()
     private var status: LinkStatus?
@@ -22,9 +22,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_: Notification) {
+        if !moveToApplications() { start() }
+    }
+
+    private func start() {
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "link.circle", accessibilityDescription: "Dari")
-            button.image?.isTemplate = true
+            // The Dari mark, drawn in the menu bar's own color.
+            let mark = Bundle.main.image(forResource: "MenuBarIcon")
+                ?? NSImage(systemSymbolName: "link.circle", accessibilityDescription: "Dari")
+            mark?.size = NSSize(width: 34, height: 18)
+            mark?.isTemplate = true
+            mark?.accessibilityDescription = "Dari"
+            button.image = mark
         }
         menu.delegate = self
         menu.autoenablesItems = false
@@ -42,6 +51,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
+    }
+
+    /// Run from a download, Dari offers to move itself to Applications, so it
+    /// opens at login and stays where people look for it. True when it moved
+    /// and this copy is quitting for the one there.
+    private func moveToApplications() -> Bool {
+        let bundle = Bundle.main.bundleURL
+        let applications = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications", isDirectory: true)
+        guard !bundle.path.hasPrefix(applications.path + "/"), !bundle.path.hasPrefix(home.path + "/") else { return false }
+        let alert = NSAlert()
+        alert.messageText = "Move Dari To Applications?"
+        alert.informativeText = "Dari keeps running in the menu bar and opens when you log in."
+        alert.addButton(withTitle: "Move To Applications")
+        alert.addButton(withTitle: "Not Now")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+        let destination = applications.appendingPathComponent(bundle.lastPathComponent)
+        // Copied beside it first, so a Dari already there is replaced only once
+        // the new one is whole; a copy that goes no further is removed.
+        let staged = applications.appendingPathComponent(".Dari-\(UUID().uuidString).app")
+        do {
+            try FileManager.default.copyItem(at: bundle, to: staged)
+            if FileManager.default.fileExists(atPath: destination.path) {
+                _ = try FileManager.default.replaceItemAt(destination, withItemAt: staged)
+            } else {
+                try FileManager.default.moveItem(at: staged, to: destination)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: staged)
+            show(error)
+            return false
+        }
+        // The moved copy starts on its own, then this one quits. If it cannot
+        // start, this one carries on and says why.
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: destination, configuration: configuration) { _, error in
+            DispatchQueue.main.async {
+                if let error {
+                    // Said first, then this copy starts, so nothing opens under the alert.
+                    self.show(error)
+                    self.start()
+                    return
+                }
+                // A quarantined download runs from a read-only copy; then the original stays.
+                try? FileManager.default.trashItem(at: bundle, resultingItemURL: nil)
+                NSApp.terminate(nil)
+            }
+        }
+        return true
     }
 
     @objc private func handleURL(_ event: NSAppleEventDescriptor, reply _: NSAppleEventDescriptor) {
@@ -99,9 +159,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         if !status.isSetUp {
-            menu.addItem(headline("Not Paired", color: .tertiaryLabelColor))
+            menu.addItem(headline("Not Set Up", color: .tertiaryLabelColor))
             menu.addItem(.separator())
-            menu.addItem(item("Pair This Mac…", #selector(showPair)))
+            menu.addItem(item("Set Up This Mac…", #selector(showPair)))
         } else {
             menu.addItem(headline(Self.title(for: state), color: Self.color(for: state)))
             if let email = status.userEmail {
@@ -118,19 +178,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 menu.addItem(row)
             }
             menu.addItem(item("Add Plan…", #selector(addPlan)))
-            menu.addItem(.separator())
-            let pause = item(status.paused ? "Resume Serving" : "Pause Serving", #selector(togglePause))
-            pause.isEnabled = !busy
-            menu.addItem(pause)
         }
-
-        let login = item("Open At Login", #selector(toggleLogin))
-        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        menu.addItem(login)
         if status.paired {
-            let unpair = item("Unpair This Mac…", #selector(unpair))
-            unpair.isEnabled = !busy
-            menu.addItem(unpair)
+            menu.addItem(.separator())
+            let signOut = item("Sign Out", #selector(unpair))
+            signOut.isEnabled = !busy
+            menu.addItem(signOut)
         }
         menu.addItem(.separator())
         menu.addItem(item("Quit Dari", #selector(quit), key: "q"))
@@ -155,7 +208,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// The first row: a colored dot and the state, like a Wi-Fi network row.
     private func headline(_ title: String, color: NSColor) -> NSMenuItem {
-        let item = info(title)
+        // Enabled, with no action: read at full strength, not dimmed like a detail.
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         let dot = NSImage(size: NSSize(width: 10, height: 10), flipped: false) { rect in
             color.setFill()
             NSBezierPath(ovalIn: rect.insetBy(dx: 1, dy: 1)).fill()
@@ -180,7 +234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     static func color(for state: LinkStatus.State) -> NSColor {
         switch state {
-        case .online: return .systemGreen
+        case .online: return Theme.mint
         case .connecting: return .systemYellow
         case .paused, .off: return .tertiaryLabelColor
         }
@@ -195,34 +249,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSWorkspace.shared.open(url)
     }
 
-    @objc private func togglePause() {
-        guard let status else { return }
-        perform(["link", status.paused ? "resume" : "pause"])
-    }
-
     @objc private func unpair() {
         let alert = NSAlert()
-        alert.messageText = "Unpair This Mac?"
-        alert.informativeText = "Apps you approved in Dari Link stop using the plans on this Mac."
-        alert.addButton(withTitle: "Unpair")
+        alert.messageText = "Sign Out Of Dari?"
+        alert.informativeText = "Apps you connected stop using the plans on this Mac."
+        alert.addButton(withTitle: "Sign Out")
         alert.addButton(withTitle: "Cancel")
         alert.buttons.first?.hasDestructiveAction = true
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         perform(["link", "unpair"])
-    }
-
-    @objc private func toggleLogin() {
-        do {
-            if SMAppService.mainApp.status == .enabled {
-                try SMAppService.mainApp.unregister()
-            } else {
-                try SMAppService.mainApp.register()
-            }
-        } catch {
-            show(error)
-        }
-        rebuildMenu()
     }
 
     @objc private func quit() { NSApp.terminate(nil) }

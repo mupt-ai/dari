@@ -131,14 +131,17 @@ public enum DariCLI {
     }
 }
 
-/// A `dari://pair?code=…&url=…` link from the Dari Link popup.
+/// A `dari://pair?code=…&url=…&state=…` link from Dari Link: the popup's, or
+/// the browser handing back after "Sign In" in the app, with the app's state.
 public struct PairLink: Equatable {
     public let code: String
     public let url: String?
+    public let state: String?
 
-    public init(code: String, url: String?) {
+    public init(code: String, url: String?, state: String? = nil) {
         self.code = code
         self.url = url
+        self.state = state
     }
 
     public init?(_ url: URL) {
@@ -147,14 +150,29 @@ public struct PairLink: Equatable {
               let code = items.first(where: { $0.name == "code" })?.value, !code.isEmpty
         else { return nil }
         self.code = code
+        state = items.first(where: { $0.name == "state" })?.value
         let base = items.first(where: { $0.name == "url" })?.value
         // Only Dari's own services: any page can open a dari:// link, and a
         // pairing elsewhere would hand this Mac's plans to that host.
-        if let base, let parsed = URL(string: base), parsed.scheme == "https",
-           let host = parsed.host, host == "dari.dev" || host.hasSuffix(".dari.dev") {
+        if let base, Self.isDari(base) {
             self.url = base
         } else {
             self.url = nil
         }
     }
+
+    /// Whether `base` is one of Dari's own services, over https.
+    public static func isDari(_ base: String) -> Bool {
+        guard let parsed = URL(string: base), parsed.scheme == "https", let host = parsed.host else { return false }
+        return host == "dari.dev" || host.hasSuffix(".dari.dev")
+    }
+}
+
+/// Where "Sign In" sends the browser: Dari Link on `base`, which signs the
+/// user in and hands this Mac a pairing code with `state`.
+public func signInURL(base: String, state: String) -> URL {
+    var components = URLComponents(string: base.hasSuffix("/") ? String(base.dropLast()) : base)!
+    components.path += "/v1/link/devices/connect"
+    components.queryItems = [URLQueryItem(name: "state", value: state)]
+    return components.url!
 }

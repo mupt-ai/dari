@@ -727,3 +727,20 @@ test("a signed-in user adds a plan of their own from the connections page", asyn
   browser.cookies.clear();
   expect((await browser.get(add)).headers.get("location")).toBe("/v1/link/connections");
 });
+
+// Dari for Mac's Sign In: the signed-in user's browser hands the Mac a pairing
+// code with the state the app sent, so the app pairs by itself. A state the
+// app could not have sent pairs nothing.
+test("the Mac app's sign-in hands the Mac a pairing code with its state", async () => {
+  const { browser, state } = computerPlatform();
+  const opened = await browser.get("/v1/link/devices/connect?state=s_mac_0123456789abcdef");
+  expect(opened.status).toBe(200);
+  const html = await opened.text();
+  expect(html).toContain("dari://pair?code=K7Q-4X1&amp;url=https%3A%2F%2Frouting.test&amp;state=s_mac_0123456789abcdef");
+  expect(state.pairings).toBe(1);
+
+  for (const bad of ["", "short", "has spaces in it, so not the app's"]) {
+    expect((await browser.get(`/v1/link/devices/connect?${new URLSearchParams({ state: bad })}`)).status).toBe(400);
+  }
+  expect(state.pairings).toBe(1);
+});

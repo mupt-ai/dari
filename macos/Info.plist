@@ -8,6 +8,8 @@
 	<string>Dari</string>
 	<key>CFBundleIdentifier</key>
 	<string>dev.dari.app</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleExecutable</key>
 	<string>Dari</string>
 	<key>CFBundlePackageType</key>

@@ -52,11 +52,18 @@ test("a self-hosted gateway serves Activity for the requests it routed", async (
     `${gateway.baseUrl}/v1/organizations/current/routing/activity/conversations/${conversations[0].conversation_ref}`,
     { headers: auth },
   );
-  const { steps } = (await detail.json()) as { steps: Array<{ client_request_url: string | null }> };
+  const { steps } = (await detail.json()) as { steps: Array<{ id: string; client_request_url: string | null }> };
   expect(steps[0]!.client_request_url).not.toBeNull();
   const body = await fetch(`${gateway.baseUrl}${steps[0]!.client_request_url}`, { headers: auth });
   expect(body.status).toBe(200);
   expect(await body.text()).toContain("hello");
+
+  // Its text is searchable, in any case.
+  const found = await read("conversations", "&search=HELLO");
+  expect(found.conversations).toEqual([
+    expect.objectContaining({ search_match: expect.objectContaining({ request_id: steps[0]!.id, excerpt: "hello" }) }),
+  ]);
+  expect((await read("conversations", "&search=goodbye")).conversations).toEqual([]);
 
   // Only a gateway key reads it.
   const anonymous = await fetch(`${gateway.baseUrl}/v1/organizations/current/routing/activity/overview?from=${from}&to=${to}&bucket_seconds=3600`);
@@ -107,6 +114,9 @@ test("a self-hosted gateway imports a local agent session into Activity", async 
   const { conversations } = await read(`conversations?${range}`);
   expect(conversations).toHaveLength(1);
   expect(conversations[0]).toMatchObject({ router_id: "dari:imported", router_name: "Imported", model_steps: 2 });
+  // Its prompt is searchable.
+  const found = await read(`conversations?${range}&search=the%20files`);
+  expect(found.conversations[0].search_match.excerpt).toBe("list the files");
 
   const { steps } = await read(`conversations/${conversations[0].conversation_ref}`);
   expect(steps.map((step: any) => step.request_kind).sort()).toEqual(["tool_continuation", "user_message"]);

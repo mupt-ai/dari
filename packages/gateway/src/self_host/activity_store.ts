@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 
 import { IMPORTED_ROUTER_NAME } from "../activity/imports.js";
 import type { SessionGitEvents } from "../activity/http.js";
+import { stepSearchText } from "../activity/search_text.js";
 import { sqliteActivityDb, type ActivityDb } from "../activity/sql.js";
 import { canonicalInstant, instantFromDate } from "../activity/values.js";
 
@@ -148,6 +149,11 @@ create index if not exists ix_routing_tool_result_observations_exchange_context_
 create table if not exists routing_request_blobs (
   object_key text primary key,
   body text not null
+);
+create table if not exists routing_request_texts (
+  routing_request_id text primary key references routing_requests (id) on delete cascade,
+  organization_id text not null,
+  text text not null
 );
 create table if not exists model_routers (
   id text primary key,
@@ -362,6 +368,11 @@ export class ActivityStore {
         if (body !== null) this.db.query("insert into routing_request_blobs (object_key, body) values (?, ?)").run(keys[kind]!, body);
       }
       if (zdr) return true;
+      const searchText = stepSearchText(bodies.client_request!, text(report.client_request_format));
+      if (searchText !== null) {
+        this.db.query("insert into routing_request_texts (routing_request_id, organization_id, text) values (?, ?, ?)")
+          .run(id, organizationId, searchText);
+      }
       for (const event of list(report.tool_skill_events)) {
         this.db.query(
           `insert into routing_tool_skill_events

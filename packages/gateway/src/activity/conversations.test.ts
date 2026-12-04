@@ -122,3 +122,8 @@ test("summarizes a ZDR session without a content title or payload links", async 
     expect(step).toMatchObject({ zdr: true, client_request_url: null, client_response_url: null, selector_output_url: null });
   }
 });
+
+test("an excerpt is cut around the match even where lowercasing changes a length", async () => {
+  const { excerpt } = await import("./conversations.js");
+  expect(excerpt("İİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİ needle here", "needle")).toContain("needle");
+});

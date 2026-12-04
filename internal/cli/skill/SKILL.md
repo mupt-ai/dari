@@ -166,15 +166,16 @@ Set `routing.session_pinning: true` in a spec, or pass `--session-pinning` to `d
 
 Set `native_compaction: true` in a spec, or pass `--native-compaction` to `dari router create` or `dari router update`, to let Codex compact context server-side with the provider's native compaction; requests carrying compaction state are routed only to models that support it. It is off by default; `--native-compaction=false` turns it off on update.
 
-## Activity
+## Traces and Activity
 
-`dari activity` reads routed traffic for the current org. Conversation and step pages hold at most 100; page with `--offset`.
+`dari traces` finds and reads agent sessions; `dari activity` reads usage across the current org. Session and step pages hold at most 100; page with `--offset`.
 
 ```bash
+dari traces search "stripe webhook" [--since 2026-11-01]   # sessions whose prompts or replies mention it
+dari traces get <conversation_ref> --user-turns   # what the person typed
+dari traces request rreq_... [--part client-response|selector-output]
+dari traces list --from <rfc3339> --to <rfc3339> --user-id usr_...
 dari activity people --from <rfc3339> --to <rfc3339>
-dari activity conversations --from <rfc3339> --to <rfc3339> --user-id usr_...
-dari activity conversations get <conversation_ref> --user-turns   # what the person typed
-dari activity request rreq_... [--part client-response|selector-output]
 ```
 
 ## Examples

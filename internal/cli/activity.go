@@ -24,8 +24,6 @@ func init() {
 			newActivityOverviewCmd(gf),
 			newActivityModelsCmd(gf),
 			newActivityPeopleCmd(gf),
-			newActivityConversationsCmd(gf),
-			newActivityRequestCmd(gf),
 			newActivityCapabilitiesCmd(gf, "tools"),
 			newActivityCapabilitiesCmd(gf, "skills"),
 			newActivityPullRequestsCmd(gf),
@@ -278,13 +276,13 @@ func newActivityPeopleSeriesCmd(gf *globalFlags) *cobra.Command {
 	return cmd
 }
 
-func newActivityConversationsCmd(gf *globalFlags) *cobra.Command {
+func newTracesListCmd(gf *globalFlags) *cobra.Command {
 	flags := &activityFlags{}
 	var search, sortBy, sortDirection string
 	var limit, offset int
 	cmd := &cobra.Command{
-		Use:   "conversations",
-		Short: "List routed conversations",
+		Use:   "list",
+		Short: "List agent sessions",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			query, err := flags.query(false)
@@ -304,23 +302,22 @@ func newActivityConversationsCmd(gf *globalFlags) *cobra.Command {
 	}
 	flags.add(cmd, false)
 	f := cmd.Flags()
-	f.StringVar(&search, "search", "", "Search conversation identifiers and titles")
+	f.StringVar(&search, "search", "", "Search what was said, titles, and identifiers")
 	f.StringVar(&sortBy, "sort-by", "last_active", "Sort by last_active, messages, model_steps, model_switches, spend, or tokens")
 	f.StringVar(&sortDirection, "sort-direction", "desc", "Sort direction: asc or desc")
-	f.IntVar(&limit, "limit", 50, "Maximum conversations to return (at most 100)")
-	f.IntVar(&offset, "offset", 0, "Number of conversations to skip")
-	cmd.AddCommand(newActivityConversationGetCmd(gf))
+	f.IntVar(&limit, "limit", 50, "Maximum sessions to return (at most 100)")
+	f.IntVar(&offset, "offset", 0, "Number of sessions to skip")
 	return cmd
 }
 
-func newActivityConversationGetCmd(gf *globalFlags) *cobra.Command {
+func newTracesGetCmd(gf *globalFlags) *cobra.Command {
 	var organizationID, requestClass, agentID string
 	var limit, offset int
 	var userTurns bool
 	cmd := &cobra.Command{
 		Use:   "get <conversation_ref>",
-		Short: "Show the routed steps in one conversation",
-		Long:  "Show the routed steps in one conversation. With --user-turns, print instead what the person typed, in order, read from the conversation's latest user message.",
+		Short: "Show the steps in one agent session",
+		Long:  "Show the steps in one agent session. With --user-turns, print instead what the person typed, in order, read from the session's latest user message.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if userTurns {
@@ -355,12 +352,12 @@ func newActivityConversationGetCmd(gf *globalFlags) *cobra.Command {
 
 var activityRequestParts = []string{"client-request", "client-response", "selector-output"}
 
-func newActivityRequestCmd(gf *globalFlags) *cobra.Command {
+func newTracesRequestCmd(gf *globalFlags) *cobra.Command {
 	var organizationID, part string
 	cmd := &cobra.Command{
 		Use:   "request <request_id>",
 		Short: "Show the stored request, response, or selector output of one routed step",
-		Long:  "Show the stored body of one routed step, by the step id (rreq_...) that `dari activity conversations get` lists. The request holds the full conversation the agent sent, including what the person typed.",
+		Long:  "Show the stored body of one routed step, by the step id (rreq_...) that `dari traces get` lists. The request holds the full conversation the agent sent, including what the person typed.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !containsString(activityRequestParts, part) {

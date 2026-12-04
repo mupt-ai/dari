@@ -25,7 +25,7 @@ func TestConversationGetFiltersAgentLoop(t *testing.T) {
 	defer srv.Close()
 	useTestAPIKey(t)
 	cmd := newRootCmd("dev")
-	cmd.SetArgs([]string{"--api-url", srv.URL, "activity", "conversations", "get", "rreq_example", "--request-class", "workflow", "--agent-id", "agent-a"})
+	cmd.SetArgs([]string{"--api-url", srv.URL, "traces", "get", "rreq_example", "--request-class", "workflow", "--agent-id", "agent-a"})
 	if _, err := captureStdoutBytes(t, cmd.Execute); err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestConversationGetUserTurnsReadsLatestUserMessage(t *testing.T) {
 	defer srv.Close()
 	useTestAPIKey(t)
 	cmd := newRootCmd("dev")
-	cmd.SetArgs([]string{"--api-url", srv.URL, "activity", "conversations", "get", "conv_1", "--user-turns"})
+	cmd.SetArgs([]string{"--api-url", srv.URL, "traces", "get", "conv_1", "--user-turns"})
 	output, err := captureStdoutBytes(t, cmd.Execute)
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +83,7 @@ func TestActivityRequestPrintsPlainTextSelectorOutput(t *testing.T) {
 	defer srv.Close()
 	useTestAPIKey(t)
 	cmd := newRootCmd("dev")
-	cmd.SetArgs([]string{"--api-url", srv.URL, "activity", "request", "rreq_1", "--part", "selector-output"})
+	cmd.SetArgs([]string{"--api-url", srv.URL, "traces", "request", "rreq_1", "--part", "selector-output"})
 	output, err := captureStdoutBytes(t, cmd.Execute)
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +96,7 @@ func TestActivityRequestPrintsPlainTextSelectorOutput(t *testing.T) {
 func TestActivityPageLimitNamesTheCap(t *testing.T) {
 	useTestAPIKey(t)
 	cmd := newRootCmd("dev")
-	cmd.SetArgs([]string{"--api-url", "http://127.0.0.1:1", "activity", "conversations", "get", "conv_1", "--limit", "500"})
+	cmd.SetArgs([]string{"--api-url", "http://127.0.0.1:1", "traces", "get", "conv_1", "--limit", "500"})
 	err := captureStdout(t, cmd.Execute)
 	if err == nil || !strings.Contains(err.Error(), "between 1 and 100") {
 		t.Fatalf("err = %v", err)
@@ -208,19 +208,19 @@ func TestActivityCommandsExposeActivityAPIRoutes(t *testing.T) {
 		},
 		{
 			name:      "conversations",
-			args:      []string{"activity", "conversations", "--from", "2026-07-01T00:00:00Z", "--to", "2026-07-08T00:00:00Z", "--sort-by", "spend"},
+			args:      []string{"traces", "list", "--from", "2026-07-01T00:00:00Z", "--to", "2026-07-08T00:00:00Z", "--sort-by", "spend"},
 			wantPath:  "/v1/organizations/current/routing/activity/conversations",
 			wantQuery: map[string]string{"sort_by": "spend"},
 		},
 		{
 			name:      "conversation detail",
-			args:      []string{"activity", "conversations", "get", "conv/a", "--limit", "25"},
+			args:      []string{"traces", "get", "conv/a", "--limit", "25"},
 			wantPath:  "/v1/organizations/current/routing/activity/conversations/conv%2Fa",
 			wantQuery: map[string]string{"limit": "25"},
 		},
 		{
 			name:     "request body",
-			args:     []string{"activity", "request", "rreq_1", "--part", "client-response"},
+			args:     []string{"traces", "request", "rreq_1", "--part", "client-response"},
 			wantPath: "/v1/organizations/current/routing/activity/requests/rreq_1/client-response",
 		},
 		{

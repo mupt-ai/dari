@@ -21,8 +21,8 @@ import type { ActivityRoute } from "./http.js";
 import { notFound } from "./params.js";
 import { withPullRequests } from "./pull_requests.js";
 import { AGENT_SESSION_KEY } from "./shared.js";
-import { likePattern, raw, sql } from "./sql.js";
-import { readInt, readOptionalString } from "./values.js";
+import { likePattern, raw, sql, type ActivityDb, type Sql } from "./sql.js";
+import { formatInstant, readInstant, readInt, readOptionalString } from "./values.js";
 
 export { conversation } from "./conversation_detail.js";
 export { toolExchanges } from "./tool_exchanges.js";
@@ -56,11 +56,14 @@ export const conversations: ActivityRoute = async (request) => {
   const pattern = likePattern(term);
 
   // One row per conversation. With a search term, `correlation_match` is
-  // whether a correlation ID of any of its steps contains it.
+  // whether a correlation ID or the text of any of its steps contains it.
   const correlationMatch = term === "" ? sql`0` : sql`
     max(case when lower(r.conversation_id) like ${pattern} escape '/'
                or lower(r.request_id) like ${pattern} escape '/'
                or lower(r.client_request_id) like ${pattern} escape '/'
+               or r.id in (
+                 select t.routing_request_id from routing_request_texts t
+                 where t.organization_id = ${organizationId} and ${textMatch(db, pattern)})
              then 1 else 0 end)`;
   const groups = sql`
     select
@@ -81,8 +84,9 @@ export const conversations: ActivityRoute = async (request) => {
     where ${where}
     group by r.source_protocol, ${AGENT_SESSION_KEY}, r.router_id, r.api_key_id, r.attributed_user_id`;
 
-  // A search keeps the conversations matching on a correlation ID, the ID or
-  // name of their router, key, or person, or their latest title.
+  // A search keeps the conversations matching on a correlation ID or a
+  // step's text, the ID or name of their router, key, or person, or their
+  // latest title.
   const rows = term === "" ? groups : sql`
     select g.*
     from (${groups}) g
@@ -165,11 +169,12 @@ export const conversations: ActivityRoute = async (request) => {
     keys = keys.slice(0, limit);
     nextOffset = offset + limit;
   }
-  const items: Array<ReturnType<typeof conversationSummary>> = [];
+  const items: Array<ReturnType<typeof conversationSummary> & { search_match?: SearchMatch | null }> = [];
   if (keys.length > 0) {
-    const [records, titles] = await Promise.all([
+    const [records, titles, matches] = await Promise.all([
       loadRecords(db, sql`${where} and ${groupsCondition(keys)}`),
       conversationTitles(db, organizationId, keys),
+      term === "" ? null : searchMatches(db, sql`${where} and ${groupsCondition(keys)}`, pattern, term),
     ]);
     const entities = await loadEntities(db, records);
     const byGroup = new Map<string, ConversationRecord[]>();
@@ -179,7 +184,8 @@ export const conversations: ActivityRoute = async (request) => {
     }
     for (const key of keys) {
       const text = groupKeyText(key);
-      items.push(conversationSummary(byGroup.get(text)!, entities, titles.get(text), switches.get(text)!));
+      const summary = conversationSummary(byGroup.get(text)!, entities, titles.get(text), switches.get(text)!);
+      items.push(matches === null ? summary : { ...summary, search_match: matches.get(text) ?? null });
     }
   }
   return {
@@ -192,6 +198,61 @@ export const conversations: ActivityRoute = async (request) => {
     next_offset: nextOffset,
   };
 };
+
+/** Where a searched conversation's text contains the term: its latest step that does. */
+type SearchMatch = { request_id: string; received_at: string; excerpt: string };
+
+const EXCERPT_CONTEXT_CHARS = 80;
+
+/** Whether a step's text, as `t.text`, contains a `likePattern`; Postgres answers from its trigram index. */
+function textMatch(db: ActivityDb, pattern: Sql): Sql {
+  return db.dialect === "postgres" ? sql`t.text ilike ${pattern} escape '/'` : sql`lower(t.text) like ${pattern} escape '/'`;
+}
+
+/** Each conversation's latest step, among `where`'s, whose text contains the term. */
+async function searchMatches(db: ActivityDb, where: Sql, pattern: Sql, term: string): Promise<Map<string, SearchMatch>> {
+  const rows = await db.all(sql`
+    select *
+    from (
+      select
+        r.source_protocol, ${AGENT_SESSION_KEY} as conversation_key, r.router_id, r.api_key_id,
+        r.attributed_user_id, r.id, r.received_at, t.text,
+        row_number() over (
+          partition by r.source_protocol, ${AGENT_SESSION_KEY}, r.router_id, r.api_key_id, r.attributed_user_id
+          order by r.received_at desc, r.id desc
+        ) as match_rank
+      from routing_requests r
+      join routing_request_texts t on t.routing_request_id = r.id
+      where ${where} and ${textMatch(db, pattern)}
+    ) m
+    where m.match_rank = 1`);
+  const matches = new Map<string, SearchMatch>();
+  for (const row of rows) {
+    const key = groupKeyText({
+      sourceProtocol: String(row.source_protocol),
+      conversationKey: String(row.conversation_key),
+      routerId: readOptionalString(row.router_id),
+      apiKeyId: readOptionalString(row.api_key_id),
+      attributedUserId: readOptionalString(row.attributed_user_id),
+    });
+    matches.set(key, {
+      request_id: String(row.id),
+      received_at: formatInstant(readInstant(row.received_at)),
+      excerpt: excerpt(String(row.text), term),
+    });
+  }
+  return matches;
+}
+
+/** The text around the term's first occurrence, on one line. */
+export function excerpt(text: string, term: string): string {
+  // Searched in the original text, so the position is right where lowercasing changes a length.
+  const at = Math.max(0, text.search(new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i")));
+  const start = Math.max(0, at - EXCERPT_CONTEXT_CHARS);
+  const end = Math.min(text.length, at + term.length + EXCERPT_CONTEXT_CHARS);
+  const middle = text.slice(start, end).replace(/\s+/g, " ").trim();
+  return `${start > 0 ? "…" : ""}${middle}${end < text.length ? "…" : ""}`;
+}
 
 const PAYLOAD_KEYS = {
   client_request: "requestBlobKey",

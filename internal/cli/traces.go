@@ -14,8 +14,14 @@ import (
 
 func init() {
 	commandRegistrars = append(commandRegistrars, func(root *cobra.Command, gf *globalFlags) {
-		traces := &cobra.Command{Use: "traces", Short: "Work with coding agent session traces"}
-		traces.AddCommand(newTracesImportCmd(gf))
+		traces := &cobra.Command{Use: "traces", Short: "Search, read, and import coding agent sessions"}
+		traces.AddCommand(
+			newTracesSearchCmd(gf),
+			newTracesListCmd(gf),
+			newTracesGetCmd(gf),
+			newTracesRequestCmd(gf),
+			newTracesImportCmd(gf),
+		)
 		root.AddCommand(traces)
 	})
 }

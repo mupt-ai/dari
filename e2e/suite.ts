@@ -172,7 +172,7 @@ function describe(session: Session): string {
   return [
     `exit ${session.exitCode}`,
     `stdout: ${session.stdout.slice(-2000)}`,
-    `stderr: ${session.stderr.slice(-2000)}`,
+    `stderr: ${session.stderr.slice(-4000)}`,
     `provider calls: ${JSON.stringify(session.calls.map((call) => [call.model, call.step, call.reply]))}`,
   ].join("\n");
 }

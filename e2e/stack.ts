@@ -248,7 +248,11 @@ export async function launch(agent: Agent, args: string[], options: {
         if (!catalog.models.some((entry) => entry.slug === "dari/routing")) catalog.models.unshift({ slug: "dari/routing" });
         return Response.json(catalog, { headers: responseHeaders });
       }
-      return new Response(response.body, { status: response.status, headers: responseHeaders });
+      // Through a stream of our own: an agent can exit with background work
+      // (a title, a subagent) still streaming, and Bun never finishes a
+      // response it relays straight from a fetch once its client is gone, so
+      // the server would never finish stopping.
+      return new Response(response.body?.pipeThrough(new TransformStream()), { status: response.status, headers: responseHeaders });
     },
   });
 
@@ -265,9 +269,14 @@ export async function launch(agent: Agent, args: string[], options: {
   mkdirSync(work, { recursive: true });
   const gatewayDir = join(home, ".config/dari/gateway");
   mkdirSync(join(gatewayDir, "bin"), { recursive: true });
-  // It keeps its installed path as its command, which is how the CLI knows
-  // the process is its gateway.
-  writeFileSync(join(gatewayDir, "bin/dari-gateway"), `#!/bin/bash\nexec -a "$0" "${process.execPath}" "${GATEWAY_MAIN}"\n`, { mode: 0o755 });
+  // Its installed path is in its command, which is how the CLI knows the
+  // process is its gateway. Bun runs it directly: a wrapper that execs Bun has
+  // no command for a moment, and a CLI looking then takes the gateway for gone.
+  writeFileSync(
+    join(gatewayDir, "bin/dari-gateway"),
+    `#!${process.execPath}\nimport { runSelfHostedGateway } from ${JSON.stringify(GATEWAY_MAIN)};\nawait runSelfHostedGateway();\n`,
+    { mode: 0o755 },
+  );
   const encryptionKey = randomBytes(32).toString("base64");
   writeFileSync(join(gatewayDir, "settings.json"), JSON.stringify({
     mode: "hosted",
@@ -363,11 +372,12 @@ export async function launch(agent: Agent, args: string[], options: {
       // Dari too, before the launch. Antigravity CLI's goes in the profile of
       // the shell it is told.
       const setup = await run([dari, "setup", agent, "--cli"], { SHELL: "/bin/bash" });
-      if (setup.exitCode !== 0) throw new Error(`dari setup ${agent} --cli failed:\n${setup.stderr}`);
+      if (setup.exitCode !== 0) throw new Error(`dari setup ${agent} --cli failed:\n${setup.stderr}${gatewayLog(gatewayDir)}`);
     }
     let result = await run(setupOnly ? [agent, ...args] : [dari, agent, ...args]);
     if (options.followUp && result.exitCode === 0) result = await run([...(setupOnly ? [agent] : [dari, agent]), ...options.followUp], {}, options.rpcCommand);
-    const { exitCode, stdout, stderr } = result;
+    const { exitCode, stdout } = result;
+    const stderr = exitCode === 0 ? result.stderr : result.stderr + gatewayLog(gatewayDir);
 
     // The gateway uploads what it served in the background, a moment after
     // it answers.
@@ -424,13 +434,18 @@ async function claudeStatusLine(
   return { text, linkOpens: hosted.ok ? "dari" : "nothing" };
 }
 
+// What this computer's gateway logged, for a failed run's report.
+function gatewayLog(gatewayDir: string): string {
+  try {
+    return `\ngateway.log:\n${readFileSync(join(gatewayDir, "gateway.log"), "utf8").slice(-2000)}`;
+  } catch {
+    return ""; // never started
+  }
+}
+
 // Stops the gateway a launch started in the background, by the pid it saved.
 function stopGateway(gatewayDir: string): void {
-  if (process.env.E2E_DEBUG) {
-    try {
-      process.stderr.write(readFileSync(join(gatewayDir, "gateway.log")));
-    } catch { /* never started */ }
-  }
+  if (process.env.E2E_DEBUG) process.stderr.write(gatewayLog(gatewayDir));
   try {
     process.kill(Number(readFileSync(join(gatewayDir, "gateway.pid"), "utf8")));
   } catch { /* never started, or already stopped */ }
@@ -489,16 +504,27 @@ async function startGateway(env: Record<string, string>): Promise<{ url: string;
   const child = Bun.spawn(["bun", GATEWAY_MAIN], {
     env: { PATH: process.env.PATH ?? "", PORT: "0", ...env },
     stdout: "pipe",
-    // E2E_DEBUG=1 shows both gateways' logs.
-    stderr: process.env.E2E_DEBUG ? "inherit" : "ignore",
+    stderr: "pipe",
   });
+  // Kept for a gateway that exits before listening; E2E_DEBUG=1 shows both
+  // gateways' logs as they run.
+  let errors = "";
+  const logged = child.stderr.pipeTo(new WritableStream({
+    write(chunk) {
+      errors = (errors + new TextDecoder().decode(chunk)).slice(-2000);
+      if (process.env.E2E_DEBUG) process.stderr.write(chunk);
+    },
+  }));
   const reader = child.stdout.getReader();
   const decoder = new TextDecoder();
   let output = "";
   let listening: RegExpExecArray | null;
   while (!(listening = /dari-gateway listening (.+)\n/.exec(output))) {
     const { value, done } = await reader.read();
-    if (done) throw new Error(`The gateway exited before listening:\n${output}`);
+    if (done) {
+      await logged;
+      throw new Error(`The gateway exited before listening (exit ${await child.exited}):\n${output}${errors}`);
+    }
     output += decoder.decode(value);
   }
   const { port } = JSON.parse(listening[1]!) as { port: number };

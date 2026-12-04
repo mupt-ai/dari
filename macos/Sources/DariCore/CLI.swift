@@ -23,9 +23,14 @@ public struct LinkStatus: Decodable, Equatable {
         /// user's label, else the account's email ("ChatGPT · ada@example.com").
         /// `name` is the gateway's credential name, such as
         /// `OPENAI_CODEX_OAUTH_TOKEN`, which is never shown.
-        public var title: String {
-            let plan = Plan.providerNames[provider]
+        /// The plan's kind as people call it: "ChatGPT".
+        public var providerName: String {
+            Plan.providerNames[provider]
                 ?? provider.split(separator: "_").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+        }
+
+        public var title: String {
+            let plan = providerName
             let detail = [label, accountEmail].compactMap { $0 }.first { !$0.isEmpty }
             return detail.map { "\(plan) · \($0)" } ?? plan
         }

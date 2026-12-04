@@ -124,7 +124,14 @@ export async function handleSubscriptionRequest(
     return null;
   } catch (error) {
     if (error instanceof HttpError) return json(error.status, { detail: error.message });
-    if (error instanceof SubscriptionAccountConnectedError) return json(409, { detail: error.message });
+    if (error instanceof SubscriptionAccountConnectedError) {
+      // Names the plan here that holds the account, for a caller that only
+      // wanted the account connected.
+      return json(409, {
+        detail: error.message,
+        ...(error.existing === null ? {} : { connected: summary(deps.store, error.existing, now) }),
+      });
+    }
     if (error instanceof SubscriptionOAuthInputError) return json(400, { detail: error.message });
     if (error instanceof SubscriptionOAuthProviderError) return json(502, { detail: error.message });
     throw error;

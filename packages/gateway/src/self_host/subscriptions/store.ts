@@ -115,7 +115,12 @@ export type ConnectedAccount = AccountRef & {
 };
 
 /** Connecting an account the same user already has connected; the message says where it lives and how to move it. */
-export class SubscriptionAccountConnectedError extends Error {}
+export class SubscriptionAccountConnectedError extends Error {
+  // The plan on this gateway that already holds the account; null when it is held elsewhere.
+  constructor(message: string, readonly existing: SubscriptionCredential | null = null) {
+    super(message);
+  }
+}
 
 /**
  * Whether two plans are the same provider account: by account id when both
@@ -561,7 +566,7 @@ export class SubscriptionStore {
         accountEmail: local.accountEmail,
         place: "this_computer",
         name: local.name,
-      }));
+      }), local);
     }
     const other = elsewhere.find((account) => sameConnectedAccount(account, tokens));
     if (other !== undefined) throw new SubscriptionAccountConnectedError(connectedAccountMessage(other));

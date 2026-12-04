@@ -105,7 +105,7 @@ final class PairWindowController: NSWindowController, NSTextFieldDelegate {
         ])
     }
 
-    private func show(_ next: Step, email: String? = nil) {
+    private func show(_ next: Step, email: String? = nil, plans: [String] = []) {
         step = next
         switch next {
         case .start:
@@ -133,15 +133,21 @@ final class PairWindowController: NSWindowController, NSTextFieldDelegate {
             helper.stringValue = "This takes a few seconds."
         case .done:
             title.stringValue = "This Mac Is Set Up"
-            if let email, !email.isEmpty {
-                helper.stringValue = "Signed in as \(email). Add the AI plans you pay for, and the apps you approve can use them."
+            let who = email.flatMap { $0.isEmpty ? nil : "Signed in as \($0). " } ?? ""
+            if plans.isEmpty {
+                helper.stringValue = who + "Add the AI plans you pay for, and the apps you approve can use them."
+                primary.title = "Add A Plan"
+                primary.action = #selector(addPlan)
+                secondary.title = "Done"
+                secondary.action = #selector(done)
             } else {
-                helper.stringValue = "Add the AI plans you pay for, and the apps you approve can use them."
+                // Plans connected with the dari CLI are already here: nothing to add.
+                helper.stringValue = who + "The apps you approve can use \(Self.listed(plans)) from this Mac."
+                primary.title = "Done"
+                primary.action = #selector(done)
+                secondary.title = "Add Another Plan"
+                secondary.action = #selector(addPlan)
             }
-            primary.title = "Add A Plan"
-            primary.action = #selector(addPlan)
-            secondary.title = "Done"
-            secondary.action = #selector(done)
         }
         // Dari's mark, until the Mac is set up: then mint, as Dari confirms.
         if next == .done {
@@ -255,7 +261,7 @@ final class PairWindowController: NSWindowController, NSTextFieldDelegate {
                 codeField.stringValue = ""
                 let status = try? await DariCLI.status()
                 addPlanURL = status.flatMap { URL(string: $0.addPlanUrl) }
-                show(.done, email: status?.userEmail)
+                show(.done, email: status?.userEmail, plans: status?.plans.map(\.providerName) ?? [])
                 onPaired?()
             } catch {
                 show(from == .code ? .code : .start)
@@ -264,6 +270,14 @@ final class PairWindowController: NSWindowController, NSTextFieldDelegate {
                 fit()
             }
         }
+    }
+
+    /// "ChatGPT", "Claude and ChatGPT", "Claude, ChatGPT and Grok": each plan kind once.
+    private static func listed(_ plans: [String]) -> String {
+        var names: [String] = []
+        for name in plans where !names.contains(name) { names.append(name) }
+        guard let last = names.popLast() else { return "" }
+        return names.isEmpty ? last : "\(names.joined(separator: ", ")) and \(last)"
     }
 
     @objc private func addPlan() {

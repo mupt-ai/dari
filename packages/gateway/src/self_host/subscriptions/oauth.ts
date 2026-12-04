@@ -187,6 +187,11 @@ function approvalPending(vendor: string): string {
   return `${vendor} approval is still pending. Enter the code at ${vendor}, finish approval, then try again.`;
 }
 
+/** Whether `message` says a device sign-in still waits on the user's approval. */
+export function isApprovalPending(message: string): boolean {
+  return [CODEX_APPROVAL_PENDING, META_APPROVAL_PENDING, OPENCODE_APPROVAL_PENDING, XAI_APPROVAL_PENDING].includes(message);
+}
+
 // Device-flow access tokens that state no lifetime last an hour.
 const DEFAULT_TOKEN_LIFETIME_SECONDS = 3600;
 

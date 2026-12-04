@@ -4,8 +4,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { deviceKeys } from "./device_plan.js";
 import { DeviceRelay, type DeviceRelayOptions } from "./device_relay.js";
 import { fakeRelay } from "./device_relay_test_support.js";
-import { SubscriptionStore } from "./subscriptions/index.js";
-import { tokens } from "./subscriptions/test_support.js";
+import { handleSubscriptionRequest, SubscriptionStore, XAI_APPROVAL_PENDING } from "./subscriptions/index.js";
+import { fakeFetch, jsonResponse, tokens } from "./subscriptions/test_support.js";
 
 const FAST = { pingMs: 20, deadMs: 5_000, plansMs: 20, backoffMinMs: 10, backoffMaxMs: 40 };
 
@@ -328,6 +328,178 @@ describe("a sign-in over the relay", () => {
     // The relay hears of the new plan before it asks again, and the answer is the plan.
     await relay.until(() => relay.plans()?.some((plan) => plan.provider === "openai_codex"));
     expect(JSON.parse((await complete("done")).body)).toMatchObject({ id: "cred_1" });
+
+    // The tab refreshed, and the popup asking again: still connected, and the
+    // spent sign-in is not run a second time.
+    expect(await (await fetch(`http://127.0.0.1:${port}/auth/callback?code=abc&state=s`)).text()).toContain("You are connected");
+    expect(JSON.parse((await complete("again")).body)).toMatchObject({ id: "cred_1" });
+    expect(signIn.completions).toHaveLength(1);
+  });
+
+  test("a second sign-in takes the callback port from the first, and finishes there", async () => {
+    const port = await freePort();
+    let sessions = 0;
+    const completed: string[] = [];
+    const opened: string[] = [];
+    const { relay } = computer({
+      openBrowser: (url) => opened.push(url),
+      manage: async (request) => {
+        if (new URL(request.url).pathname.endsWith("/oauth/sessions")) {
+          sessions += 1;
+          const redirect = `http://127.0.0.1:${port}/auth/callback`;
+          return Response.json({ session_token: `sess_${sessions}`, authorization_url: `https://auth.openai.com/authorize?redirect_uri=${encodeURIComponent(redirect)}`, user_code: null, expires_at: new Date(Date.now() + 60_000).toISOString() }, { status: 201 });
+        }
+        completed.push((await request.json() as { session_token: string }).session_token);
+        return Response.json({ id: "cred_5", name: "OPENAI_CODEX_OAUTH_TOKEN" });
+      },
+    });
+    await relay.until(() => relay.plans());
+    for (const id of ["one", "two"]) {
+      relay.send(relay.request(id, "POST", "/v1/subscriptions/oauth/sessions", {}, { provider: "openai_codex" }));
+      expect((await relay.answer(id)).status).toBe(201);
+    }
+    expect(opened).toHaveLength(2);
+    expect((await fetch(`http://127.0.0.1:${port}/auth/callback?code=abc`)).status).toBe(200);
+    expect(completed).toEqual(["sess_2"]);
+    // The first sign-in's browser has nowhere to return: an ask is told to start again.
+    relay.send(relay.request("first", "POST", "/v1/subscriptions/oauth/sessions/complete", {}, { session_token: "sess_1", authorization_response: "" }));
+    const first = await relay.answer("first");
+    expect(first.status).toBe(400);
+    expect(first.body).toContain("Start again");
+  });
+
+  test("a declined sign-in is told to the next ask, and the port is free for another at once", async () => {
+    const port = await freePort();
+    let sessions = 0;
+    const { relay } = computer({
+      manage: async (request) => {
+        if (new URL(request.url).pathname.endsWith("/oauth/sessions")) {
+          sessions += 1;
+          const redirect = `http://127.0.0.1:${port}/auth/callback`;
+          return Response.json({ session_token: `sess_${sessions}`, authorization_url: `https://auth.openai.com/authorize?redirect_uri=${encodeURIComponent(redirect)}`, user_code: null, expires_at: new Date(Date.now() + 60_000).toISOString() }, { status: 201 });
+        }
+        const body = await request.json() as { session_token: string; authorization_response: string };
+        return body.authorization_response.includes("error=")
+          ? Response.json({ detail: "ChatGPT did not connect: access_denied. Start again." }, { status: 400 })
+          : Response.json({ id: "cred_6", name: "OPENAI_CODEX_OAUTH_TOKEN" });
+      },
+    });
+    await relay.until(() => relay.plans());
+    const start = async (id: string) => {
+      relay.send(relay.request(id, "POST", "/v1/subscriptions/oauth/sessions", {}, { provider: "openai_codex" }));
+      return (await relay.answer(id)).status;
+    };
+    const ask = async (id: string, session: string) => {
+      relay.send(relay.request(id, "POST", "/v1/subscriptions/oauth/sessions/complete", {}, { session_token: session, authorization_response: "" }));
+      return await relay.answer(id);
+    };
+    expect(await start("one")).toBe(201);
+    expect((await fetch(`http://127.0.0.1:${port}/auth/callback?error=access_denied`)).status).toBe(400);
+    const declined = await ask("why", "sess_1");
+    expect(declined.status).toBe(400);
+    expect(declined.body).toContain("access_denied");
+
+    // Connected, a sign-in's port serves the next one without a wait.
+    expect(await start("two")).toBe(201);
+    expect((await fetch(`http://127.0.0.1:${port}/auth/callback?code=abc`)).status).toBe(200);
+    expect(await start("three")).toBe(201);
+    expect((await ask("done", "sess_2")).status).toBe(200);
+  });
+
+  test("an ask while the browser's return is being finished gets the plan, even as a newer sign-in starts", async () => {
+    const port = await freePort();
+    let sessions = 0;
+    const { relay } = computer({
+      manage: async (request) => {
+        if (new URL(request.url).pathname.endsWith("/oauth/sessions")) {
+          sessions += 1;
+          const redirect = `http://127.0.0.1:${port}/auth/callback`;
+          return Response.json({ session_token: `sess_${sessions}`, authorization_url: `https://auth.openai.com/authorize?redirect_uri=${encodeURIComponent(redirect)}`, user_code: null, expires_at: new Date(Date.now() + 60_000).toISOString() }, { status: 201 });
+        }
+        // The provider takes a moment to exchange the code.
+        await Bun.sleep(150);
+        return Response.json({ id: "cred_7", name: "OPENAI_CODEX_OAUTH_TOKEN" });
+      },
+    });
+    await relay.until(() => relay.plans());
+    relay.send(relay.request("one", "POST", "/v1/subscriptions/oauth/sessions", {}, { provider: "openai_codex" }));
+    await relay.answer("one");
+    const landed = fetch(`http://127.0.0.1:${port}/auth/callback?code=abc`);
+    await Bun.sleep(30);
+    // Mid-exchange: a newer sign-in starts, and the popup asks about the first.
+    relay.send(relay.request("two", "POST", "/v1/subscriptions/oauth/sessions", {}, { provider: "openai_codex" }));
+    relay.send(relay.request("ask", "POST", "/v1/subscriptions/oauth/sessions/complete", {}, { session_token: "sess_1", authorization_response: "" }));
+    const asked = await relay.answer("ask");
+    expect(asked.status).toBe(200);
+    expect(JSON.parse(asked.body)).toMatchObject({ id: "cred_7" });
+    expect((await landed).status).toBe(200);
+    expect((await relay.answer("two")).status).toBe(201);
+  });
+
+  test("of sign-ins started at once, the last has the port and the others say to start again", async () => {
+    const port = await freePort();
+    let sessions = 0;
+    const { relay } = computer({
+      manage: async (request) => {
+        if (new URL(request.url).pathname.endsWith("/oauth/sessions")) {
+          sessions += 1;
+          const redirect = `http://127.0.0.1:${port}/auth/callback`;
+          return Response.json({ session_token: `sess_${sessions}`, authorization_url: `https://auth.openai.com/authorize?redirect_uri=${encodeURIComponent(redirect)}`, user_code: null, expires_at: new Date(Date.now() + 60_000).toISOString() }, { status: 201 });
+        }
+        return Response.json({ id: "cred_8", name: "OPENAI_CODEX_OAUTH_TOKEN" });
+      },
+    });
+    await relay.until(() => relay.plans());
+    for (const id of ["a", "b", "c"]) relay.send(relay.request(id, "POST", "/v1/subscriptions/oauth/sessions", {}, { provider: "openai_codex" }));
+    const started = await Promise.all(["a", "b", "c"].map((id) => relay.answer(id)));
+    expect(started.map((answer) => answer.status)).toEqual([201, 201, 201]);
+    const ask = async (id: string, session: string) => {
+      relay.send(relay.request(id, "POST", "/v1/subscriptions/oauth/sessions/complete", {}, { session_token: session, authorization_response: "" }));
+      return (await relay.answer(id)).status;
+    };
+    expect([await ask("q1", "sess_1"), await ask("q2", "sess_2"), await ask("q3", "sess_3")]).toEqual([400, 400, 202]);
+    expect((await fetch(`http://127.0.0.1:${port}/auth/callback?code=abc`)).status).toBe(200);
+    expect(await ask("q4", "sess_3")).toBe(200);
+  });
+
+  test("refuses a sign-in whose callback port another program holds, and opens nothing", async () => {
+    const taken = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
+    stops.push(() => taken.stop(true));
+    const opened: string[] = [];
+    const { relay } = computer({ manage: chatgptSignIn(taken.port!).manage, openBrowser: (url) => opened.push(url) });
+    await relay.until(() => relay.plans());
+
+    relay.send(relay.request("start", "POST", "/v1/subscriptions/oauth/sessions", {}, { provider: "openai_codex" }));
+    const started = await relay.answer("start");
+    expect(started.status).toBe(409);
+    expect(started.body).toContain(`port ${taken.port}`);
+    expect(opened).toEqual([]);
+  });
+
+  test("two asks at once for a pasted sign-in share one answer", async () => {
+    let completions = 0;
+    const { relay } = computer({
+      manage: async (request) => {
+        if (new URL(request.url).pathname.endsWith("/oauth/sessions")) {
+          return Response.json({ session_token: "sess_4", authorization_url: "https://claude.ai/oauth/authorize?redirect_uri=https%3A%2F%2Fplatform.claude.com%2Fcallback", user_code: null, expires_at: new Date(Date.now() + 60_000).toISOString() }, { status: 201 });
+        }
+        completions += 1;
+        await Bun.sleep(50);
+        return completions === 1
+          ? Response.json({ id: "cred_4", name: "ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN" })
+          : Response.json({ detail: "Invalid subscription authorization session." }, { status: 400 });
+      },
+    });
+    await relay.until(() => relay.plans());
+    relay.send(relay.request("start", "POST", "/v1/subscriptions/oauth/sessions", {}, { provider: "anthropic_claude_code" }));
+    await relay.answer("start");
+    for (const id of ["a", "b"]) {
+      relay.send(relay.request(id, "POST", "/v1/subscriptions/oauth/sessions/complete", {}, { session_token: "sess_4", authorization_response: "code#state" }));
+    }
+    const [first, second] = await Promise.all([relay.answer("a"), relay.answer("b")]);
+    expect([first.status, second.status]).toEqual([200, 200]);
+    expect(second.body).toBe(first.body);
+    expect(completions).toBe(1);
   });
 
   test("takes a pasted response in place of the browser", async () => {
@@ -366,5 +538,93 @@ describe("a sign-in over the relay", () => {
     relay.send(relay.request("start", "POST", "/v1/subscriptions/oauth/sessions", {}, { provider: "anthropic_claude_code" }));
     expect((await relay.answer("start")).status).toBe(201);
     expect(opened).toEqual([]);
+  });
+
+  // A provider that shows a code: asked while the user has not approved, the
+  // computer says it is still waiting, then answers with the plan, and gives
+  // that same answer to whoever asks again.
+  test("a code sign-in waits for approval, then answers the same to every ask", async () => {
+    let asks = 0;
+    const { relay } = computer({
+      manage: async (request) => {
+        if (new URL(request.url).pathname.endsWith("/oauth/sessions")) {
+          return Response.json({ session_token: "sess_3", authorization_url: "https://accounts.x.ai/device", user_code: "ABCD-1234", expires_at: new Date(Date.now() + 60_000).toISOString() }, { status: 201 });
+        }
+        asks += 1;
+        if (asks === 1) return Response.json({ detail: XAI_APPROVAL_PENDING }, { status: 400 });
+        if (asks === 2) return Response.json({ id: "cred_3", name: "XAI_GROK_OAUTH_TOKEN" });
+        return Response.json({ detail: "Invalid subscription authorization session." }, { status: 400 });
+      },
+    });
+    await relay.until(() => relay.plans());
+    relay.send(relay.request("start", "POST", "/v1/subscriptions/oauth/sessions", {}, { provider: "xai_grok" }));
+    expect((await relay.answer("start")).status).toBe(201);
+
+    const complete = async (id: string) => {
+      relay.send(relay.request(id, "POST", "/v1/subscriptions/oauth/sessions/complete", {}, { session_token: "sess_3", authorization_response: "" }));
+      return await relay.answer(id);
+    };
+    expect((await complete("c1")).status).toBe(202);
+    const done = await complete("c2");
+    expect(done.status).toBe(200);
+    const again = await complete("c3");
+    expect(again.status).toBe(200);
+    expect(again.body).toBe(done.body);
+  });
+
+  // What hosted Dari asks for a ChatGPT plan, against the real subscription
+  // API: Sign in with ChatGPT, which has no code and returns to this computer.
+  test("a ChatGPT sign-in hosted Dari starts is Sign in with ChatGPT, opened here", async () => {
+    const opened: string[] = [];
+    const store = new SubscriptionStore(new Database(":memory:"));
+    const { relay } = computer({
+      openBrowser: (url) => opened.push(url),
+      manage: (request) => handleSubscriptionRequest(request, { store, fetch: fakeFetch([]), baseUrls: {} }),
+    });
+    await relay.until(() => relay.plans());
+
+    relay.send(relay.request("start", "POST", "/v1/subscriptions/oauth/sessions", {}, { provider: "openai_codex", sign_in: "chatgpt" }));
+    const started = await relay.answer("start");
+    expect(started.status).toBe(201);
+    const session = JSON.parse(started.body) as { session_token: string; authorization_url: string; user_code: string | null };
+    expect(session.user_code).toBeNull();
+    expect(new URL(session.authorization_url).searchParams.get("redirect_uri")).toStartWith("http://127.0.0.1:");
+    expect(opened).toEqual([session.authorization_url]);
+
+    const ask = (id: string, response: string) => {
+      relay.send(relay.request(id, "POST", "/v1/subscriptions/oauth/sessions/complete", {}, { session_token: session.session_token, authorization_response: response }));
+      return relay.answer(id);
+    };
+    expect((await ask("wait", "")).status).toBe(202);
+    // A response the provider did not send ends the wait, and frees the port.
+    expect((await ask("bad", "http://127.0.0.1:1455/auth/callback?error=access_denied&state=x")).status).toBeGreaterThanOrEqual(400);
+  });
+
+  // An account the computer already holds (connected with the CLI, say) is
+  // the plan the sign-in wanted: it answers with that plan, however often it
+  // is asked, and never as a refusal that leaves a spent session behind.
+  test("a sign-in for an account already on the computer answers with that plan", async () => {
+    const store = new SubscriptionStore(new Database(":memory:"));
+    const mine = store.connect(tokens({ provider: "anthropic_claude_code", accountEmail: "ada@example.com" }), null)!;
+    const fetch = fakeFetch([
+      jsonResponse({ access_token: "sk-ant-oat01-new", refresh_token: "r", expires_in: 3600, account: { email_address: "ada@example.com" } }),
+      jsonResponse({}),
+      jsonResponse({}),
+    ]);
+    const { relay } = computer({ subscriptions: store, manage: (request) => handleSubscriptionRequest(request, { store, fetch, baseUrls: {} }) });
+    await relay.until(() => relay.plans());
+    relay.send(relay.request("start", "POST", "/v1/subscriptions/oauth/sessions", {}, { provider: "anthropic_claude_code" }));
+    const session = JSON.parse((await relay.answer("start")).body) as { session_token: string; authorization_url: string };
+    const state = new URL(session.authorization_url).searchParams.get("state");
+    const ask = async (id: string) => {
+      relay.send(relay.request(id, "POST", "/v1/subscriptions/oauth/sessions/complete", {}, { session_token: session.session_token, authorization_response: `code#${state}` }));
+      return await relay.answer(id);
+    };
+    for (const id of ["first", "again"]) {
+      const answer = await ask(id);
+      expect(answer.status).toBe(200);
+      expect(JSON.parse(answer.body)).toMatchObject({ id: mine.id, oauth_provider: "anthropic_claude_code" });
+    }
+    expect(store.list("anthropic_claude_code")).toHaveLength(1);
   });
 });

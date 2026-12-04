@@ -2515,7 +2515,9 @@ function providerPage(flow: Flow, connect: Connect, error?: string): Response {
       footer: `<button class="btn primary" type="submit" name="decision" value="complete">Continue</button>`,
     });
   }
-  if (connect.device !== null && onComputer) {
+  // Only a sign-in with no code to enter: one that shows a code is finished
+  // by the user wherever they are, on the page below.
+  if (connect.device !== null && onComputer && connect.userCode === null) {
     // The computer opened the sign-in in its own browser and finishes it
     // there; the link opens it again for a user who lost the tab.
     const title = `Finish Signing In On ${connect.device}`;

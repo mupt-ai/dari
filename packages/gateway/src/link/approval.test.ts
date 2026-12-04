@@ -510,6 +510,8 @@ function computerPlatform() {
     computers: [] as LinkDevice[],
     plans: [] as LinkSubscription[],
     connected: null as LinkPlanAdded | null,
+    // The code the provider shows for the sign-in; null when it shows none.
+    userCode: null as string | null,
     // A relay that cannot be reached fails every start.
     down: false,
     pairings: 0,
@@ -539,7 +541,7 @@ function computerPlatform() {
           ? new HttpError(409, "Pair a computer first.", "link_device_required")
           : new HttpError(409, "Your computer is offline.", "link_device_offline");
       }
-      return { session: `session-${kind}`, authorizationUrl: `https://provider.test/sign-in/${kind}`, userCode: null, onDevice: { device } };
+      return { session: `session-${kind}`, authorizationUrl: `https://provider.test/sign-in/${kind}`, userCode: state.userCode, onDevice: { device } };
     },
     completeConnect: async (_subject: string | null, _session: string, response: string) => {
       state.completions.push(response);
@@ -623,6 +625,18 @@ test("a plan on the user's computer waits for Dari there, then signs in on it", 
   expect(choose).toContain("ada@example.com &middot; On Ada&#39;s MacBook");
   expect(browser.events.filter((event) => event.name.startsWith("link.plan_connect")).map((event) => event.name))
     .toEqual(["link.plan_connect_started", "link.plan_connected"]);
+});
+
+// A plan whose sign-in on the computer shows a code is finished wherever the
+// user is: the page shows the code, never "finish on your computer".
+test("a sign-in on the computer that shows a code shows the code", async () => {
+  const { browser, state, macbook } = computerPlatform();
+  state.computers = [macbook];
+  state.userCode = "ABCD-1234";
+  expect((await browser.submit({ connect: "openai_codex" })).status).toBe(303);
+  const page = await browser.page();
+  expect(page).toContain("ABCD-1234");
+  expect(page).not.toContain("Finish Signing In On");
 });
 
 // A paired computer that is off: the page names it and waits, and the user

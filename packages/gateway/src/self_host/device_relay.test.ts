@@ -92,7 +92,7 @@ describe("a computer on the relay", () => {
     expect(device.status().relay).toBe("connected");
 
     relay.close(4001);
-    await relay.until(() => device.status().relay === "off");
+    await relay.until(() => device.status().relay === "refused");
     await Bun.sleep(150);
     expect(relay.handshakes.length).toBe(2);
   });

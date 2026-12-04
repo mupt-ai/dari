@@ -24,8 +24,24 @@ import Testing
      "plans":[{"id":"p1","provider":"openai_codex","name":"","label":null}],"serving":{"active":0}}
     """
     let status = try JSONDecoder().decode(LinkStatus.self, from: Data(json.utf8))
-    #expect(status.state == .online && status.isSetUp)
+    #expect(status.state == .online && status.isSetUp && !status.needsSignIn)
     #expect(status.plans.map(\.title) == ["ChatGPT"])
+}
+
+// A Mac signed out of Dari stays signed out while the dari CLI is signed in:
+// the relay turns its gateway away, and the app offers Sign In again.
+@Test func aMacDariTurnedAwayNeedsSignIn() throws {
+    func status(_ fields: String) throws -> LinkStatus {
+        let json = "{\(fields),\"device\":{\"id\":\"gw_1\",\"name\":\"Mac\"},\"plans\":[]}"
+        return try JSONDecoder().decode(LinkStatus.self, from: Data(json.utf8))
+    }
+    let signedIn = #""paired":false,"signed_in":true,"paused":false,"gateway":"running""#
+    #expect(try status(signedIn + #","relay":"refused""#).needsSignIn)
+    #expect(try !status(signedIn + #","relay":"connecting""#).needsSignIn)
+    // "off" is also a status that could not be read, or a paused Mac.
+    #expect(try !status(signedIn + #","relay":"off""#).needsSignIn)
+    #expect(try status(#""paired":true,"signed_in":false,"paused":false,"gateway":"running","relay":"refused""#).needsSignIn)
+    #expect(try status(#""paired":false,"signed_in":false,"paused":false,"gateway":"stopped","relay":"off""#).needsSignIn)
 }
 
 // "Sign In" opens Dari Link's device sign-in with the app's state.

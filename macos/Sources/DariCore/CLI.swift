@@ -55,6 +55,14 @@ public struct LinkStatus: Decodable, Equatable {
     /// Whether this Mac can serve Link at all: paired, or signed in with the CLI.
     public var isSetUp: Bool { paired || signedIn }
 
+    /// Dari turned this Mac away: the relay ended its gateway's connection
+    /// for good. The Mac was signed out of Dari, here or from Dari's
+    /// connections page, and a sign-in with the dari CLI does not bring it back.
+    public var refused: Bool { relay == "refused" }
+
+    /// Whether "Sign In" is what this Mac needs before apps can reach it.
+    public var needsSignIn: Bool { !isSetUp || refused }
+
     public enum State { case online, connecting, paused, off }
 
     public var state: State {

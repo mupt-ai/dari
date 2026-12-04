@@ -170,7 +170,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
 
         add(Text.label("Dari Account", size: 12, weight: .medium, color: Theme.faint), above: 22)
         let account: NSView
-        if let status, status.isSetUp {
+        if let status, !status.needsSignIn {
             let state = AppDelegate.title(for: status.state)
             let detail = [status.userEmail, state].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
             // Signed in with the dari CLI, there is no pairing here to end.

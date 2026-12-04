@@ -124,14 +124,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// The app lives in the menu bar, where a crowded bar or the notch can hide
-    /// it. A Mac that is not set up gets the setup window. One that is set up
-    /// gets the Dari window only when the user opened the app: at login and
-    /// after an update Dari starts quietly.
+    /// it. Opened by the user, it shows the Dari window, which has the plans
+    /// and Sign In whether or not this Mac is signed in. Started at login or
+    /// after an update it stays quiet, except on a Mac with nothing set up,
+    /// which gets the setup window.
     private func showSomething(opened: Bool = false) {
-        if let status, !status.isSetUp {
-            pairWindow.present()
-        } else if opened {
+        if opened {
             manageWindow.present()
+        } else if let status, !status.isSetUp {
+            pairWindow.present()
         }
     }
 
@@ -197,7 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         // The cloud half: whether this Mac is signed in to Dari, and reachable.
-        if status.isSetUp {
+        if !status.needsSignIn {
             menu.addItem(headline(Self.title(for: state), color: Self.color(for: state)))
             if let email = status.userEmail {
                 menu.addItem(info("Signed In As \(email)"))

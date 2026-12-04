@@ -62,7 +62,8 @@ export type DeviceRelayOptions = {
 
 /** What `GET /v1/device/status` answers, for the menu bar app. */
 export type DeviceStatus = {
-  relay: "connected" | "connecting" | "off";
+  /** "refused": the relay ended the connection for good, the computer signed out of Dari. */
+  relay: "connected" | "connecting" | "off" | "refused";
   user_email?: string;
   device: { id: string | null; name: string };
   plans: Array<{ id: string; provider: string; name: string; label: string | null; account_email: string | null }>;
@@ -217,7 +218,7 @@ export class DeviceRelay {
       for (const controller of this.active.values()) controller.abort();
       // The relay closes with 4001 when this computer's credential was revoked.
       if (this.stopped || event.code === 4001) {
-        this.state = "off";
+        this.state = this.stopped ? "off" : "refused";
         return;
       }
       // 4002: another connection took this computer, such as a second gateway

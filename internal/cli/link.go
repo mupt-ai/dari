@@ -190,7 +190,8 @@ type linkStatus struct {
 	SignedIn bool `json:"signed_in"`
 	Paused   bool `json:"paused"`
 	// Gateway is "running" or "stopped"; Relay "connected", "connecting",
-	// or "off", as the running gateway reports it.
+	// "off", or "refused" (Dari signed this computer out), as the running
+	// gateway reports it.
 	Gateway   string          `json:"gateway"`
 	Relay     string          `json:"relay"`
 	UserEmail string          `json:"user_email,omitempty"`
@@ -283,6 +284,8 @@ func runLinkStatus(ctx context.Context, asJSON bool, stdout io.Writer) error {
 		fmt.Fprintln(stdout, "Link:      paused (`dari link resume` to serve again)")
 	case status.Gateway != "running":
 		fmt.Fprintln(stdout, "Link:      off (the gateway is stopped; `dari gateway start`)")
+	case status.Relay == "refused":
+		fmt.Fprintln(stdout, "Link:      signed out of Dari (sign in from Dari for Mac, or `dari link pair CODE`)")
 	default:
 		fmt.Fprintf(stdout, "Link:      %s\n", status.Relay)
 	}

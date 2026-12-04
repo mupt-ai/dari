@@ -114,7 +114,9 @@ final class PairWindowController: NSWindowController, NSTextFieldDelegate {
             helper.stringValue = "Sign in, and the apps you connect to Dari can use the AI plans on this Mac."
             primary.title = "Sign In With Dari"
             primary.action = #selector(signIn)
-            secondary.title = ""
+            // Plans connect on this Mac with or without a Dari account.
+            secondary.title = "Manage Plans"
+            secondary.action = #selector(addPlan)
         case .code:
             title.stringValue = "Pair This Mac"
             helper.stringValue = "Pair if this is the code Dari Link shows."

@@ -1,0 +1,5 @@
+# HTTPS for the policy server. Caddy gets the certificate itself once the
+# domain's A record points at this machine and ports 80 and 443 are open.
+{$POLICY_DOMAIN} {
+	reverse_proxy policy:8000
+}

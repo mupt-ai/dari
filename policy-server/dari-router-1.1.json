@@ -1,0 +1,40 @@
+{
+ "schemaVersion": 1,
+ "artifact": {
+  "expectedAdapterSha256": "7bdfac018ea0967d526a37e1f7820cda36bd4da0626abf79f715ff64f213c029",
+  "baseModel": "Qwen/Qwen3.8-27B",
+  "baseRevision": "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0",
+  "loraRank": 32,
+  "loraAlpha": 32,
+  "mergedModelName": "dari-router-1-1-v85-6d0f6e72-mm",
+  "expectedMergedSha256": "3cfd9fe287345bbc0a8b28bfde7c7a8b40df7b1185d7ce1745f5ca182bcda601"
+ },
+ "huggingFace": {
+  "repoId": "dari-ai/dari-router-1.1",
+  "revision": "6d0f6e721408f9b8cda0c7484738febf01022fa3"
+ },
+ "service": {
+  "servedModel": "dari-router-1.1",
+  "maxPromptTokens": 131072,
+  "maxActions": 700,
+  "maxThinkingTokens": 4096,
+  "reasoningStrength": "low",
+  "leaseProtocol": true,
+  "imageInput": {
+   "maxImages": 8,
+   "maxImageEdge": 1024
+  },
+  "cacheGroupedActions": true,
+  "leaseTurns": {
+   "min": 5,
+   "max": 200
+  }
+ },
+ "runtime": {
+  "python": "3.10",
+  "cudaImage": "nvidia/cuda:13.0.2-cudnn-devel-ubuntu22.04",
+  "transformers": "5.13.0",
+  "fastapi": ">=0.116,<1",
+  "vllm": "0.26.0"
+ }
+}

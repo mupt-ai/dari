@@ -1,0 +1,25 @@
+[
+  {
+    "id": "eval_example_coding",
+    "name": "Example Coding Benchmark",
+    "description": "Percent of tasks an agent resolves; higher is better. Illustrative numbers, not a real leaderboard.",
+    "min_score": 0,
+    "max_score": 100,
+    "scores": [
+      { "model_id": "acme/small", "thinking_level": "low", "score": 41.5, "cost_per_task_usd": 0.12 },
+      { "model_id": "acme/large", "thinking_level": "low", "score": 63.0, "cost_per_task_usd": 0.85 },
+      { "model_id": "acme/large", "thinking_level": "high", "score": 71.2, "cost_per_task_usd": 1.9 }
+    ]
+  },
+  {
+    "id": "eval_example_terminal",
+    "name": "Example Terminal Benchmark",
+    "description": "Percent of shell tasks solved; higher is better. Illustrative numbers, not a real leaderboard.",
+    "min_score": 0,
+    "max_score": 100,
+    "scores": [
+      { "model_id": "acme/small", "thinking_level": "low", "score": 22, "cost_per_task_usd": 0.2 },
+      { "model_id": "acme/large", "thinking_level": "high", "score": 48 }
+    ]
+  }
+]

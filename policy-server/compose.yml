@@ -1,0 +1,66 @@
+# The routing policy on any machine with NVIDIA GPUs, Docker, and the NVIDIA
+# container toolkit. See README.md.
+name: dari-router-policy
+
+services:
+  # Downloads the base and adapter, merges them, and checks the merged sha.
+  # A quick re-check once the merged weights are on disk.
+  merge:
+    build:
+      context: .
+      dockerfile: merge.Dockerfile
+    environment:
+      POLICY_CONFIG: ${POLICY_CONFIG:-dari-router-1.1.json}
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - ./data:/data
+
+  policy:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      merge:
+        condition: service_completed_successfully
+    # Reachable on this machine only; the https profile below publishes it.
+    ports:
+      - 127.0.0.1:8000:8000
+    environment:
+      POLICY_CONFIG: ${POLICY_CONFIG:-dari-router-1.1.json}
+      POLICY_API_KEY: ${POLICY_API_KEY:?}
+    volumes:
+      - ./data:/data
+    # vLLM's worker processes exchange tensors through shared memory.
+    ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os, urllib.request as r; r.urlopen(r.Request('http://127.0.0.1:8000/health', headers={'Authorization': 'Bearer ' + os.environ['POLICY_API_KEY']}), timeout=5)"
+      interval: 30s
+      timeout: 10s
+      start_period: 30m
+
+  # Public HTTPS at https://${POLICY_DOMAIN}: `docker compose --profile https up -d`.
+  caddy:
+    profiles: [https]
+    image: caddy:2
+    depends_on: [policy]
+    environment:
+      POLICY_DOMAIN: ${POLICY_DOMAIN:-}
+    ports:
+      - 80:80
+      - 443:443
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./data/caddy:/data
+    restart: unless-stopped

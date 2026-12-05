@@ -64,7 +64,8 @@
     "example": "bun run examples/create_router.ts",
     "example:dari-policy": "bun run examples/dari_policy.ts",
     "example:decision-pipeline": "bun run examples/basic_route.ts",
-    "example:lease-stores": "bun run examples/lease_stores.ts"
+    "example:lease-stores": "bun run examples/lease_stores.ts",
+    "example:policy-model": "bun run examples/policy_model.ts"
   },
   "devDependencies": {
     "@types/bun": "^1.3.4",

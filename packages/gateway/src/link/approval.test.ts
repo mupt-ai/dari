@@ -654,7 +654,8 @@ test("a plan on the user's computer waits for Dari there, then signs in on it", 
   const pair = await pairing.text();
   expect(pair).toContain("Get Dari For Mac");
   expect(pair).toContain('<p class="code">K7Q-4X1</p>');
-  expect(pair).toContain('href="dari://pair?code=K7Q-4X1&amp;url=https%3A%2F%2Frouting.test"');
+  // Open Dari sits under the download, as wide as it.
+  expect(pair).toContain('<a class="btn outline full" href="dari://pair?code=K7Q-4X1&amp;url=https%3A%2F%2Frouting.test">Open Dari</a>');
   expect(pair).toContain('href="https://dari.test/download/mac"');
   expect(pair).toContain('data-copy="curl -fsSL https://dari.test/install.sh | bash -s -- --pair K7Q-4X1"');
   // The page asks for itself again, and may: nothing else on it can call out.

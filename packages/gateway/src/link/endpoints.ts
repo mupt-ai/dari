@@ -2643,13 +2643,14 @@ ${wait("it to come online")}`,
     body: `<span class="who">${ICONS.laptop}</span>
 <h1>Get Dari For Mac</h1>
 <p>${name} plans stay on your own computer. Dari connects yours from there.</p>
-<div class="step"><span class="n">1</span><div><p>Download Dari and open it.</p></div></div>
-<div class="step"><span class="n">2</span><div><p>Open Dari from here and click Pair. The app shows this code.</p><a class="btn outline" href="${escapeHtml(appUrl)}">Open Dari</a></div></div>
 <p class="code">${escapeHtml(code)}</p>
+<div class="step"><span class="n">1</span><div><p>Download Dari and open it.</p></div></div>
+<div class="step"><span class="n">2</span><div><p>Click Open Dari here, then Pair in the app. It shows the code above.</p></div></div>
 <p class="label">Or From The Terminal</p>
 <div class="cmd"><code>${escapeHtml(command)}</code><button class="copy" type="button" data-copy="${escapeHtml(command)}" aria-label="Copy Command">${ICONS.copy}${ICONS.check}</button></div>
 ${wait("your Mac")}`,
-    footer: `<a class="btn primary" href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer">${ICONS.download}Download Dari</a>`,
+    footer: `<a class="btn primary" href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer">${ICONS.download}Download Dari</a>
+<a class="btn outline full" href="${escapeHtml(appUrl)}">Open Dari</a>`,
   });
 }
 
@@ -3026,7 +3027,7 @@ input[type=checkbox]:checked::after{content:"";width:8px;height:4px;margin-top:-
 .cmd code{flex:1;min-width:0;overflow-x:auto;white-space:nowrap;color:var(--ink);font:12px/28px "Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;user-select:all;scrollbar-width:none}
 .copy{flex:none;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--muted);cursor:pointer}.copy:hover{background:rgba(237,237,237,.06);color:var(--ink)}
 .copy .icon+.icon,.copy.copied .icon:first-child{display:none}.copy.copied .icon+.icon{display:block;color:var(--mint)}
-.step+.code{margin-top:-4px}.srow>.icon{color:var(--muted)}.srow>.badge{flex:none;margin:0}
+.srow>.icon{color:var(--muted)}.srow>.badge{flex:none;margin:0}
 .who{display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;margin:0 0 16px;border:1px solid var(--rule);border-radius:6px;background:var(--page)}
 .step{display:flex;gap:12px;margin:0 0 20px}.step>div{flex:1;min-width:0}.step p,.step label{display:block;color:var(--muted);margin:0 0 10px}
 .n{flex:none;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:4px;background:rgba(237,237,237,.07);color:var(--muted);font-size:12px}
@@ -3045,7 +3046,7 @@ input[type=text]:focus-visible,input[type=password]:focus-visible,input[type=tel
 .btn.primary{width:100%;height:44px;font-size:15px;border-color:var(--ink);background:var(--ink);color:var(--page)}.btn.primary:hover{background:rgba(237,237,237,.9)}
 .btn.danger{width:100%;height:44px;font-size:15px;border-color:#d64548;background:#d64548;color:#fafafa}.btn.danger:hover{background:rgba(214,69,72,.9)}
 .nav.drop{position:static;flex:none;width:28px;height:28px;margin:0 -4px 0 0;color:var(--faint)}
-.btn.outline{border-color:var(--edge)}.btn.outline:hover{border-color:rgba(237,237,237,.4);background:var(--hover)}
+.btn.outline{border-color:var(--edge)}.btn.full{width:100%;height:44px;margin-top:8px;font-size:15px}.btn.outline:hover{border-color:rgba(237,237,237,.4);background:var(--hover)}
 .btn.ghost{height:32px;margin:4px 0 0 -8px;padding:0 10px 0 8px;font-size:13px;color:var(--muted)}.btn.ghost:hover{background:rgba(237,237,237,.06);color:var(--ink)}
 .mx{flex:none;display:flex;align-items:center;gap:8px;color:var(--faint);font-size:12px;font-variant-numeric:tabular-nums}
 .pct{color:var(--muted);font-size:12px;line-height:1}.full .pct,.pct.full{color:#e5484d}.plan .pct{line-height:inherit;color:inherit}.plan .pct.full{color:#e5484d}

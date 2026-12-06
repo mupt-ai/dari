@@ -2,7 +2,6 @@ package opencode
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -50,7 +49,6 @@ var Agent = agents.Agent{
 			return RemoveSetup(dir)
 		},
 	},
-	Local: local,
 	Traces: &agents.Traces{
 		Path: func() (string, error) {
 			data := os.Getenv("XDG_DATA_HOME")
@@ -65,26 +63,4 @@ var Agent = agents.Agent{
 		},
 		Sessions: openCodeSessions,
 	},
-}
-
-// local runs OpenCode on the local model's own API, with a config of its own.
-func local(_ context.Context, command agents.Command, local agents.Local) (agents.Command, error) {
-	ref := "dari-local/" + local.Model
-	entry := map[string]any{"name": local.Model, "limit": map[string]int{"context": local.Window, "output": local.Output}}
-	provider := map[string]any{
-		"npm":     "@ai-sdk/openai-compatible",
-		"options": map[string]string{"baseURL": local.Endpoint, "apiKey": "local"},
-		"models":  map[string]any{local.Model: entry},
-	}
-	cfg := map[string]any{
-		"model": ref, "small_model": ref, "enabled_providers": []string{"dari-local"},
-		"provider": map[string]any{"dari-local": provider},
-	}
-	b, err := json.Marshal(cfg)
-	if err != nil {
-		return command, err
-	}
-	command.Args = agents.InsertBeforeDoubleDash(command.Args, []string{"--standalone"})
-	command.Env = agents.WithEnvironment(command.Env, map[string]string{"OPENCODE_CONFIG_CONTENT": string(b), "OPENCODE_DISABLE_AUTOUPDATE": "1"})
-	return command, nil
 }

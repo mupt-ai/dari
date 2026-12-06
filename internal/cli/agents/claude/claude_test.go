@@ -275,3 +275,16 @@ func TestClaudeCompactsAgainstTheRoutersContextWindow(t *testing.T) {
 		}
 	}
 }
+
+// A launch on a smaller local model compacts for it, while a router's own
+// window is still capped by the launch's.
+func TestSessionWindowIsCappedByTheLaunchsOwn(t *testing.T) {
+	models := agents.Models{Enabled: []string{"anthropic/claude-sonnet-5-5"}, ContextWindows: map[string]int{agents.ExplicitModelPrefix + "anthropic/claude-sonnet-5-5": 200_000}}
+	if got := sessionWindow(models); got != 200_000 {
+		t.Fatalf("router window: %d", got)
+	}
+	models.SessionWindow = 16_384
+	if got := sessionWindow(models); got != 16_384 {
+		t.Fatalf("local launch: %d", got)
+	}
+}

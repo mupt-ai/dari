@@ -65,6 +65,15 @@ type agentLaunch struct {
 	onComputer bool
 }
 
+// startPick is the model a launch starts on in place of its router's first: the
+// --local model, else the user's last pick in the agent.
+func (l agentLaunch) startPick() string {
+	if l.localModel != "" {
+		return agents.ExplicitModelPrefix + "local/" + l.localModel
+	}
+	return savedAgentModel(l.name)
+}
+
 func (l agentLaunch) setup() bool { return l.setupCLI || l.setupDesktop }
 
 // setupCommand is the `dari setup` command that sets the launch's agent up.
@@ -115,8 +124,25 @@ func runAgentLaunch(ctx context.Context, launch agentLaunch, stdin io.Reader, st
 		return 127
 	}
 
-	if launch.localModel != "" {
+	// An agent that routes only on its own config runs on the local model
+	// alone; the others get it beside their router's models.
+	if launch.localModel != "" && agent.RoutesOnlyWhenSetUp() {
 		return runLocalHarness(ctx, path, launch, stdin, stdout, stderr)
+	}
+	var local *localSession
+	if launch.localModel != "" && !agents.OnlyRequestsInfo(launch.args) {
+		var localCtx context.Context
+		local, localCtx, err = startLocalSession(ctx, launch, stderr)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		defer local.close()
+		ctx = localCtx
+		if err := local.offer(launch.localModel); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
 	}
 
 	if agent.RoutesOnlyWhenSetUp() && !agents.OnlyRequestsInfo(launch.args) {
@@ -155,6 +181,17 @@ func runAgentLaunch(ctx context.Context, launch agentLaunch, stdin io.Reader, st
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
+		if launch.localModel != "" && !slices.Contains(models.Menu(), launch.startPick()) {
+			fmt.Fprintf(stderr, "This launch's router does not offer local %s. --local needs this computer's gateway: a launch with --org does not use it, and one started before this version needs `dari gateway restart`.\n", launch.localModel)
+			return 1
+		}
+		if local != nil {
+			if models.ContextWindows == nil {
+				models.ContextWindows = map[string]int{}
+			}
+			models.ContextWindows[launch.startPick()] = local.window
+			models.SessionWindow = local.window
+		}
 	}
 
 	// Status lines render in the agent and in this launcher (Codex, Muse); both
@@ -192,6 +229,10 @@ func runAgentLaunch(ctx context.Context, launch agentLaunch, stdin io.Reader, st
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
+	}
+	// The launcher stays to end the local session, so it cannot be replaced.
+	if launch.localModel != "" && command.Cleanup == nil {
+		command.Cleanup = func() {}
 	}
 	return executeAgentCommand(ctx, launch.name, command, stdin, stdout, stderr)
 }
@@ -263,7 +304,7 @@ func resolveAgentRouting(ctx context.Context, launch *agentLaunch, stdin io.Read
 			return "", "", agents.Models{}, err
 		}
 		// The launch starts on the user's saved pick; say so accurately.
-		models.Saved = savedAgentModel(launch.name)
+		models.Saved = launch.startPick()
 		models = reportGatewayModels(ctx, gateway, baseURL, launch.name, models, stderr)
 		if !launch.setup() && (launch.reconfigure || (choice.name != "" && choice.makeDefault)) {
 			syncAgentSetup(ctx, launch.name, gateway.key, baseURL, models, stderr)
@@ -315,10 +356,10 @@ func resolveAgentRouting(ctx context.Context, launch *agentLaunch, stdin io.Read
 	if err != nil {
 		return "", "", agents.Models{}, err
 	}
-	models.Saved = savedAgentModel(launch.name)
+	models.Saved = launch.startPick()
 	// Without the Autorouting plan the launch starts on the router's first
 	// model; the Accounts page is where the plan is bought.
-	if !models.Routing && len(models.Enabled) > 0 {
+	if !models.Routing && len(models.Enabled) > 0 && launch.localModel == "" {
 		agentPrintln(stderr, fmt.Sprintf("Starting on %s. Switch models with /model, or run `dari accounts` to get auto-routing.", startModel(launch.name, models)))
 	}
 	reportAgentModels(launch.name, models, true, stderr)

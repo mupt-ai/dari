@@ -311,6 +311,8 @@ func command(settings Settings, out io.Writer) (*exec.Cmd, error) {
 		"DARI_GATEWAY_DB":   p.db,
 		"DARI_GATEWAY_HOST": "127.0.0.1",
 		"PORT":              localPort,
+		// The models engines on this computer serve are offered besides the router's.
+		"DARI_GATEWAY_LOCAL_MODELS": localModelsDir(p),
 	}
 	// Earlier CLI versions wrote the chosen models here; the gateway now
 	// saves them itself, in place of this file's.

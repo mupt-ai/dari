@@ -46,9 +46,6 @@ var Agent = agents.Agent{
 			return RemoveSetup(dir)
 		},
 	},
-	Local: func(_ context.Context, command agents.Command, local agents.Local) (agents.Command, error) {
-		return LocalCommand(command.Path, command.Args, local)
-	},
 	Traces: &agents.Traces{
 		Path: func() (string, error) {
 			dir, err := AgentDir()

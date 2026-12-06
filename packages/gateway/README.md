@@ -65,6 +65,7 @@ docker run -p 8080:8080 \
 | --- | --- |
 | `DARI_GATEWAY_KEYS` | Required. Comma-separated bearer keys clients authenticate with. |
 | `DARI_GATEWAY_CONFIG` | Router config file. Default `dari-gateway.yaml`. |
+| `DARI_GATEWAY_LOCAL_MODELS` | Optional. A directory the Dari CLI registers the models engines on this computer serve in, one `.json` per running launch; every router lists them after its own models and serves them from the engine, never from hosted Dari. |
 | `DARI_GATEWAY_ROUTERS_DIR` | Optional. A directory of [router specs](#router-specs), read at startup: each `<id>.yaml` or `<id>.yml` is router `<id>`. |
 | `DARI_GATEWAY_DB` | SQLite database for subscriptions, Dari Link grants, model lists saved with `dari setup <agent>`, router specs saved through the API, conversation state, and Activity (each request's log row and, outside ZDR routers, its request and response bodies). Default `dari-gateway.db`. Without `DARI_GATEWAY_ENCRYPTION_KEY` it stores subscription tokens in plaintext; protect it like a secret either way. |
 | `DARI_GATEWAY_RETENTION_DAYS` | How many days of Activity the database keeps, and of requests still waiting to sync to hosted Dari. Older ones are deleted at startup and every hour. Default `7`. |

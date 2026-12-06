@@ -46,6 +46,7 @@ import type { SqliteLinkStore } from "../link/sqlite_store.js";
 import { linkPlanCredentials, linkPlansWithIds } from "../link/self_hosted.js";
 import { linkTokenGrant } from "../link/service.js";
 import { deviceGrant } from "./device_plan.js";
+import { readLocalModels } from "./local_models.js";
 import type { LinkCredentialVault } from "./credential_store.js";
 import type { RouterModelStore } from "./router_models.js";
 import { servedRouter, type RouterSpecStore } from "./router_specs.js";
@@ -95,6 +96,8 @@ export type SelfHostedResolverDeps = {
   // Serve a request that came over the device relay (device_plan.ts): on this
   // one local plan alone, with no router, API key, or hosted Dari.
   devicePlan?: string;
+  // A directory of the models engines on this computer serve (local_models.ts).
+  localModels?: string;
 };
 
 // One way to serve a model: a connected plan, its provider's API key, or
@@ -137,7 +140,13 @@ export async function resolveSelfHostedRouter(
     throw new HttpError(404, `Router ${request.routerId} is not configured on this gateway.`, "router_not_found");
   }
 
-  const routed = router === undefined ? [] : routerModelsFor(router, request.clientHarness);
+  // The owner's own models on this computer follow the router's. A Link
+  // grant never reaches them.
+  const local = grant === null && deps.localModels !== undefined ? readLocalModels(deps.localModels) : null;
+  if (local !== null) deps = { ...deps, config: { ...deps.config, providers: { ...deps.config.providers, ...local.providers } } };
+  const localIds = new Set(local?.models.map((model) => model.id));
+  const ownModels = router === undefined ? [] : routerModelsFor(router, request.clientHarness);
+  const routed = [...ownModels, ...(local?.models ?? []).filter((model) => !ownModels.some((own) => own.id === model.id))];
   // A relayed call is for the owner's own plans, never another user's; a Link
   // grant's are its user's, never the owner's.
   let granted: SubscriptionCredential[] = [];
@@ -272,7 +281,7 @@ export async function resolveSelfHostedRouter(
     // On a gateway connected to hosted Dari, Dari serves what no plan on this
     // computer does: its own plans after this computer's, the router's key,
     // and managed credits.
-    const hosted = deps.devicePlan === undefined ? deps.hosted : undefined;
+    const hosted = deps.devicePlan === undefined && !localIds.has(model.id) ? deps.hosted : undefined;
     if (hosted !== undefined) {
       const dari = async () => hostedCandidate(hosted, request, model.id);
       plans.push({ servesClient: true, candidate: dari });

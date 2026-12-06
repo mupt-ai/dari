@@ -8,6 +8,7 @@ import { geminiErrorResponse } from "../ingress/gemini.js";
 import type { GatewayPlatform } from "../platform/platform.js";
 import { DEFAULT_ROUTER_ALIAS, HOSTED_DARI_PROVIDER, PRIVATE_HEADER } from "../platform/routing_contract.js";
 import type { Source } from "../models/sources.js";
+import { LOCAL_PROVIDER } from "./local_models.js";
 import { parseGatewayConfig, type RouterConfig } from "./config.js";
 import type { HostedSync } from "./hosted_sync.js";
 import type { PrivateMode } from "./private_mode.js";
@@ -89,7 +90,8 @@ export function createConnectedPlatform(deps: SelfHostedPlatformDeps & {
       // Private requests stay on this computer. Hosted Dari logs the ones it
       // served itself, as a named model: this gateway's routing decision is
       // sent to join that row.
-      if (record.private) return;
+      // Nor does what an engine on this computer served.
+      if (record.private || record.summary.selected_provider === LOCAL_PROVIDER) return;
       const servedByHosted = record.summary.selected_provider === HOSTED_DARI_PROVIDER;
       if (servedByHosted && record.hostedRequestId === undefined) return;
       try {

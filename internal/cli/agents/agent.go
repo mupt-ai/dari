@@ -112,9 +112,6 @@ type Local struct {
 	// Config writes one of the launch's config files into Dir and returns its
 	// path.
 	Config func(name string, value any) (string, error)
-	// Bridge serves the model over the Responses and Messages APIs, for agents
-	// that speak only those, and returns that server's URL and key.
-	Bridge func() (url, key string, err error)
 }
 
 // Executable is the agent executable a launch runs: the one

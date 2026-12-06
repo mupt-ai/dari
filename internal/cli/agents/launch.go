@@ -47,6 +47,10 @@ type Models struct {
 	// menu model before its standard-price limits reject it. A model the
 	// router states none for is absent.
 	ContextWindows map[string]int
+	// SessionWindow, when set, is the most an agent that compacts against one
+	// window for the whole session may use: a launch on a smaller local model
+	// compacts for it, and a larger model chosen with /model then compacts early.
+	SessionWindow int
 }
 
 // ContextWindow is the window an agent compacts against on a menu model: the

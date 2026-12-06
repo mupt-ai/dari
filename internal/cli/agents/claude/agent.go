@@ -3,7 +3,6 @@ package claude
 import (
 	"context"
 	"path/filepath"
-	"strconv"
 
 	"github.com/mupt-ai/dari/internal/cli/agents"
 )
@@ -79,7 +78,6 @@ var Agent = agents.Agent{
 			return app || cli, err
 		},
 	},
-	Local: local,
 	Traces: &agents.Traces{
 		Path: func() (string, error) {
 			settings, err := SettingsPath()
@@ -99,42 +97,4 @@ func CLISetUp() bool {
 func AppSetUp() bool {
 	dir, err := DesktopDir()
 	return err == nil && IsSetUp(dir)
-}
-
-// local runs Claude Code on the local model through the bridge, which speaks
-// the Messages API.
-func local(_ context.Context, command agents.Command, local agents.Local) (agents.Command, error) {
-	url, key, err := local.Bridge()
-	if err != nil {
-		return command, err
-	}
-	id := agents.Models{Enabled: []string{"local/" + local.Model}}.Default()
-	command.Args = agents.InsertBeforeDoubleDash(command.Args, []string{"--model", id})
-	env := map[string]string{
-		"ANTHROPIC_BASE_URL":                       url,
-		"ANTHROPIC_AUTH_TOKEN":                     key,
-		"ANTHROPIC_API_KEY":                        "",
-		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-		"CLAUDE_CODE_MAX_CONTEXT_TOKENS":           strconv.Itoa(local.Window),
-		"CLAUDE_CODE_MAX_OUTPUT_TOKENS":            strconv.Itoa(local.Output),
-		"ANTHROPIC_CUSTOM_HEADERS":                 "",
-		"CLAUDE_CODE_AUTO_MODE_MODEL":              id,
-		"CLAUDE_CODE_SUBAGENT_MODEL":               id,
-		"ANTHROPIC_DEFAULT_HAIKU_MODEL":            id,
-		"ANTHROPIC_DEFAULT_SONNET_MODEL":           id,
-		"ANTHROPIC_DEFAULT_FABLE_MODEL":            id,
-		"ANTHROPIC_DEFAULT_OPUS_MODEL":             id,
-		"CLAUDE_CODE_USE_BEDROCK":                  "0",
-		"CLAUDE_CODE_USE_VERTEX":                   "0",
-		"CLAUDE_CODE_USE_FOUNDRY":                  "0",
-	}
-	// Saved Claude settings override inherited env. A launch-scoped
-	// settings file keeps the chosen endpoint and credentials together.
-	settings, err := local.Config("claude.json", map[string]any{"env": env, "modelPicker": map[string]any{"options": []any{map[string]string{"model": id, "label": local.Model}}, "replaceBuiltInOptions": true}})
-	if err != nil {
-		return command, err
-	}
-	command.Args = agents.InsertBeforeDoubleDash(command.Args, []string{"--settings", settings})
-	command.Env = agents.WithEnvironment(command.Env, env)
-	return command, nil
 }

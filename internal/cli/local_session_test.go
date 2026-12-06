@@ -143,3 +143,21 @@ func TestListNamesSupportedModelsBeforeAnyPull(t *testing.T) {
 		t.Errorf("printed %q, want %q", out.String(), want)
 	}
 }
+
+// A launch offers its model in this computer's gateway only while it runs.
+func TestLocalSessionOffersItsModelUntilItEnds(t *testing.T) {
+	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
+	s := localSession{dir: t.TempDir(), base: "http://127.0.0.1:1", window: 16384}
+	if err := s.offer("inkling-2-mini"); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := filepath.Glob(filepath.Join(os.Getenv("DARI_CONFIG_DIR"), "gateway", "local-models", "*.json"))
+	data, _ := os.ReadFile(strings.Join(entries, ""))
+	if len(entries) != 1 || !strings.Contains(string(data), `"id":"local/inkling-2-mini"`) || !strings.Contains(string(data), `"contextWindow":16384`) {
+		t.Fatalf("offered %v: %s", entries, data)
+	}
+	s.close()
+	if left, _ := filepath.Glob(filepath.Join(os.Getenv("DARI_CONFIG_DIR"), "gateway", "local-models", "*")); len(left) != 0 {
+		t.Fatalf("left behind: %v", left)
+	}
+}

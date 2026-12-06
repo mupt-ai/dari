@@ -13,11 +13,11 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
-	"sync"
 	"syscall"
 	"time"
 
 	"github.com/mupt-ai/dari/internal/cli/agents"
+	"github.com/mupt-ai/dari/internal/gateway"
 )
 
 // A session owns its private directory and the children only it uses. The
@@ -25,12 +25,16 @@ import (
 type localSession struct {
 	dir   string
 	stops []func()
+	// base is the engine's address, and window its context window in tokens.
+	base   string
+	window int
 }
 
 func (s *localSession) close() {
 	for i := len(s.stops) - 1; i >= 0; i-- {
 		s.stops[i]()
 	}
+	s.stops = nil
 	os.RemoveAll(s.dir)
 }
 func (s *localSession) config(name string, data any) (string, error) {
@@ -227,24 +231,18 @@ func (s *localSession) engine(ctx context.Context, l agentLaunch, stderr io.Writ
 	window, err = localWindow(ctx, base, model)
 	return base, window, err
 }
-func runLocalHarness(ctx context.Context, path string, l agentLaunch, in io.Reader, out, stderr io.Writer) int {
-	for _, flag := range []string{"--provider", "--model", "--models", "--router", "--base-url", "--server", "--fallback-model"} {
-		if agents.ArgsContainFlag(l.args, flag) {
-			fmt.Fprintf(stderr, "%s conflicts with --local %s\n", flag, l.localModel)
-			return 1
-		}
-	}
+
+// startLocalSession starts the engine the launch's model needs. Until it
+// returns, Ctrl-C cancels startup. The returned context ends with the session.
+func startLocalSession(ctx context.Context, l agentLaunch, stderr io.Writer) (*localSession, context.Context, error) {
 	dir, err := os.MkdirTemp("", "dari-local-")
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
+		return nil, nil, err
 	}
-	s := localSession{dir: dir}
-	defer s.close()
-	// Until the foreground harness exists, Ctrl-C means cancel startup.
+	s := &localSession{dir: dir}
 	// Keep the child context alive on handoff: the engine belongs to it.
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	s.stops = append(s.stops, cancel)
 	interrupts := make(chan os.Signal, 1)
 	signal.Notify(interrupts, os.Interrupt)
 	interruptHandled := make(chan struct{})
@@ -254,18 +252,58 @@ func runLocalHarness(ctx context.Context, path string, l agentLaunch, in io.Read
 			cancel()
 		}
 	}()
-	finishStartup := sync.OnceFunc(func() {
-		signal.Stop(interrupts)
-		close(interrupts)
-		<-interruptHandled
+	s.base, s.window, err = s.engine(ctx, l, stderr)
+	signal.Stop(interrupts)
+	close(interrupts)
+	<-interruptHandled
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		s.close()
+		return nil, nil, err
+	}
+	return s, ctx, nil
+}
+
+// localThinkingLevels is every level the engine's template takes: a client's
+// own choice reaches it, and a client that names none gets the engine's default.
+var localThinkingLevels = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+// localLimits is the most the model writes in one response, and what it reads.
+func localLimits(model string, window int) (int, []string) {
+	input := []string{"text"}
+	if spec, err := localModel(model); err == nil && len(spec.Input) > 0 {
+		input = spec.Input
+	}
+	return max(1, min(8192, window/4)), input
+}
+
+// offer lists the session's model in this computer's gateway, beside its
+// router's own, until the session ends.
+func (s *localSession) offer(model string) error {
+	output, input := localLimits(model, s.window)
+	remove, err := gateway.RegisterLocalModel(gateway.LocalModel{
+		ID: "local/" + model, BaseURL: s.base + "/v1", ContextWindow: s.window, MaxOutputTokens: output,
+		Input: input, Thinking: localThinkingLevels,
 	})
-	defer finishStartup()
-	base, window, err := s.engine(ctx, l, stderr)
+	if err != nil {
+		return err
+	}
+	s.stops = append(s.stops, remove)
+	return nil
+}
+
+// runLocalHarness runs an agent that routes only on the setup in its own
+// config on the local model alone.
+func runLocalHarness(ctx context.Context, path string, l agentLaunch, in io.Reader, out, stderr io.Writer) int {
+	s, ctx, err := startLocalSession(ctx, l, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	cmd, err := s.harness(ctx, path, l, base, window, stderr)
+	defer s.close()
+	cmd, err := s.harness(ctx, path, l)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -274,10 +312,6 @@ func runLocalHarness(ctx context.Context, path string, l agentLaunch, in io.Read
 		defer cmd.Cleanup()
 	}
 	cmd.Cleanup = s.close // prevent exec replacement: retain session ownership
-	finishStartup()
-	if ctx.Err() != nil {
-		return 1
-	}
-	fmt.Fprintf(stderr, "%s is using local %s (%d tokens).\n", l.name, l.localModel, window)
+	fmt.Fprintf(stderr, "%s is using local %s (%d tokens).\n", l.name, l.localModel, s.window)
 	return executeAgentCommand(ctx, l.name, cmd, in, out, stderr)
 }

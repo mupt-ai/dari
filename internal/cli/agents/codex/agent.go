@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -58,7 +57,6 @@ var Agent = agents.Agent{
 			return RemoveSetup(home)
 		},
 	},
-	Local: local,
 	Traces: &agents.Traces{
 		Path: func() (string, error) {
 			home, err := Home()
@@ -124,21 +122,4 @@ func mayReadLiveCatalog(ctx context.Context, home string) bool {
 	default:
 		return ReadsLiveCatalogVersion(version)
 	}
-}
-
-// local runs Codex on the local model through the bridge, which speaks the
-// Responses API.
-func local(ctx context.Context, command agents.Command, local agents.Local) (agents.Command, error) {
-	url, key, err := local.Bridge()
-	if err != nil {
-		return command, err
-	}
-	models := agents.Models{Enabled: []string{"local/" + local.Model}}
-	Configure(&command, url, models)
-	if err := PrepareCatalog(ctx, &command, key, url, models); err != nil {
-		return command, err
-	}
-	command.Args = agents.InsertBeforeDoubleDash(command.Args, []string{"-c", `web_search="disabled"`, "-c", "model_context_window=" + strconv.Itoa(local.Window)})
-	command.Env = agents.WithEnvironment(command.Env, map[string]string{agents.RoutingAPIKeyEnv: key})
-	return command, nil
 }

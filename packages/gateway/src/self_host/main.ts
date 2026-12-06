@@ -69,6 +69,9 @@ const PRUNE_INTERVAL_MS = 60 * 60_000;
  *   each `<id>.yaml` (or `.yml`) is router `<id>`, served in place of a
  *   config file router of that id. Specs saved through `PUT /v1/routers/<id>`
  *   are served in place of both.
+ * - `DARI_GATEWAY_LOCAL_MODELS`: a directory the Dari CLI registers the models
+ *   engines on this computer serve in (local_models.ts); every router lists
+ *   them after its own models.
  * - `DARI_GATEWAY_DB`: SQLite database for subscriptions, Dari Link grants,
  *   saved model lists and router specs, prefix-cache state, and Activity:
  *   each request's log row and, outside ZDR routers, its request and response
@@ -183,6 +186,7 @@ export async function startSelfHostedGateway(
     sessionPins,
     providerApiKey,
     autoRouting: Boolean(autoRoutingKey),
+    ...(env.DARI_GATEWAY_LOCAL_MODELS?.trim() ? { localModels: env.DARI_GATEWAY_LOCAL_MODELS.trim() } : {}),
     env,
     fetch,
     ...(vault === null ? {} : { vault }),

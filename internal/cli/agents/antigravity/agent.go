@@ -61,19 +61,4 @@ var Agent = agents.Agent{
 			return RemoveSetup(home, os.Getenv("ZDOTDIR"))
 		},
 	},
-	Local: local,
-}
-
-// local runs Antigravity CLI on the local model through the bridge, a
-// gateway that also speaks the Gemini API.
-func local(_ context.Context, command agents.Command, local agents.Local) (agents.Command, error) {
-	url, key, err := local.Bridge()
-	if err != nil {
-		return command, err
-	}
-	models := agents.Models{Enabled: []string{"local/" + local.Model}}
-	if err := Configure(&command, key, url, models); err != nil {
-		return command, err
-	}
-	return command, Prepare(&command, key)
 }

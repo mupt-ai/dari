@@ -104,13 +104,7 @@ func runInference(ctx context.Context, version string, stdin io.Reader, stdout, 
 		return nil
 	}
 	child.Stdin, child.Stdout, child.Stderr = stdin, stdout, stderr
-	if err := child.Run(); err != nil {
-		return err
-	}
-	if args[0] == "pull" {
-		return installInferenceBridge(ctx, version)
-	}
-	return nil
+	return child.Run()
 }
 
 // A released CLI uses its matching engine, not whichever Python executable

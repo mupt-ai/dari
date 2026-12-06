@@ -127,7 +127,7 @@ func routingEnvironment(key, baseURL, headers string, claudeAI bool, models agen
 		"CLAUDE_CODE_GATEWAY_HINT_HEADERS": "1",
 		// Claude Code takes one window for the session, so it is the stable
 		// model's, which no /model pick changes.
-		"CLAUDE_CODE_MAX_CONTEXT_TOKENS": strconv.Itoa(models.ContextWindow(models.Stable())),
+		"CLAUDE_CODE_MAX_CONTEXT_TOKENS": strconv.Itoa(sessionWindow(models)),
 		// The classifier's requests are background work, which Dari serves on
 		// the cheapest model for dari/routing, with or without the plan.
 		autoModeModelEnv: agents.RoutingModel,
@@ -457,4 +457,14 @@ func scanRouting(transcript io.Reader) (agents.Status, error) {
 			return last, err
 		}
 	}
+}
+
+// sessionWindow is the one window Claude Code compacts against: the stable
+// model's, capped by the launch's own.
+func sessionWindow(models agents.Models) int {
+	window := models.ContextWindow(models.Stable())
+	if models.SessionWindow > 0 {
+		return min(window, models.SessionWindow)
+	}
+	return window
 }

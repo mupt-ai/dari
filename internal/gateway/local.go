@@ -313,6 +313,8 @@ func command(settings Settings, out io.Writer) (*exec.Cmd, error) {
 		"PORT":              localPort,
 		// The models engines on this computer serve are offered besides the router's.
 		"DARI_GATEWAY_LOCAL_MODELS": localModelsDir(p),
+		// Launches with --private, and whether each may leave private mode.
+		"DARI_GATEWAY_PRIVATE_SESSIONS": privateSessionsDir(p),
 	}
 	// Earlier CLI versions wrote the chosen models here; the gateway now
 	// saves them itself, in place of this file's.

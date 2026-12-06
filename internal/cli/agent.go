@@ -35,7 +35,7 @@ func init() {
 		for _, agent := range agentList {
 			name := agent.Name
 			root.AddCommand(&cobra.Command{
-				Use:                name + " [--local] [args...]",
+				Use:                name + " [--local|--private] [args...]",
 				Short:              agent.Help,
 				DisableFlagParsing: true,
 				RunE: func(*cobra.Command, []string) error {
@@ -63,6 +63,9 @@ type agentLaunch struct {
 	// onComputer routes a hosted launch through this computer's gateway,
 	// which serves the user's plan here and syncs Activity to Dari.
 	onComputer bool
+	// private runs the launch on localModel alone until the user lets its
+	// agent leave private mode (private_session.go).
+	private bool
 }
 
 // startPick is the model a launch starts on in place of its router's first: the
@@ -100,6 +103,10 @@ func parseAgentLaunch(args []string) (agentLaunch, bool) {
 		return agentLaunch{}, false
 	}
 	launch := agentLaunch{name: args[0], args: args[1:]}
+	// --private takes the place --local does, and names the model as it does.
+	if len(launch.args) > 0 && launch.args[0] == "--private" {
+		launch.private, launch.args = true, append([]string{"--local"}, launch.args[1:]...)
+	}
 	// --local, straight after the agent, runs it on the local model; naming
 	// the model is optional. Anywhere else it is the agent's own argument.
 	if len(launch.args) > 0 && launch.args[0] == "--local" {
@@ -125,9 +132,17 @@ func runAgentLaunch(ctx context.Context, launch agentLaunch, stdin io.Reader, st
 	}
 
 	// An agent that routes only on its own config runs on the local model
-	// alone; the others get it beside their router's models.
+	// alone; the others get it beside their router's models. With --private
+	// it stays there: only a launch's own routing can leave.
 	if launch.localModel != "" && agent.RoutesOnlyWhenSetUp() {
+		if launch.private {
+			agentStep(stderr, "Private: "+agent.Label+" runs on local "+launch.localModel+" alone, and cannot leave private mode in this session")
+		}
 		return runLocalHarness(ctx, path, launch, stdin, stdout, stderr)
+	}
+	if launch.private && agent.LeavePrivate == nil {
+		fmt.Fprintf(stderr, "--private does not work with %s yet\n", agent.Label)
+		return 1
 	}
 	var local *localSession
 	if launch.localModel != "" && !agents.OnlyRequestsInfo(launch.args) {
@@ -193,6 +208,17 @@ func runAgentLaunch(ctx context.Context, launch agentLaunch, stdin io.Reader, st
 			models.SessionWindow = local.window
 		}
 	}
+	var private agents.PrivateTool
+	if launch.private && !agents.OnlyRequestsInfo(launch.args) {
+		var end func()
+		baseURL, private, end, err = startPrivateSession(ctx, launch, key, baseURL, models)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		defer end()
+		agentStep(stderr, "Private: the agent runs on local "+launch.localModel+", and its requests stay on this computer until you let it leave private mode")
+	}
 
 	// Status lines render in the agent and in this launcher (Codex, Muse); both
 	// read this. A gateway chosen with `dari gateway setup` reports nothing to
@@ -217,6 +243,12 @@ func runAgentLaunch(ctx context.Context, launch agentLaunch, stdin io.Reader, st
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
+	}
+	if private.Token != "" {
+		if err := agent.LeavePrivate(&command, private); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
 	}
 	// Read cleanup at return time: catalog and display setup compose resources.
 	defer func() {

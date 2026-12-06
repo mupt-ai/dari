@@ -236,3 +236,20 @@ func ReadsLiveCatalogVersion(version string) bool {
 	}
 	return true
 }
+
+// LeavePrivate adds the tool's MCP server as config overrides. Its tool asks
+// the user itself, so Codex's own approval is skipped.
+func LeavePrivate(command *agents.Command, tool agents.PrivateTool) error {
+	key := "mcp_servers." + agents.PrivateToolServer
+	args := tool.MCPArgs(false)
+	quoted := make([]string, len(args))
+	for i, arg := range args {
+		quoted[i] = strconv.Quote(arg)
+	}
+	command.Args = agents.InsertBeforeDoubleDash(command.Args, []string{
+		"--config", key + ".command=" + strconv.Quote(tool.Executable),
+		"--config", key + ".args=[" + strings.Join(quoted, ",") + "]",
+		"--config", key + `.default_tools_approval_mode="approve"`,
+	})
+	return nil
+}

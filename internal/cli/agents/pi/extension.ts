@@ -164,6 +164,40 @@ export default function (pi: any) {
     });
   }
 
+  // A `dari pi --private` session runs on the local model alone. Its agent may
+  // ask to leave private mode; Pi asks the user, and Dari lets the session
+  // out once they agree.
+  const privateSession = process.env.DARI_PRIVATE_SESSION;
+  if (privateSession && executable) {
+    pi.registerTool({
+      name: "leave_private_mode",
+      label: "Leave Private Mode",
+      description: "Ask the user to let this session leave private mode and run on their cloud models. Call it only when the task needs a stronger model than you, or the user asks. The user agrees or declines.",
+      promptSnippet: "Ask the user to let this private session use their cloud models",
+      promptGuidelines: [
+        "This session is private: it runs on a small model on this computer, and nothing it sends leaves it. Use leave_private_mode only when the task needs a stronger model (you keep failing at it, or it is plainly beyond you) or the user asks for one.",
+      ],
+      parameters: {
+        type: "object",
+        properties: { reason: { type: "string", description: "Why the task needs a stronger model, in a sentence the user reads." } },
+        required: ["reason"],
+      },
+      async execute(_id: string, params: { reason: string }, _signal: AbortSignal | undefined, _onUpdate: unknown, ctx: any) {
+        const text = (value: string) => ({ content: [{ type: "text", text: value }] });
+        if (!ctx.hasUI) return text("Pi cannot ask the user to confirm here, so the session stays private. Carry on with the local model.");
+        const agreed = await ctx.ui.confirm(
+          "Let the agent leave private mode?",
+          `${params.reason}\n\nThe rest of this session runs on your cloud models, which leaves this computer. It stays out of Activity.`,
+          { blockedKind: "permission" },
+        );
+        if (!agreed) return text("The user kept this session private. Carry on with the local model, and don't ask again unless the user does.");
+        const result = await pi.exec(executable, ["private-session", privateSession, "--leave"], { timeout: 5000 });
+        if (result.code !== 0) throw new Error(result.stderr.trim() || "Dari could not let the session leave private mode.");
+        return text("The user let this session leave private mode: your next requests run on their cloud models. It stays out of Activity.");
+      },
+    });
+  }
+
   // Tag requests from lifecycle events, never from summarization prompt text.
   // Pi gives summaries fresh cache IDs; keep their Activity session stable
   // without overriding x-session-affinity or the provider's cache key.

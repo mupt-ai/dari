@@ -468,3 +468,21 @@ func sessionWindow(models agents.Models) int {
 	}
 	return window
 }
+
+// LeavePrivate adds the tool's MCP server inline. Its tool asks the user
+// itself, so Claude Code's own permission prompt is skipped. Both flags take
+// several values, so each is one `--flag=value` argument, which never takes
+// the user's prompt as another value.
+func LeavePrivate(command *agents.Command, tool agents.PrivateTool) error {
+	config, err := json.Marshal(map[string]any{"mcpServers": map[string]any{
+		agents.PrivateToolServer: map[string]any{"type": "stdio", "command": tool.Executable, "args": tool.MCPArgs(false)},
+	}})
+	if err != nil {
+		return err
+	}
+	command.Args = agents.InsertBeforeDoubleDash(command.Args, []string{
+		"--mcp-config=" + string(config),
+		"--allowedTools=mcp__" + agents.PrivateToolServer,
+	})
+	return nil
+}

@@ -67,6 +67,39 @@ type Agent struct {
 	// Traces reads the sessions the agent keeps on this computer; nil when
 	// `dari traces import` cannot.
 	Traces *Traces
+	// LeavePrivate gives a --private launch's agent the leave_private_mode
+	// tool, which asks the user in the agent's own UI; nil for an agent a
+	// launch cannot give it.
+	LeavePrivate func(command *Command, tool PrivateTool) error
+}
+
+// PrivateToolServer names the MCP server of the leave_private_mode tool.
+const PrivateToolServer = "dari-private"
+
+// PrivateSessionEnv names a --private launch's session to a tool that reads
+// it from the agent's environment: Pi's extension, and the server Antigravity
+// CLI keeps in its own config.
+const PrivateSessionEnv = "DARI_PRIVATE_SESSION"
+
+// PrivateTool is a --private launch's leave_private_mode tool.
+type PrivateTool struct {
+	// Executable is the Dari CLI.
+	Executable string
+	Token      string
+}
+
+// MCPArgs are the arguments of the Dari CLI that serve the tool over MCP.
+// harnessAsks is for an agent that cannot show the tool's own question
+// (an MCP elicitation), so its tool permission prompt asks instead.
+func (t PrivateTool) MCPArgs(harnessAsks bool) []string {
+	args := []string{"private-session"}
+	if t.Token != "" {
+		args = append(args, t.Token)
+	}
+	if harnessAsks {
+		args = append(args, "--harness-asks")
+	}
+	return args
 }
 
 // RoutesOnlyWhenSetUp reports whether the agent routes through Dari only on

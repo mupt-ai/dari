@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -161,4 +162,20 @@ func SavedModel(home string) string {
 		return ""
 	}
 	return agents.ExplicitModelPrefix + levelLabel.ReplaceAllString(settings.Model, "")
+}
+
+// LeavePrivate keeps the tool's MCP server in Antigravity CLI's own MCP
+// config, the only place it reads servers from, and names the session to it
+// in the launch's environment; outside a private session the server has no
+// tool. Antigravity CLI cancels an MCP elicitation without showing it, so its
+// own tool permission prompt asks instead.
+func LeavePrivate(command *agents.Command, tool agents.PrivateTool) error {
+	server := agents.PrivateTool{Executable: tool.Executable}
+	add := exec.Command(command.Path, append([]string{"mcp", "add", agents.PrivateToolServer, "--", tool.Executable}, server.MCPArgs(true)...)...)
+	add.Env = command.Env
+	if output, err := add.CombinedOutput(); err != nil {
+		return fmt.Errorf("add Dari's leave_private_mode tool to Antigravity CLI: %v: %s", err, strings.TrimSpace(string(output)))
+	}
+	command.Env = agents.WithEnvironment(command.Env, map[string]string{agents.PrivateSessionEnv: tool.Token})
+	return nil
 }

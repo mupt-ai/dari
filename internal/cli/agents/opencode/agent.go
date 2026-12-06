@@ -63,4 +63,5 @@ var Agent = agents.Agent{
 		},
 		Sessions: openCodeSessions,
 	},
+	LeavePrivate: LeavePrivate,
 }

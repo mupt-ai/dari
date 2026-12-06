@@ -85,6 +85,7 @@ var Agent = agents.Agent{
 		},
 		Sessions: agents.TranscriptFiles(parseClaudeTranscript, "*.jsonl"),
 	},
+	LeavePrivate: LeavePrivate,
 }
 
 // CLISetUp reports whether Claude Code has Dari set up.

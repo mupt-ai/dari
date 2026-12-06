@@ -78,3 +78,10 @@ func installed() bool {
 	content, err := os.ReadFile(filepath.Join(dir, "extensions", extensionFile))
 	return err == nil && string(content) == extension
 }
+
+// LeavePrivate names the session to the provider extension, which gives Pi
+// the tool and asks the user in Pi's own dialog.
+func LeavePrivate(command *agents.Command, tool agents.PrivateTool) error {
+	command.Env = agents.WithEnvironment(command.Env, map[string]string{agents.PrivateSessionEnv: tool.Token})
+	return nil
+}

@@ -72,6 +72,9 @@ const PRUNE_INTERVAL_MS = 60 * 60_000;
  * - `DARI_GATEWAY_LOCAL_MODELS`: a directory the Dari CLI registers the models
  *   engines on this computer serve in (local_models.ts); every router lists
  *   them after its own models.
+ * - `DARI_GATEWAY_PRIVATE_SESSIONS`: a directory the Dari CLI registers its
+ *   launches with --private in (private_sessions.ts), on a gateway connected
+ *   to hosted Dari.
  * - `DARI_GATEWAY_DB`: SQLite database for subscriptions, Dari Link grants,
  *   saved model lists and router specs, prefix-cache state, and Activity:
  *   each request's log row and, outside ZDR routers, its request and response
@@ -231,7 +234,15 @@ export async function startSelfHostedGateway(
   const routed = createRequestHandler({ platform, selectorBackend });
   const gateway = hosted === null || sync === null || hostedRouter === null
     ? routed
-    : connectedHandler({ gateway: routed, gatewayKeys, hosted, hostedRouter, privateMode, fetch });
+    : connectedHandler({
+      gateway: routed,
+      gatewayKeys,
+      hosted,
+      hostedRouter,
+      privateMode,
+      ...(env.DARI_GATEWAY_PRIVATE_SESSIONS?.trim() ? { privateSessions: env.DARI_GATEWAY_PRIVATE_SESSIONS.trim() } : {}),
+      fetch,
+    });
 
   const subscriptionApi = (request: Request) => handleSubscriptionRequest(request, {
     store: subscriptions,

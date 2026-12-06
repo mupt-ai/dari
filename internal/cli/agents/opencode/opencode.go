@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -240,4 +241,36 @@ func writeOpenCodeStatusPlugin() (string, error) {
 		directory = filepath.Dir(path)
 	}
 	return directory, nil
+}
+
+// LeavePrivate keeps the tool's MCP server in OpenCode's global config, the
+// only place it reads servers from, and names the session to it in the
+// launch's environment; outside a private session the server has no tool.
+// OpenCode accepts an MCP elicitation without showing it, so the launch has
+// its own permission prompt ask before each call instead.
+func LeavePrivate(command *agents.Command, tool agents.PrivateTool) error {
+	raw := agents.EnvironmentValue(command.Env, "OPENCODE_CONFIG_CONTENT")
+	if raw == "" {
+		return nil
+	}
+	server := agents.PrivateTool{Executable: tool.Executable}
+	add := exec.Command(command.Path, append([]string{"mcp", "add", "--global", agents.PrivateToolServer, "--", tool.Executable}, server.MCPArgs(true)...)...)
+	add.Env = command.Env
+	if output, err := add.CombinedOutput(); err != nil {
+		return fmt.Errorf("add Dari's leave_private_mode tool to OpenCode: %v: %s", err, strings.TrimSpace(string(output)))
+	}
+	var config map[string]any
+	if err := json.Unmarshal([]byte(raw), &config); err != nil {
+		return fmt.Errorf("read OpenCode configuration: %w", err)
+	}
+	config["permission"] = map[string]any{agents.PrivateToolServer + "_leave_private_mode": "ask"}
+	encoded, err := json.Marshal(config)
+	if err != nil {
+		return err
+	}
+	command.Env = agents.WithEnvironment(command.Env, map[string]string{
+		"OPENCODE_CONFIG_CONTENT": string(encoded),
+		agents.PrivateSessionEnv:  tool.Token,
+	})
+	return nil
 }

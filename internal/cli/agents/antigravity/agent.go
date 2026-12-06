@@ -61,4 +61,5 @@ var Agent = agents.Agent{
 			return RemoveSetup(home, os.Getenv("ZDOTDIR"))
 		},
 	},
+	LeavePrivate: LeavePrivate,
 }

@@ -327,6 +327,8 @@ export async function launch(agent: Agent, args: string[], options: {
     DARI_ROUTING_URL: hostedURL,
     // This computer's gateway, on a port of its own.
     DARI_GATEWAY_PORT: String(await gatewayPort()),
+    // The local engine a launch with --local or --private uses is the stand-in.
+    DARI_INFERENCE_PORT: new URL(model.url).port,
     // No agent updates itself mid-run.
     DISABLE_AUTOUPDATER: "1",
     OPENCODE_DISABLE_AUTOUPDATE: "1",

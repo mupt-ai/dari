@@ -64,6 +64,7 @@ var Agent = agents.Agent{
 		},
 		Sessions: agents.TranscriptFiles(parseCodexRollout, "rollout-*.jsonl"),
 	},
+	LeavePrivate: LeavePrivate,
 }
 
 // save writes Dari into config.toml, which Codex's app and CLI both read.

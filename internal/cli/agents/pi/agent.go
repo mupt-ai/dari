@@ -53,4 +53,5 @@ var Agent = agents.Agent{
 		},
 		Sessions: agents.TranscriptFiles(parsePiSession, "*.jsonl"),
 	},
+	LeavePrivate: LeavePrivate,
 }

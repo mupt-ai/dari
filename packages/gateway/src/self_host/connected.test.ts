@@ -1,14 +1,14 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { hostedConnectionFromEnv, hostedRouters } from "./connected.js";
 import { HostedSync } from "./hosted_sync.js";
 import { secretBoxFromEnv } from "./secret_box.js";
-import { anthropicReply, codexReply } from "./stub_gateway.js";
+import { anthropicReply, chatReply, codexReply } from "./stub_gateway.js";
 import { SubscriptionStore } from "./subscriptions/index.js";
 import { tokens } from "./subscriptions/test_support.js";
 
@@ -41,10 +41,12 @@ const HOSTED_REQUEST_ID = crypto.randomUUID();
 const providerBodies: string[] = [];
 const hostedCalls: HostedCall[] = [];
 const providerTokens: string[] = [];
+const localBodies: string[] = [];
 let stub: ReturnType<typeof Bun.serve>;
 let gateway: ReturnType<typeof Bun.spawn>;
 let baseUrl: string;
 let claudePlan: string;
+let privateSessions: string;
 // What hosted Dari answers a model it serves with instead, when set.
 let hostedRefusal: (() => Response) | null = null;
 
@@ -57,6 +59,10 @@ beforeAll(async () => {
         providerTokens.push((request.headers.get("authorization") ?? "").replace(/^Bearer /, ""));
         providerBodies.push(await request.text());
         return anthropicReply();
+      }
+      if (pathname === "/local/v1/chat/completions") {
+        localBodies.push(await request.text());
+        return chatReply("qwen");
       }
       if (pathname === "/chatgpt/responses") {
         providerTokens.push((request.headers.get("authorization") ?? "").replace(/^Bearer /, ""));
@@ -143,6 +149,14 @@ providers:
   chatgpt:
     baseUrl: http://127.0.0.1:${stub.port}/chatgpt
 `);
+  privateSessions = join(dir, "private-sessions");
+  mkdirSync(privateSessions);
+  // An engine on this computer, as a --local launch registers it.
+  const localModels = join(dir, "local-models");
+  mkdirSync(localModels);
+  writeFileSync(join(localModels, "launch.json"), JSON.stringify({
+    pid: process.pid, id: "local/qwen", baseUrl: `http://127.0.0.1:${stub.port}/local/v1`, contextWindow: 32768, maxOutputTokens: 4096,
+  }));
   const port = await freePort();
   gateway = Bun.spawn(["bun", join(import.meta.dir, "main.ts")], {
     env: {
@@ -155,6 +169,8 @@ providers:
       DARI_HOSTED_API_KEY: HOSTED_KEY,
       DARI_GATEWAY_ID: "gw_test",
       DARI_GATEWAY_NAME: "test-mac",
+      DARI_GATEWAY_LOCAL_MODELS: localModels,
+      DARI_GATEWAY_PRIVATE_SESSIONS: privateSessions,
       PORT: String(port),
     },
     stdout: "pipe",
@@ -561,6 +577,56 @@ test("drops a plan whose account was connected on Dari after it was connected he
   await waitFor(() => store.get(moved.id) === null);
   sync.stop();
   expect(store.list().map((plan) => plan.id)).toEqual([earlier.id, sameEmail.id]);
+});
+
+test("a private session stays on its local model and this computer until the user lets it leave, and private after", async () => {
+  const token = randomBytes(16).toString("hex");
+  const session = join(privateSessions, `${token}.json`);
+  const write = (escalated: boolean) => writeFileSync(session, JSON.stringify({
+    model: "dari/model/local/qwen", escalateTo: `dari/model/${OPUS}`, escalated, pid: process.pid,
+  }));
+  const call = (path: string, model: string) => fetch(`${baseUrl}/private/${token}/rtr_1/v1/${path}`, {
+    method: "POST",
+    headers: { "x-api-key": "local-key", "anthropic-version": "2023-06-01", "content-type": "application/json" },
+    body: JSON.stringify({ model, max_tokens: 16, messages: [{ role: "user", content: "hi" }] }),
+  });
+  const servedByHosted = () => hosted("/rtr_1/v1/messages").length;
+  write(false);
+
+  // Whatever it names, the engine here serves it.
+  const before = servedByHosted();
+  const confined = await call("messages", `dari/model/${OPUS}`);
+  expect(confined.status).toBe(200);
+  expect(confined.headers.get("x-dari-private")).toBe("true");
+  expect(localBodies.length).toBe(1);
+  expect(servedByHosted()).toBe(before);
+  // Nor does a Gemini API call, which names its model in its path.
+  const geminiAtHosted = () => hostedCalls.filter((call) => call.path.includes("/v1beta/")).length;
+  const geminiBefore = geminiAtHosted();
+  const gemini = await fetch(`${baseUrl}/private/${token}/rtr_1/v1beta/models/${encodeURIComponent(`dari/model/${OPUS}`)}:generateContent`, {
+    method: "POST",
+    headers: { authorization: "Bearer local-key", "content-type": "application/json" },
+    body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "hi" }] }] }),
+  });
+  expect(gemini.status).toBe(200);
+  expect(localBodies.length).toBe(2);
+  expect(geminiAtHosted()).toBe(geminiBefore);
+  // Nothing else reaches hosted Dari.
+  const report = await call("dari/git-events", `dari/model/${OPUS}`);
+  expect(report.status).toBe(403);
+  expect(hosted("/rtr_1/v1/dari/git-events").length).toBe(1);
+
+  // Let out, its own model is served on the one it would have started on.
+  write(true);
+  const escalated = await call("messages", "dari/model/local/qwen");
+  expect(escalated.status).toBe(200);
+  expect(servedByHosted()).toBe(before + 1);
+  expect(hosted("/rtr_1/v1/messages").at(-1)!.body).toContain(OPUS);
+  expect(hosted("/rtr_1/v1/messages").at(-1)!.headers).toMatchObject({ "x-dari-private": "true" });
+
+  // Its launch gone, it serves nothing.
+  rmSync(session);
+  expect((await call("messages", "dari/model/local/qwen")).status).toBe(403);
 });
 
 test("a connected gateway needs its id and encryption key", () => {

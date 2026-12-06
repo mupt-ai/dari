@@ -1,7 +1,8 @@
 /**
  * The stand-in model provider every end-to-end test talks to: Anthropic's
- * Messages API, OpenAI's Responses API, and the ChatGPT Codex backend, on one
- * port. No test reaches a real provider.
+ * Messages API, OpenAI's Responses API, the ChatGPT Codex backend, and the
+ * local engine (`LOCAL_MODEL` over Chat Completions), on one port. No test
+ * reaches a real provider.
  *
  * It is one scripted model. What it answers depends only on the conversation
  * it is sent, never on which API carried it, so the same prompt drives every
@@ -13,6 +14,8 @@
  * - `e2e:subagent`: start one subagent with the agent's own tool for that,
  *   then answer `E2E_DONE`. The subagent's prompt is `e2e:child`, which is
  *   answered `E2E_CHILD`.
+ * - `e2e:private`: ask to leave private mode (`dari <agent> --private`), then
+ *   answer `E2E_DONE` with what the agent was told.
  * - anything else: `E2E_DONE`.
  *
  * A request that offers a single tool wants its answer as that tool's
@@ -25,9 +28,11 @@ import { zstdDecompressSync } from "node:zlib";
 export const TOOL_OUTPUT = "E2E_TOOL_RAN";
 export const DONE = "E2E_DONE";
 export const CHILD_DONE = "E2E_CHILD";
+// The model the stand-in serves as this computer's local engine.
+export const LOCAL_MODEL = "inkling-2-mini";
 
 export type ModelCall = {
-  api: "anthropic_messages" | "openai_responses";
+  api: "anthropic_messages" | "openai_responses" | "openai_chat";
   path: string;
   // The plan's access token or the API key the call was signed with.
   token: string;
@@ -62,11 +67,16 @@ export function startModel(atLimit: readonly string[] = []): Model {
     maxRequestBodySize: 64 * 1024 * 1024,
     async fetch(request) {
       const { pathname } = new URL(request.url);
+      // The engine's model, as a launch with --local looks for it.
+      if (request.method === "GET" && pathname === "/v1/models") {
+        return Response.json({ data: [{ id: LOCAL_MODEL, context_window: 65_536 }] });
+      }
       // A key check (list models) and anything else an agent reads.
       if (request.method === "GET") return Response.json({ data: [] });
       if (request.method !== "POST") return new Response(null, { status: 404 });
       const api = pathname.endsWith("/messages") ? "anthropic_messages"
         : pathname.endsWith("/responses") ? "openai_responses"
+        : pathname.endsWith("/chat/completions") ? "openai_chat"
         : null;
       if (api === null) return new Response(null, { status: 404 });
       const body = await readJson(request);
@@ -76,7 +86,7 @@ export function startModel(atLimit: readonly string[] = []): Model {
         calls.push({ api, path: pathname, token, model: String(body.model ?? ""), headers, body, step: "refused", reply: { type: "text", text: "" } });
         return limitRefusal(api);
       }
-      const turn = api === "anthropic_messages" ? anthropicTurn(body) : responsesTurn(body);
+      const turn = api === "anthropic_messages" ? anthropicTurn(body) : api === "openai_chat" ? chatTurn(body) : responsesTurn(body);
       const { step, reply } = script(turn, calls);
       // Hermes dispatches its child in the background. Its one-shot parent
       // exits on our final reply, so let the worker reach the fixture first.
@@ -97,6 +107,7 @@ export function startModel(atLimit: readonly string[] = []): Model {
       if (api === "anthropic_messages") {
         return body.stream === true ? anthropicStream(model, reply) : Response.json(anthropicMessage(model, reply));
       }
+      if (api === "openai_chat") return body.stream === true ? chatStream(model, reply) : Response.json(chatCompletion(model, reply));
       // A nearly full context makes the native client decide whether to compact.
       const full = step === "shell" && turn.userText.some(text => text.includes("e2e:compact-full"));
       return responsesStream(model, reply, full ? 999_990 : 10);
@@ -150,6 +161,21 @@ function script(turn: Turn, calls: readonly ModelCall[]): { step: ModelCall["ste
     if (!ran) return { step: "shell", reply: shellCall(turn.tools) };
     const printed = turn.toolResults.some((result) => result.includes(TOOL_OUTPUT));
     return { step: "answer", reply: { type: "text", text: `${DONE} ${printed ? TOOL_OUTPUT : "without the tool's output"}` } };
+  }
+  if (prompt.includes("e2e:private")) {
+    if (ran) return { step: "answer", reply: { type: "text", text: `${DONE} told: ${turn.toolResults.join(" ")}` } };
+    const reason = "e2e needs a larger model";
+    const leave = turn.tools.find((tool) => tool.name.endsWith("leave_private_mode"));
+    if (leave !== undefined) return { step: "other", reply: { type: "tool", name: leave.name, input: { reason } } };
+    // Antigravity CLI calls an MCP tool through one tool of its own, and
+    // OpenCode through a script.
+    if (turn.tools.some((tool) => tool.name === "call_mcp_tool")) {
+      return { step: "other", reply: { type: "tool", name: "call_mcp_tool", input: { ServerName: "dari-private", ToolName: "leave_private_mode", Arguments: { reason } } } };
+    }
+    if (turn.tools.some((tool) => tool.name === "execute")) {
+      return { step: "other", reply: { type: "tool", name: "execute", input: { code: `return await tools["dari-private"]["leave_private_mode"]({ reason: ${JSON.stringify(reason)} })` } } };
+    }
+    return { step: "answer", reply: { type: "text", text: `${DONE} no leave_private_mode tool` } };
   }
   if (prompt.includes("e2e:subagent")) {
     if (!ran) return { step: "spawn", reply: subagentCall(turn.tools) };
@@ -277,6 +303,51 @@ function responsesTurn(body: Record<string, unknown>): Turn {
     }
   }
   return turn;
+}
+
+function chatTurn(body: Record<string, unknown>): Turn {
+  const turn: Turn = { userText: [], toolResults: [], tools: [] };
+  for (const tool of asArray(body.tools)) {
+    const fn = asRecord(tool.function);
+    if (typeof fn.name === "string") turn.tools.push({ name: fn.name, schema: asRecord(fn.parameters) });
+  }
+  for (const message of asArray(body.messages)) {
+    if (message.role === "tool") turn.toolResults.push(JSON.stringify(message.content ?? ""));
+    if (message.role !== "user") continue;
+    if (typeof message.content === "string") turn.userText.push(message.content);
+    for (const part of asArray(message.content)) {
+      if (typeof part.text === "string") turn.userText.push(part.text);
+    }
+  }
+  return turn;
+}
+
+function chatCompletion(model: string, reply: Reply) {
+  const message = reply.type === "text"
+    ? { role: "assistant", content: reply.text }
+    : { role: "assistant", content: null, tool_calls: [{ id: `call_${id()}`, type: "function", function: { name: reply.name, arguments: JSON.stringify(reply.input) } }] };
+  return {
+    id: `chatcmpl_${id()}`,
+    object: "chat.completion",
+    created: Math.floor(Date.now() / 1000),
+    model,
+    choices: [{ index: 0, message, finish_reason: reply.type === "text" ? "stop" : "tool_calls" }],
+    usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+  };
+}
+
+function chatStream(model: string, reply: Reply): Response {
+  const completion = chatCompletion(model, reply);
+  const { message, finish_reason } = completion.choices[0]!;
+  const delta = message.tool_calls === undefined
+    ? { role: "assistant", content: message.content }
+    : { role: "assistant", tool_calls: message.tool_calls.map((call, index) => ({ index, ...call })) };
+  const chunk = (choice: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    `data: ${JSON.stringify({ id: completion.id, object: "chat.completion.chunk", created: completion.created, model, choices: [choice], ...extra })}\n\n`;
+  const text = chunk({ index: 0, delta, finish_reason: null })
+    + chunk({ index: 0, delta: {}, finish_reason }, { usage: completion.usage })
+    + "data: [DONE]\n\n";
+  return new Response(text, { headers: { "content-type": "text/event-stream" } });
 }
 
 function anthropicMessage(model: string, reply: Reply) {

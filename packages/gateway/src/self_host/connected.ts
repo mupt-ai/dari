@@ -13,6 +13,7 @@ import { parseGatewayConfig, type RouterConfig } from "./config.js";
 import type { HostedSync } from "./hosted_sync.js";
 import type { PrivateMode } from "./private_mode.js";
 import { createSelfHostedPlatform } from "./platform.js";
+import { privateSessionPath, privateSessionRequest, readPrivateSession } from "./private_sessions.js";
 import { gatewayKeyIndex, resolveSelfHostedRouter } from "./resolve.js";
 
 /**
@@ -37,6 +38,9 @@ import { gatewayKeyIndex, resolveSelfHostedRouter } from "./resolve.js";
  * - In private mode (private_mode.ts) every request is private
  *   (PRIVATE_HEADER): none syncs, and hosted Dari keeps only what billing
  *   needs of those it serves.
+ * - A launch with --private (private_sessions.ts) is served on its local model
+ *   alone until the user lets its agent leave private mode, and stays out of
+ *   Activity after.
  */
 export type HostedConnection = {
   // The hosted routing service, e.g. https://routing.dari.dev.
@@ -194,6 +198,8 @@ export function connectedHandler(deps: {
   hosted: HostedConnection;
   hostedRouter: HostedRouters;
   privateMode: PrivateMode;
+  // The directory of launches with --private (private_sessions.ts).
+  privateSessions?: string;
   fetch: typeof fetch;
 }): (request: Request) => Promise<Response> {
   return async (request) => {
@@ -202,14 +208,19 @@ export function connectedHandler(deps: {
       headers.set(PRIVATE_HEADER, "true");
       request = new Request(request, { headers });
     }
-    const { pathname } = new URL(request.url);
-    if (pathname === "/healthz" || pathname === "/health" || pathname === "/api/hello") {
+    const url = new URL(request.url);
+    if (url.pathname === "/healthz" || url.pathname === "/health" || url.pathname === "/api/hello") {
       return await deps.gateway(request);
     }
+    const session = privateSessionPath(url.pathname);
+    const pathname = session?.rest ?? url.pathname;
     const gemini = GEMINI_CALL.test(pathname);
     // Claude Code and Gemini API clients read errors in their own APIs'
     // shapes, as the gateway answers them.
     const fail = MESSAGES_CALL.test(pathname) ? anthropicErrorResponse : gemini ? geminiErrorResponse : errorResponse;
+    // A private session that has not left private mode reaches nothing
+    // beyond this computer.
+    let confined = false;
     try {
       const anthropic = !request.headers.has("authorization") && request.headers.has("x-api-key");
       const key = gemini ? geminiToken(request.headers)
@@ -217,13 +228,21 @@ export function connectedHandler(deps: {
       if (gatewayKeyIndex(deps.gatewayKeys, key) === null) {
         throw new HttpError(401, "Missing or invalid gateway key.", "authentication_error");
       }
+      if (session !== null) {
+        const state = readPrivateSession(deps.privateSessions, session.token);
+        confined = !state.escalated;
+        if (confined && !LOCAL_CALL.test(pathname) && !gemini) {
+          throw new HttpError(403, "A private session reaches nothing beyond this computer until you let it leave private mode.", "permission_denied");
+        }
+        request = await privateSessionRequest(request, state, session.rest);
+      }
     } catch (error) {
       return fail(error);
     }
     if (!LOCAL_CALL.test(pathname) && !gemini) return await forward(request, deps, fail);
     // Custom routing rules run only on hosted Dari: it serves those routers'
     // calls whole.
-    if (request.method === "POST" && await usesCustomRules(deps.hostedRouter, pathname)) {
+    if (request.method === "POST" && !confined && await usesCustomRules(deps.hostedRouter, pathname)) {
       return await forward(request, deps, fail);
     }
     return await deps.gateway(request);

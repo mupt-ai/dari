@@ -53,21 +53,62 @@ test("the plans listing gives each plan's computer and quota windows", async () 
       accountEmail: "me@example.test",
       unavailableUntil: null,
       usage: [{ minutes: 300, utilization: 0.58, resetsAt: "2026-12-05T00:00:00.000Z" }],
+      lastUsedAt: "2026-12-04T23:10:00.000Z",
       device: { id: "dev_1", name: "Work Mac", online: true },
     }],
+    approval: { keyProviders: [{ id: "openrouter", name: "OpenRouter" }] },
   };
   const response = await handleLinkRequest(
     new Request("http://gateway.test/v1/link/plans", { headers: { authorization: "Bearer key" } }),
     { link } as unknown as GatewayPlatform,
   );
-  const { plans } = await response.json() as { plans: Array<Record<string, unknown>> };
+  const { plans, key_providers } = await response.json() as { plans: Array<Record<string, unknown>>; key_providers: unknown };
   expect(plans[0]).toMatchObject({
     id: "cred_1",
     kind: "anthropic_claude_code",
     device: { id: "dev_1", name: "Work Mac", online: true },
     unavailable_until: null,
     usage: [{ window_minutes: 300, utilization: 0.58, resets_at: "2026-12-05T00:00:00.000Z" }],
+    last_used_at: "2026-12-04T23:10:00.000Z",
   });
+  expect(key_providers).toEqual([{ id: "openrouter", name: "OpenRouter" }]);
+});
+
+test("the user adds an API key, which comes back as their plans list it", async () => {
+  const added: unknown[] = [];
+  const link = {
+    addKey: async (request: { provider: string; key: string }) => {
+      added.push(request);
+      return {
+        id: "cred_key",
+        provider: "api_key",
+        apiKeyProvider: request.provider,
+        name: "OpenRouter",
+        label: "Key ending 1234",
+        accountEmail: null,
+        unavailableUntil: null,
+        usage: [],
+        lastUsedAt: null,
+      };
+    },
+  };
+  const add = (body: unknown) => handleLinkRequest(
+    new Request("http://gateway.test/v1/link/plans", {
+      method: "POST",
+      headers: { authorization: "Bearer key" },
+      body: JSON.stringify(body),
+    }),
+    { link } as unknown as GatewayPlatform,
+  );
+
+  const response = await add({ provider: "openrouter", api_key: " sk-or-1234 " });
+  expect(response.status).toBe(201);
+  expect(await response.json()).toMatchObject({ id: "cred_key", kind: "api_key", provider: "openrouter", plan: "OpenRouter API Key" });
+  expect(added).toEqual([{ apiKey: "key", provider: "openrouter", key: "sk-or-1234" }]);
+
+  expect((await add({ provider: "openrouter", api_key: "  " })).status).toBe(400);
+  expect((await add({ api_key: "sk" })).status).toBe(400);
+  expect(added).toHaveLength(1);
 });
 
 test("the user lists their computers and names one", async () => {

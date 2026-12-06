@@ -195,6 +195,12 @@ export type LinkPlatform = {
    */
   removePlan(request: { apiKey: string; credentialId: string }): Promise<boolean>;
   /**
+   * Add the user's API key for one of `approval.keyProviders`, as the
+   * approval page does; the key as the user's plans list it. Throws
+   * HttpError(400) for another provider or a key the provider refuses.
+   */
+  addKey(request: { apiKey: string; provider: string; key: string }): Promise<LinkSubscription>;
+  /**
    * A personal endpoint: a grant the user makes for themselves on their chosen
    * plans and keys, and its key, returned this once, which an app that takes
    * the user's own key calls with. Throws HttpError(400) for a plan or key the
@@ -512,6 +518,8 @@ export type LinkSubscription = {
   unavailableUntil: string | null;
   // Quota windows the plan last reported, shortest first; empty when unknown.
   usage: LinkUsageWindow[];
+  // When it last served a request, to the minute; null when it never has.
+  lastUsedAt: string | null;
   // Set for a plan that lives on one of the user's computers: served only
   // while that computer is online.
   device?: LinkDevice;

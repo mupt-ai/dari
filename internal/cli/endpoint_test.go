@@ -33,6 +33,9 @@ func endpointTestServer(t *testing.T, bodies map[string]map[string]any) *httptes
 			_, _ = w.Write([]byte(endpointGrantsJSON))
 		case "POST /v1/link/endpoints":
 			_, _ = w.Write([]byte(`{"grant":{"id":"lgr_new"},"key":"dlk_key_personal"}`))
+		case "POST /v1/link/plans":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"cred_or","kind":"api_key","provider":"openrouter","plan":"OpenRouter API Key"}`))
 		case "DELETE /v1/link/plans/cred_key":
 			_, _ = w.Write([]byte(`{"id":"cred_key","removed":true}`))
 		case "PUT /v1/link/devices/gw_1":
@@ -133,6 +136,17 @@ func TestEndpointPlansRemoveDeletesTheKey(t *testing.T) {
 	srv := endpointTestServer(t, map[string]map[string]any{})
 	if out := runEndpointCmd(t, srv, "plans", "remove", "cred_key"); !strings.Contains(out, "Removed cred_key") {
 		t.Fatalf("output = %q", out)
+	}
+}
+
+func TestEndpointPlansAddKeySendsTheKey(t *testing.T) {
+	bodies := map[string]map[string]any{}
+	srv := endpointTestServer(t, bodies)
+	if out := runEndpointCmd(t, srv, "plans", "add-key", "openrouter", "sk-or-1234"); !strings.Contains(out, "Added OpenRouter API Key cred_or") {
+		t.Fatalf("output = %q", out)
+	}
+	if got, want := bodies["POST /v1/link/plans"], map[string]any{"provider": "openrouter", "api_key": "sk-or-1234"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("body = %#v, want %#v", got, want)
 	}
 }
 

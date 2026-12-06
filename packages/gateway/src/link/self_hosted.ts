@@ -211,6 +211,7 @@ function linkKey(key: LinkApiKey): LinkSubscription {
     accountEmail: null,
     unavailableUntil: null,
     usage: [],
+    lastUsedAt: null,
   };
 }
 
@@ -240,5 +241,6 @@ function linkSubscription(credential: SubscriptionCredential): LinkSubscription 
       utilization: window.utilization,
       resetsAt: window.resetsAt.toISOString(),
     })),
+    lastUsedAt: credential.lastUsedAt?.toISOString() ?? null,
   };
 }

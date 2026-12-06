@@ -27,7 +27,9 @@
                                  five hours and per week
    - PUT  /v1/link/grants/{id}/limits  the user sets the most the grant may
                                  spend on each of its plans and keys a month
-   - GET  /v1/link/plans         the plans and keys the user can grant
+   - GET  /v1/link/plans         the plans and keys the user can grant, and
+                                 whose API key they can add
+   - POST /v1/link/plans         the user adds an API key
    - DELETE /v1/link/plans/{id}  the user removes an API key; every grant
                                  stops sharing it, and one left with nothing ends
    - GET  /v1/link/devices       the user's computers, which hold their plans
@@ -344,6 +346,7 @@ function planBody(plan: LinkSubscription) {
     plan: keyFor === undefined ? SUBSCRIPTION_PLAN_LABELS[kind] ?? kind : `${plan.name} API Key`,
     label: planLabel(plan),
     account_email: plan.accountEmail,
+    last_used_at: plan.lastUsedAt,
     ...deviceBody(plan),
     ...usageBody(plan),
   };
@@ -400,7 +403,20 @@ async function manage(link: LinkPlatform, request: Request, pathname: string): P
       return Response.json({ grants: (await link.grants(apiKey)).map(managedGrantBody) });
     }
     if (pathname === "/v1/link/plans" && request.method === "GET") {
-      return Response.json({ plans: (await link.plans(apiKey)).map(planBody) });
+      return Response.json({
+        plans: (await link.plans(apiKey)).map(planBody),
+        // Whose API key the user can add.
+        key_providers: link.approval.keyProviders,
+      });
+    }
+    if (pathname === "/v1/link/plans" && request.method === "POST") {
+      const body = (await parseJsonRequest(request)) as Record<string, unknown> | null;
+      if (typeof body?.provider !== "string") {
+        throw new HttpError(400, "provider must be one of key_providers.", "invalid_request_error", "provider");
+      }
+      const key = typeof body.api_key === "string" ? body.api_key.trim() : "";
+      if (!key) throw new HttpError(400, "api_key must be the provider's API key.", "invalid_request_error", "api_key");
+      return Response.json(planBody(await link.addKey({ apiKey, provider: body.provider, key })), { status: 201 });
     }
     const planRoute = PLAN_ROUTE.exec(pathname);
     if (planRoute !== null && request.method === "DELETE") {

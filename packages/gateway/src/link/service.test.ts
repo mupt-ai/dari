@@ -21,6 +21,7 @@ const plan = (id: string, provider: string, apiKeyProvider?: string): LinkSubscr
   accountEmail: null,
   unavailableUntil: null,
   usage: [],
+  lastUsedAt: null,
 });
 
 // A platform whose one user, behind `KEY`, has an OpenAI and an Anthropic key,
@@ -48,6 +49,11 @@ function platform() {
     },
     async plansWithIds(ids: readonly string[]) {
       return PLANS.filter((entry) => ids.includes(entry.id));
+    },
+    keyProviders: [{ id: "openrouter", name: "OpenRouter" }],
+    async addKey(subject: string, provider: string) {
+      PLANS.push(plan(`key_${provider}`, "api_key", provider));
+      return { subject, credentialId: `key_${provider}` };
     },
     async removePlan(_subject: string, credentialId: string) {
       const at = PLANS.findIndex((entry) => entry.id === credentialId);
@@ -153,6 +159,17 @@ test("removing a key leaves every grant that shared it, and ends a grant left wi
   // Gone is gone, and someone else's key is not theirs to remove.
   expect(await link.removePlan({ apiKey: KEY, credentialId: "key_openai" })).toBe(false);
   expect(await codeOf(() => link.removePlan({ apiKey: "other", credentialId: "key_anthropic" }))).toBe("authentication_error");
+});
+
+test("the user adds an API key for a provider Link offers keys for", async () => {
+  const { link } = platform();
+
+  const added = await link.addKey({ apiKey: KEY, provider: "openrouter", key: "sk-or-1" });
+  expect(added).toMatchObject({ id: "key_openrouter", apiKeyProvider: "openrouter" });
+  expect((await link.plans(KEY)).map((entry) => entry.id)).toContain("key_openrouter");
+
+  expect(await codeOf(() => link.addKey({ apiKey: KEY, provider: "nobody", key: "x" }))).toBe("invalid_request_error");
+  expect(await codeOf(() => link.addKey({ apiKey: "other", provider: "openrouter", key: "x" }))).toBe("authentication_error");
 });
 
 test("an endpoint takes only the user's own keys, and limits only on them", async () => {

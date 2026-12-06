@@ -67,6 +67,7 @@ describe("a computer on the relay", () => {
       account_email: "ada@example.com",
       unavailable_until: null,
       usage: [],
+      last_used_at: null,
     }]);
   });
 
@@ -80,6 +81,16 @@ describe("a computer on the relay", () => {
     await relay.until(() => relay.frames.some((frame) => frame.type === "ping"));
 
     expect(relay.frames.filter((frame) => frame.type === "plans").length).toBe(before + 1);
+  });
+
+  test("reports when a plan last served, to the minute", async () => {
+    const { relay, subscriptions, plan } = computer();
+    await relay.until(() => relay.plans());
+
+    subscriptions.touch(plan.id, new Date("2026-12-05T18:42:37.250Z"));
+    await relay.until(() => relay.plans()?.[0]?.last_used_at !== null);
+
+    expect(relay.plans()?.[0]?.last_used_at).toBe("2026-12-05T18:42:00.000Z");
   });
 
   test("reconnects with the same credential after the relay drops it, and stops when it is revoked", async () => {

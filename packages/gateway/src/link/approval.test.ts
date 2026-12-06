@@ -640,6 +640,7 @@ const claudeOnMacbook = (device: LinkDevice): LinkSubscription => ({
   accountEmail: "ada@example.com",
   unavailableUntil: null,
   usage: [],
+  lastUsedAt: null,
   device,
 });
 

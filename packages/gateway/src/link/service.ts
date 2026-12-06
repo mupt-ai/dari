@@ -487,6 +487,16 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
       }
       return await removePlan(subject, credentialId);
     },
+    async addKey({ apiKey, provider, key }) {
+      const subject = await endpointOwner(apiKey);
+      if (!users.keyProviders.some((candidate) => candidate.id === provider)) {
+        throw new HttpError(400, `No API keys for ${provider}; key_providers lists those there are.`, "invalid_request_error", "provider");
+      }
+      const { credentialId } = await users.addKey(subject, provider, key);
+      const added = (await users.plans(subject)).find((plan) => plan.id === credentialId);
+      if (added === undefined) throw new Error(`Added API key ${credentialId} is not among the user's plans.`);
+      return added;
+    },
     async createEndpoint({ apiKey, name, credentialIds, limits }) {
       const subject = await endpointOwner(apiKey);
       const granted = await ownedCredentials(subject, credentialIds, limits);

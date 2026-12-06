@@ -137,6 +137,23 @@ func newEndpointPlansCmd(gf *globalFlags) *cobra.Command {
 		},
 	}
 	cmd.AddCommand(&cobra.Command{
+		Use:   "add-key <provider> <api-key>",
+		Short: "Add one of your API keys, for a provider `dari endpoint plans` lists under key_providers",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var added struct {
+				ID   string `json:"id"`
+				Plan string `json:"plan"`
+			}
+			body := map[string]string{"provider": args[0], "api_key": args[1]}
+			if err := linkRequest(cmd, gf, http.MethodPost, "/v1/link/plans", body, &added); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Added %s %s\n", added.Plan, added.ID)
+			return nil
+		},
+	})
+	cmd.AddCommand(&cobra.Command{
 		Use:   "remove <plan_id>",
 		Short: "Remove a plan or API key; endpoints and apps stop using it",
 		Args:  cobra.ExactArgs(1),

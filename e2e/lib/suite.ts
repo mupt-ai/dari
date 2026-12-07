@@ -61,7 +61,13 @@ export type AgentSpec = {
   // `args` replaces `args(prompt)` for an agent whose permission flag would
   // let it approve leaving private mode itself (agy).
   private?: { model: string; reachesTool: boolean; args?: (prompt: string) => string[] };
+  // The `dari <agent>` arguments that run one prompt on `model`, a
+  // `dari/model/<id>`, at thinking level `level`, picked the agent's own way.
+  effort?: { args(prompt: string, model: string, level: string): string[] };
 };
+
+// A thinking level no model in the stack is served at by default.
+export const PICKED_EFFORT = "high";
 
 const TIMEOUT_MS = 180_000;
 
@@ -112,6 +118,20 @@ export function agentSuite(spec: AgentSpec): void {
       const turn = session.calls.filter((call) => call.step === "shell" || call.step === "answer");
       expect(turn.map((call) => call.step)).toEqual(["shell", "answer"]);
       for (const call of turn) expect(call.token).toBe(spec.onPlan.token);
+    }, TIMEOUT_MS);
+  }
+
+  const effort = spec.effort;
+  if (effort) {
+    // On a model the user picked, the thinking level they picked is the one
+    // it is served at, and the one the status line shows.
+    test.concurrent(`${spec.agent} serves a dari/model/<id> at the thinking level picked for it`, async () => {
+      const model = `dari/model/${spec.onPlan.model}`;
+      const session = await launch(spec.agent, effort.args("e2e:tool", model, PICKED_EFFORT), { model: spec.onPlan.model });
+      expectAnswer(session, `${DONE} ${TOOL_OUTPUT}`);
+      const turn = session.calls.filter((call) => call.step === "shell" || call.step === "answer");
+      expect(turn.map((call) => [call.step, call.effort])).toEqual([["shell", PICKED_EFFORT], ["answer", PICKED_EFFORT]]);
+      if (spec.agent === "claude") expect(session.statusLine?.text).toStartWith(`${spec.onPlan.model} · ${PICKED_EFFORT} · `);
     }, TIMEOUT_MS);
   }
 

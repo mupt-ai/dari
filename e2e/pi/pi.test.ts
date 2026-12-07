@@ -10,6 +10,7 @@ agentSuite({
   args: (prompt) => ["-p", prompt],
   withModel: (prompt, model) => ["--model", model, "-p", prompt],
   onPlan: { model: ON_PLAN_GPT, token: CHATGPT_PLAN_TOKEN },
+  effort: { args: (prompt, model, level) => ["--model", model, "--thinking", level, "-p", prompt] },
   modelPick: {
     file: ".pi/agent/settings.json",
     own: JSON.stringify({ defaultProvider: "anthropic", defaultModel: "claude-sonnet-5-5" }),

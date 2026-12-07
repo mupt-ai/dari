@@ -22,6 +22,10 @@ agentSuite({
   withModel: (prompt, model) => ["exec", "--skip-git-repo-check", "--sandbox", "danger-full-access", "-m", model, prompt],
   onPlan: { model: ON_PLAN_GPT, token: CHATGPT_PLAN_TOKEN },
   subagentType: "thread_spawn",
+  effort: {
+    args: (prompt, model, level) => ["exec", "--skip-git-repo-check", "--sandbox", "danger-full-access",
+      "-m", model, "-c", `model_reasoning_effort="${level}"`, prompt],
+  },
   modelPick: {
     file: ".codex/config.toml",
     own: 'model = "gpt-6.2-sol"\n',

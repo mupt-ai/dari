@@ -29,7 +29,7 @@
  */
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -93,7 +93,7 @@ export type Session = {
   /** The headers of each request hosted Dari was asked to serve. */
   dariRequests: Array<Record<string, string>>;
   /**
-   * Claude Code's status line after the session, as Dari renders it in the
+   * Claude Code's status line after its latest session, as Dari renders it in the
    * environment Claude Code runs commands in, and where the Activity link at
    * its end opens: the request this computer uploaded under that ID, the one
    * hosted Dari served under it, or nothing. Null for other agents, and when
@@ -472,8 +472,7 @@ export async function launch(agent: Agent, args: string[], options: {
       ...uploads.map(uploadedStep),
       ...await dariActivity(dariGateway.url),
     ];
-    // The driven session left a transcript too; the status line is one's.
-    const statusLine = agent === "claude" && !options.drive ? await claudeStatusLine(dari, home, uploads, dariGateway.url) : null;
+    const statusLine = agent === "claude" ? await claudeStatusLine(dari, home, uploads, dariGateway.url) : null;
     return { exitCode, stdout, stderr, calls: model.calls, activity, dariRequests, statusLine, files };
   } finally {
     stopGateway(gatewayDir);
@@ -492,7 +491,7 @@ function shown(written: string): string {
 }
 
 // Claude Code's status line: Dari's status command, run as Claude Code runs it
-// (in its environment, given the session's transcript), and where the
+// (in its environment, given the latest session's transcript), and where the
 // Activity link it ends with opens.
 async function claudeStatusLine(
   dari: string,
@@ -508,11 +507,13 @@ async function claudeStatusLine(
   } catch {
     return null;
   }
-  const transcripts = [...new Bun.Glob(".claude/projects/*/*.jsonl").scanSync({ cwd: home, absolute: true, dot: true })];
-  if (transcripts.length !== 1) throw new Error(`Expected one Claude Code session transcript, found ${transcripts.length}`);
+  // A session a person drove leaves a transcript before the launch's.
+  const transcript = [...new Bun.Glob(".claude/projects/*/*.jsonl").scanSync({ cwd: home, absolute: true, dot: true })]
+    .sort((a, b) => statSync(a).mtimeMs - statSync(b).mtimeMs).at(-1);
+  if (transcript === undefined) throw new Error("Claude Code left no session transcript");
   const status = Bun.spawn([dari, "agent-status", "--claude"], {
     env: agentEnv,
-    stdin: new TextEncoder().encode(JSON.stringify({ transcript_path: transcripts[0] })),
+    stdin: new TextEncoder().encode(JSON.stringify({ transcript_path: transcript })),
     stdout: "pipe",
   });
   const text = (await new Response(status.stdout).text()).split("\n")[0]!.trim();

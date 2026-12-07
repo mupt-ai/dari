@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { DONE } from "../lib/model.ts";
-import { agentSuite, expectAnswer } from "../lib/suite.ts";
+import { agentSuite, expectAnswer, PICKED_EFFORT } from "../lib/suite.ts";
 import { CHATGPT_PLAN_TOKEN, launch, ON_DARI_GPT, ON_PLAN_GPT } from "../lib/stack.ts";
 
 agentSuite({
@@ -25,4 +25,25 @@ test.concurrent("opencode's session title is background work, not a turn", async
   expect(titles[0]!.requestClass).toBe("auxiliary");
   // Background work never goes to the selector: the turn alone was routed.
   expect(session.activity.filter((step) => step.model === ON_PLAN_GPT).map((step) => step.requestClass)).toEqual(["main"]);
+}, 180_000);
+
+// OpenCode picks a model's thinking level, its variant, only on its screen
+// (Ctrl+T), and `opencode run` does not use it.
+test.concurrent("opencode serves a dari/model/<id> at the variant picked for it", async () => {
+  const model = `dari/model/${ON_PLAN_GPT}`;
+  const session = await launch("opencode", ["--version"], {
+    model: ON_PLAN_GPT,
+    // On the model and variant, as a /models pick and Ctrl+T leave OpenCode.
+    seed: () => ({ ".local/state/opencode/model.json": JSON.stringify({ recent: [{ providerID: "dari", modelID: model.slice("dari/".length) }], variant: { [model]: PICKED_EFFORT } }) }),
+    drive: {
+      args: [],
+      steps: [
+        { after: `·${PICKED_EFFORT}`, type: ["e2e:tool", "\r"] },
+        { after: DONE, type: "\x03" },
+      ],
+    },
+  });
+  expect(session.exitCode).toBe(0);
+  const turn = session.calls.filter((call) => call.step === "shell" || call.step === "answer");
+  expect(turn.map((call) => [call.step, call.effort])).toEqual([["shell", PICKED_EFFORT], ["answer", PICKED_EFFORT]]);
 }, 180_000);

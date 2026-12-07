@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 
 import { DONE } from "../lib/model.ts";
 import { launch, ON_PLAN_GPT } from "../lib/stack.ts";
-import { expectAnswer } from "../lib/suite.ts";
+import { expectAnswer, PICKED_EFFORT } from "../lib/suite.ts";
 
 test.concurrent("hermes setup routes a native session into Activity", async () => {
   const session = await launch("hermes", ["chat", "-Q", "-q", "hello"], { model: ON_PLAN_GPT });
@@ -31,4 +31,15 @@ test("hermes records a scheduled job as workflow activity", async () => {
   });
   expect(session.exitCode).toBe(0);
   expect(session.activity.find(step => step.requestClass === "workflow")?.session).toBeTruthy();
+}, 180_000);
+
+// Hermes takes the thinking level from its config, where `/reasoning` saves it.
+test.concurrent("hermes serves a dari/model/<id> at the thinking level picked for it", async () => {
+  const model = `dari/model/${ON_PLAN_GPT}`;
+  const session = await launch("hermes", ["chat", "-Q", "-m", model, "-q", "hello"], {
+    model: ON_PLAN_GPT,
+    seed: () => ({ ".hermes/config.yaml": `agent:\n  reasoning_effort: ${PICKED_EFFORT}\n` }),
+  });
+  expectAnswer(session, DONE);
+  expect(session.calls.map((call) => call.effort)).toEqual(session.calls.map(() => PICKED_EFFORT));
 }, 180_000);

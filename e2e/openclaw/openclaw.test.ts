@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 
 import { DONE } from "../lib/model.ts";
 import { launch, ON_PLAN_GPT } from "../lib/stack.ts";
-import { expectAnswer } from "../lib/suite.ts";
+import { expectAnswer, PICKED_EFFORT } from "../lib/suite.ts";
 
 test.concurrent("openclaw setup routes a native session into Activity", async () => {
   const session = await launch("openclaw", ["agent", "--local", "--agent", "main", "--message", "hello"], { model: ON_PLAN_GPT });
@@ -24,3 +24,13 @@ for (const [scope, requestClass] of [["cron", "workflow"], ["subagent", "subagen
     if (scope !== "heartbeat") expect(step?.agentId).toBeTruthy();
   }, 180_000);
 }
+
+// OpenClaw takes the thinking level from --thinking, or `/think` in a session.
+test.concurrent("openclaw serves a dari/model/<id> at the thinking level picked for it", async () => {
+  const model = `dari/model/${ON_PLAN_GPT}`;
+  const session = await launch("openclaw", ["agent", "--local", "--agent", "main", "--model", model, "--thinking", PICKED_EFFORT, "--message", "hello"], {
+    model: ON_PLAN_GPT,
+  });
+  expectAnswer(session, DONE);
+  expect(session.calls.map((call) => call.effort)).toEqual(session.calls.map(() => PICKED_EFFORT));
+}, 180_000);

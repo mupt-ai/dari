@@ -45,6 +45,8 @@ export type ModelCall = {
   // "refused" is a call turned away at the plan's usage limit.
   step: "shell" | "spawn" | "child" | "answer" | "other" | "refused";
   reply: Reply;
+  // The thinking level the call asks for, or null when it names none.
+  effort: string | null;
 };
 
 type Tool = { name: string; schema: Record<string, unknown> };
@@ -83,7 +85,7 @@ export function startModel(atLimit: readonly string[] = []): Model {
       const headers = Object.fromEntries(request.headers);
       const token = (headers.authorization ?? "").replace(/^Bearer /, "") || headers["x-api-key"] || "";
       if (atLimit.includes(token)) {
-        calls.push({ api, path: pathname, token, model: String(body.model ?? ""), headers, body, step: "refused", reply: { type: "text", text: "" } });
+        calls.push({ api, path: pathname, token, model: String(body.model ?? ""), headers, body, step: "refused", reply: { type: "text", text: "" }, effort: requestedEffort(body) });
         return limitRefusal(api);
       }
       const turn = api === "anthropic_messages" ? anthropicTurn(body) : api === "openai_chat" ? chatTurn(body) : responsesTurn(body);
@@ -102,6 +104,7 @@ export function startModel(atLimit: readonly string[] = []): Model {
         body,
         step,
         reply,
+        effort: requestedEffort(body),
       });
       const model = String(body.model ?? "");
       if (api === "anthropic_messages") {
@@ -430,6 +433,17 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
     ? zstdDecompressSync(bytes).toString("utf8")
     : new TextDecoder().decode(bytes);
   return asRecord(JSON.parse(text));
+}
+
+// OpenAI's `reasoning.effort` or `reasoning_effort`. Anthropic models that
+// take a per-turn effort carry it in the latest system message with an
+// `output_config`, their top-level one fixed to keep the prompt cache; others
+// in the top-level `output_config.effort`.
+function requestedEffort(body: Record<string, unknown>): string | null {
+  const perTurn = asArray(body.messages).filter((message) => message.role === "system" && message.output_config !== undefined).at(-1);
+  const effort = asRecord(perTurn?.output_config).effort ?? asRecord(body.output_config).effort
+    ?? asRecord(body.reasoning).effort ?? body.reasoning_effort;
+  return typeof effort === "string" ? effort : null;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

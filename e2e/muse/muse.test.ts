@@ -12,6 +12,7 @@ agentSuite({
   cliSetup: false,
   auxiliaryType: "reminder:goal-reminder",
   onPlan: { model: ON_PLAN_GPT, token: CHATGPT_PLAN_TOKEN },
+  effort: { args: (prompt, model, level) => ["exec", "--model", model, "--reasoning-effort", level, prompt] },
   modelPick: {
     file: ".config/muse/settings.json",
     own: JSON.stringify({ schema_version: 1, provider: "meta", model: "muse-spark-1.3" }),

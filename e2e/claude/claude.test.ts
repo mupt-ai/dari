@@ -1,8 +1,17 @@
 import { test, expect } from "bun:test";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
-import { agentSuite } from "../lib/suite.ts";
+import { DONE, TOOL_OUTPUT } from "../lib/model.ts";
+import { agentSuite, PICKED_EFFORT } from "../lib/suite.ts";
 import { launch, CLAUDE_PLAN_TOKEN, DARI_ANTHROPIC_KEY, ON_DARI_CLAUDE, ON_PLAN_CLAUDE } from "../lib/stack.ts";
+
+// Past Claude Code's welcome, in a folder it already trusts.
+const trusted = (home: string) => ({
+  ".claude.json": JSON.stringify({
+    hasCompletedOnboarding: true,
+    projects: { [realpathSync(join(home, "work"))]: { hasTrustDialogAccepted: true } },
+  }),
+});
 
 agentSuite({
   agent: "claude",
@@ -12,17 +21,12 @@ agentSuite({
   withModel: (prompt, model) => ["--model", model, "-p", prompt, "--dangerously-skip-permissions"],
   onPlan: { model: ON_PLAN_CLAUDE, token: CLAUDE_PLAN_TOKEN },
   subagentType: "general-purpose",
+  effort: { args: (prompt, model, level) => ["--model", model, "--effort", level, "-p", prompt, "--dangerously-skip-permissions"] },
   modelPick: {
     file: ".claude/settings.json",
     own: JSON.stringify({ model: "sonnet" }),
     keeps: ['"model": "sonnet"'],
-    // Past Claude Code's welcome, in a folder it already trusts.
-    seed: (home) => ({
-      ".claude.json": JSON.stringify({
-        hasCompletedOnboarding: true,
-        projects: { [realpathSync(join(home, "work"))]: { hasTrustDialogAccepted: true } },
-      }),
-    }),
+    seed: trusted,
     steps: (model) => [
       { after: "shift+tab", type: [`/model ${model}`, "\r"] },
       { after: "Set model", type: ["/exit", "\r"] },
@@ -55,4 +59,27 @@ test("claude's plan requests reach Anthropic as Claude Code sent them", async ()
     expect(system[0]!.text).toStartWith("x-anthropic-billing-header:");
     expect(system.map((block) => block.text)).not.toContain("You are Claude Code, Anthropic's official CLI for Claude.");
   }
+}, 180_000);
+
+test("claude serves the turn after /effort at the level it picks, which the status line shows", async () => {
+  const session = await launch("claude", ["--version"], {
+    model: ON_PLAN_CLAUDE,
+    // Its tool runs without asking, as in the launches that print.
+    seed: (home) => ({ ...trusted(home), ".claude/settings.json": JSON.stringify({ skipDangerousModePermissionPrompt: true }) }),
+    drive: {
+      args: ["--model", `dari/model/${ON_PLAN_CLAUDE}`, "--dangerously-skip-permissions"],
+      steps: [
+        { after: "shift+tab", type: ["hello", "\r"] },
+        { after: DONE, type: [`/effort ${PICKED_EFFORT}`, "\r"] },
+        // Claude Code may ask first: the conversation is cached at the old level.
+        { after: "effortlevel", type: (screen) => [...(screen.includes("Entertoconfirm") ? ["\r"] : []), "e2e:tool", "\r"] },
+        { after: `${DONE} ${TOOL_OUTPUT}`, type: ["/exit", "\r"] },
+      ],
+    },
+  });
+  const before = session.calls.find((call) => call.step === "other" && call.reply.type === "text" && call.effort !== null);
+  expect(before?.effort).not.toBe(PICKED_EFFORT);
+  const turn = session.calls.filter((call) => call.step === "shell" || call.step === "answer");
+  expect(turn.map((call) => [call.step, call.effort])).toEqual([["shell", PICKED_EFFORT], ["answer", PICKED_EFFORT]]);
+  expect(session.statusLine?.text).toStartWith(`${ON_PLAN_CLAUDE} · ${PICKED_EFFORT} · `);
 }, 180_000);

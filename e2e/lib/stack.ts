@@ -356,6 +356,8 @@ export async function launch(agent: Agent, args: string[], options: {
     OPENCODE_DISABLE_AUTOUPDATE: "1",
     MUSE_NO_AUTO_UPDATE: "1",
     GROK_DISABLE_AUTOUPDATER: "1",
+    // Antigravity's background updater rewrites the binary the next test starts.
+    AGY_CLI_DISABLE_AUTO_UPDATE: "true",
   };
   const run = async (command: string[], extra: Record<string, string> = {}, rpc?: "compact") => {
     const child = Bun.spawn(command, { cwd: work, env: { ...env, ...extra }, stdin: rpc ? "pipe" : "ignore", stdout: "pipe", stderr: "pipe" });

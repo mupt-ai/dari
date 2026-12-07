@@ -71,6 +71,11 @@ func dariPath() (string, error) {
 	if path, err := exec.LookPath(name); err == nil {
 		return path, nil
 	}
+	if runtime.GOOS == "windows" {
+		// The usual cause: Dari.exe was opened from inside the zip, which runs
+		// it alone from a temporary folder.
+		return "", fmt.Errorf("Dari was opened without the files it came with. Right-click the Dari zip, choose Extract All, then open Dari from the extracted folder.")
+	}
 	return "", fmt.Errorf("Dari is missing from this app. Reinstall Dari.")
 }
 

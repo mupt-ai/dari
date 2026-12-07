@@ -22,7 +22,7 @@ import (
 // counting the archive downloads; fail makes the archive unavailable.
 func releaseServer(t *testing.T, version string, fail bool) (*int, func()) {
 	t.Helper()
-	osName := map[string]string{"darwin": "macOS", "linux": "linux"}[runtime.GOOS]
+	osName := map[string]string{"darwin": "macOS", "linux": "linux", "windows": "windows"}[runtime.GOOS]
 	arch := map[string]string{"amd64": "x86_64", "arm64": "arm64"}[runtime.GOARCH]
 	if osName == "" || arch == "" {
 		t.Skip("no gateway release for this platform")
@@ -32,7 +32,7 @@ func releaseServer(t *testing.T, version string, fail bool) (*int, func()) {
 	gz := gzip.NewWriter(&archive)
 	tw := tar.NewWriter(gz)
 	body := []byte("#!/bin/sh\necho gateway " + version + "\n")
-	_ = tw.WriteHeader(&tar.Header{Name: "dari-gateway", Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg})
+	_ = tw.WriteHeader(&tar.Header{Name: binaryName, Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg})
 	_, _ = tw.Write(body)
 	_ = tw.Close()
 	_ = gz.Close()

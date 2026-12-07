@@ -6,7 +6,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/mupt-ai/dari/inference"
+	"github.com/mupt-ai/dari/internal/inference"
 )
 
 var (

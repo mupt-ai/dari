@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/mupt-ai/dari/inference"
+	"github.com/mupt-ai/dari/internal/inference"
 )
 
 // localPlan is what this computer runs a local model with, chosen from the

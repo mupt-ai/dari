@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mupt-ai/dari/inference"
+	"github.com/mupt-ai/dari/internal/inference"
 )
 
 // pullLocalModel downloads a model on the picker's own screen, so choosing it

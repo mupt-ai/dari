@@ -9,6 +9,37 @@ permissions:
   contents: read
 
 jobs:
+  # Every commit in a pull request certifies the Developer Certificate of
+  # Origin (CONTRIBUTING.md).
+  dco:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      # The pull request's head ref exists for forks and conflicted pull
+      # requests alike; full history brings the base branch with it.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: refs/pull/${{ github.event.pull_request.number }}/head
+
+      - name: Require a sign-off on every commit
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          base=$(git merge-base HEAD "origin/$BASE_REF")
+          commits=$(git rev-list --no-merges "$base..HEAD")
+          missing=0
+          for c in $commits; do
+            email=$(git log -1 --format=%ae "$c")
+            signoffs=$(git log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$c")
+            if ! grep -qiF "<$email>" <<<"$signoffs"; then
+              echo "::error::$(git log -1 --format='%h %s' "$c") has no Signed-off-by for $email. Fix with: git rebase --signoff $base"
+              missing=1
+            fi
+          done
+          exit $missing
+
   cli:
     runs-on: ubuntu-latest
     steps:

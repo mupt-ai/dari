@@ -5,7 +5,7 @@ import (
 	"errors"
 	"io"
 
-	"github.com/mupt-ai/dari/inference"
+	"github.com/mupt-ai/dari/internal/inference"
 )
 
 // defaultLocalModel is what a bare --local launches: the first model the engine

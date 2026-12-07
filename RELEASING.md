@@ -3,9 +3,11 @@
 This repository is published from the private Dari monorepo, where it lives
 under `dari/`. One tag releases everything at one version.
 
-1. Merge the change into the monorepo's `main` branch.
+1. Merge the change into the monorepo's `main` branch. **Mirror public
+   packages** updates `main` here on every push.
 2. Publish a normal Dari Mono release, `vX.Y.Z`. Its **Deploy Prod** workflow
-   pushes the tag here, and **Mirror public packages** updates `main`.
+   pushes the tag to [dari-inference](https://github.com/mupt-ai/dari-inference),
+   the engine `dari local pull` installs at the CLI's version, and then here.
 3. The tag runs [`release.yml`](.github/workflows/release.yml):
    - **binaries** compiles the gateway for macOS and Linux (arm64, x86_64),
      smoke-tests the Linux build, and runs GoReleaser, which publishes one

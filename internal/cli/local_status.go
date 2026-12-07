@@ -9,7 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/mupt-ai/dari/inference"
+	"github.com/mupt-ai/dari/internal/inference"
 )
 
 func init() {

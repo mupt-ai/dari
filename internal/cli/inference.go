@@ -14,8 +14,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/mupt-ai/dari/inference"
 	"github.com/mupt-ai/dari/internal/cli/agents"
+	"github.com/mupt-ai/dari/internal/inference"
 	"github.com/mupt-ai/dari/internal/selfupdate"
 )
 
@@ -118,7 +118,7 @@ func inferenceRuntime(ctx context.Context, version string, stderr io.Writer, ins
 	}
 
 	if !selfupdate.IsReleaseVersion(version) {
-		return "", errors.New("development build: set DARI_INFERENCE_SOURCE to the inference directory in your Dari checkout")
+		return "", errors.New("development build: set DARI_INFERENCE_SOURCE to a dari-inference checkout")
 	}
 	tag := "v" + strings.TrimPrefix(version, "v")
 	home, err := os.UserHomeDir()
@@ -137,7 +137,7 @@ func inferenceRuntime(ctx context.Context, version string, stderr io.Writer, ins
 	if err != nil {
 		return "", errors.New("install uv first (brew install uv), then retry `dari local pull`")
 	}
-	source := "git+https://github.com/mupt-ai/dari.git@" + tag + "#subdirectory=inference"
+	source := "git+https://github.com/mupt-ai/dari-inference.git@" + tag
 	setup := exec.CommandContext(ctx, uv, "tool", "install", "--python", "3.12", source)
 	setup.Env = append(os.Environ(), "UV_TOOL_DIR="+filepath.Join(root, "tools"), "UV_TOOL_BIN_DIR="+filepath.Dir(engine))
 	setup.Stdout, setup.Stderr = stderr, stderr

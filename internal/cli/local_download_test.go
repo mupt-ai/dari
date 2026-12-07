@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mupt-ai/dari/inference"
+	"github.com/mupt-ai/dari/internal/inference"
 )
 
 func testLocalModel(t *testing.T) (inference.Model, localPlan) {

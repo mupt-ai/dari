@@ -40,6 +40,14 @@ var agentSetups = func() map[string]agentSetup {
 	return setups
 }()
 
+// plans are the subscriptions that can serve the agent: every plan but one
+// limited to another agent, as a Claude Code plan serves only Claude Code.
+func (setup agentSetup) plans() []agentSubscriptionProvider {
+	return slices.DeleteFunc(slices.Clone(allSubscriptionProviders), func(plan agentSubscriptionProvider) bool {
+		return slices.Contains(agentLimitedPlans, plan) && !slices.Contains(setup.Subscriptions, plan.id)
+	})
+}
+
 // ownsRouter reports whether the agent sets up a router of its own.
 func (setup agentSetup) ownsRouter() bool {
 	return setup.RouterKey != ""
@@ -203,6 +211,9 @@ type agentRouterSubscriptionUpdateRequest struct {
 
 type agentCredential struct {
 	OAuthProvider string `json:"oauth_provider"`
+	// CloudRemoved marks a plan Dari stored before it stopped holding plans,
+	// which serves nothing.
+	CloudRemoved bool `json:"cloud_removed"`
 }
 
 // How long, and how often, a device-code approval is awaited when no one is
@@ -268,11 +279,35 @@ func ensureAgentRouter(
 	// are known. Routers set up earlier skip the model picker, so their
 	// current models move onto the new keys.
 	keysAdded := access.keysAdded
-	configured := func(routerID string) (string, error) {
-		if keysAdded == 0 {
-			return routerID, nil
+	// A router only plans pay for needs one connected: without it the agent
+	// would start and fail every request.
+	paid := func(router agentRouter) error {
+		if !paidOnlyByPlans(router) {
+			return nil
 		}
-		return routerID, applyAgentProviderKeys(ctx, client, routerID, stderr)
+		plans, err := connectedAgentSubscriptions(ctx, client, setup.plans())
+		if err != nil {
+			return err
+		}
+		return servesSomeModel(setup, router, plans)
+	}
+	configured := func(router agentRouter) (string, error) {
+		if keysAdded > 0 {
+			if err := applyAgentProviderKeys(ctx, client, router.ID, stderr); err != nil {
+				return router.ID, err
+			}
+			// A key moves only the models it serves off their plans: check
+			// the router as it now is.
+			routers, err := listAgentRouters(ctx, client)
+			if err != nil {
+				return "", err
+			}
+			id, found := router.ID, false
+			if router, found = findAgentRouter(routers, func(router agentRouter) bool { return router.ID == id }); !found {
+				return "", fmt.Errorf("router %s is gone", id)
+			}
+		}
+		return router.ID, paid(router)
 	}
 	routers, err := listAgentRouters(ctx, client)
 	if err != nil {
@@ -297,7 +332,7 @@ func ensureAgentRouter(
 		}
 	}
 	if assigned, ok := setup.assignedAgentRouter(routers); ok {
-		return configured(assigned.ID)
+		return configured(assigned)
 	}
 	// The agent's own router, once chosen, is the one it is assigned.
 	ownRouter := func(router agentRouter) (string, error) {
@@ -306,11 +341,12 @@ func ensureAgentRouter(
 				return "", err
 			}
 		}
-		return configured(router.ID)
+		return configured(router)
 	}
 
 	if !setup.ownsRouter() {
-		accountKeys, err := ensureDefaultAgentSubscription(ctx, agent, client, defaultRouter, stdin, stderr)
+		var accountKeys int
+		defaultRouter, accountKeys, err = ensureDefaultAgentSubscription(ctx, agent, client, defaultRouter, stdin, stderr)
 		if err != nil {
 			return "", err
 		}
@@ -318,7 +354,7 @@ func ensureAgentRouter(
 		// Reuse server configuration; once configured, other computers skip
 		// the picker too.
 		if len(defaultRouter.EnabledModels) > 0 {
-			return configured(defaultRouter.ID)
+			return configured(defaultRouter)
 		}
 	}
 
@@ -350,7 +386,7 @@ func ensureAgentRouter(
 			}); found {
 				return ownRouter(existing)
 			}
-			return configured(defaultRouter.ID)
+			return configured(defaultRouter)
 		}
 		if resolution.preferenceChanged {
 			if err := saveAgentSubscriptionOptOut(ctx, client, agent, !resolution.enabled); err != nil {
@@ -367,7 +403,7 @@ func ensureAgentRouter(
 			return router.ClientKey == ownClientKey
 		})
 		if found {
-			if err := setOwnRouterSubscriptions(ctx, client, existing, setup, subscribed); err != nil {
+			if existing, err = setOwnRouterSubscriptions(ctx, client, existing, setup, subscribed); err != nil {
 				return "", err
 			}
 			return ownRouter(existing)
@@ -466,7 +502,10 @@ func ensureAgentRouter(
 					return "", err
 				}
 			}
-			if err := setOwnRouterSubscriptions(ctx, client, existing, setup, subscribed); err != nil {
+			if existing, err = setOwnRouterSubscriptions(ctx, client, existing, setup, subscribed); err != nil {
+				return "", err
+			}
+			if err := paid(existing); err != nil {
 				return "", err
 			}
 			routerID = existing.ID
@@ -610,16 +649,48 @@ func connectedAgentSubscriptions(ctx context.Context, client *api.Client, provid
 	}
 	return slices.DeleteFunc(slices.Clone(providers), func(provider agentSubscriptionProvider) bool {
 		return !slices.ContainsFunc(listed.Credentials, func(credential agentCredential) bool {
-			return credential.OAuthProvider == provider.id
+			return credential.OAuthProvider == provider.id && !credential.CloudRemoved
 		}) && !slices.ContainsFunc(local, func(plan subscriptionCredential) bool {
 			return plan.OAuthProvider == provider.id
 		})
 	}), nil
 }
 
+// paidOnlyByPlans reports whether every model on the router is paid for only
+// by the user's plans: none falls back to an API key or Dari credits.
+func paidOnlyByPlans(router agentRouter) bool {
+	return len(router.EnabledModels) > 0 && !slices.ContainsFunc(router.EnabledModels, func(model string) bool {
+		sources := router.ModelSources[model]
+		return len(sources) == 0 || slices.ContainsFunc(sources, func(source string) bool { return source != "plan" && source != "reset" })
+	})
+}
+
+// servesSomeModel fails a launch on a router paidOnlyByPlans when none of
+// plans, the ones connected for the agent, serves any of its models, and
+// says what would.
+func servesSomeModel(setup agentSetup, router agentRouter, plans []agentSubscriptionProvider) error {
+	var ways []string
+	for _, model := range router.EnabledModels {
+		provider := router.ModelProviders[model]
+		if slices.ContainsFunc(plans, func(plan agentSubscriptionProvider) bool { return plan.routerProvider == provider }) {
+			return nil
+		}
+		for _, plan := range setup.plans() {
+			way := fmt.Sprintf("connect %s with `dari accounts subscription connect %s`", plan.name, subscriptionAlias(plan.id))
+			if plan.routerProvider == provider && !slices.Contains(ways, way) {
+				ways = append(ways, way)
+			}
+		}
+	}
+	ways = append(ways, fmt.Sprintf("choose other models with `dari setup %s`", setup.Name))
+	return fmt.Errorf("no connected plan pays for any model on %s (%s); %s",
+		router.Name, strings.Join(router.EnabledModels, ", "), strings.Join(ways, ", or "))
+}
+
 // setOwnRouterSubscriptions adds the connected subscriptions to an agent's
 // own router, or with none connected takes the agent's subscriptions off it.
-func setOwnRouterSubscriptions(ctx context.Context, client *api.Client, router agentRouter, setup agentSetup, subscribed []agentSubscriptionProvider) error {
+// It returns the router as saved.
+func setOwnRouterSubscriptions(ctx context.Context, client *api.Client, router agentRouter, setup agentSetup, subscribed []agentSubscriptionProvider) (agentRouter, error) {
 	if len(subscribed) == 0 {
 		return setAgentRouterSubscription(ctx, client, router, setup.subscriptions, false)
 	}
@@ -652,7 +723,7 @@ func resolveAgentPersonalSubscription(
 	}
 
 	if agentInputIsTerminal(stdin) {
-		result, err := accountsPage{client: client, providers: providers, hosted: true, onboarding: true}.run(ctx, stdin, stderr)
+		result, err := accountsPage{client: client, providers: providers, hosted: true, onboarding: true, ownPlan: providers[0]}.run(ctx, stdin, stderr)
 		keysAdded := result.keysAdded
 		if len(result.added) == 0 {
 			// A failed page with nothing connected records no preference.
@@ -1025,14 +1096,15 @@ func readAgentLine(stdin io.Reader) (string, error) {
 
 // setAgentRouterSubscription puts the subscriptions' plans first for, or takes
 // them off, the router's models those plans' providers serve. A model taken
-// off its plan runs on its key or Dari credits.
+// off its plan runs on its key or Dari credits. It returns the router as
+// saved.
 func setAgentRouterSubscription(
 	ctx context.Context,
 	client *api.Client,
 	router agentRouter,
 	subscriptions []agentSubscriptionProvider,
 	enabled bool,
-) error {
+) (agentRouter, error) {
 	sources := map[string][]string{}
 	changed := false
 	for _, model := range router.EnabledModels {
@@ -1055,10 +1127,10 @@ func setAgentRouterSubscription(
 		sources[model] = next
 	}
 	if !changed {
-		return nil
+		return router, nil
 	}
 	if strings.TrimSpace(router.Name) == "" || len(router.EnabledModels) == 0 {
-		return errors.New("Dari returned an incomplete agent router")
+		return router, errors.New("Dari returned an incomplete agent router")
 	}
 	body := agentRouterSubscriptionUpdateRequest{
 		Name:                router.Name,
@@ -1068,12 +1140,11 @@ func setAgentRouterSubscription(
 		ModelSources:        sources,
 	}
 	path := "/v1/organizations/current/routers/" + url.PathEscape(router.ID)
-	// Decode into a fresh router so the caller's maps are not merged with the response.
-	var updated agentRouter
-	if err := client.Do(ctx, http.MethodPut, path, body, &updated); err != nil {
-		return api.HumanError(err)
+	if err := client.Do(ctx, http.MethodPut, path, body, nil); err != nil {
+		return router, api.HumanError(err)
 	}
-	return nil
+	router.ModelSources = sources
+	return router, nil
 }
 
 func listAgentRouters(ctx context.Context, client *api.Client) ([]agentRouter, error) {

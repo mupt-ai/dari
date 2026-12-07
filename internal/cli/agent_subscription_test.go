@@ -141,7 +141,7 @@ func TestDefaultAgentSubscriptionDeclineAndEOF(t *testing.T) {
 				if answer == "decline" {
 					input = "n\n"
 				}
-				_, err := ensureDefaultAgentSubscription(context.Background(), agent, api.New(server.URL), agentRouter{}, strings.NewReader(input), io.Discard)
+				_, _, err := ensureDefaultAgentSubscription(context.Background(), agent, api.New(server.URL), agentRouter{}, strings.NewReader(input), io.Discard)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -153,7 +153,7 @@ func TestDefaultAgentSubscriptionDeclineAndEOF(t *testing.T) {
 					t.Fatalf("opted out = %v", optedOut)
 				}
 				var output strings.Builder
-				_, err = ensureDefaultAgentSubscription(context.Background(), agent, api.New(server.URL), agentRouter{}, strings.NewReader(""), &output)
+				_, _, err = ensureDefaultAgentSubscription(context.Background(), agent, api.New(server.URL), agentRouter{}, strings.NewReader(""), &output)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -194,7 +194,7 @@ func TestDefaultAgentSubscriptionDoesNotEnableRouterWhenAlreadyConnected(t *test
 				IsDefault:     true,
 				EnabledModels: []string{"openai/test"},
 			}
-			_, err := ensureDefaultAgentSubscription(context.Background(), tc.agent, api.New(server.URL), router, strings.NewReader(""), io.Discard)
+			_, _, err := ensureDefaultAgentSubscription(context.Background(), tc.agent, api.New(server.URL), router, strings.NewReader(""), io.Discard)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -539,5 +539,51 @@ func TestVercelTokenPassAsksForItsKey(t *testing.T) {
 	lines := strings.Join(agentOAuthLines(vercelTokenPassSubscription, "https://vercel.com/docs/ai-gateway", false, "", 80), "\n")
 	if !strings.Contains(lines, "Paste your Vercel Token Pass key:") || strings.Contains(lines, "code#state") {
 		t.Fatalf("Vercel Token Pass prompt = %q, want a key prompt", lines)
+	}
+}
+
+// Connecting a plan for a shared agent puts every model its plans serve on
+// them, a Grok model too when only ChatGPT was connected: the launch checks
+// the router as that left it.
+func TestConnectingAPlanChecksTheRouterItLeft(t *testing.T) {
+	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
+	useTestAPIKey(t)
+	connected := false
+	server := newAgentTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/organizations/current/routers":
+			_ = json.NewEncoder(w).Encode(map[string]any{"routers": []agentRouter{{
+				ID: "default", Name: "Default", IsDefault: true,
+				EnabledModels:  []string{"xai/grok-4.3"},
+				ModelProviders: map[string]string{"xai/grok-4.3": "xai"},
+				ModelSources:   map[string][]string{"xai/grok-4.3": {"managed"}},
+			}}})
+		case "GET /v1/organizations/current/credentials":
+			credentials := []agentCredential{}
+			if connected {
+				credentials = append(credentials, agentCredential{OAuthProvider: codexSubscription.id})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"credentials": credentials})
+		case "POST /v1/organizations/current/credentials/oauth/sessions":
+			_ = json.NewEncoder(w).Encode(agentSubscriptionOAuthStart{SessionToken: "session", AuthorizationURL: "https://example.test/oauth", UserCode: "TEST-CODE"})
+		case "POST /v1/organizations/current/credentials/oauth/sessions/complete":
+			connected = true
+		case "PUT /v1/organizations/current/routers/default":
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("DARI_API_URL", server.URL)
+	original := openAgentBrowser
+	openAgentBrowser = func(string) bool { return false }
+	t.Cleanup(func() { openAgentBrowser = original })
+	_, err := ensureAgentRouter(context.Background(), "pi", agentRoutingAccess{apiURL: server.URL}, false, strings.NewReader("y\n\n"), io.Discard)
+	if !connected {
+		t.Fatal("ChatGPT was not connected")
+	}
+	if err == nil || !strings.Contains(err.Error(), "`dari accounts subscription connect grok`") {
+		t.Fatalf("err = %v, want the Grok plan named", err)
 	}
 }

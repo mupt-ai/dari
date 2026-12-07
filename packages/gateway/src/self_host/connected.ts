@@ -176,9 +176,10 @@ async function readHostedRouter(hosted: HostedConnection, fetchImpl: typeof fetc
   return { config, customRules: router.custom_rules === true };
 }
 
-// The calls this gateway serves itself: routed calls and model lists. Every
-// other path goes to hosted.
-const LOCAL_CALL = /^(?:\/[^/]+)?(?:\/v1)?\/(?:chat\/completions|responses|messages|models)$/;
+// The calls this gateway serves itself: routed calls and model lists, Muse
+// Code's included, which list the plans on this computer. Every other path
+// goes to hosted.
+const LOCAL_CALL = /^(?:\/[^/]+)?(?:(?:\/v1)?\/(?:chat\/completions|responses|messages|models)|\/muse-code\/models)$/;
 // Gemini API calls (Antigravity CLI): the model list at `{base}/v1beta/models`
 // and a model's calls at `{base}/v1beta/models/{model}:{method}`.
 const GEMINI_CALL = /^(?:\/[^/]+)?\/v1beta\/models(?:\/.+:(?:generateContent|streamGenerateContent|countTokens))?$/;

@@ -2054,10 +2054,70 @@ func TestTurningSubscriptionsOffKeepsSubscriptionOnlyModelsOnTheirPlan(t *testin
 		ModelProviders: map[string]string{"openai/gpt": "openai", "opencode-go/kimi": "opencode-go"},
 		ModelSources:   map[string][]string{"openai/gpt": {"plan"}, "opencode-go/kimi": {"plan"}},
 	}
-	if err := setAgentRouterSubscription(context.Background(), api.New(server.URL), router, agentSetups["pi"].subscriptions, false); err != nil {
+	if _, err := setAgentRouterSubscription(context.Background(), api.New(server.URL), router, agentSetups["pi"].subscriptions, false); err != nil {
 		t.Fatal(err)
 	}
 	if want := map[string][]string{"openai/gpt": {"managed"}, "opencode-go/kimi": {"plan"}}; !maps.EqualFunc(sent, want, slices.Equal) {
 		t.Fatalf("sources = %v, want %v", sent, want)
+	}
+}
+
+func TestOwnRouterNeedsAPlanThatPaysForOneOfItsModels(t *testing.T) {
+	muse := agentRouter{
+		Name:           "Dari Muse Code",
+		EnabledModels:  []string{"meta/muse-spark", "meta/muse-wonder"},
+		ModelProviders: map[string]string{"meta/muse-spark": "meta", "meta/muse-wonder": "meta"},
+		ModelSources:   map[string][]string{"meta/muse-spark": {"plan"}, "meta/muse-wonder": {"plan", "reset"}},
+	}
+	// OpenCode Go is connected, but serves no Meta model.
+	err := servesSomeModel(agentSetups["muse"], muse, []agentSubscriptionProvider{opencodeGoSubscription})
+	if err == nil {
+		t.Fatal("a router only a Muse Code plan pays for launched without one")
+	}
+	for _, want := range []string{"Dari Muse Code", "meta/muse-spark, meta/muse-wonder", "`dari accounts subscription connect muse-code`", "`dari setup muse`"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not say %q", err, want)
+		}
+	}
+	if err := servesSomeModel(agentSetups["muse"], muse, []agentSubscriptionProvider{opencodeGoSubscription, museSubscription}); err != nil {
+		t.Fatalf("a connected Muse Code plan pays for its models: %v", err)
+	}
+	if !paidOnlyByPlans(muse) {
+		t.Fatal("a router of plan models is paid only by plans")
+	}
+	// A model that falls back to credits needs no plan.
+	muse.ModelSources["meta/muse-wonder"] = []string{"plan", "managed"}
+	if paidOnlyByPlans(muse) {
+		t.Fatal("a model on credits is paid for without a plan")
+	}
+}
+
+// A key added on the Accounts page that serves none of the router's models
+// leaves them on their plans: the launch still stops.
+func TestUnrelatedKeyLeavesAPlanOnlyRouterUnpaid(t *testing.T) {
+	useTestAPIKey(t)
+	server := newAgentTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/organizations/current/routers":
+			_ = json.NewEncoder(w).Encode(map[string]any{"routers": []map[string]any{{
+				"id": "rtr_team", "name": "Team", "is_default": true, "coding_agents": []string{"muse_code"},
+				"enabled_models":  []string{"meta/muse-spark"},
+				"model_providers": map[string]string{"meta/muse-spark": "meta"},
+				"model_sources":   map[string][]string{"meta/muse-spark": {"plan"}},
+			}}})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/organizations/current/routers/model-catalog":
+			writeAgentModelCatalog(t, w)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/organizations/current/credentials":
+			_ = json.NewEncoder(w).Encode(map[string]any{"credentials": []map[string]any{{"id": "cred_fw", "provider": "fireworks", "name": "FIREWORKS_API_KEY"}}})
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
+	_, err := ensureAgentRouter(context.Background(), "muse", agentRoutingAccess{apiURL: server.URL, keysAdded: 1}, false, strings.NewReader(""), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "`dari accounts subscription connect muse-code`") {
+		t.Fatalf("err = %v, want the Muse Code plan named", err)
 	}
 }

@@ -173,7 +173,7 @@ func applyHostedAccounts(ctx context.Context, client *api.Client, result account
 	}
 	if len(result.added) > 0 {
 		if router, ok := findAgentRouter(routers, func(router agentRouter) bool { return router.IsDefault }); ok {
-			if err := setAgentRouterSubscription(ctx, client, router, result.added, true); err != nil {
+			if _, err := setAgentRouterSubscription(ctx, client, router, result.added, true); err != nil {
 				return err
 			}
 		}
@@ -203,6 +203,10 @@ type accountsPage struct {
 	// onboarding pages leave with Dari managed billing while nothing is
 	// connected.
 	onboarding bool
+	// ownPlan is the plan of the agent set up on its own router, such as
+	// Muse Code's for `dari muse`. Until it is connected, the page offers it
+	// first.
+	ownPlan agentSubscriptionProvider
 	// computer manages the plans on this computer's gateway beside hosted
 	// ones; nil when it has none.
 	computer *api.Client
@@ -377,8 +381,20 @@ func (page accountsPage) run(ctx context.Context, stdin io.Reader, stderr io.Wri
 				return false, err
 			})
 		}
+		settings := "Settings"
+		if own := page.ownPlan; own.id != "" && !slices.ContainsFunc(subscriptions, func(c subscriptionCredential) bool { return c.OAuthProvider == own.id && !c.CloudRemoved }) {
+			add(agentChoiceOption{label: "Connect " + own.name, heading: settings}, func() (bool, error) {
+				err := page.connect(ctx, own, stdin, stderr)
+				changed = err == nil
+				if err == nil && !slices.Contains(result.added, own) {
+					result.added = append(result.added, own)
+				}
+				return false, err
+			})
+			settings = ""
+		}
 		// Done closes the Settings section, after what can still be added.
-		add(agentChoiceOption{label: "Add a Subscription", heading: "Settings"}, func() (bool, error) {
+		add(agentChoiceOption{label: "Add a Subscription", heading: settings}, func() (bool, error) {
 			provider, ok, err := page.addSubscription(ctx, subscriptions, stdin, stderr)
 			changed = ok
 			if ok && !slices.Contains(result.added, provider) {
@@ -538,18 +554,21 @@ func (page accountsPage) addSubscription(ctx context.Context, subscriptions []su
 			return agentSubscriptionProvider{}, false, err
 		}
 	}
+	if err := page.connect(ctx, selected.provider, stdin, stderr); err != nil {
+		return agentSubscriptionProvider{}, false, err
+	}
+	return selected.provider, true, nil
+}
+
+// connect signs in a subscription of provider where the page keeps them.
+func (page accountsPage) connect(ctx context.Context, provider agentSubscriptionProvider, stdin io.Reader, stderr io.Writer) error {
 	if page.hosted {
 		// As `dari accounts subscription connect`, which first offers to move
 		// a plan already on Dari or on this computer.
 		// The same API the page lists from, --api-url included.
-		err = connectOrMove(ctx, &globalFlags{apiURL: page.client.BaseURL}, selected.provider, placeComputer, stdin, stderr)
-	} else {
-		err = connectAgentPersonalSubscription(ctx, selected.provider, page.client, stdin, stderr, "")
+		return connectOrMove(ctx, &globalFlags{apiURL: page.client.BaseURL}, provider, placeComputer, stdin, stderr)
 	}
-	if err != nil {
-		return agentSubscriptionProvider{}, false, err
-	}
-	return selected.provider, true, nil
+	return connectAgentPersonalSubscription(ctx, provider, page.client, stdin, stderr, "")
 }
 
 // manageSubscription is one subscription's page: its usage in a box like the

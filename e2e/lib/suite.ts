@@ -15,6 +15,7 @@ import {
   ON_DARI_GPT,
   ON_PLAN_CLAUDE,
   ROLE_PROMPTS,
+  UNPAID_MODEL,
   type ActivityStep,
   type Agent,
   type Session,
@@ -72,6 +73,12 @@ export const PICKED_EFFORT = "high";
 const TIMEOUT_MS = 180_000;
 
 export function agentSuite(spec: AgentSpec): void {
+  // A router nothing can pay for stops the launch, saying what would pay,
+  // before the agent starts and fails every request.
+  test.concurrent(`${spec.agent} stops before it starts when nothing can pay for its router's models`, async () => {
+    expectUnpaid(await launch(spec.agent, spec.args("e2e:tool", "computer"), { model: spec.onPlan.model, unpaid: true }));
+  }, TIMEOUT_MS);
+
   if (spec.cliSetup !== false) {
     // Setup writes Dari into the agent's own config, which the agent may
     // prefer over what a launch hands it; the launch must still win.
@@ -114,6 +121,8 @@ export function agentSuite(spec: AgentSpec): void {
         left: (files) => pick.keeps.every((own) => files[pick.file]?.includes(own)),
       });
       for (const own of pick.keeps) expect(session.files[pick.file]).toContain(own);
+      // The models the person picked from are this computer's gateway's.
+      expect(session.hostedModelLists).toEqual([]);
       expectAnswer(session, `${DONE} ${TOOL_OUTPUT}`);
       const turn = session.calls.filter((call) => call.step === "shell" || call.step === "answer");
       expect(turn.map((call) => call.step)).toEqual(["shell", "answer"]);
@@ -236,6 +245,7 @@ export function agentSuite(spec: AgentSpec): void {
         }
       }
       expectNamed(session, spec, path.by);
+      expect(session.hostedModelLists).toEqual([]);
 
       // The Activity link in Claude Code's status line opens the request
       // where it was served.
@@ -268,6 +278,17 @@ export function agentSuite(spec: AgentSpec): void {
       expectNamed(session, spec, path.by);
     }, TIMEOUT_MS);
   }
+}
+
+/**
+ * The launch stopped on a router nothing can pay for, naming the plan that
+ * would, and the agent never called a model.
+ */
+export function expectUnpaid(session: Session): void {
+  expect(session.exitCode, session.stderr).not.toBe(0);
+  expect(session.stderr).toContain(`no connected plan pays for any model on Default (${UNPAID_MODEL})`);
+  expect(session.stderr).toContain("`dari accounts subscription connect grok`");
+  expect(session.calls).toEqual([]);
 }
 
 /** The agent exited cleanly having printed `text`, the model's answer. */

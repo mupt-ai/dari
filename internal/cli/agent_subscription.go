@@ -102,16 +102,17 @@ func chooseChatGPTSignIn(ctx context.Context, stdin io.Reader, stderr io.Writer)
 
 // OpenCode, Pi, OpenClaw, and Hermes Agent use the organization's default
 // router, but their subscription decision is per user and launcher, not
-// implied by a cached router or login. It reports how many API keys the Accounts page connected.
-func ensureDefaultAgentSubscription(ctx context.Context, agent string, client *api.Client, router agentRouter, stdin io.Reader, stderr io.Writer) (int, error) {
+// implied by a cached router or login. It returns the router as saved and
+// how many API keys the Accounts page connected.
+func ensureDefaultAgentSubscription(ctx context.Context, agent string, client *api.Client, router agentRouter, stdin io.Reader, stderr io.Writer) (agentRouter, int, error) {
 	optedOut, err := agentSubscriptionOptedOut(ctx, client, agent)
 	if err != nil {
-		return 0, err
+		return router, 0, err
 	}
 	resolution, resolveErr := resolveAgentPersonalSubscription(ctx, agentSubscriptionProviders(agent), client, stdin, stderr, optedOut)
 	if resolution.preferenceChanged {
 		if err := saveAgentSubscriptionOptOut(ctx, client, agent, !resolution.enabled); err != nil {
-			return 0, err
+			return router, 0, err
 		}
 	}
 	// Enable the shared router only when this launch newly connected a
@@ -119,11 +120,11 @@ func ensureDefaultAgentSubscription(ctx context.Context, agent string, client *a
 	// re-enable it just because a credential already exists. Accounts connected
 	// before an error are stored, so route through them before reporting it.
 	if resolution.connectedNow {
-		if err := setAgentRouterSubscription(ctx, client, router, agentSubscriptionProviders(agent), true); err != nil {
-			return 0, err
+		if router, err = setAgentRouterSubscription(ctx, client, router, agentSubscriptionProviders(agent), true); err != nil {
+			return router, 0, err
 		}
 	}
-	return resolution.keysAdded, resolveErr
+	return router, resolution.keysAdded, resolveErr
 }
 
 // agentSubscriptionProviders are the subscriptions an agent can use, its own

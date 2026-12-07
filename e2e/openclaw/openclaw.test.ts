@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 
 import { DONE, LOCAL_MODEL } from "../lib/model.ts";
 import { launch, ON_PLAN_GPT } from "../lib/stack.ts";
-import { expectAnswer, PICKED_EFFORT } from "../lib/suite.ts";
+import { expectAnswer, expectUnpaid, PICKED_EFFORT } from "../lib/suite.ts";
 
 test.concurrent("openclaw setup routes a native session into Activity", async () => {
   const session = await launch("openclaw", ["agent", "--local", "--agent", "main", "--message", "hello"], { model: ON_PLAN_GPT });
@@ -45,4 +45,8 @@ test.concurrent("openclaw --local runs on the local model through this computer'
     expect(call.api).toBe("openai_chat");
     expect(call.model).toBe(LOCAL_MODEL);
   }
+}, 180_000);
+
+test.concurrent("openclaw setup stops when nothing can pay for its router's models", async () => {
+  expectUnpaid(await launch("openclaw", ["agent", "--local", "--agent", "main", "--message", "hello"], { model: ON_PLAN_GPT, unpaid: true }));
 }, 180_000);

@@ -425,6 +425,14 @@ test("lists every model of the router itself", async () => {
   expect(hosted("/rtr_1/v1/models")).toEqual([]);
 });
 
+test("lists the router's models for Muse Code itself, as its plans here serve them", async () => {
+  const response = await fetch(`${baseUrl}/rtr_1/muse-code/models`, { headers: { authorization: "Bearer local-key" } });
+  expect(response.status).toBe(200);
+  const list = await response.json() as { data: Array<{ id: string }> };
+  for (const id of [SONNET, GPT, OPUS, SOL]) expect(list.data.map((model) => model.id)).toContain(`dari/model/${id}`);
+  expect(hosted("/rtr_1/muse-code/models")).toEqual([]);
+});
+
 test("hands hosted every other call with the user's Dari key", async () => {
   await fetch(`${baseUrl}/rtr_1/v1/dari/git-events`, {
     method: "POST",

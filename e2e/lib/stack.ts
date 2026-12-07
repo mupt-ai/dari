@@ -48,6 +48,9 @@ export const ON_DARI_CLAUDE = "anthropic/claude-opus-5-5";
 // Served only by hosted Dari, which this computer reaches over OpenAI's Responses API.
 export const ON_DARI_GPT = "openai/gpt-6.1-sol";
 
+// Paid for only by a Grok plan, which no test connects.
+export const UNPAID_MODEL = "xai/grok-4.3";
+
 // What each model's provider call is signed with.
 export const CLAUDE_PLAN_TOKEN = "sk-ant-oat01-e2e";
 // A ChatGPT access token is a JWT naming its account; the stand-in is unsigned.
@@ -59,6 +62,10 @@ export const DARI_OPENAI_KEY = "dari-openai-key";
 
 // The router's prompt for each agent role.
 export const ROLE_PROMPTS = { main: "E2E_MAIN_ROLE_PROMPT", subagent: "E2E_SUBAGENT_ROLE_PROMPT" };
+
+// The organization's router, by its own ID as a user's routers are, so every
+// agent reaches it on its router path (`/<id>/...`) as it does in use.
+export const ROUTER_ID = "rtr_e2e";
 
 const GATEWAY_KEY = "e2e-gateway-key";
 const DARI_KEY = "dari_e2e_user_key";
@@ -92,6 +99,12 @@ export type Session = {
   activity: ActivityStep[];
   /** The headers of each request hosted Dari was asked to serve. */
   dariRequests: Array<Record<string, string>>;
+  /**
+   * Each model list hosted Dari was asked for. An agent's list belongs to
+   * this computer's gateway, which knows the plans here: hosted Dari holds
+   * none, so its list would not be the router's as the agent is served it.
+   */
+  hostedModelLists: string[];
   /**
    * Claude Code's status line after its latest session, as Dari renders it in the
    * environment Claude Code runs commands in, and where the Activity link at
@@ -133,6 +146,9 @@ export async function launch(agent: Agent, args: string[], options: {
   plansAtLimit?: boolean;
   // `dari setup <agent> --cli` runs first.
   setUp?: boolean;
+  // Every model on the router is paid for only by a plan no one connected,
+  // so nothing can serve the agent. A setup that refuses it ends the launch.
+  unpaid?: boolean;
   // The organization's router is private (ZDR).
   privateRouter?: boolean;
   // Run `dari <agent>` itself, as Hermes and OpenClaw otherwise run directly
@@ -160,8 +176,8 @@ export async function launch(agent: Agent, args: string[], options: {
   // router is a spec beside its config (JSON is YAML).
   const dariConfig = join(dir, "dari.json");
   mkdirSync(join(dir, "routers"));
-  writeFileSync(join(dir, "routers", "default.yaml"), JSON.stringify({
-    name: "default",
+  writeFileSync(join(dir, "routers", `${ROUTER_ID}.yaml`), JSON.stringify({
+    name: ROUTER_ID,
     models: [ON_PLAN_CLAUDE, ON_PLAN_GPT, ON_DARI_CLAUDE, ON_DARI_GPT].map((id) => ({ id, sources: ["key"] })),
     roles: { main: { prompt: ROLE_PROMPTS.main }, subagent: { prompt: ROLE_PROMPTS.subagent } },
   }));
@@ -182,6 +198,7 @@ export async function launch(agent: Agent, args: string[], options: {
   // The routes only hosted Dari has; everything else is its serving.
   const uploads: Array<Record<string, unknown>> = [];
   const dariRequests: Session["dariRequests"] = [];
+  const hostedModelLists: string[] = [];
   const router = {
     models: [
       // A plan first; hosted Dari when no plan can serve.
@@ -210,11 +227,14 @@ export async function launch(agent: Agent, args: string[], options: {
       // The organization's one router, which every agent is assigned.
       if (url.pathname === "/v1/organizations/current/routers") {
         return Response.json({ routers: [{
-          id: "default",
-          name: "default",
+          id: ROUTER_ID,
+          name: "Default",
           is_default: true,
-          coding_agents: ["antigravity", "claude_code", "codex", "hermes", "muse_code", "openclaw", "opencode", "pi"],
-          enabled_models: router.models.map((entry) => entry.id),
+          coding_agents: ["antigravity", "claude_code", "codex", "grok_build", "hermes", "muse_code", "openclaw", "opencode", "pi"],
+          ...options.unpaid
+            // Only a Grok plan pays for its one model, and none is connected.
+            ? { enabled_models: [UNPAID_MODEL], model_providers: { [UNPAID_MODEL]: "xai" }, model_sources: { [UNPAID_MODEL]: ["plan"] } }
+            : { enabled_models: router.models.map((entry) => entry.id) },
         }] });
       }
       // The plans are on this computer, none on hosted Dari.
@@ -222,7 +242,9 @@ export async function launch(agent: Agent, args: string[], options: {
       if (url.pathname.startsWith("/v1/organizations/current/agent-preferences/")) {
         return Response.json({ subscription_opt_out: false });
       }
-      if (url.pathname === "/v1/gateway/router") return Response.json(router);
+      // The router by its ID, and as the default a launch on no router of its
+      // own (`--local`) reaches.
+      if (url.pathname === `/v1/gateway/routers/${ROUTER_ID}` || url.pathname === "/v1/gateway/router") return Response.json(router);
       if (url.pathname === "/v1/gateway/accounts") return Response.json({ accounts: [] });
       if (url.pathname === "/v1/gateway/requests") {
         const body = await request.json() as { requests: Array<{ row: Record<string, unknown>; hosted_request_id?: string }> };
@@ -235,7 +257,7 @@ export async function launch(agent: Agent, args: string[], options: {
           rejected: [],
         });
       }
-      if (url.pathname === "/v1/gateway/routers/default/select") {
+      if (url.pathname === `/v1/gateway/routers/${ROUTER_ID}/select` || url.pathname === "/v1/gateway/routers/default/select") {
         // The selector picks among the pairs it is offered: the model the
         // test wants, at the first thinking level this request may use.
         const body = await request.json() as { messages: Array<{ role: string; content: string }> };
@@ -253,6 +275,7 @@ export async function launch(agent: Agent, args: string[], options: {
       if (request.method === "POST" && /\/(messages|responses|chat\/completions)$/.test(url.pathname)) {
         dariRequests.push(Object.fromEntries(request.headers));
       }
+      if (request.method === "GET" && url.pathname.endsWith("/models")) hostedModelLists.push(url.pathname);
       if (process.env.E2E_DEBUG) console.error(`hosted: ${request.method} ${url.pathname}${url.search}`);
       const headers = new Headers(request.headers);
       headers.delete("host");
@@ -450,6 +473,9 @@ export async function launch(agent: Agent, args: string[], options: {
       // Dari too, before the launch. Antigravity CLI's goes in the profile of
       // the shell it is told.
       const setup = await run([dari, "setup", agent, "--cli"], { SHELL: "/bin/bash" });
+      if (setup.exitCode !== 0 && options.unpaid) {
+        return { ...setup, calls: model.calls, activity: [], dariRequests, hostedModelLists, statusLine: null, files: {} };
+      }
       if (setup.exitCode !== 0) throw new Error(`dari setup ${agent} --cli failed:\n${setup.stderr}${gatewayLog(gatewayDir)}`);
     }
     if (options.drive) await drive([dari, agent, ...options.drive.args], options.drive.steps);
@@ -483,7 +509,7 @@ export async function launch(agent: Agent, args: string[], options: {
       ...await dariActivity(dariGateway.url),
     ];
     const statusLine = agent === "claude" ? await claudeStatusLine(dari, home, uploads, dariGateway.url) : null;
-    return { exitCode, stdout, stderr, calls: model.calls, activity, dariRequests, statusLine, files };
+    return { exitCode, stdout, stderr, calls: model.calls, activity, dariRequests, hostedModelLists, statusLine, files };
   } finally {
     stopGateway(gatewayDir);
     await dariGateway.stop();

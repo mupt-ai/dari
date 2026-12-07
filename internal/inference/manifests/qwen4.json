@@ -1,0 +1,14 @@
+{
+  "qwen4-35b-a3b": {
+    "adapter": "dari_engine.engines.qwen4.backend",
+    "repository": "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+    "revision": "1818a053e7a73515b84be7661dd628c4db7e375f",
+    "download_gb": 35.2,
+    "input": ["text"],
+    "settings": [
+      {"memory_gb": 36, "context_window": 16384, "weights": "4bit", "warning": "Qwen4-35B-A3B fills about 25 GB of this Mac's memory. Close other apps to keep it fast; 48 GB or more is recommended."},
+      {"memory_gb": 48, "context_window": 65536, "weights": "4bit"},
+      {"memory_gb": 64, "context_window": 131072, "weights": "4bit"}
+    ]
+  }
+}

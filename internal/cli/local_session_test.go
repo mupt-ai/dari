@@ -139,7 +139,7 @@ func TestListNamesSupportedModelsBeforeAnyPull(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	if want := "NAME            STATUS\ninkling-2-mini  not installed\n"; out.String() != want {
+	if want := "NAME            STATUS\ninkling-2-mini  not installed\nqwen4-35b-a3b   not installed\n"; out.String() != want {
 		t.Errorf("printed %q, want %q", out.String(), want)
 	}
 }

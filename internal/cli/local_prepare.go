@@ -9,7 +9,7 @@ import (
 )
 
 // defaultLocalModel is what a bare --local launches: the first model the engine
-// ships. Naming it is optional while there is only one.
+// ships by name. Another is named after --local.
 func defaultLocalModel() string {
 	names, err := inference.ModelNames()
 	if err != nil || len(names) == 0 {

@@ -9,3 +9,12 @@ func firstInstance() bool {
 	_, err := windows.CreateMutex(nil, false, name)
 	return err != windows.ERROR_ALREADY_EXISTS
 }
+
+// yieldForeground lets the running copy bring the Dari window forward for
+// this launch. Windows only lets the process the user just started do that,
+// which is this one; without it the window stays behind and its taskbar
+// button flashes.
+func yieldForeground() {
+	const anyProcess = ^uintptr(0) // ASFW_ANY
+	windows.NewLazySystemDLL("user32.dll").NewProc("AllowSetForegroundWindow").Call(anyProcess)
+}

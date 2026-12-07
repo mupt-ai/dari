@@ -24,6 +24,7 @@ func main() {
 	// Opened again, or by a dari://pair link: the running copy takes it. Two
 	// launches at once cannot both start, the first to ask owns the tray.
 	if !firstInstance() {
+		yieldForeground()
 		for range 10 {
 			if forward(args) {
 				return

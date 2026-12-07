@@ -24,6 +24,6 @@ routing:
   retries: 1                 # same-model retries before the next model, 0 to 5
 # Let Codex compact context server-side with the provider's native compaction.
 native_compaction: false
-# Zero data retention: every request is private, recorded nowhere, and
-# providers are asked not to retain it.
-zdr: false
+# Private: every request is recorded nowhere, and providers are asked not to
+# retain it.
+private: false

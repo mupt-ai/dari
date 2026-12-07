@@ -95,7 +95,7 @@ test("a spec reads each model's sources and the reset threshold", () => {
 test("a router spec the gateway cannot serve as written is refused", () => {
   const refused = (text: string) => () => parseRouterSpec("r", parseRouterSpecText(text));
   const models = "models: [openai/gpt-6.1-sol]";
-  expect(refused(`name: R\n${models}\nzdr: on`)).toThrow("zdr must be true or false");
+  expect(refused(`name: R\n${models}\nprivate: on`)).toThrow("private must be true or false");
   expect(refused(`name: R\nmodels: [{ id: openai/gpt-6.1-sol, speed: 1 }]`)).toThrow("models[0] has unknown field speed");
   expect(refused(`name: R\n${models}\nrouting: { rules: [{ when: x }] }`)).toThrow("routing.rules runs only on hosted Dari");
   expect(refused(`name: R\n${models}\nroles: { main: { model: openai/gpt-6.1-terra } }`))
@@ -138,7 +138,7 @@ test("a router reads back as an equivalent spec", () => {
     roles: { main: { prompt: "Delegate." }, subagent: { model: "deepseek-ai/DeepSeek-V4.1-Flash-1017" } },
     reset_min_hours: 12,
     routing: { session_pinning: true, retries: 0 },
-    zdr: true,
+    private: true,
   });
   const yaml = routerSpecYaml(routerSpecFor("default", router));
   expect(yaml).toContain('- "off"');

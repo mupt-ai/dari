@@ -96,7 +96,7 @@ roles:
   subagent: { model: deepseek-ai/DeepSeek-V4.1-Flash-1017, prompt: Be brief. }
 routing: { session_pinning: false, retries: 1 }
 native_compaction: false    # let Codex compact server-side; compacted requests route only to supporting models
-zdr: false                  # zero data retention: keep no trace, ask providers not to retain
+private: false              # keep no trace, ask providers not to retain
 agents: { codex: [openai/gpt-6.1-sol] }   # a coding agent's own list, in place of `models`
 ```
 

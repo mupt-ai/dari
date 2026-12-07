@@ -386,7 +386,7 @@ function optionalRetries(value: unknown, field: string): number | undefined {
  * routing: { session_pinning: false, retries: 1 }
  * payment: { allow: [subscription, key, credits] }
  * native_compaction: false
- * zdr: false                  # every request private; providers asked not to retain
+ * private: false              # Dari keeps no record beyond billing; providers asked not to retain
  * agents: { codex: [openai/gpt-6.1-sol] }
  * ```
  *
@@ -394,12 +394,11 @@ function optionalRetries(value: unknown, field: string): number | undefined {
  * serve it; the gateway has no credits. `payment` is checked and left unused.
  * `hosted` settings and a model's `fast` apply only on hosted Dari, and are
  * accepted and left unused; `routing.rules` runs only there and is refused.
- * `zdr` is the gateway's own: hosted Dari sets a router's ZDR itself.
- * Either way a ZDR router treats every request as private.
+ * `private` is the gateway's own: on hosted Dari an admin sets it.
  */
 export type RouterSpec = { name: string; router: RouterConfig };
 
-const SPEC_FIELDS = ["name", "reset_min_hours", "models", "roles", "routing", "payment", "native_compaction", "zdr", "agents", "hosted"];
+const SPEC_FIELDS = ["name", "reset_min_hours", "models", "roles", "routing", "payment", "native_compaction", "private", "agents", "hosted"];
 const SPEC_MODEL_FIELDS = ["id", "thinking", "provider", "fast", "sources"];
 const PAYMENT_KINDS = ["subscription", "key", "credits"];
 const SPEC_NAME_MAX_LENGTH = 120;
@@ -457,7 +456,7 @@ export function parseRouterSpec(id: string, raw: unknown): RouterSpec {
       resetMinHours: optionalResetMinHours(spec.reset_min_hours ?? undefined, "reset_min_hours"),
       sessionPinning: optionalBoolean(routing.session_pinning ?? undefined, "routing.session_pinning") ?? false,
       nativeCompaction: optionalBoolean(spec.native_compaction ?? undefined, "native_compaction") ?? false,
-      zdr: optionalBoolean(spec.zdr ?? undefined, "zdr") ?? false,
+      zdr: optionalBoolean(spec.private ?? undefined, "private") ?? false,
     },
   };
 }
@@ -480,7 +479,7 @@ export function routerSpecFor(name: string, router: RouterConfig): Record<string
     // The gateway pays with plans and API keys; it has no credits.
     payment: { allow: ["subscription", "key"] },
     native_compaction: router.nativeCompaction,
-    ...(router.zdr ? { zdr: true } : {}),
+    ...(router.zdr ? { private: true } : {}),
     ...(agents.length > 0
       ? { agents: Object.fromEntries(agents.map(([agent, models]) => [agent, models!.map(specModel)])) }
       : {}),

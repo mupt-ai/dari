@@ -462,7 +462,7 @@ describe("parseRouterSpec", () => {
     expect(spec({ roles: { reviewer: { model: "a/b" } } })).toThrow("reviewer");
     expect(spec({ roles: { main: { model: "a/c" } } })).toThrow("roles.main.model");
     expect(spec({ roles: { main: { prompt: " " } } })).toThrow("roles.main.prompt");
-    expect(spec({ zdr: "yes" })).toThrow("zdr");
+    expect(spec({ private: "yes" })).toThrow("private");
     expect(() => parseGatewayConfig({ providers: { a: {} } })).toThrow("baseUrl");
     expect(() => parseGatewayConfig({ routers: {} })).toThrow("router spec");
   });

@@ -179,9 +179,13 @@ export async function prepareRoutedCompletion(args: {
   const strictAccess = strictProviderAccess(credentials, roleModel.interaction);
   const access = linkGrantAccess(strictAccess.credentials, strictAccess.interaction);
   credentials = access.credentials;
-  // A ZDR router treats every request as private. A Dari Link app's usage is
-  // read back from its requests, so they are kept.
-  if ((args.privateRequest || credentials.zdr) && !credentials.link_grant_id) credentials = { ...credentials, private: true };
+  // Private and ZDR are one thing: Dari keeps no record beyond billing, and
+  // providers are asked not to retain (credentials.zdr). A private request
+  // and every request on a private (ZDR) router get both. A Dari Link app's
+  // usage is read back from its requests, so they are kept.
+  if ((args.privateRequest || credentials.zdr) && !credentials.link_grant_id) {
+    credentials = { ...credentials, private: true, zdr: true };
+  }
   // A child token's tags label every request it makes, whatever the request says.
   Object.assign(tags, credentials.link_tags);
   args = {

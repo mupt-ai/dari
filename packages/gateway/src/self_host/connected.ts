@@ -169,7 +169,7 @@ async function readHostedRouter(hosted: HostedConnection, fetchImpl: typeof fetc
     models: router.models,
     reset_min_hours: router.reset_min_hours,
     native_compaction: router.native_compaction,
-    zdr: router.zdr,
+    private: router.zdr,
     routing: { session_pinning: router.session_pinning, retries: router.retries },
     roles: { main: role("main"), subagent: role("subagent") },
   }).router;

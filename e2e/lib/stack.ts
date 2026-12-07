@@ -133,8 +133,8 @@ export async function launch(agent: Agent, args: string[], options: {
   plansAtLimit?: boolean;
   // `dari setup <agent> --cli` runs first.
   setUp?: boolean;
-  // The organization's router is a zero data retention router.
-  zdr?: boolean;
+  // The organization's router is private (ZDR).
+  privateRouter?: boolean;
   // Run `dari <agent>` itself, as Hermes and OpenClaw otherwise run directly
   // on their setup.
   viaDari?: boolean;
@@ -192,7 +192,7 @@ export async function launch(agent: Agent, args: string[], options: {
     ],
     reset_min_hours: 24,
     native_compaction: false,
-    zdr: options.zdr === true,
+    zdr: options.privateRouter === true,
     session_pinning: false,
     retries: 0,
     role_models: {},

@@ -398,9 +398,9 @@ hosted: { speculative_routing: true }
   expect(await (await routers("/solo")).text()).toBe("name: solo\nmodels:\n  - local/model-b\n");
 });
 
-// A ZDR router treats every request as private: served as usual, marked
+// A private router treats every request as private: served as usual, marked
 // private, and never recorded in Activity.
-test("a ZDR router's requests leave no Activity row", async () => {
+test("a private router's requests leave no Activity row", async () => {
   const send = (routerId: string) => fetch(`${baseUrl}/${routerId}/v1/chat/completions`, {
     method: "POST",
     headers: authorized(),
@@ -417,7 +417,7 @@ test("a ZDR router's requests leave no Activity row", async () => {
   const saved = await fetch(`${baseUrl}/v1/routers/zdr`, {
     method: "PUT",
     headers: authorized(),
-    body: JSON.stringify({ spec: { name: "ZDR", models: ["local/model-a"], zdr: true } }),
+    body: JSON.stringify({ spec: { name: "Private", models: ["local/model-a"], private: true } }),
   });
   expect(saved.status).toBe(200);
   try {

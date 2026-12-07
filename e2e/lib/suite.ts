@@ -29,6 +29,9 @@ export type AgentSpec = {
   args(prompt: string, servedBy: ActivityStep["servedBy"]): string[];
   // The plan on this computer that serves the agent, and the model it serves.
   onPlan: { model: string; token: string };
+  // The `dari <agent>` arguments that run one prompt on `model`, which the
+  // user names with the agent's own model flag.
+  withModel?(prompt: string, model: string): string[];
   // The type the agent gives a subagent it starts; absent when it has none.
   subagentType?: string;
   // Background work emitted alongside an ordinary tool turn.
@@ -68,6 +71,21 @@ export function agentSuite(spec: AgentSpec): void {
     // prefer over what a launch hands it; the launch must still win.
     test.concurrent(`${spec.agent} runs a prompt after \`dari setup ${spec.agent} --cli\``, async () => {
       const session = await launch(spec.agent, spec.args("e2e:tool", "computer"), { model: spec.onPlan.model, setUp: true });
+      expectAnswer(session, `${DONE} ${TOOL_OUTPUT}`);
+      const turn = session.calls.filter((call) => call.step === "shell" || call.step === "answer");
+      expect(turn.map((call) => call.step)).toEqual(["shell", "answer"]);
+      for (const call of turn) expect(call.token).toBe(spec.onPlan.token);
+    }, TIMEOUT_MS);
+  }
+
+  const withModel = spec.withModel;
+  if (withModel) {
+    // A model the user names at launch wins over the one Dari starts on.
+    test.concurrent(`${spec.agent} starts on the model passed to it`, async () => {
+      const session = await launch(spec.agent, withModel("e2e:tool", `dari/model/${spec.onPlan.model}`), {
+        // Where dari/routing would send the launch, had the model been lost.
+        model: spec.onPlan.model === ON_PLAN_CLAUDE ? ON_DARI_CLAUDE : ON_DARI_GPT,
+      });
       expectAnswer(session, `${DONE} ${TOOL_OUTPUT}`);
       const turn = session.calls.filter((call) => call.step === "shell" || call.step === "answer");
       expect(turn.map((call) => call.step)).toEqual(["shell", "answer"]);

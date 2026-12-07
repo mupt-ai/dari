@@ -12,13 +12,16 @@ import (
 )
 
 // Configure passes the routing key and starts Muse Code on the launch's
-// default model.
+// default model unless the user passed their own --model, which Muse Code
+// takes only once.
 func Configure(command *agents.Command, key string, models agents.Models) {
 	command.Env = agents.WithEnvironment(command.Env, map[string]string{
 		"META_API_KEY":        key,
 		"MUSE_NO_AUTO_UPDATE": "1",
 	})
-	command.Args = agents.InsertBeforeDoubleDash(command.Args, []string{"--model", models.Default()})
+	if !agents.ArgsContainFlag(command.Args, "--model") {
+		command.Args = agents.InsertBeforeDoubleDash(command.Args, []string{"--model", models.Default()})
+	}
 }
 
 // Prepare points Muse Code at a local proxy to the router at baseURL, which

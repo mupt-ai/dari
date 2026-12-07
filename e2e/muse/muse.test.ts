@@ -8,6 +8,7 @@ agentSuite({
   compactionAtContextLimit: "unscoped",
   harness: "muse_code",
   args: (prompt) => ["exec", prompt],
+  withModel: (prompt, model) => ["exec", "--model", model, prompt],
   cliSetup: false,
   auxiliaryType: "reminder:goal-reminder",
   onPlan: { model: ON_PLAN_GPT, token: CHATGPT_PLAN_TOKEN },

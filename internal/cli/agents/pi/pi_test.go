@@ -193,6 +193,19 @@ func TestPiScopesModelPickerToTheRouter(t *testing.T) {
 	}
 }
 
+// Pi takes the last --model, so the user's is the only one.
+func TestPiKeepsTheUsersModel(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	command := agents.Command{Path: "/pi", Args: []string{"--model", "dari/model/openai/gpt-6-luna:high"}}
+	if err := Configure(&command, "https://routing.dari.dev", agents.Models{Routing: true}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(strings.Join(command.Args, " "), "--model ") != 1 || command.Args[1] != "dari/model/openai/gpt-6-luna:high" {
+		t.Fatalf("args = %q, want the user's --model only", command.Args)
+	}
+}
+
 // A model set as Pi's default in a `dari pi` session moves out of Pi's
 // settings, so plain `pi` starts on the user's own provider and model.
 func TestSavedModelKeepsTheDariPickOutOfPiSettings(t *testing.T) {

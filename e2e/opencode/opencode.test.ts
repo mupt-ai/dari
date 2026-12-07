@@ -9,6 +9,7 @@ agentSuite({
   compactionAtContextLimit: "session",
   harness: "opencode",
   args: (prompt) => ["run", prompt],
+  withModel: (prompt, model) => ["run", "-m", model, prompt],
   auxiliaryType: "title",
   onPlan: { model: ON_PLAN_GPT, token: CHATGPT_PLAN_TOKEN },
   subagentType: "general",

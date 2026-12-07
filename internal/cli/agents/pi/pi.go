@@ -18,7 +18,8 @@ var extension string
 
 // Configure points the Dari provider extension (installed by Setup) at the
 // router at baseURL for this launch, offers the launch's models in Pi's model
-// picker, and starts on the default model.
+// picker, and starts on the default model unless the user passed their own
+// --model.
 func Configure(command *agents.Command, baseURL string, models agents.Models) error {
 	status, err := agents.StatusEnvironment()
 	if err != nil {
@@ -45,7 +46,10 @@ func Configure(command *agents.Command, baseURL string, models agents.Models) er
 		}
 		args = append([]string{"--extension", extensionPath}, args...)
 	}
-	args = append(args, "--model", models.Default())
+	// A --model the user passed is theirs; Pi takes the last one.
+	if !agents.ArgsContainFlag(command.Args, "--model") {
+		args = append(args, "--model", models.Default())
+	}
 	// Scoping the router's models makes /model open on them rather than on
 	// every provider the user has signed in to.
 	if !agents.ArgsContainFlag(command.Args, "--models") {

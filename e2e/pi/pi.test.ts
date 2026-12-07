@@ -8,6 +8,7 @@ agentSuite({
   agent: "pi",
   harness: "pi",
   args: (prompt) => ["-p", prompt],
+  withModel: (prompt, model) => ["--model", model, "-p", prompt],
   onPlan: { model: ON_PLAN_GPT, token: CHATGPT_PLAN_TOKEN },
   modelPick: {
     file: ".pi/agent/settings.json",

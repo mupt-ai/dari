@@ -6,6 +6,7 @@ agentSuite({
   agent: "agy",
   harness: "antigravity",
   args: (prompt) => ["--dangerously-skip-permissions", "-p", prompt],
+  withModel: (prompt, model) => ["--model", model, "--dangerously-skip-permissions", "-p", prompt],
   subagentType: "research",
   onPlan: { model: ON_PLAN_GPT, token: CHATGPT_PLAN_TOKEN },
   private: { model: ON_DARI_GPT, reachesTool: true, args: (prompt) => ["-p", prompt] },

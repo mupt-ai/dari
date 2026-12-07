@@ -9,6 +9,7 @@ agentSuite({
   workflow: true,
   harness: "claude_code",
   args: (prompt) => ["-p", prompt, "--dangerously-skip-permissions"],
+  withModel: (prompt, model) => ["--model", model, "-p", prompt, "--dangerously-skip-permissions"],
   onPlan: { model: ON_PLAN_CLAUDE, token: CLAUDE_PLAN_TOKEN },
   subagentType: "general-purpose",
   modelPick: {

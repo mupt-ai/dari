@@ -19,6 +19,7 @@ agentSuite({
     ...(servedBy === "dari" ? ["-c", 'web_search="disabled"'] : []),
     prompt,
   ],
+  withModel: (prompt, model) => ["exec", "--skip-git-repo-check", "--sandbox", "danger-full-access", "-m", model, prompt],
   onPlan: { model: ON_PLAN_GPT, token: CHATGPT_PLAN_TOKEN },
   subagentType: "thread_spawn",
   modelPick: {

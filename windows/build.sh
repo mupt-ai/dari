@@ -18,6 +18,14 @@ dist="$here/dist"
 rm -rf "$dist"
 mkdir -p "$dist"
 
+# Dari.exe's icon, and the name Windows and browsers show for it ("Open Dari?"
+# rather than "Open Dari.exe?"): resources the Go build links in from the
+# .syso files this writes next to the sources.
+numbers="${version%%-*}"
+(cd "$here" && go run github.com/tc-hib/go-winres@v0.3.3 make --in winres/winres.json \
+  --arch amd64,arm64 --product-version "$numbers" --file-version "$numbers")
+trap 'rm -f "$here"/rsrc_windows_*.syso' EXIT
+
 for arch in amd64 arm64; do
   stage="$dist/$arch"
   mkdir -p "$stage/bin"

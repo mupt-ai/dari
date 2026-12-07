@@ -23,18 +23,21 @@ func Configure(command *agents.Command, key string, models agents.Models) {
 
 // Prepare points Muse Code at a local proxy to the router at baseURL, which
 // forwards its model list and requests and reads routing status from each
-// reply. Muse Code sends its bearer key only to a base URL that its settings
+// reply. A model the user picks with /model, which Muse Code saves as its own
+// default, is moved out of its settings before its next request and when it
+// exits. Muse Code sends its bearer key only to a base URL that its settings
 // name and pin to bearer auth, so both are set for the run. Interactive
 // launches show that status on the terminal's last row.
 func Prepare(command *agents.Command, launchArgs []string, key, baseURL string) error {
 	bar := newStatusBar()
-	proxy, err := newStatusProxy(key, baseURL, bar.set)
+	proxy, err := newStatusProxy(key, baseURL, bar.set, keepPick)
 	if err != nil {
 		return err
 	}
 	previousCleanup := command.Cleanup
 	command.Cleanup = func() {
 		proxy.close()
+		keepPick()
 		if previousCleanup != nil {
 			previousCleanup()
 		}

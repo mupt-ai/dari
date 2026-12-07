@@ -100,7 +100,16 @@ export type Session = {
    * the agent ran no command.
    */
   statusLine: { text: string; linkOpens: ActivityStep["servedBy"] | "nothing" | "no link" } | null;
+  /** Each file asked for with `read`, or null where there is none. */
+  files: Record<string, string | null>;
 };
+
+/**
+ * One thing a person does in an agent's screen: once it shows `after`, they
+ * type `type`, which may depend on what the screen shows. Several entries are
+ * typed a moment apart, as a person presses one key after another.
+ */
+export type Step = { after: string; type: string | string[] | ((screen: string) => string | string[]) };
 
 // The CLI under test: this checkout's, built once per run.
 let dariBinary: Promise<string> | undefined;
@@ -128,6 +137,15 @@ export async function launch(agent: Agent, args: string[], options: {
   followUp?: string[];
   // A single Pi RPC command: close stdin only after its reply.
   rpcCommand?: "compact";
+  // Files the new user already has, by path under their home.
+  seed?: (home: string) => Record<string, string>;
+  // A session a person drives on the agent's own screen, before the launch.
+  drive?: { args: string[]; steps: Step[] };
+  // Files under the user's home to return as that session left them, and
+  // what they hold once it has: a hook the agent ran on its way out may
+  // still be writing a moment after it exits.
+  read?: string[];
+  left?: (files: Session["files"]) => boolean;
 }): Promise<Session> {
   const dari = await buildDari();
   const dir = mkdtempSync(join(tmpdir(), "dari-e2e-"));
@@ -267,6 +285,10 @@ export async function launch(agent: Agent, args: string[], options: {
     writeFileSync(join(home, ".pi", "agent", "settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 1 } }));
   }
   mkdirSync(work, { recursive: true });
+  for (const [path, content] of Object.entries(options.seed?.(home) ?? {})) {
+    mkdirSync(join(home, path, ".."), { recursive: true });
+    writeFileSync(join(home, path), content);
+  }
   const gatewayDir = join(home, ".config/dari/gateway");
   mkdirSync(join(gatewayDir, "bin"), { recursive: true });
   // Its installed path is in its command, which is how the CLI knows the
@@ -367,6 +389,53 @@ export async function launch(agent: Agent, args: string[], options: {
     return { exitCode, stdout, stderr };
   };
 
+  // The command on a terminal of its own, with a person at it: `steps` are
+  // what they do. A screen draws by moving the cursor as much as by writing
+  // text, so what a step waits for is best one word.
+  const drive = async (command: string[], steps: Step[]) => {
+    let screen = "", transcript = "";
+    const decoder = new TextDecoder();
+    const child = Bun.spawn(command, {
+      cwd: work,
+      env: { ...env, TERM: "xterm-256color" },
+      terminal: {
+        cols: 160,
+        rows: 50,
+        data(terminal, chunk) {
+          const text = decoder.decode(chunk, { stream: true });
+          // The terminal answers what a screen asks before it draws: where
+          // the cursor is, and what the terminal is.
+          if (text.includes("\x1b[6n")) terminal.write("\x1b[1;1R");
+          if (text.includes("\x1b[c") || text.includes("\x1b[0c")) terminal.write("\x1b[?62;c");
+          screen += text;
+          transcript += text;
+        },
+      },
+    });
+    let exited = false;
+    void child.exited.then(() => { exited = true; });
+    const timer = setTimeout(() => child.kill("SIGKILL"), Number(process.env.E2E_DRIVE_MS ?? 120_000));
+    for (const step of steps) {
+      while (!exited && !shown(screen).includes(step.after.replaceAll(" ", ""))) await Bun.sleep(50);
+      if (exited) break;
+      // Until the screen has finished drawing what the step waited for.
+      await Bun.sleep(500);
+      const typed = typeof step.type === "function" ? step.type(shown(screen)) : step.type;
+      screen = "";
+      for (const keys of [typed].flat()) {
+        child.terminal!.write(keys);
+        await Bun.sleep(200);
+      }
+    }
+    const exitCode = await child.exited;
+    clearTimeout(timer);
+    child.terminal!.close();
+    if (process.env.E2E_DEBUG) console.error(`${command.slice(1).join(" ")}: exit ${exitCode}\n${shown(transcript)}`);
+    if (exitCode !== 0) {
+      throw new Error(`The session a person drives exited ${exitCode} waiting at:\n${shown(screen).slice(-3000)}${gatewayLog(gatewayDir)}`);
+    }
+  };
+
   try {
     const setupOnly = agent === "hermes" || agent === "openclaw";
     if (options.setUp || setupOnly) {
@@ -375,6 +444,19 @@ export async function launch(agent: Agent, args: string[], options: {
       // the shell it is told.
       const setup = await run([dari, "setup", agent, "--cli"], { SHELL: "/bin/bash" });
       if (setup.exitCode !== 0) throw new Error(`dari setup ${agent} --cli failed:\n${setup.stderr}${gatewayLog(gatewayDir)}`);
+    }
+    if (options.drive) await drive([dari, agent, ...options.drive.args], options.drive.steps);
+    const read = (): Session["files"] => Object.fromEntries((options.read ?? []).map((path) => {
+      try {
+        return [path, readFileSync(join(home, path), "utf8")];
+      } catch {
+        return [path, null];
+      }
+    }));
+    let files = read();
+    for (let attempt = 0; attempt < 100 && options.left && !options.left(files); attempt += 1) {
+      await Bun.sleep(100);
+      files = read();
     }
     let result = await run(setupOnly ? [agent, ...args] : [dari, agent, ...args]);
     if (options.followUp && result.exitCode === 0) result = await run([...(setupOnly ? [agent] : [dari, agent]), ...options.followUp], {}, options.rpcCommand);
@@ -390,8 +472,9 @@ export async function launch(agent: Agent, args: string[], options: {
       ...uploads.map(uploadedStep),
       ...await dariActivity(dariGateway.url),
     ];
-    const statusLine = agent === "claude" ? await claudeStatusLine(dari, home, uploads, dariGateway.url) : null;
-    return { exitCode, stdout, stderr, calls: model.calls, activity, dariRequests, statusLine };
+    // The driven session left a transcript too; the status line is one's.
+    const statusLine = agent === "claude" && !options.drive ? await claudeStatusLine(dari, home, uploads, dariGateway.url) : null;
+    return { exitCode, stdout, stderr, calls: model.calls, activity, dariRequests, statusLine, files };
   } finally {
     stopGateway(gatewayDir);
     await dariGateway.stop();
@@ -399,6 +482,13 @@ export async function launch(agent: Agent, args: string[], options: {
     await model.stop();
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+// What a terminal shows of what was written to it: the text, without the
+// codes that move the cursor and color it, and without the spaces, which a
+// screen as often leaves by moving the cursor as by writing them.
+function shown(written: string): string {
+  return written.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?<>=]*[ -\/]*[@-~]|\x1b[@-_()][0-9A-Za-z]?| /g, "");
 }
 
 // Claude Code's status line: Dari's status command, run as Claude Code runs it

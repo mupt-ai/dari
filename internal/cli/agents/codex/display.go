@@ -90,6 +90,9 @@ func (b *codexStatusBridge) serveAppServer(w http.ResponseWriter, r *http.Reques
 		if kind != websocket.TextMessage {
 			continue
 		}
+		if home, err := Home(); err == nil {
+			message = keepPick(home, message)
+		}
 		if err = backend.WriteMessage(kind, message); err != nil {
 			break
 		}

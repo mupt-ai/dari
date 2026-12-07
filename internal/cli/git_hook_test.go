@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mupt-ai/dari/internal/api"
+	"github.com/mupt-ai/dari/internal/cli/agents/claude"
 	"github.com/mupt-ai/dari/internal/state"
 )
 
@@ -280,5 +281,57 @@ func TestClaudeSessionStartStartsTheGateway(t *testing.T) {
 	}
 	if started != 1 {
 		t.Fatalf("gateway starts = %d, want only the session start", started)
+	}
+}
+
+// A /model pick in a `dari claude` session is moved out of Claude Code's
+// settings as soon as it is made, so plain `claude` never starts on it, and a
+// switch back to Default drops it. Plain `claude` keeps its own default.
+func TestClaudeModelSwitchKeepsThePickOutOfClaudeSettings(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	path := filepath.Join(dir, "settings.json")
+	// What Claude Code's /model leaves in its settings, then its hook.
+	switchModel := func(settings, requested string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(settings), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		input := `{"session_id":"s1","cwd":"/nowhere","hook_event_name":"PostModelSwitch","source":"picker","requested_model":` + requested + `}`
+		if err := claudeHook(context.Background(), strings.NewReader(input), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plainDefault := func() string {
+		t.Helper()
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var settings struct{ Model string }
+		if err := json.Unmarshal(body, &settings); err != nil {
+			t.Fatal(err)
+		}
+		return settings.Model
+	}
+	if err := os.WriteFile(path, []byte(`{"model":"sonnet"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	claude.SavedModel(path) // a launch
+
+	switchModel(`{"model":"dari/routing"}`, `"dari/routing"`)
+	if got := plainDefault(); got != "sonnet" {
+		t.Fatalf("plain claude's default = %q after a Dari pick", got)
+	}
+	if got := claude.SavedModel(path); got != "dari/routing" {
+		t.Fatalf("SavedModel = %q", got)
+	}
+
+	switchModel(`{}`, `null`)
+	if got := plainDefault(); got != "sonnet" {
+		t.Fatalf("plain claude's default = %q after Default", got)
+	}
+	if got := claude.SavedModel(path); got != "" {
+		t.Fatalf("SavedModel = %q after Default", got)
 	}
 }

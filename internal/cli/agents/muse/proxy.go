@@ -7,6 +7,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mupt-ai/dari/internal/cli/agents"
@@ -20,7 +21,8 @@ type statusProxy struct {
 	done     chan struct{}
 }
 
-func newStatusProxy(key, baseURL string, report func(agents.Status)) (*statusProxy, error) {
+// request runs before each model request Muse Code sends, one at a time.
+func newStatusProxy(key, baseURL string, report func(agents.Status), request func()) (*statusProxy, error) {
 	target, err := url.Parse(baseURL)
 	if err != nil || target.Host == "" || (target.Scheme != "http" && target.Scheme != "https") {
 		return nil, fmt.Errorf("invalid Muse Code routing endpoint")
@@ -51,6 +53,7 @@ func newStatusProxy(key, baseURL string, report func(agents.Status)) (*statusPro
 			http.Error(w, "Dari routing upstream unavailable", http.StatusBadGateway)
 		},
 	}
+	var requests sync.Mutex
 	p := &statusProxy{
 		listener: listener,
 		done:     make(chan struct{}),
@@ -65,6 +68,11 @@ func newStatusProxy(key, baseURL string, report func(agents.Status)) (*statusPro
 				if !strings.HasPrefix(r.URL.Path, "/v1/") && r.URL.Path != "/muse-code/models" {
 					http.NotFound(w, r)
 					return
+				}
+				if r.Method == http.MethodPost {
+					requests.Lock()
+					request()
+					requests.Unlock()
 				}
 				proxy.ServeHTTP(w, r)
 			}),

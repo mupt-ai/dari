@@ -5,7 +5,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -69,7 +71,7 @@ func TestProxyForwardsToTheRouterAndReadsMainAgentStatus(t *testing.T) {
 	}))
 	defer router.Close()
 	bar := newStatusBar()
-	proxy, err := newStatusProxy("dak_routing", router.URL+"/rtr_1", bar.set)
+	proxy, err := newStatusProxy("dak_routing", router.URL+"/rtr_1", bar.set, func() {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,5 +195,30 @@ func TestRunWithoutATerminalRunsDirectly(t *testing.T) {
 	exitErr, ok := err.(*exec.ExitError)
 	if !ok || exitErr.ExitCode() != 3 {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A /model pick in a `dari muse` session moves out of Muse Code's settings,
+// so plain `muse` starts on the user's own model.
+func TestSavedModelKeepsTheDariPickOutOfMuseSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"schema_version":1,"provider":"meta","model":"muse-spark-1.3"}`)
+	SavedModel(path)
+	write(`{"schema_version":1,"provider":"meta","model":"dari/model/openai/gpt-6.2-sol"}`)
+	if got := SavedModel(path); got != "dari/model/openai/gpt-6.2-sol" {
+		t.Fatalf("SavedModel = %q", got)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"model": "muse-spark-1.3"`) || !strings.Contains(string(body), `"schema_version": 1`) {
+		t.Fatalf("plain muse's settings = %s", body)
 	}
 }

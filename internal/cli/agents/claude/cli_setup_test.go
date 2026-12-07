@@ -97,14 +97,62 @@ func TestRemoveCLISetupDropsADariModel(t *testing.T) {
 	}
 }
 
-func TestSavedModel(t *testing.T) {
+// A /model pick in a `dari claude` session lands in Claude Code's settings as
+// its default model. It moves out, so plain `claude` starts on the user's own
+// default, and the next launch still starts on the pick.
+func TestSavedModelKeepsTheDariPickOutOfClaudeSettings(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	if SavedModel(path) != "" {
 		t.Fatal("missing settings have a saved model")
 	}
-	writeSettings(t, path, `{"model":"dari/model/anthropic/claude-opus-5-5"}`)
-	if got := SavedModel(path); got != "dari/model/anthropic/claude-opus-5-5" {
+	defaultModel := func() any {
+		t.Helper()
+		settings, err := readJSON(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return settings["model"]
+	}
+	const pick = "dari/model/anthropic/claude-opus-5-5"
+
+	writeSettings(t, path, `{"model":"sonnet","theme":"dark"}`)
+	if got := SavedModel(path); got != "" {
+		t.Fatalf("SavedModel = %q before any Dari pick", got)
+	}
+	writeSettings(t, path, `{"model":"`+pick+`","theme":"dark"}`)
+	if got := SavedModel(path); got != pick {
 		t.Fatalf("SavedModel = %q", got)
+	}
+	if got := defaultModel(); got != "sonnet" {
+		t.Fatalf("plain claude's default = %v, want the user's own", got)
+	}
+	if got := SavedModel(path); got != pick {
+		t.Fatalf("SavedModel = %q on the next launch", got)
+	}
+
+	// Without a default of their own, plain `claude` gets Claude Code's.
+	writeSettings(t, path, `{"theme":"dark"}`)
+	SavedModel(path)
+	writeSettings(t, path, `{"model":"dari/routing","theme":"dark"}`)
+	if got := SavedModel(path); got != "dari/routing" {
+		t.Fatalf("SavedModel = %q", got)
+	}
+	if got := defaultModel(); got != nil {
+		t.Fatalf("plain claude's default = %v, want none", got)
+	}
+}
+
+// Where `claude` itself routes through Dari, the pick stays its default.
+func TestSavedModelStaysInSetUpClaudeSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := CLISetup(path, "", "https://routing.dari.dev", "dak_1", agents.Models{Routing: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := SavedModel(path); got != "dari/routing" {
+		t.Fatalf("SavedModel = %q", got)
+	}
+	if settings, _ := readJSON(path); settings["model"] != "dari/routing" {
+		t.Fatalf("model = %v", settings["model"])
 	}
 }
 

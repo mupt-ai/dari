@@ -13,10 +13,12 @@ import {
   launch,
   ON_DARI_CLAUDE,
   ON_DARI_GPT,
+  ON_PLAN_CLAUDE,
   ROLE_PROMPTS,
   type ActivityStep,
   type Agent,
   type Session,
+  type Step,
 } from "./stack.ts";
 
 export type AgentSpec = {
@@ -35,6 +37,17 @@ export type AgentSpec = {
   compactionAtContextLimit?: "session" | "unscoped";
   // False for an agent `dari setup <agent> --cli` does not set up.
   cliSetup?: false;
+  // For an agent whose /model saves a pick as its own default model: the
+  // file under the user's home it keeps that default in, with a default of
+  // the user's own; what the file still says of theirs after a pick; and how
+  // a person picks `model` there, saving it, and leaves.
+  modelPick?: {
+    file: string;
+    own: string;
+    keeps: string[];
+    seed?: (home: string) => Record<string, string>;
+    steps(model: string): Step[];
+  };
 };
 
 const TIMEOUT_MS = 180_000;
@@ -45,6 +58,28 @@ export function agentSuite(spec: AgentSpec): void {
     // prefer over what a launch hands it; the launch must still win.
     test.concurrent(`${spec.agent} runs a prompt after \`dari setup ${spec.agent} --cli\``, async () => {
       const session = await launch(spec.agent, spec.args("e2e:tool", "computer"), { model: spec.onPlan.model, setUp: true });
+      expectAnswer(session, `${DONE} ${TOOL_OUTPUT}`);
+      const turn = session.calls.filter((call) => call.step === "shell" || call.step === "answer");
+      expect(turn.map((call) => call.step)).toEqual(["shell", "answer"]);
+      for (const call of turn) expect(call.token).toBe(spec.onPlan.token);
+    }, TIMEOUT_MS);
+  }
+
+  const pick = spec.modelPick;
+  if (pick) {
+    // The agent saves a /model pick as its own default. Left there, the agent
+    // run directly, which does not route through Dari, would start on a
+    // model its provider does not have.
+    test.concurrent(`${spec.agent} run directly keeps its own model after a /model pick, which the next launch starts on`, async () => {
+      const session = await launch(spec.agent, spec.args("e2e:tool", "computer"), {
+        // Where dari/routing would send the launch, had the pick been lost.
+        model: spec.onPlan.model === ON_PLAN_CLAUDE ? ON_DARI_CLAUDE : ON_DARI_GPT,
+        seed: (home) => ({ ...pick.seed?.(home), [pick.file]: pick.own }),
+        drive: { args: [], steps: pick.steps(`dari/model/${spec.onPlan.model}`) },
+        read: [pick.file],
+        left: (files) => pick.keeps.every((own) => files[pick.file]?.includes(own)),
+      });
+      for (const own of pick.keeps) expect(session.files[pick.file]).toContain(own);
       expectAnswer(session, `${DONE} ${TOOL_OUTPUT}`);
       const turn = session.calls.filter((call) => call.step === "shell" || call.step === "answer");
       expect(turn.map((call) => call.step)).toEqual(["shell", "answer"]);

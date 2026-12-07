@@ -251,8 +251,9 @@ func statusLineSettings() (map[string]any, error) {
 	}, nil
 }
 
-// injectSettings passes the status line, the model picker, and the prompt hook
-// that notes the session in its repository (for `dari git-hook`). Where
+// injectSettings passes the status line, the model picker, and Dari's hooks:
+// each prompt notes the session in its repository (for `dari git-hook`), and
+// a model switch keeps the pick out of plain `claude`. Where
 // the launcher can hand its process over, they go inline, so no file is left
 // behind. Elsewhere they go in a temporary file: an npm claude.cmd shim does not
 // pass an inline JSON argument through intact.
@@ -282,17 +283,17 @@ func injectSettings(command *agents.Command, models agents.Models, env map[strin
 			routing[name] = value
 		}
 	}
+	hook := []any{map[string]any{"hooks": []any{map[string]any{
+		"type":    "command",
+		"command": agents.ShellQuote(executable) + " agent-hook --claude",
+	}}}}
 	body, err := json.Marshal(map[string]any{
 		"env":        routing,
 		"statusLine": statusLine,
 		// Replace Claude Code's built-in lineup: only the router's models appear.
 		"modelPicker": map[string]any{"options": pickerOptions(models), "replaceBuiltInOptions": true},
-		"hooks": map[string]any{
-			"UserPromptSubmit": []any{map[string]any{"hooks": []any{map[string]any{
-				"type":    "command",
-				"command": agents.ShellQuote(executable) + " agent-hook --claude",
-			}}}},
-		},
+		// A /model pick moves out of Claude Code's own settings (SavedModel).
+		"hooks": map[string]any{"UserPromptSubmit": hook, "PostModelSwitch": hook},
 	})
 	if err != nil {
 		return fmt.Errorf("encode Claude status settings: %w", err)

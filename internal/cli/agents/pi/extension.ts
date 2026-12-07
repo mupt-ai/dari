@@ -198,6 +198,16 @@ export default function (pi: any) {
     });
   }
 
+  // A model the user sets as Pi's default in a `dari pi` session is saved in
+  // Pi's own settings, where plain `pi` would start on a provider it does not
+  // have. Dari moves it out, and again as the session ends: Pi rewrites the
+  // default it holds in memory whenever it saves another setting.
+  if (executable) {
+    const keepPick = () => pi.exec(executable, ["agent-hook", "--pi"], { timeout: 5000 }).catch(() => {});
+    pi.on("model_select", keepPick);
+    pi.on("session_shutdown", keepPick);
+  }
+
   // Tag requests from lifecycle events, never from summarization prompt text.
   // Pi gives summaries fresh cache IDs; keep their Activity session stable
   // without overriding x-session-affinity or the provider's cache key.

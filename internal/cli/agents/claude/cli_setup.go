@@ -25,15 +25,29 @@ const (
 // which is how setup and removal find it among the user's own hooks.
 const gatewayHookSuffix = " agent-hook --claude"
 
-// SavedModel is the model Claude Code saved as the user's default, which its
-// /model sets, or "" when there is none.
+// SavedModel is the user's last Dari pick in Claude Code's /model, or "".
+// /model saves a pick as Claude Code's default model, which stays there only
+// where `claude` itself routes through Dari (CLISetup); see agents.KeepPick.
 func SavedModel(settingsPath string) string {
-	settings, err := readJSON(settingsPath)
-	if err != nil {
-		return ""
+	if IsCLISetUp(settingsPath) {
+		settings, _ := readJSON(settingsPath)
+		model, _ := settings[modelKey].(string)
+		return model
 	}
-	model, _ := settings[modelKey].(string)
-	return model
+	return agents.KeepPick(settingsPath, []string{modelKey}, func(settings map[string]any) string {
+		if model, _ := settings[modelKey].(string); strings.HasPrefix(model, "dari/") {
+			return model
+		}
+		return ""
+	})
+}
+
+// ForgetPick drops the Dari pick, for a /model switch back to Default in a
+// `dari claude` session.
+func ForgetPick(settingsPath string) {
+	if !IsCLISetUp(settingsPath) {
+		agents.ForgetPick(settingsPath, []string{modelKey})
+	}
 }
 
 // CLISetup writes Dari into Claude Code's user settings so `claude` itself

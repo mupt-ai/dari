@@ -30,6 +30,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mupt-ai/dari/internal/cli/agents"
+	"github.com/mupt-ai/dari/internal/cli/agents/claude"
+	"github.com/mupt-ai/dari/internal/cli/agents/pi"
 	"github.com/mupt-ai/dari/internal/state"
 )
 
@@ -117,7 +119,7 @@ func init() {
 		})
 		root.AddCommand(gitHook)
 
-		var fromClaude bool
+		var fromClaude, fromPi bool
 		agentHook := &cobra.Command{
 			Use:    "agent-hook",
 			Short:  "Handle the hooks Dari gives a coding agent",
@@ -128,10 +130,18 @@ func init() {
 				if fromClaude {
 					_ = claudeHook(cmd.Context(), cmd.InOrStdin(), time.Now())
 				}
+				// Pi changed its model, or its session is ending: a Dari model
+				// it saved as its default moves out of its settings.
+				if fromPi {
+					if dir, err := pi.AgentDir(); err == nil {
+						pi.SavedModel(dir)
+					}
+				}
 				return nil
 			},
 		}
 		agentHook.Flags().BoolVar(&fromClaude, "claude", false, "Read Claude Code hook input from stdin")
+		agentHook.Flags().BoolVar(&fromPi, "pi", false, "Handle a Pi model change or session end")
 		root.AddCommand(agentHook)
 	})
 }
@@ -251,10 +261,10 @@ func keyDigest(key string) string {
 	return hex.EncodeToString(digest[:8])
 }
 
-// noteClaudeSession records the session behind a Claude Code prompt in its
 // claudeHook handles Claude Code's hooks: a session starting where `dari
 // setup claude --cli` set plain `claude` up starts this computer's gateway,
-// and each prompt of a launch notes the session in its repository.
+// each prompt of a launch notes the session in its repository, and a model
+// switch in one moves the pick out of Claude Code's own settings.
 func claudeHook(ctx context.Context, input io.Reader, now time.Time) error {
 	var hook claudeHookInput
 	if err := json.NewDecoder(io.LimitReader(input, 1<<20)).Decode(&hook); err != nil {
@@ -263,6 +273,18 @@ func claudeHook(ctx context.Context, input io.Reader, now time.Time) error {
 	if hook.Event == "SessionStart" {
 		return startComputerGateway(ctx)
 	}
+	if hook.Event == "PostModelSwitch" {
+		settings, err := claude.SettingsPath()
+		if err != nil {
+			return err
+		}
+		if hook.RequestedModel == "" && (hook.Source == "picker" || hook.Source == "command") {
+			claude.ForgetPick(settings)
+		} else {
+			claude.SavedModel(settings)
+		}
+		return nil
+	}
 	return noteClaudeSession(ctx, hook, now)
 }
 
@@ -270,6 +292,9 @@ type claudeHookInput struct {
 	Event     string `json:"hook_event_name"`
 	SessionID string `json:"session_id"`
 	Cwd       string `json:"cwd"`
+	// A model switch: the model asked for (none for Default), and by what.
+	RequestedModel string `json:"requested_model"`
+	Source         string `json:"source"`
 }
 
 // startComputerGateway starts this computer's gateway if it is not running,
@@ -285,6 +310,7 @@ var startComputerGateway = func(ctx context.Context) error {
 	return err
 }
 
+// noteClaudeSession records the session behind a Claude Code prompt in its
 // worktree's git directory, when it routes through Dari from a repository.
 func noteClaudeSession(ctx context.Context, hook claudeHookInput, now time.Time) error {
 	key, baseURL := os.Getenv(agents.RoutingAPIKeyEnv), os.Getenv(agents.RoutingBaseURLEnv)

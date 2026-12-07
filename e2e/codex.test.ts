@@ -21,6 +21,17 @@ agentSuite({
   ],
   onPlan: { model: ON_PLAN_GPT, token: CHATGPT_PLAN_TOKEN },
   subagentType: "thread_spawn",
+  modelPick: {
+    file: ".codex/config.toml",
+    own: 'model = "gpt-6.2-sol"\n',
+    keeps: ['model = "gpt-6.2-sol"'],
+    steps: (model) => [
+      { after: "To get started", type: ["/model", "\r"] },
+      // Each model is on a numbered row; its number picks it.
+      { after: "Select Model", type: (screen) => screen.split(`.${model.replace("dari/model/", "")}`)[0]!.slice(-1) },
+      { after: "Model changed", type: ["/quit", "\r"] },
+    ],
+  },
 });
 
 test("codex auto-compacts between tool calls in the same session", async () => {

@@ -9,6 +9,17 @@ agentSuite({
   harness: "pi",
   args: (prompt) => ["-p", prompt],
   onPlan: { model: ON_PLAN_GPT, token: CHATGPT_PLAN_TOKEN },
+  modelPick: {
+    file: ".pi/agent/settings.json",
+    own: JSON.stringify({ defaultProvider: "anthropic", defaultModel: "claude-sonnet-5-5" }),
+    keeps: ['"defaultProvider": "anthropic"', '"defaultModel": "claude-sonnet-5-5"'],
+    steps: (model) => [
+      { after: "Model scope", type: ["/model", "\r"] },
+      // Typing narrows the list to the model; Ctrl+S sets it as the default.
+      { after: "to cancel", type: [model.replace("dari/model/", ""), "\x13"] },
+      { after: "Default model", type: "\x04" },
+    ],
+  },
 });
 
 test("pi records its web search separately from the turn that called it", async () => {

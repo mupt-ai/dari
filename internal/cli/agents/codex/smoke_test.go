@@ -32,7 +32,7 @@ func TestCodexInstalledStatus(t *testing.T) {
 	}
 	// Point both the catalog and response paths at the explicit mock boundary.
 	command := agents.Command{Path: path, Args: args, Env: agents.WithEnvironment(os.Environ(), map[string]string{agents.RoutingAPIKeyEnv: "test-key"})}
-	Configure(&command, base, agents.Models{Routing: true})
+	Configure(&command, base, agents.Models{Routing: true}, "")
 	defer func() {
 		if command.Cleanup != nil {
 			command.Cleanup()

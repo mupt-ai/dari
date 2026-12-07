@@ -19,6 +19,13 @@ var Agent = agents.Agent{
 		Configure(command, key, models)
 		return nil
 	},
+	SavedModel: func() string {
+		path, err := SettingsPath()
+		if err != nil {
+			return ""
+		}
+		return SavedModel(path)
+	},
 	Prepare: func(_ context.Context, command *agents.Command, args []string, key, baseURL string, _ agents.Models) error {
 		return Prepare(command, args, key, baseURL)
 	},

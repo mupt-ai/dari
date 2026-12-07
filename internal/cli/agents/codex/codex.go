@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,17 +21,25 @@ import (
 )
 
 // Configure selects the launch's default model through Codex config overrides
-// that point at the router at baseURL, leaving the user's Codex config untouched.
-func Configure(command *agents.Command, baseURL string, models agents.Models) {
+// that point at the router at baseURL, leaving the user's Codex config
+// untouched. effort is the reasoning effort saved with the user's Dari pick,
+// which a launch on that pick starts at unless the user names their own.
+func Configure(command *agents.Command, baseURL string, models agents.Models, effort string) {
 	args := []string{
 		"--config", "model=" + strconv.Quote(models.Default()),
+	}
+	named := slices.ContainsFunc(command.Args, func(arg string) bool { return strings.Contains(arg, "model_reasoning_effort") })
+	if effort != "" && models.Saved != "" && models.Default() == models.Saved && !named {
+		args = append(args, "--config", "model_reasoning_effort="+strconv.Quote(effort))
+	}
+	args = append(args,
 		"--config", `model_provider="dari"`,
 		"--config", `model_reasoning_summary="none"`,
 		"--config", `model_providers.dari.name="Dari"`,
-		"--config", `model_providers.dari.base_url="` + baseURL + `/v1"`,
+		"--config", `model_providers.dari.base_url="`+baseURL+`/v1"`,
 		"--config", `model_providers.dari.env_key="DARI_ROUTING_API_KEY"`,
 		"--config", `model_providers.dari.wire_api="responses"`,
-	}
+	)
 	// Always explicit, so a stale `dari setup` config.toml cannot keep it on.
 	remoteCompaction := "unsupported"
 	if models.RemoteCompaction {

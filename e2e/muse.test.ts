@@ -11,4 +11,24 @@ agentSuite({
   cliSetup: false,
   auxiliaryType: "reminder:goal-reminder",
   onPlan: { model: ON_PLAN_GPT, token: CHATGPT_PLAN_TOKEN },
+  modelPick: {
+    file: ".config/muse/settings.json",
+    own: JSON.stringify({ schema_version: 1, provider: "meta", model: "muse-spark-1.3" }),
+    keeps: ['"model": "muse-spark-1.3"'],
+    steps: (model) => [
+      { after: "trust this workspace", type: "\r" },
+      { after: "Voice input", type: ["/model", "\r"] },
+      {
+        after: "Choose model",
+        // The list is one model a row, the row the cursor is on marked.
+        type: (screen) => {
+          const rows = screen.split("Choosemodel").pop()!.split("↑↓")[0]!.split(/(?=⟩?dari\/)/);
+          const move = rows.indexOf(model) - rows.findIndex((row) => row.startsWith("⟩"));
+          return [...Array<string>(Math.abs(move)).fill(move < 0 ? "\x1b[A" : "\x1b[B"), "\r"];
+        },
+      },
+      { after: "Reasoning Level", type: "\r" },
+      { after: `${model}·`, type: ["/exit", "\r"] },
+    ],
+  },
 });

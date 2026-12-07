@@ -1,4 +1,6 @@
 import { test, expect } from "bun:test";
+import { realpathSync } from "node:fs";
+import { join } from "node:path";
 import { agentSuite } from "./suite.ts";
 import { launch, CLAUDE_PLAN_TOKEN, ON_PLAN_CLAUDE } from "./stack.ts";
 
@@ -9,6 +11,22 @@ agentSuite({
   args: (prompt) => ["-p", prompt, "--dangerously-skip-permissions"],
   onPlan: { model: ON_PLAN_CLAUDE, token: CLAUDE_PLAN_TOKEN },
   subagentType: "general-purpose",
+  modelPick: {
+    file: ".claude/settings.json",
+    own: JSON.stringify({ model: "sonnet" }),
+    keeps: ['"model": "sonnet"'],
+    // Past Claude Code's welcome, in a folder it already trusts.
+    seed: (home) => ({
+      ".claude.json": JSON.stringify({
+        hasCompletedOnboarding: true,
+        projects: { [realpathSync(join(home, "work"))]: { hasTrustDialogAccepted: true } },
+      }),
+    }),
+    steps: (model) => [
+      { after: "shift+tab", type: [`/model ${model}`, "\r"] },
+      { after: "Set model", type: ["/exit", "\r"] },
+    ],
+  },
 });
 
 test("claude's /compact is a separate Activity step in the resumed session", async () => {

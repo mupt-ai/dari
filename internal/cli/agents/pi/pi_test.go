@@ -192,3 +192,33 @@ func TestPiScopesModelPickerToTheRouter(t *testing.T) {
 		t.Fatalf("args = %q, want the user's --models only", command.Args)
 	}
 }
+
+// A model set as Pi's default in a `dari pi` session moves out of Pi's
+// settings, so plain `pi` starts on the user's own provider and model.
+func TestSavedModelKeepsTheDariPickOutOfPiSettings(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"defaultProvider":"anthropic","defaultModel":"claude-sonnet-5-5","theme":"dark"}`)
+	if got := SavedModel(dir); got != "" {
+		t.Fatalf("SavedModel = %q before any Dari pick", got)
+	}
+	write(`{"defaultProvider":"dari","defaultModel":"dari/model/openai/gpt-6.2-sol","theme":"dark"}`)
+	for range 2 {
+		if got := SavedModel(dir); got != "dari/model/openai/gpt-6.2-sol" {
+			t.Fatalf("SavedModel = %q", got)
+		}
+	}
+	settings, err := readJSON(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings["defaultProvider"] != "anthropic" || settings["defaultModel"] != "claude-sonnet-5-5" || settings["theme"] != "dark" {
+		t.Fatalf("plain pi's settings = %v", settings)
+	}
+}

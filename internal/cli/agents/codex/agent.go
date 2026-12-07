@@ -23,7 +23,11 @@ var Agent = agents.Agent{
 	SessionEnv:       "CODEX_THREAD_ID",
 	HandlesInterrupt: true,
 	Configure: func(command *agents.Command, _, baseURL string, models agents.Models, _ bool) error {
-		Configure(command, baseURL, models)
+		effort := ""
+		if home, err := Home(); err == nil {
+			effort = savedEffort(home)
+		}
+		Configure(command, baseURL, models, effort)
 		return nil
 	},
 	Prepare: func(ctx context.Context, command *agents.Command, args []string, key, baseURL string, models agents.Models) error {

@@ -44,6 +44,9 @@ func TestBuildClaudeAgentCommandPassesStatusLineInline(t *testing.T) {
 			UserPromptSubmit []struct {
 				Hooks []struct{ Command string } `json:"hooks"`
 			} `json:"UserPromptSubmit"`
+			PostModelSwitch []struct {
+				Hooks []struct{ Command string } `json:"hooks"`
+			} `json:"PostModelSwitch"`
 		} `json:"hooks"`
 		Env map[string]string `json:"env"`
 	}
@@ -58,6 +61,11 @@ func TestBuildClaudeAgentCommandPassesStatusLineInline(t *testing.T) {
 	if prompt := settings.Hooks.UserPromptSubmit; len(prompt) != 1 || len(prompt[0].Hooks) != 1 ||
 		!strings.HasSuffix(prompt[0].Hooks[0].Command, " agent-hook --claude") {
 		t.Fatalf("UserPromptSubmit hooks = %+v", prompt)
+	}
+	// Each model switch moves the pick out of Claude Code's own settings.
+	if switched := settings.Hooks.PostModelSwitch; len(switched) != 1 || len(switched[0].Hooks) != 1 ||
+		!strings.HasSuffix(switched[0].Hooks[0].Command, " agent-hook --claude") {
+		t.Fatalf("PostModelSwitch hooks = %+v", switched)
 	}
 	if settings.StatusLine.Type != "command" {
 		t.Fatalf("statusLine.type = %q", settings.StatusLine.Type)

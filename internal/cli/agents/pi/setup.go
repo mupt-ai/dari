@@ -38,15 +38,23 @@ func AgentDir() (string, error) {
 	return filepath.Join(home, ".pi", "agent"), nil
 }
 
-// SavedModel is the Dari model Pi saved as its default, which its /model
-// sets, or "" when its default is another provider's.
+// SavedModel is the Dari model the user last set as Pi's default, or "". Pi
+// saves that default in its own settings, which stays there only where `pi`
+// itself routes through Dari (Setup); see agents.KeepPick.
 func SavedModel(dir string) string {
-	settings, err := readJSON(filepath.Join(dir, "settings.json"))
-	if err != nil || settings["defaultProvider"] != "dari" {
-		return ""
+	onDari := func(settings map[string]any) string {
+		if settings["defaultProvider"] != "dari" {
+			return ""
+		}
+		model, _ := settings["defaultModel"].(string)
+		return model
 	}
-	model, _ := settings["defaultModel"].(string)
-	return model
+	settingsPath := filepath.Join(dir, "settings.json")
+	if IsSetUp(dir) {
+		settings, _ := readJSON(settingsPath)
+		return onDari(settings)
+	}
+	return agents.KeepPick(settingsPath, []string{"defaultProvider", "defaultModel"}, onDari)
 }
 
 // Setup makes Dari Pi's default provider, so `pi` itself routes through Dari

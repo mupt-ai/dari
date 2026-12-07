@@ -24,31 +24,6 @@ const (
 // override the Dari block written at the root.
 var replacedKeys = []string{"model", "model_provider", "profile", "model_catalog_json", "model_reasoning_summary"}
 
-// SavedModel is the top-level model in home's config.toml, which Codex's
-// /model sets, or "" when there is none.
-func SavedModel(home string) string {
-	config, err := readConfig(filepath.Join(home, "config.toml"))
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(config, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "[") {
-			return ""
-		}
-		name, value, ok := strings.Cut(trimmed, "=")
-		if !ok || strings.TrimSpace(name) != "model" {
-			continue
-		}
-		model, err := strconv.Unquote(strings.TrimSpace(value))
-		if err != nil {
-			return ""
-		}
-		return model
-	}
-	return ""
-}
-
 // IsSetUp reports whether home's config.toml has Dari set up in it.
 func IsSetUp(home string) bool {
 	config, err := readConfig(filepath.Join(home, "config.toml"))

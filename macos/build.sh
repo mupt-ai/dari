@@ -46,8 +46,8 @@ lipo -create -output "$app/Contents/MacOS/Dari" \
   "$here/.build/arm64-apple-macosx/release/Dari" \
   "$here/.build/x86_64-apple-macosx/release/Dari"
 install -m 0755 "$dari_binary" "$app/Contents/Resources/dari"
-# The app icon and the menu bar mark, rendered from the Dari logo (Resources/*.svg).
-install -m 0644 "$here/Resources/AppIcon.icns" "$here/Resources/MenuBarIcon.png" "$here/Resources/MenuBarIcon@2x.png" "$app/Contents/Resources/"
+# The app icon, the menu bar mark, and the Dari window's mark, from the Dari logo (Resources/*.svg).
+install -m 0644 "$here/Resources/AppIcon.icns" "$here/Resources/MenuBarIcon.png" "$here/Resources/MenuBarIcon@2x.png" "$here/Resources/LogoMark.svg" "$app/Contents/Resources/"
 # The marks of the plans it lists, with their license.
 install -m 0644 "$here"/Resources/Plans/*.svg "$app/Contents/Resources/"
 install -m 0644 "$here/Resources/Plans/LICENSE" "$app/Contents/Resources/PlanMarks-LICENSE.txt"

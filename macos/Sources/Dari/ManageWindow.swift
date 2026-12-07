@@ -1,12 +1,13 @@
 import AppKit
 import DariCore
 
-/// The Dari window: what is on this Mac, and what is on Dari.
+/// The Dari window, laid out as link.dari.dev's Your Plans And Keys: the
+/// plans on this Mac with their usage, Add A Plan, this Mac and whether apps
+/// reach it, and the Dari account it is signed in with.
 ///
-/// On This Mac are the plans, the same ones the `dari` CLI uses: each can be
-/// disconnected, and another signed in to, here. Dari Account is the one thing
-/// in Dari's cloud: the sign-in that lets apps the user approves reach this
-/// Mac. Signing a plan in happens in this window too.
+/// The plans are the same ones the `dari` CLI uses: each can be removed, and
+/// another signed in to, here. The Dari account is the one thing in Dari's
+/// cloud: the sign-in that lets apps the user approves reach this Mac.
 @MainActor
 final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSWindowDelegate {
     /// Something on this Mac changed: read the status again.
@@ -17,15 +18,19 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
     private var status: LinkStatus?
     private var shown = false
     private let listPane = NSStackView()
+    private let pickPane = NSStackView()
     private let connectPane = NSStackView()
 
-    // The sign-in pane.
+    // The sign-in pane, as Link's one-step sheets: the plan's mark in a tile,
+    // one heading, what to do, and one button.
     private enum Step { case starting, browser, code, input }
     private var kind: PlanKind?
     private var signIn: SignIn?
     private var work: Task<Void, Never>?
     private let connectLogo = NSImageView()
-    private let connectHelper = Text.wrapping("", size: 13, color: Theme.muted)
+    private let connectTile = NSView()
+    private let connectTitle = Text.heading("")
+    private let connectHelper = Text.wrapping("", size: 14, color: Theme.muted)
     private let userCode = Text.label("", size: 26, weight: .medium, color: Theme.ink)
     private let input = CodeField(placeholder: "", size: 14)
     private let note = Text.wrapping("", size: 12, color: Theme.faint)
@@ -36,11 +41,16 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
 
     init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: 400),
+            contentRect: NSRect(x: 0, y: 0, width: 580, height: 400),
             styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered, defer: false
         )
+        // An empty unified toolbar makes the title bar Link's 52-point header,
+        // with the window's buttons centered in it.
+        window.toolbar = NSToolbar()
+        window.toolbarStyle = .unified
         window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
@@ -54,7 +64,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
     /// Closing the window ends a sign-in in it: nothing keeps listening or
     /// asking, and nothing brings the window back.
     func windowWillClose(_: Notification) {
-        if !connectPane.isHidden { cancel() }
+        cancel()
     }
 
     @available(*, unavailable)
@@ -62,12 +72,28 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
 
     private func build() {
         guard let content = window?.contentView else { return }
-        listPane.orientation = .vertical
-        listPane.alignment = .leading
-        listPane.spacing = 8
+        for pane in [listPane, pickPane] {
+            pane.orientation = .vertical
+            pane.alignment = .leading
+            pane.spacing = 0
+        }
+        pickPane.isHidden = true
 
-        for label in [connectHelper, note, message] { label.alignment = .center }
+        connectTile.wantsLayer = true
+        connectTile.layer?.cornerRadius = 6
+        connectTile.layer?.borderWidth = 1
+        connectTile.layer?.borderColor = Theme.edge.cgColor
+        connectTile.layer?.backgroundColor = Theme.page.cgColor
         connectLogo.contentTintColor = Theme.ink
+        connectLogo.translatesAutoresizingMaskIntoConstraints = false
+        connectTile.addSubview(connectLogo)
+        NSLayoutConstraint.activate([
+            connectTile.widthAnchor.constraint(equalToConstant: 48),
+            connectTile.heightAnchor.constraint(equalToConstant: 48),
+            connectLogo.centerXAnchor.constraint(equalTo: connectTile.centerXAnchor),
+            connectLogo.centerYAnchor.constraint(equalTo: connectTile.centerYAnchor),
+        ])
+        for label in [connectHelper, note, message] { label.alignment = .center }
         userCode.font = .monospacedSystemFont(ofSize: 26, weight: .medium)
         userCode.isSelectable = true
         input.field.delegate = self
@@ -78,34 +104,42 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         cancelButton.title = "Cancel"
         cancelButton.target = self
         cancelButton.action = #selector(cancel)
-        for view in [connectLogo, connectHelper, userCode, input, note, message, spinner, primary, cancelButton] as [NSView] {
+        for view in [connectTile, connectTitle, connectHelper, userCode, input, note, message, spinner, primary, cancelButton] as [NSView] {
             connectPane.addArrangedSubview(view)
         }
         connectPane.orientation = .vertical
         connectPane.alignment = .centerX
         connectPane.spacing = 12
-        connectPane.setCustomSpacing(16, after: connectLogo)
-        connectPane.setCustomSpacing(22, after: connectHelper)
+        connectPane.setCustomSpacing(20, after: connectTile)
+        connectPane.setCustomSpacing(8, after: connectTitle)
+        connectPane.setCustomSpacing(24, after: connectHelper)
         connectPane.setCustomSpacing(8, after: primary)
         connectPane.isHidden = true
 
-        let root = NSStackView(views: [listPane, connectPane])
+        let header = Header()
+        let root = NSStackView(views: [listPane, pickPane, connectPane])
         root.orientation = .vertical
         root.alignment = .leading
         root.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(header)
         content.addSubview(root)
         NSLayoutConstraint.activate([
-            content.widthAnchor.constraint(equalToConstant: 460),
-            root.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 28),
-            root.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -28),
-            root.topAnchor.constraint(equalTo: content.topAnchor, constant: 44),
-            root.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -28),
+            content.widthAnchor.constraint(equalToConstant: 580),
+            header.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            header.topAnchor.constraint(equalTo: content.topAnchor),
+            root.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
+            root.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
+            root.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 28),
+            root.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -24),
             listPane.widthAnchor.constraint(equalTo: root.widthAnchor),
+            pickPane.widthAnchor.constraint(equalTo: root.widthAnchor),
             connectPane.widthAnchor.constraint(equalTo: root.widthAnchor),
         ])
         for view in [connectHelper, input, note, message, primary] as [NSView] {
             view.widthAnchor.constraint(equalTo: connectPane.widthAnchor).isActive = true
         }
+        buildPicker()
     }
 
     /// Shows the window in front, with the plans on this Mac.
@@ -142,107 +176,164 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
     private func rebuildList() {
         for view in listPane.arrangedSubviews { view.removeFromSuperview() }
         let plans = status?.plans ?? []
+        let now = Date()
 
-        add(Text.label("On This Mac", size: 12, weight: .medium, color: Theme.faint))
-        // The plan's mark, then which account it is: its label or email.
-        var rows: [NSView] = plans.map { plan in
-            let button = QuietButton("Disconnect", color: Theme.error) { [weak self] in self?.disconnect(plan) }
-            button.setAccessibilityLabel("Disconnect \(plan.title)")
-            let known = PlanLogo.image(plan.provider, size: 18) != nil
-            return row(title: known ? plan.detail ?? plan.providerName : plan.title, detail: nil,
-                       logo: plan.provider, logoName: plan.providerName, button: button)
+        add(Text.heading("Your Plans"), above: 0)
+        if !plans.isEmpty {
+            add(LinkList(rows: plans.map { planRow($0, now: now) }), above: 20)
         }
-        if rows.isEmpty {
-            rows = [row(title: "No Plans Yet", detail: "Connect one you pay for below.", dimmed: true)]
-        }
-        add(Box(rows: rows))
+        let addPlan = QuietLink("Add A Plan", symbol: "plus") { [weak self] in self?.showPicker() }
+        add(addPlan, above: plans.isEmpty ? 6 : 10, fill: false)
 
-        add(Text.label("Connect A Plan", size: 12, weight: .medium, color: Theme.faint), above: 22)
-        let kinds = PlanKind.all
-        for start in stride(from: 0, to: kinds.count, by: 3) {
-            let line = NSStackView(views: kinds[start ..< min(start + 3, kinds.count)].map { kind in
-                QuietButton(kind.name, height: 34, logo: kind.provider) { [weak self] in self?.connect(kind) }
-            })
-            line.distribution = .fillEqually
-            line.spacing = 8
-            add(line)
-        }
+        add(Text.label("This Mac", size: 12, weight: .regular, color: Theme.faint), above: 24)
+        add(LinkList(rows: [macRow(plans: plans.count, now: now)]), above: 8)
 
-        add(Text.label("Dari Account", size: 12, weight: .medium, color: Theme.faint), above: 22)
-        let account: NSView
-        if let status, !status.needsSignIn {
-            let state = AppDelegate.title(for: status.state)
-            let detail = [status.userEmail, state].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-            // Signed in with the dari CLI, there is no pairing here to end.
-            let button = status.paired ? QuietButton("Sign Out") { [weak self] in self?.onSignOut?() } : nil
-            account = row(title: "Signed In", detail: detail, dot: AppDelegate.color(for: status.state), button: button)
-        } else {
-            account = row(title: "Not Signed In", detail: "Apps cannot use these plans yet.", dimmed: true,
-                          button: QuietButton("Sign In", filled: true) { [weak self] in self?.onSignIn?() })
+        // As Link's side: who is signed in, and Sign Out. Signed in with the
+        // dari CLI, there is no pairing here to end.
+        if let status, !status.needsSignIn, status.paired || status.userEmail?.isEmpty == false {
+            let who = Text.label(status.userEmail ?? "", size: 12, weight: .regular, color: Theme.faint)
+            who.lineBreakMode = .byTruncatingTail
+            who.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            who.setContentHuggingPriority(.init(1), for: .horizontal)
+            var views: [NSView] = [who]
+            if status.paired {
+                views.append(QuietLink("Sign Out", symbol: "rectangle.portrait.and.arrow.right") { [weak self] in self?.onSignOut?() })
+            }
+            let footer = NSStackView(views: views)
+            footer.alignment = .centerY
+            footer.distribution = .fill
+            footer.edgeInsets = NSEdgeInsets(top: 0, left: 2, bottom: 0, right: 2)
+            add(footer, above: 24)
         }
-        add(Box(rows: [account]))
-        add(Text.wrapping(
-            "Your Dari account is how apps find this Mac. Requests from the apps you approve run here, on your plans, while this Mac is on.",
-            size: 12, color: Theme.faint
-        ))
         fit()
     }
 
-    private func add(_ view: NSView, above: CGFloat? = nil) {
-        if let above, let last = listPane.arrangedSubviews.last { listPane.setCustomSpacing(above, after: last) }
-        listPane.addArrangedSubview(view)
-        view.widthAnchor.constraint(equalTo: listPane.widthAnchor).isActive = true
+    /// A plan as Link lists it: its mark and kind, its account and when it
+    /// last served, its most-used quota window now, and Remove.
+    private func planRow(_ plan: LinkStatus.Plan, now: Date) -> NSView {
+        let logo = PlanLogo.image(plan.provider, size: 20)
+        let held = plan.heldUntil(now: now)
+        let used = plan.lastUsed.map { "Used " + Self.since($0, now: now) }
+        var trailing: [NSView] = []
+        if let window = plan.currentWindow(now: now) {
+            let label = Text.label(window.label, size: 12, weight: .regular, color: Theme.faint)
+            let percent = Text.label("\(min(100, window.percent))%", size: 12, weight: .regular,
+                                     color: window.percent >= 100 ? Theme.full : Theme.muted)
+            percent.alignment = .right
+            percent.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+            percent.widthAnchor.constraint(equalToConstant: 34).isActive = true
+            let usage = NSStackView(views: [label, Meter(percent: window.percent, label: "\(plan.title) \(window.label) Usage"), percent])
+            usage.spacing = 8
+            usage.alignment = .centerY
+            usage.setHuggingPriority(.required, for: .horizontal)
+            // Every window it reported, and when each resets.
+            usage.toolTip = plan.windows(now: now).map { item in
+                "\(item.label) · \(min(100, item.percent))% used · Resets \(Self.time(item.resets ?? now, now: now))"
+            }.joined(separator: "\n")
+            trailing.append(usage)
+        } else if let held {
+            trailing.append(Text.label("Resets \(Self.time(held, now: now))", size: 12, weight: .regular, color: Theme.faint))
+        }
+        trailing.append(IconButton(symbol: "trash", label: "Remove \(plan.title)") { [weak self] in self?.remove(plan) })
+        return linkRow(
+            icon: rowIcon(logo: logo, label: plan.providerName),
+            title: plan.providerName,
+            badges: held == nil ? [] : [Badge("At Limit", .warning)],
+            detail: [plan.detail, used].compactMap { $0 }.joined(separator: " · "),
+            trailing: trailing
+        )
     }
 
-    private func row(title: String, detail: String?, dot: NSColor? = nil, logo: String? = nil, logoName: String? = nil, dimmed: Bool = false, button: NSView? = nil) -> NSView {
-        let name = Text.label(title, size: 13, weight: .medium, color: dimmed ? Theme.muted : Theme.ink)
-        name.lineBreakMode = .byTruncatingMiddle
-        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let text = NSStackView(views: [name])
-        text.orientation = .vertical
-        text.alignment = .leading
-        text.spacing = 2
-        if let detail, !detail.isEmpty {
-            let line = Text.label(detail, size: 12, weight: .regular, color: Theme.faint)
-            line.lineBreakMode = .byTruncatingMiddle
-            line.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            text.addArrangedSubview(line)
+    /// This Mac: whether apps reach it, and what it is serving.
+    private func macRow(plans: Int, now: Date) -> NSView {
+        let icon = rowIcon(logo: nil, symbol: "laptopcomputer", label: nil)
+        let name = status?.device.name ?? Host.current().localizedName ?? "This Mac"
+        guard let status, !status.needsSignIn else {
+            return linkRow(icon: icon, title: name, detail: "Sign in to Dari so apps you approve can use these plans.",
+                           trailing: [RowButton("Sign In", filled: true) { [weak self] in self?.onSignIn?() }])
         }
-        text.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        var views: [NSView] = []
-        if let dot {
-            let mark = NSView()
-            mark.wantsLayer = true
-            mark.layer?.backgroundColor = dot.cgColor
-            mark.layer?.cornerRadius = 4
-            mark.widthAnchor.constraint(equalToConstant: 8).isActive = true
-            mark.heightAnchor.constraint(equalToConstant: 8).isActive = true
-            views.append(mark)
+        let serving = status.serving
+        let detail = if let active = serving?.active, active > 0 {
+            "Serving \(active) \(active == 1 ? "request" : "requests")"
+        } else if let last = serving?.last {
+            "Last served " + Self.since(last, now: now)
+        } else {
+            "\(plans) \(plans == 1 ? "plan" : "plans")"
         }
-        if let logo, let image = PlanLogo.image(logo, size: 18) {
-            let mark = NSImageView(image: image)
-            mark.contentTintColor = Theme.ink
-            mark.setAccessibilityLabel(logoName)
-            views.append(mark)
+        let badge = switch status.state {
+        case .online: Badge("Online", .ok)
+        case .connecting: Badge("Connecting", .neutral)
+        case .paused: Badge("Paused", .neutral)
+        case .off: Badge("Offline", .warning)
         }
-        views.append(text)
-        if let button { views.append(button) }
-        let row = NSStackView(views: views)
-        row.orientation = .horizontal
-        row.distribution = .fill
-        row.alignment = .centerY
-        row.spacing = 10
-        row.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
-        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
-        return row
+        return linkRow(icon: icon, title: name, detail: detail, trailing: [badge])
     }
 
-    private func disconnect(_ plan: LinkStatus.Plan) {
+    /// "5 minutes ago".
+    private static func since(_ date: Date, now: Date) -> String {
+        if now.timeIntervalSince(date) < 60 { return "just now" }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .full
+        return formatter.localizedString(for: date, relativeTo: now)
+    }
+
+    /// "3:40 PM" today, else "Dec 9, 3:40 PM".
+    private static func time(_ date: Date, now: Date) -> String {
+        Calendar.current.isDate(date, inSameDayAs: now)
+            ? date.formatted(date: .omitted, time: .shortened)
+            : date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+    }
+
+    private func add(_ view: NSView, above: CGFloat, fill: Bool = true, to pane: NSStackView? = nil) {
+        let pane = pane ?? listPane
+        if let last = pane.arrangedSubviews.last { pane.setCustomSpacing(above, after: last) }
+        pane.addArrangedSubview(view)
+        if fill { view.widthAnchor.constraint(equalTo: pane.widthAnchor).isActive = true }
+    }
+
+    // MARK: Add A Plan
+
+    /// Link's Add A Plan: each kind with its seller, one click to sign in.
+    private func buildPicker() {
+        add(Text.heading("Add A Plan"), above: 0, to: pickPane)
+        let rows: [NSView] = PlanKind.all.map { kind in
+            let chevron = NSImageView(image: NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)!
+                .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))!)
+            chevron.contentTintColor = Theme.faint
+            let row = linkRow(icon: rowIcon(logo: PlanLogo.image(kind.provider, size: 20), label: kind.name),
+                              title: kind.name, detail: kind.vendor, trailing: [chevron])
+            row.edgeInsets.right = 14
+            return PickRow(row, label: "Add \(kind.name)") { [weak self] in self?.connect(kind) }
+        }
+        add(LinkList(rows: rows), above: 20, to: pickPane)
+        let back = LinkButton()
+        back.title = "Cancel"
+        back.target = self
+        back.action = #selector(cancel)
+        let line = NSStackView(views: [back])
+        line.alignment = .centerY
+        add(line, above: 16, to: pickPane)
+    }
+
+    private func showPicker() {
+        listPane.isHidden = true
+        connectPane.isHidden = true
+        pickPane.isHidden = false
+        fit()
+    }
+
+    /// Esc steps back to the list.
+    override func cancelOperation(_: Any?) {
+        guard listPane.isHidden else { return }
+        cancel()
+    }
+
+    private func remove(_ plan: LinkStatus.Plan) {
         guard let window else { return }
         let alert = NSAlert()
-        alert.messageText = "Disconnect \(plan.providerName)?"
-        alert.informativeText = "\(plan.title) will be signed out on this Mac. Apps and the dari CLI stop using it. You can connect it again any time."
-        alert.addButton(withTitle: "Disconnect")
+        alert.messageText = "Remove \(plan.providerName)?"
+        alert.informativeText = "\(plan.title) will be signed out on this Mac. Apps and the dari CLI stop using it. You can add it again any time."
+        alert.addButton(withTitle: "Remove")
         alert.addButton(withTitle: "Cancel")
         alert.buttons.first?.hasDestructiveAction = true
         alert.beginSheetModal(for: window) { [weak self] answer in
@@ -252,7 +343,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
                     try await DariCLI.disconnect(plan)
                 } catch {
                     let failed = NSAlert()
-                    failed.messageText = "Could Not Disconnect \(plan.providerName)"
+                    failed.messageText = "Could Not Remove \(plan.providerName)"
                     failed.informativeText = error.localizedDescription
                     failed.runModal()
                 }
@@ -366,9 +457,10 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
 
     private func show(_ step: Step) {
         guard let kind else { return }
-        connectLogo.image = PlanLogo.image(kind.provider, size: 36)
+        connectLogo.image = PlanLogo.image(kind.provider, size: 24)
         connectLogo.setAccessibilityLabel(kind.name)
-        connectLogo.isHidden = connectLogo.image == nil
+        connectTile.isHidden = connectLogo.image == nil
+        connectTitle.attributedStringValue = Text.heading("Add \(kind.name)").attributedStringValue
         switch step {
         case .starting:
             connectHelper.stringValue = "Starting the sign-in."
@@ -400,6 +492,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         message.isHidden = true
         if step == .starting || step == .browser || step == .code { spin(true) } else { spin(false) }
         listPane.isHidden = true
+        pickPane.isHidden = true
         connectPane.isHidden = false
         fit()
         window?.makeFirstResponder(step == .input ? input.field : nil)
@@ -414,6 +507,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
     private func showList() {
         spin(false)
         connectPane.isHidden = true
+        pickPane.isHidden = true
         listPane.isHidden = false
         fit()
     }
@@ -433,150 +527,5 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: content.fittingSize))
         frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
         window.setFrame(frame, display: true, animate: window.isVisible)
-    }
-}
-
-/// Labels in Dari's type.
-enum Text {
-    static func label(_ string: String, size: CGFloat, weight: NSFont.Weight, color: NSColor) -> NSTextField {
-        let field = NSTextField(labelWithString: string)
-        field.font = .systemFont(ofSize: size, weight: weight)
-        field.textColor = color
-        return field
-    }
-
-    static func wrapping(_ string: String, size: CGFloat, color: NSColor) -> NSTextField {
-        let field = NSTextField(wrappingLabelWithString: string)
-        field.font = .systemFont(ofSize: size)
-        field.textColor = color
-        return field
-    }
-}
-
-/// A square, hairline-edged panel of rows, ruled apart.
-final class Box: NSView {
-    init(rows: [NSView]) {
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.borderWidth = 1
-        layer?.borderColor = Theme.edge.cgColor
-        layer?.backgroundColor = Theme.page.cgColor
-        var views: [NSView] = []
-        for (index, row) in rows.enumerated() {
-            if index > 0 {
-                let rule = NSView()
-                rule.wantsLayer = true
-                rule.layer?.backgroundColor = Theme.edge.cgColor
-                rule.heightAnchor.constraint(equalToConstant: 1).isActive = true
-                views.append(rule)
-            }
-            views.append(row)
-        }
-        let stack = NSStackView(views: views)
-        stack.orientation = .vertical
-        stack.spacing = 0
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
-        for view in views { view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-}
-
-/// A small outlined button, or filled for the one thing to do next.
-final class QuietButton: NSButton {
-    private let handler: () -> Void
-    private let filled: Bool
-    private let color: NSColor
-    private let logo: NSImage?
-
-    /// `color` is the title's and, for a destructive button, its edge's.
-    init(_ title: String, height: CGFloat = 28, filled: Bool = false, color: NSColor = Theme.ink, logo: String? = nil,
-         handler: @escaping () -> Void) {
-        self.handler = handler
-        self.filled = filled
-        self.color = color
-        self.logo = logo.flatMap { PlanLogo.image($0, size: 14) }.map { PlanLogo.tinted($0, color) }
-        super.init(frame: .zero)
-        self.title = title
-        isBordered = false
-        focusRingType = .none
-        setButtonType(.momentaryChange)
-        target = self
-        action = #selector(fire)
-        translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(equalToConstant: height).isActive = true
-        setContentHuggingPriority(.required, for: .horizontal)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    private var text: NSAttributedString {
-        NSAttributedString(string: title, attributes: [
-            .font: NSFont.systemFont(ofSize: 13, weight: .medium),
-            .foregroundColor: filled ? Theme.page : color,
-        ])
-    }
-
-    override var intrinsicContentSize: NSSize {
-        NSSize(width: ceil(text.size().width) + 24 + (logo.map { $0.size.width + 7 } ?? 0), height: NSView.noIntrinsicMetric)
-    }
-
-    override func draw(_: NSRect) {
-        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 6, yRadius: 6)
-        if filled {
-            Theme.ink.withAlphaComponent(isHighlighted ? 0.85 : 1).setFill()
-            shape.fill()
-        } else {
-            color.withAlphaComponent(isHighlighted ? 0.1 : 0).setFill()
-            shape.fill()
-            (color == Theme.ink ? Theme.edge : color.withAlphaComponent(0.5)).setStroke()
-            shape.stroke()
-        }
-        let size = text.size()
-        let mark = logo.map { $0.size.width + 7 } ?? 0
-        var x = bounds.midX - (size.width + mark) / 2
-        if let logo {
-            logo.draw(in: NSRect(x: x, y: bounds.midY - logo.size.height / 2, width: logo.size.width, height: logo.size.height))
-            x += mark
-        }
-        text.draw(at: NSPoint(x: x, y: bounds.midY - size.height / 2))
-    }
-
-    @objc private func fire() { handler() }
-}
-
-/// A plan kind's mark (Resources/Plans, monochrome, from @lobehub/icons, MIT;
-/// the names they stand for are their owners' trademarks), drawn in the text color.
-enum PlanLogo {
-    @MainActor private static var read: [String: NSImage] = [:]
-
-    /// A copy at `size`: each use sets its own description.
-    @MainActor static func image(_ provider: String, size: CGFloat) -> NSImage? {
-        if read[provider] == nil, let url = Bundle.main.url(forResource: provider, withExtension: "svg") {
-            read[provider] = NSImage(contentsOf: url)
-        }
-        guard let image = read[provider]?.copy() as? NSImage else { return nil }
-        image.size = NSSize(width: size, height: size)
-        image.isTemplate = true
-        return image
-    }
-
-    /// `image` in `color`, for drawing outside an image view.
-    static func tinted(_ image: NSImage, _ color: NSColor) -> NSImage {
-        NSImage(size: image.size, flipped: false) { rect in
-            image.draw(in: rect)
-            color.set()
-            rect.fill(using: .sourceAtop)
-            return true
-        }
     }
 }

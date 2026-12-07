@@ -86,3 +86,30 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: marks.appendingPathComponent(kind.provider + ".svg").path))
     }
 }
+
+// Each plan's usage, as the gateway reports it to the relay: its quota
+// windows, named as Link names them, and a hold at its limit.
+@Test func plansCarryTheirUsage() throws {
+    let json = """
+    {"id":"p1","provider":"anthropic_claude_code","name":"ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN","label":null,
+     "account_email":"ada@example.com","unavailable_until":"2026-12-07T12:00:00.000Z",
+     "usage":[{"minutes":300,"utilization":0.42,"resets_at":"2026-12-07T10:00:00.000Z"},
+              {"minutes":10080,"utilization":0.81,"resets_at":"2026-12-10T09:00:00.000Z"},
+              {"model_family":"fable","minutes":10080,"utilization":1,"resets_at":"2026-12-06T09:00:00Z"}],
+     "last_used_at":"2026-12-07T08:12:00.000Z"}
+    """
+    let plan = try JSONDecoder().decode(LinkStatus.Plan.self, from: Data(json.utf8))
+    let now = try #require(ISO8601DateFormatter().date(from: "2026-12-07T08:30:00Z"))
+    // The Fable window reset already; the weekly one is the most used now.
+    #expect(plan.currentWindow(now: now)?.label == "Weekly")
+    #expect(plan.windows(now: now).map(\.label) == ["5 Hour", "Weekly"])
+    #expect(plan.windows(now: now).map(\.percent) == [42, 81])
+    #expect(plan.usage?.last?.label == "Claude Fable Weekly")
+    #expect(plan.heldUntil(now: now) != nil)
+    #expect(plan.heldUntil(now: now.addingTimeInterval(86400)) == nil)
+    #expect(plan.lastUsed == ISO8601DateFormatter().date(from: "2026-12-07T08:12:00Z"))
+
+    // An older gateway reports none of it.
+    let bare = try JSONDecoder().decode(LinkStatus.Plan.self, from: Data(#"{"id":"p","provider":"xai_grok","name":null,"label":null}"#.utf8))
+    #expect(bare.currentWindow() == nil && bare.heldUntil() == nil && bare.lastUsed == nil)
+}

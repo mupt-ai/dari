@@ -13,11 +13,37 @@ public struct LinkStatus: Decodable, Equatable {
         public let name: String?
         public let label: String?
         public let accountEmail: String?
+        /// Set while the plan is held at its usage limit.
+        public let unavailableUntil: String?
+        /// The quota windows the plan last reported; nil from a gateway that
+        /// does not report them.
+        public let usage: [UsageWindow]?
+        /// When it last served a request, to the minute.
+        public let lastUsedAt: String?
 
         enum CodingKeys: String, CodingKey {
-            case id, provider, name, label
+            case id, provider, name, label, usage
             case accountEmail = "account_email"
+            case unavailableUntil = "unavailable_until"
+            case lastUsedAt = "last_used_at"
         }
+
+        /// Its most-used quota window that has not reset by `now`, as Link shows it.
+        public func currentWindow(now: Date = Date()) -> UsageWindow? {
+            (usage ?? []).filter { ($0.resets ?? .distantPast) > now }.max { $0.utilization < $1.utilization }
+        }
+
+        /// Its quota windows that have not reset by `now`, shortest first.
+        public func windows(now: Date = Date()) -> [UsageWindow] {
+            (usage ?? []).filter { ($0.resets ?? .distantPast) > now }.sorted { $0.minutes < $1.minutes }
+        }
+
+        /// When it comes back, while it is held at its usage limit.
+        public func heldUntil(now: Date = Date()) -> Date? {
+            parseDate(unavailableUntil).flatMap { $0 > now ? $0 : nil }
+        }
+
+        public var lastUsed: Date? { parseDate(lastUsedAt) }
 
         /// What the menu calls it, as `dari accounts` does: the plan, then the
         /// user's label, else the account's email ("ChatGPT · ada@example.com").
@@ -37,6 +63,48 @@ public struct LinkStatus: Decodable, Equatable {
         static let providerNames = Dictionary(uniqueKeysWithValues: PlanKind.all.map { ($0.provider, $0.name) })
     }
 
+    /// A quota window a plan reported: a share of it used, and when it resets.
+    public struct UsageWindow: Decodable, Equatable {
+        public let modelFamily: String?
+        public let minutes: Int
+        /// Share used, 0 to 1.
+        public let utilization: Double
+        public let resetsAt: String
+
+        enum CodingKeys: String, CodingKey {
+            case minutes, utilization
+            case modelFamily = "model_family"
+            case resetsAt = "resets_at"
+        }
+
+        public var resets: Date? { parseDate(resetsAt) }
+
+        public var percent: Int { Int((utilization * 100).rounded()) }
+
+        /// What Link calls it: "5 Hour", "Weekly", "Claude Fable Weekly".
+        public var label: String {
+            let length = minutes == 10080 ? "Weekly"
+                : minutes == 43200 ? "Monthly"
+                : minutes % 1440 == 0 ? "\(minutes / 1440) Day"
+                : minutes % 60 == 0 ? "\(minutes / 60) Hour"
+                : "\(minutes) Minute"
+            return modelFamily == "fable" ? "Claude Fable \(length)" : length
+        }
+    }
+
+    /// What this Mac is serving: requests in flight, and when it last served one.
+    public struct Serving: Decodable, Equatable {
+        public let active: Int
+        public let lastAt: String?
+
+        enum CodingKeys: String, CodingKey {
+            case active
+            case lastAt = "last_at"
+        }
+
+        public var last: Date? { parseDate(lastAt) }
+    }
+
     public let paired: Bool
     public let signedIn: Bool
     public let paused: Bool
@@ -45,9 +113,10 @@ public struct LinkStatus: Decodable, Equatable {
     public let userEmail: String?
     public let device: Device
     public let plans: [Plan]
+    public let serving: Serving?
 
     enum CodingKeys: String, CodingKey {
-        case paired, paused, gateway, relay, device, plans
+        case paired, paused, gateway, relay, device, plans, serving
         case signedIn = "signed_in"
         case userEmail = "user_email"
     }
@@ -82,15 +151,27 @@ public struct PlanKind: Equatable {
     public let provider: String
     public let alias: String
     public let name: String
+    /// Who sells it: "Anthropic".
+    public let vendor: String
 
     public static let all = [
-        PlanKind(provider: "anthropic_claude_code", alias: "claude-code", name: "Claude"),
-        PlanKind(provider: "openai_codex", alias: "codex", name: "ChatGPT"),
-        PlanKind(provider: "xai_grok", alias: "grok", name: "Grok"),
-        PlanKind(provider: "meta_muse", alias: "muse-code", name: "Muse"),
-        PlanKind(provider: "opencode_go", alias: "opencode-go", name: "OpenCode Go"),
-        PlanKind(provider: "vercel_token_pass", alias: "vercel-token-pass", name: "Token Pass"),
+        PlanKind(provider: "anthropic_claude_code", alias: "claude-code", name: "Claude", vendor: "Anthropic"),
+        PlanKind(provider: "openai_codex", alias: "codex", name: "ChatGPT", vendor: "OpenAI"),
+        PlanKind(provider: "xai_grok", alias: "grok", name: "Grok", vendor: "xAI"),
+        PlanKind(provider: "meta_muse", alias: "muse-code", name: "Muse", vendor: "Meta"),
+        PlanKind(provider: "opencode_go", alias: "opencode-go", name: "OpenCode Go", vendor: "OpenCode"),
+        PlanKind(provider: "vercel_token_pass", alias: "vercel-token-pass", name: "Token Pass", vendor: "Vercel"),
     ]
+}
+
+/// The gateway's times, as JavaScript writes them: with milliseconds, or without.
+func parseDate(_ text: String?) -> Date? {
+    guard let text else { return nil }
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let date = formatter.date(from: text) { return date }
+    formatter.formatOptions = [.withInternetDateTime]
+    return formatter.date(from: text)
 }
 
 /// What `dari accounts subscription connect --start` prints: a sign-in that started (the page to open,

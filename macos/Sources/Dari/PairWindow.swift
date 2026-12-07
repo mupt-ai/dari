@@ -308,6 +308,11 @@ enum Theme {
     static let muted = NSColor(srgbRed: 0xB9 / 255, green: 0xB9 / 255, blue: 0xBD / 255, alpha: 1)
     static let faint = NSColor(srgbRed: 0x80 / 255, green: 0x80 / 255, blue: 0x87 / 255, alpha: 1)
     static let edge = NSColor(srgbRed: 0x40 / 255, green: 0x40 / 255, blue: 0x41 / 255, alpha: 1)
+    /// A list's border and the rules between its rows.
+    static let rule = NSColor(srgbRed: 0x30 / 255, green: 0x30 / 255, blue: 0x31 / 255, alpha: 1)
+    static let warning = NSColor(srgbRed: 0xD6 / 255, green: 0xAD / 255, blue: 0x67 / 255, alpha: 1)
+    /// A usage meter once full.
+    static let full = NSColor(srgbRed: 0xD6 / 255, green: 0x45 / 255, blue: 0x48 / 255, alpha: 1)
     static let mint = NSColor(srgbRed: 0x8E / 255, green: 0xE6 / 255, blue: 0xBD / 255, alpha: 1)
     static let error = NSColor(srgbRed: 0xE6 / 255, green: 0x67 / 255, blue: 0x67 / 255, alpha: 1)
 }

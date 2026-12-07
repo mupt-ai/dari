@@ -137,7 +137,16 @@ describe("a computer on the relay", () => {
     expect(device.status()).toEqual({
       relay: "connected",
       device: { id: "gw_ada", name: "Ada’s MacBook" },
-      plans: [{ id: plan.id, provider: "anthropic_claude_code", name: plan.name, label: null, account_email: "ada@example.com" }],
+      plans: [{
+        id: plan.id,
+        provider: "anthropic_claude_code",
+        name: plan.name,
+        label: null,
+        account_email: "ada@example.com",
+        unavailable_until: null,
+        usage: [],
+        last_used_at: null,
+      }],
       serving: { active: 0 },
       apps: [],
     });

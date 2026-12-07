@@ -1663,7 +1663,7 @@ async function connectKind(
   }
   const cookie = connectCookie(request, approval, steps, kind, { wait: true, pairing: begun.pairing });
   if (clicked) return steps.next([cookie]);
-  return devicePage(flow, kind, begun, begun.pairing === wait.pairing ? [] : [cookie]);
+  return devicePage(flow, kind, begun, begun.pairing === wait.pairing ? [] : [cookie], onWindows(request));
 }
 
 // The page for a sign-in or a wait under way, on a visit; null for none. A
@@ -1814,7 +1814,7 @@ async function addToGrant(
 async function connectDevice(approval: LinkApprovalPage, request: Request, params: URLSearchParams): Promise<Response> {
   const state = params.get("state") ?? "";
   if (!APP_STATE.test(state) || approval.pairDevice === undefined) {
-    return page("Open Dari Again", `<div class="body"><h1>Open Dari Again</h1><p>Start from Sign In in Dari on your Mac.</p></div>`, { status: 400 });
+    return page("Open Dari Again", `<div class="body"><h1>Open Dari Again</h1><p>Start from Sign In in Dari on your ${onWindows(request) ? "computer" : "Mac"}.</p></div>`, { status: 400 });
   }
   const session = sessionFrom(request, approval);
   if (session === null) {
@@ -1829,7 +1829,7 @@ async function connectDevice(approval: LinkApprovalPage, request: Request, param
   const href = JSON.stringify(appUrl.toString()).replaceAll("<", "\\u003c");
   return page(
     "Back To Dari",
-    `<div class="body center"><span class="who">${ICONS.laptop}</span><h1>Back To Dari</h1><p>Dari finishes setting up this Mac. You can close this tab.</p></div>
+    `<div class="body center"><span class="who">${ICONS.laptop}</span><h1>Back To Dari</h1><p>Dari finishes setting up this ${onWindows(request) ? "computer" : "Mac"}. You can close this tab.</p></div>
 <div class="foot"><a class="btn primary" href="${escapeHtml(appUrl.toString())}">Open Dari</a></div>
 <script nonce="${nonce}">window.location.replace(${href});</script>`,
     { scriptNonce: nonce },
@@ -2629,43 +2629,52 @@ function providerPage(flow: Flow, connect: Connect, error?: string): Response {
   });
 }
 
+/** Whether the browser asking is on Windows, where Dari is Dari for Windows. */
+function onWindows(request: Request): boolean {
+  return /\bWindows\b/.test(request.headers.get("user-agent") ?? "");
+}
+
 // Waiting on the user's computer, where plans of this kind live: how to get
 // Dari there and the code that pairs it, or the paired computer that is
 // offline. Open Dari fills the code into the app, where the user confirms it
 // with Pair: a web page alone never pairs a computer. Either way the page goes on by itself once a computer is online.
-function devicePage(flow: Flow, kind: SubscriptionKind, waiting: DeviceWaiting, cookies: string[]): Response {
+function devicePage(flow: Flow, kind: SubscriptionKind, waiting: DeviceWaiting, cookies: string[], windows: boolean): Response {
+  // A browser on Windows is offered Dari for Windows, which comes as a zip and
+  // has no install command; the computer that is offline may be any of theirs.
+  const computer = windows ? "Computer" : "Mac";
   const { name } = KINDS[kind];
   const wait = (what: string) => `<p class="wait"><span class="spin"></span>Waiting for ${what}. This window continues on its own.</p>`;
   if (waiting.pairing === null) {
     return pane(flow, {
-      title: "Your Mac Is Offline",
+      title: `Your ${computer} Is Offline`,
       step: "connect_subscription",
       back: "select",
       cookies,
       poll: COMPUTER_POLL_SECONDS,
       body: `<span class="who">${ICONS.laptop}</span>
-<h1>Your Mac Is Offline</h1>
+<h1>Your ${computer} Is Offline</h1>
 <p>Open Dari on <strong>${escapeHtml(waiting.device.name)}</strong> to connect ${name}.</p>
 ${wait("it to come online")}`,
       footer: `<button class="link-alt" type="submit" name="decision" value="pair" formnovalidate>Use Another Computer</button>`,
     });
   }
-  const { code, appUrl, downloadUrl, command } = waiting.pairing;
+  const { code, appUrl, command } = waiting.pairing;
+  const downloadUrl = windows ? waiting.pairing.windowsDownloadUrl ?? waiting.pairing.downloadUrl : waiting.pairing.downloadUrl;
   return pane(flow, {
-    title: "Get Dari For Mac",
+    title: `Get Dari For ${windows ? "Windows" : "Mac"}`,
     step: "connect_subscription",
     back: "select",
     cookies,
     poll: COMPUTER_POLL_SECONDS,
     body: `<span class="who">${ICONS.laptop}</span>
-<h1>Get Dari For Mac</h1>
+<h1>Get Dari For ${windows ? "Windows" : "Mac"}</h1>
 <p>${name} plans stay on your own computer. Dari connects yours from there.</p>
 <p class="code">${escapeHtml(code)}</p>
-<div class="step"><span class="n">1</span><div><p>Download Dari and open it.</p></div></div>
+<div class="step"><span class="n">1</span><div><p>${windows ? "Download Dari, extract the zip, and open Dari in the folder." : "Download Dari and open it."}</p></div></div>
 <div class="step"><span class="n">2</span><div><p>Click Open Dari here, then Pair in the app. It shows the code above.</p></div></div>
-<p class="label">Or From The Terminal</p>
-<div class="cmd"><code>${escapeHtml(command)}</code><button class="copy" type="button" data-copy="${escapeHtml(command)}" aria-label="Copy Command">${ICONS.copy}${ICONS.check}</button></div>
-${wait("your Mac")}`,
+${windows ? "" : `<p class="label">Or From The Terminal</p>
+<div class="cmd"><code>${escapeHtml(command)}</code><button class="copy" type="button" data-copy="${escapeHtml(command)}" aria-label="Copy Command">${ICONS.copy}${ICONS.check}</button></div>`}
+${wait(windows ? "your computer" : "your Mac")}`,
     footer: `<a class="btn primary" href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer">${ICONS.download}Download Dari</a>
 <a class="btn outline full" href="${escapeHtml(appUrl)}">Open Dari</a>`,
   });

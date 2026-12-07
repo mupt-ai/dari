@@ -68,7 +68,9 @@ function gateway(
     ...request,
   };
   const cookies = new Map<string, string>();
+  let userAgent: string | undefined;
   const send = async (request: Request): Promise<Response> => {
+    if (userAgent !== undefined) request.headers.set("user-agent", userAgent);
     request.headers.set("cookie", [...cookies].map(([name, value]) => `${name}=${value}`).join("; "));
     const response = await handleLinkRequest(request, platform);
     for (const cookie of response.headers.getSetCookie()) {
@@ -97,6 +99,8 @@ function gateway(
       const [name, value] = linkUserCookie(selfHosted.link!.approval.sessionSecret(), subject).split("=");
       cookies.set(name!, value!);
     },
+    // The browser says what it runs on.
+    setUserAgent: (next: string) => { userAgent = next; },
     // The approval page as the browser lands on it, following its own redirect.
     visit,
     page: async () => await (await visit()).text(),
@@ -598,6 +602,7 @@ function computerPlatform() {
         expiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
         appUrl: `dari://pair?code=${code}&url=https%3A%2F%2Frouting.test`,
         downloadUrl: "https://dari.test/download/mac",
+        windowsDownloadUrl: "https://dari.test/download/windows",
         command: `curl -fsSL https://dari.test/install.sh | bash -s -- --pair ${code}`,
       };
     },
@@ -707,6 +712,31 @@ test("a sign-in on the computer that shows a code shows the code", async () => {
   const page = await browser.page();
   expect(page).toContain("ABCD-1234");
   expect(page).not.toContain("Finish Signing In On");
+});
+
+// A browser on Windows is offered Dari for Windows: its download, the zip to
+// extract, no shell command, and no talk of a Mac, there or once a paired
+// computer is off.
+test("a browser on Windows is offered Dari for Windows", async () => {
+  const { browser, macbook } = computerPlatform();
+  browser.setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36");
+  await browser.submit({ connect: "openai_codex" });
+  const pair = await (await browser.visit()).text();
+  expect(pair).toContain("Get Dari For Windows");
+  expect(pair).toContain('href="https://dari.test/download/windows"');
+  expect(pair).toContain("extract the zip");
+  expect(pair).toContain('<p class="code">K7Q-4X1</p>');
+  expect(pair).not.toContain("install.sh");
+  expect(pair).not.toContain("Mac");
+
+  const paired = computerPlatform();
+  paired.browser.setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36");
+  paired.state.computers = [{ ...macbook, name: "DESKTOP-ADA", online: false }];
+  await paired.browser.submit({ connect: "openai_codex" });
+  const offline = await (await paired.browser.visit()).text();
+  expect(offline).toContain("Your Computer Is Offline");
+  expect(offline).toContain("Open Dari on <strong>DESKTOP-ADA</strong>");
+  expect(offline).not.toContain("Mac");
 });
 
 // A paired computer that is off: the page names it and waits, and the user

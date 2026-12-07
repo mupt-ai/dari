@@ -433,6 +433,8 @@ export type LinkDevicePairing = {
   // `dari://pair?code=...&url=<hosted base>`, which opens the menu bar app.
   appUrl: string;
   downloadUrl: string;
+  // Dari for Windows, offered to a browser on Windows; `downloadUrl` when absent.
+  windowsDownloadUrl?: string;
   // For developers: the install command that pairs as it installs.
   command: string;
 };

@@ -454,7 +454,9 @@ export async function launch(agent: Agent, args: string[], options: {
       }
     }));
     let files = read();
-    for (let attempt = 0; attempt < 100 && options.left && !options.left(files); attempt += 1) {
+    // Up to 30 seconds: a hook that runs after the agent exits shares a loaded
+    // CI runner with everything else, and this stops as soon as it is done.
+    for (let attempt = 0; attempt < 300 && options.left && !options.left(files); attempt += 1) {
       await Bun.sleep(100);
       files = read();
     }

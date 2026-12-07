@@ -15,6 +15,10 @@ agentSuite({
     file: ".pi/agent/settings.json",
     own: JSON.stringify({ defaultProvider: "anthropic", defaultModel: "claude-sonnet-5-5" }),
     keeps: ['"defaultProvider": "anthropic"', '"defaultModel": "claude-sonnet-5-5"'],
+    // Pi downloads `fd` and `rg` at startup when it finds neither, and
+    // refuses a command typed before that finishes ("Startup is still in
+    // progress"). A runner without them would also reach out to the network.
+    seed: () => ({ ".pi/agent/bin/fd": "", ".pi/agent/bin/rg": "" }),
     steps: (model) => [
       { after: "Model scope", type: ["/model", "\r"] },
       // Typing narrows the list to the model; Ctrl+S sets it as the default.

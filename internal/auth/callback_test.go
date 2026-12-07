@@ -83,7 +83,7 @@ func TestCallbackServerServesTheCompletionPage(t *testing.T) {
 	if got := resp.Header.Get("Content-Type"); !strings.HasPrefix(got, "text/html") {
 		t.Fatalf("callback content type = %q, want text/html", got)
 	}
-	if !strings.Contains(string(body), "Signed in to Dari") {
+	if !strings.Contains(string(body), "Signed In To Dari") {
 		t.Fatalf("callback page is missing its heading:\n%s", body)
 	}
 
@@ -98,7 +98,7 @@ func TestCallbackServerServesTheCompletionPage(t *testing.T) {
 }
 
 func TestCallbackPageEscapesTheErrorText(t *testing.T) {
-	page := callbackPage{title: "Sign-in didn't finish", message: `<img src=x onerror="alert(1)">`, failed: true}.render()
+	page := callbackPage{title: "Sign-In Didn't Finish", message: `<img src=x onerror="alert(1)">`, failed: true}.render()
 	if strings.Contains(page, "<img") {
 		t.Fatalf("callback page did not escape the error:\n%s", page)
 	}

@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"cmp"
 	"context"
+	_ "embed"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"html"
@@ -58,7 +60,7 @@ func startCallbackServer() (*callbackServer, error) {
 		return nil, fmt.Errorf("bind local callback listener: %w", err)
 	}
 	addr := lis.Addr().(*net.TCPAddr)
-	return serveCallback(lis, fmt.Sprintf("http://127.0.0.1:%d/callback", addr.Port), "Signed in to Dari"), nil
+	return serveCallback(lis, fmt.Sprintf("http://127.0.0.1:%d/callback", addr.Port), "Signed In To Dari"), nil
 }
 
 // CallbackListener receives one OAuth redirect on a loopback address another
@@ -105,7 +107,7 @@ func serveCallback(lis net.Listener, redirectURL, title string) *callbackServer 
 		}
 		if res.Error != "" {
 			status = http.StatusBadRequest
-			page = callbackPage{title: "Sign-in didn't finish", message: res.Error, failed: true}
+			page = callbackPage{title: "Sign-In Didn't Finish", message: res.Error, failed: true}
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(status)
@@ -234,10 +236,43 @@ type callbackPage struct {
 	failed  bool
 }
 
+// The page carries Geist itself: the listener closes as soon as the redirect
+// lands, so nothing the page asks for afterwards would be answered.
+//
+//go:embed geist.woff2
+var geist []byte
+
+// The Dari mark and Lucide's check and x, as Dari Link's pages draw them.
+const (
+	dariMark    = `<svg class="mark" viewBox="0 0 1024 1024" aria-label="Dari" role="img"><circle cx="512" cy="512" r="462" fill="#000"/><g fill="#fff"><path d="M227.174 643.267C309.13 501.04 353.3 382.247 461.711 379.747c100.278 6.927 172.975 162.686 217.376 263.52h110.942c-81.304-117.797-196.325-301.555-326.906-303.36-166.044-4.954-236.495 312.426-235.949 303.36"/><path d="M657.933 552.765h177.78V487.33l-224.079 18.712 44.162 15.727zM327.444 446.849h14.02v89.346h-14.02z"/><path d="M368.884 403.285h13.92v129.377h-13.92z"/><path d="M413.178 382.234h13.886v144.712h-13.886zm48.935-4.033h13.886v144.712h-13.886z"/><path d="m525.783 410.11.44.31v-.31zm-13.447.421v118.442h13.887V423.498a300 300 0 0 0-13.887-12.967"/><path d="m593.563 507.768-329.946 33.841-85.683 11.157h444.87c-9.563-15.205-19.29-30.327-29.241-44.998"/></g></svg>`
+	iconOpen    = `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">`
+	checkIcon   = iconOpen + `<path d="M20 6 9 17l-5-5"/></svg>`
+	closeIcon   = iconOpen + `<path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`
+	callbackCSS = `:root{color-scheme:dark;--page:#141415;--card:#19191a;--ink:#ededed;--muted:#b9b9bd;--rule:#303031;--mint:#8ee6bd}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--card);color:var(--ink);font:450 14px/1.5 Geist,ui-sans-serif,system-ui,sans-serif;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+main{min-height:100%;display:flex}
+section{flex:1;display:flex;flex-direction:column;min-width:0;background:var(--card)}
+@media (min-width:560px){body{background:var(--page)}main{align-items:center;justify-content:center;padding:24px}
+section{flex:none;width:400px;border:1px solid var(--rule);border-radius:8px;box-shadow:0 25px 50px -12px rgba(0,0,0,.5);overflow:hidden}}
+header{flex:none;height:52px;display:flex;align-items:center;justify-content:center;border-bottom:1px solid var(--rule)}
+.mark{width:24px;height:24px}
+.body{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:48px 24px 56px}
+.state{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;margin:0 0 20px;border:1px solid rgba(142,230,189,.4);border-radius:6px;background:rgba(142,230,189,.1);color:var(--mint)}
+.state.failed{border-color:rgba(214,69,72,.5);background:rgba(214,69,72,.1);color:#e66767}
+.icon{width:22px;height:22px}
+h1{font-size:20px;font-weight:550;letter-spacing:-.02em;line-height:1.3;margin:0 0 8px}
+p{color:var(--muted);margin:0;overflow-wrap:anywhere}
+::selection{background:var(--mint);color:var(--page)}`
+)
+
+// render draws the page as Dari Link's pages are drawn: a charcoal sheet set
+// in Geist under the Dari mark, with mint for success.
 func (p callbackPage) render() string {
-	mark := "✓"
+	state := `<span class="state">` + checkIcon + `</span>`
 	if p.failed {
-		mark = "×"
+		state = `<span class="state failed">` + closeIcon + `</span>`
 	}
 	return `<!doctype html>
 <html lang="en">
@@ -245,24 +280,12 @@ func (p callbackPage) render() string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>` + html.EscapeString(p.title) + `</title>
-<style>
-:root { color-scheme: light dark; --bg: #fbfaf9; --fg: #1b1a19; --muted: #6d6a66; --line: #e6e2dd; --accent: #d9694a; }
-@media (prefers-color-scheme: dark) { :root { --bg: #0b0b0c; --fg: #eae7e3; --muted: #96928d; --line: #26252a; --accent: #e8825a; } }
-body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--fg);
-       font: 16px/1.5 ui-sans-serif, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
-main { width: min(26rem, calc(100vw - 3rem)); border: 1px solid var(--line); padding: 2.5rem 2rem; text-align: center; }
-.mark { color: var(--accent); font-size: 1.75rem; line-height: 1; }
-h1 { margin: 1rem 0 .5rem; font-size: 1.0625rem; font-weight: 600; letter-spacing: -.01em; }
-p { margin: 0; color: var(--muted); font-size: .9375rem; }
-</style>
+<style>@font-face{font-family:Geist;src:url(data:font/woff2;base64,` + base64.StdEncoding.EncodeToString(geist) + `) format("woff2");font-weight:100 900}
+` + callbackCSS + `</style>
 </head>
-<body>
-<main>
-<div class="mark">` + mark + `</div>
-<h1>` + html.EscapeString(p.title) + `</h1>
-<p>` + html.EscapeString(p.message) + `</p>
-</main>
-</body>
+<body><main><section><header>` + dariMark + `</header>
+<div class="body">` + state + `<h1>` + html.EscapeString(p.title) + `</h1><p>` + html.EscapeString(p.message) + `</p></div>
+</section></main></body>
 </html>
 `
 }

@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/mupt-ai/dari/internal/auth"
 )
 
 func init() {
@@ -26,6 +28,7 @@ func init() {
 			newRouterListCmd(gf),
 			newRouterGetCmd(gf),
 			newRouterModelsCmd(gf),
+			newRouterModelCmd(gf),
 			newRouterRequestCostsCmd(),
 			newRouterApplyCmd(gf),
 			newRouterCreateCmd(gf),
@@ -101,6 +104,32 @@ func newRouterModelsCmd(gf *globalFlags) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			var resp map[string]any
 			if err := orgKeyRequest(cmd, gf, http.MethodGet, "/v1/organizations/current/routers/model-catalog", nil, &resp); err != nil {
+				return err
+			}
+			return printJSON(resp)
+		},
+	}
+}
+
+func newRouterModelCmd(gf *globalFlags) *cobra.Command {
+	return &cobra.Command{
+		Use:   "model <model-id>",
+		Short: "Show a model's eval scores at each thinking level, and which are measured or imputed",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			apiURL, err := gf.resolveAPIURL()
+			if err != nil {
+				return err
+			}
+			client, err := auth.OrgKeyClient(apiURL)
+			if err != nil {
+				return err
+			}
+			// The routing service imputes scores the way a router does.
+			client.BaseURL = activityBaseURL(apiURL)
+			path := "/v1/organizations/current/routing/model-evals?" + url.Values{"model": {args[0]}}.Encode()
+			var resp map[string]any
+			if err := client.Do(cmd.Context(), http.MethodGet, path, nil, &resp); err != nil {
 				return err
 			}
 			return printJSON(resp)

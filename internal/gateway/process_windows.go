@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/mupt-ai/dari/internal/selfupdate"
 	"golang.org/x/sys/windows"
 )
 
@@ -36,10 +37,16 @@ func imagePath(pid int) (string, bool) {
 	return windows.UTF16ToString(buffer[:size]), true
 }
 
-// gatewayRunning reports whether pid is a live process running binary.
+// gatewayRunning reports whether pid is a live process running binary, or the
+// binary an update moved aside to take its place: that one is still this
+// CLI's gateway, to be stopped for the new one.
 func gatewayRunning(pid int, binary string) bool {
 	path, ok := imagePath(pid)
-	return ok && strings.EqualFold(filepath.Clean(path), filepath.Clean(binary))
+	if !ok {
+		return false
+	}
+	path = filepath.Clean(path)
+	return strings.EqualFold(path, filepath.Clean(binary)) || strings.EqualFold(path, filepath.Clean(selfupdate.MovedAside(binary)))
 }
 
 // alive reports whether pid is a process that has not exited, whatever it runs.
@@ -56,9 +63,10 @@ func gatewayPid(binary string) int {
 	}
 	defer windows.CloseHandle(snapshot)
 	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
-	name := filepath.Base(binary)
+	name, aside := filepath.Base(binary), filepath.Base(selfupdate.MovedAside(binary))
 	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
-		if strings.EqualFold(windows.UTF16ToString(entry.ExeFile[:]), name) && gatewayRunning(int(entry.ProcessID), binary) {
+		exe := windows.UTF16ToString(entry.ExeFile[:])
+		if (strings.EqualFold(exe, name) || strings.EqualFold(exe, aside)) && gatewayRunning(int(entry.ProcessID), binary) {
 			return int(entry.ProcessID)
 		}
 	}

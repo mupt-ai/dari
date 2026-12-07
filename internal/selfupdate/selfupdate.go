@@ -484,8 +484,36 @@ func replaceExecutable(target string, binary []byte, mode os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temporary executable: %w", err)
 	}
-	if err := os.Rename(tmpPath, target); err != nil {
+	if err := moveOver(tmpPath, target); err != nil {
 		return fmt.Errorf("replace executable: %w", err)
+	}
+	return nil
+}
+
+// MovedAside is where a running program is moved to when a new one takes its
+// place on Windows. A process started from target reports this path from then on.
+func MovedAside(target string) string { return target + ".old" }
+
+// moveOver renames from onto target. Windows refuses that while target is a
+// running program, as the gateway is when a newer CLI updates it, but lets a
+// running program be renamed: so there the old one is moved aside first. The
+// one moved aside is removed the next time, once nothing runs it.
+func moveOver(from, target string) error {
+	err := os.Rename(from, target)
+	if err == nil || runtime.GOOS != "windows" {
+		return err
+	}
+	aside := MovedAside(target)
+	_ = os.Remove(aside)
+	if os.Rename(target, aside) != nil {
+		return err
+	}
+	if err := os.Rename(from, target); err != nil {
+		if back := os.Rename(aside, target); back != nil {
+			// Nothing is at target now: the caller must not take it for installed.
+			return fmt.Errorf("%w; the one in use is now at %s (%v)", err, aside, back)
+		}
+		return err
 	}
 	return nil
 }

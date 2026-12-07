@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -165,6 +166,10 @@ func ensureInstalled(ctx context.Context, cliVersion string, progress func(strin
 	progress("Updating Dari Gateway to v" + bareVersion(cliVersion))
 	version, err := install(ctx, cliVersion)
 	if err != nil {
+		if _, gone := os.Stat(p.binary); gone != nil {
+			// The update took the installed one away and could not put it back.
+			return false, fmt.Errorf("update Dari Gateway: %w", err)
+		}
 		progress("Could not update Dari Gateway (" + err.Error() + "); using the installed one")
 		return false, nil
 	}
@@ -212,6 +217,10 @@ func EnsureRunning(ctx context.Context, settings Settings, cliVersion string, pr
 	}
 	if _, err := ensureInstalled(ctx, cliVersion, progress); err != nil {
 		return err
+	}
+	// What an update on Windows moved aside goes once nothing runs it.
+	if runtime.GOOS == "windows" {
+		_ = os.Remove(selfupdate.MovedAside(p.binary))
 	}
 	// A gateway that missed one probe is still serving, and one still
 	// starting soon will be. Starting another beside it would fail on the

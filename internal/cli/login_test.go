@@ -54,7 +54,7 @@ func TestLoginPageFitsTheTerminalWidth(t *testing.T) {
 			loginPageLines("Sign in to Dari", "", testLoginURL, true, "", nil, "⠸", width),
 			loginPageLines("Sign in to Dari", "", testLoginURL, false, "http://127.0.0.1:52141/callback?code=abc&state=state123", errors.New("callback URL did not include state"), "⠸", width),
 		} {
-			for _, line := range append(pageHeader(width, "Sign in to the Dari CLI"), lines...) {
+			for _, line := range lines {
 				if got := ansiVisibleWidth(line); got > width {
 					t.Fatalf("width %d: line is %d cells: %q", width, got, line)
 				}

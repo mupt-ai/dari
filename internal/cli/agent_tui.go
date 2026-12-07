@@ -54,6 +54,8 @@ func agentStep(stderr io.Writer, text string) {
 // dropAgentStep takes back the last summary line held for the normal screen
 // when it starts with prefix, for a step that was gone back over.
 func dropAgentStep(prefix string) {
+	agentScreen.mu.Lock()
+	defer agentScreen.mu.Unlock()
 	for i := len(agentScreen.lines) - 1; i >= 0; i-- {
 		if strings.Contains(stripAgentANSI(agentScreen.lines[i]), prefix) {
 			agentScreen.lines = slices.Delete(agentScreen.lines, i, i+1)
@@ -74,9 +76,12 @@ var ansiSGR = regexp.MustCompile("\x1b\\[[0-9;]*m")
 // screen before the next page draws. Lines printed meanwhile wait until the
 // screen is released.
 var agentScreen struct {
-	held    bool
-	active  bool
-	stderr  io.Writer
+	held   bool
+	active bool
+	stderr io.Writer
+	// mu guards lines: a page drawn again from the resize or spinner
+	// goroutine shows them while a step may be adding one.
+	mu      sync.Mutex
 	lines   []string
 	signals chan os.Signal
 }
@@ -105,20 +110,26 @@ func releaseAgentScreen() {
 		signal.Stop(agentScreen.signals)
 		close(agentScreen.signals)
 	}
+	agentScreen.mu.Lock()
+	lines := agentScreen.lines
+	agentScreen.lines = nil
+	agentScreen.mu.Unlock()
 	if agentScreen.active {
 		fmt.Fprint(agentScreen.stderr, "\033[?25h\033[?1007l\033[?1049l")
-		for _, line := range agentScreen.lines {
+		for _, line := range lines {
 			fmt.Fprintln(agentScreen.stderr, line)
 		}
 	}
-	agentScreen.held, agentScreen.active, agentScreen.stderr, agentScreen.lines, agentScreen.signals = false, false, nil, nil, nil
+	agentScreen.held, agentScreen.active, agentScreen.stderr, agentScreen.signals = false, false, nil, nil
 }
 
 // agentPrintln prints an onboarding line, or holds it while the alternate
 // screen is showing.
 func agentPrintln(stderr io.Writer, line string) {
 	if agentScreen.active {
+		agentScreen.mu.Lock()
 		agentScreen.lines = append(agentScreen.lines, line)
+		agentScreen.mu.Unlock()
 		return
 	}
 	fmt.Fprintln(stderr, line)
@@ -140,8 +151,12 @@ func agentHintLine(hints ...string) string {
 			parts[i] = hint
 		}
 	}
-	return "  " + ansiGray + strings.Join(parts, " · ") + ansiReset
+	return "  " + ansiGray + strings.Join(parts, " · ") + ansiReset + agentKeysMark
 }
+
+// agentKeysMark marks a page's line of keys, which goes to the foot of the
+// screen. It is an escape sequence with no effect on what shows.
+const agentKeysMark = "\033[27m"
 
 // agentHintKeys are the keys agentHintLine brightens.
 var agentHintKeys = []string{"↑↓", "←", "→", "enter", "esc", "space", "ctrl+c", "q", "a", "s", "tab"}
@@ -298,8 +313,8 @@ type agentTUISession struct {
 	file     *os.File
 	stderr   io.Writer
 	oldState *term.State
-	// The page's size: what remains inside the page margins, and the rows
-	// under the title. The resize goroutine sets them, so they are atomic.
+	// The terminal's size, 0 when it can't be read. The resize goroutine
+	// sets them, so they are atomic.
 	cells, rowCount atomic.Int32
 	// The last page drawn, drawn again when the terminal is resized.
 	mu       sync.Mutex
@@ -310,8 +325,8 @@ type agentTUISession struct {
 	resizeStop, resizeGone chan struct{}
 }
 
-// agentPageMargin indents every page, under a header, from the terminal's
-// top-left corner.
+// agentPageMargin indents every page from the sides of the frame around
+// the screen.
 const agentPageMargin = "  "
 
 func startAgentTUISession(stdin io.Reader, stderr io.Writer) (*agentTUISession, error) {
@@ -358,7 +373,7 @@ func startAgentTUISession(stdin io.Reader, stderr io.Writer) (*agentTUISession, 
 				case <-time.After(50 * time.Millisecond):
 				}
 				if w, h, err := term.GetSize(fd); err == nil {
-					if session.termCols() != w-2*len(agentPageMargin) || session.rows() != h-6 {
+					if int(session.cells.Load()) != w || int(session.rowCount.Load()) != h {
 						session.setSize(w, h)
 						session.draw()
 					}
@@ -369,39 +384,33 @@ func startAgentTUISession(stdin io.Reader, stderr io.Writer) (*agentTUISession, 
 	return session, nil
 }
 
-// setSize records the terminal's size as the page's.
+// setSize records the terminal's size.
 func (session *agentTUISession) setSize(w, h int) {
-	session.cells.Store(int32(w - 2*len(agentPageMargin)))
-	session.rowCount.Store(int32(h - 6))
+	session.cells.Store(int32(w))
+	session.rowCount.Store(int32(h))
 }
 
-// cols and rows are the page's size.
-// termCols is the terminal's width inside the page margins.
-func (session *agentTUISession) termCols() int { return int(session.cells.Load()) }
+// termCols and termRows are the terminal's size, 80 by 24 when it can't be
+// read.
+func (session *agentTUISession) termCols() int {
+	if w := int(session.cells.Load()); w > 0 {
+		return w
+	}
+	return 80
+}
+
+func (session *agentTUISession) termRows() int {
+	if h := int(session.rowCount.Load()); h > 0 {
+		return h
+	}
+	return 24
+}
 
 // cols is the width a page has to lay itself out in: the terminal's, less
-// the title panel when it sits beside the page.
+// the frame's sides and the margins inside them.
 func (session *agentTUISession) cols() int {
-	if panel := sidePanelWidth(session.termCols()); panel > 0 {
-		return session.termCols() - panel - agentPanelGap - 1
-	}
-	return session.termCols()
+	return max(session.termCols()-2-2*len(agentPageMargin), 1)
 }
-
-// agentPanelGap separates a page from the title panel beside it.
-const agentPanelGap = 4
-
-// sidePanelWidth is the title panel's width beside a page in a terminal
-// this wide, or 0 when it has no room there. It depends on the terminal
-// only, never on the page, so every page of a session looks the same.
-func sidePanelWidth(termCols int) int {
-	panel := min(termCols-agentPageColumn-agentPanelGap-1, 72)
-	if panel < sidePanelMinWidth {
-		return 0
-	}
-	return panel
-}
-func (session *agentTUISession) rows() int { return int(session.rowCount.Load()) }
 
 // Close returns to the normal screen so the caller can print its summary,
 // unless onboarding holds the screen for its next page.
@@ -421,37 +430,12 @@ func (session *agentTUISession) Close() {
 // dari.dev title on each of its pages.
 var agentSubtitle = "Setting up your coding agent"
 
-// agentPageHeader is the welcome box at the top of every onboarding page.
-func agentPageHeader(width int) []string {
-	return pageHeader(width, agentSubtitle)
-}
-
-// pageHeader is the welcome box at the top of a page, centered in width.
-func pageHeader(width int, subtitle string) []string {
-	title := ansiCoral + "⑂" + ansiReset + " " + ansiBold + "dari.dev" + ansiReset
-	subtitleLine := ansiGray + subtitle + ansiReset
-	inner := max(ansiVisibleWidth(title), ansiVisibleWidth(subtitleLine)) + 4
-	row := func(text string) string {
-		pad := inner - ansiVisibleWidth(text)
-		return ansiGray + "│" + ansiReset + strings.Repeat(" ", pad/2) + text + strings.Repeat(" ", pad-pad/2) + ansiGray + "│" + ansiReset
-	}
-	indent := strings.Repeat(" ", max(width-inner-2, 0)/2)
-	return []string{
-		indent + ansiGray + "╭" + strings.Repeat("─", inner) + "╮" + ansiReset,
-		indent + row(title),
-		indent + row(subtitleLine),
-		indent + ansiGray + "╰" + strings.Repeat("─", inner) + "╯" + ansiReset,
-		"",
-	}
-}
-
-// render draws a page from the top of the screen. Raw mode disables output
-// post-processing, so lines end in \r\n.
+// render draws a page in the frame.
 func (session *agentTUISession) render(lines []string) {
 	session.renderPage(agentSubtitle, lines)
 }
 
-// renderPage draws a page under the dari.dev title and its subtitle.
+// renderPage draws a page in the frame, with its subtitle under Dari's mark.
 func (session *agentTUISession) renderPage(subtitle string, lines []string) {
 	session.renderLayout(subtitle, func(int) []string { return lines })
 }
@@ -465,92 +449,145 @@ func (session *agentTUISession) renderLayout(subtitle string, build func(width i
 	session.draw()
 }
 
-// sidePanelMinWidth is the narrowest title panel worth drawing beside a page.
-const sidePanelMinWidth = 36
+// The layout: a frame around the whole screen, in three parts. A header has
+// Dari's mark over what the command is doing, and beside it, once there are
+// any, the steps finished so far; the page sits under that, two cells in;
+// and the page's keys have the frame's last row to themselves.
+const (
+	// agentHeaderRows is how tall a terminal has to be for the header to sit
+	// over a page; a shorter one gets the title in the frame's top edge
+	// alone, and the rows go to the page.
+	agentHeaderRows = 30
+	// agentHeaderSteps is the narrowest the header's column of finished
+	// steps gets beside the mark; a narrower terminal has the mark alone.
+	agentHeaderSteps = 32
+	// agentFooterRows is how tall a terminal has to be for a rule over the
+	// keys and a blank row over the page.
+	agentFooterRows = 14
+)
 
-// agentTopPanelRows is how tall a terminal too narrow for the panel beside
-// the page must be to have it over the page instead, Dari's mark included.
-const agentTopPanelRows = 40
-
-// topTitlePanel is the title panel, with Dari's small mark, centered over a
-// page in a terminal too narrow to set it beside one.
-func topTitlePanel(width int, subtitle string) []string {
-	logoWidth := 0
-	for _, line := range dariLogoSmall {
-		logoWidth = max(logoWidth, len([]rune(line)))
-	}
-	panelWidth := max(logoWidth, len([]rune(subtitle))) + 8
-	indent := strings.Repeat(" ", max(width-panelWidth, 0)/2)
-	panel := titlePanel(panelWidth, len(dariLogoSmall)+7, subtitle)
-	for i, line := range panel {
-		panel[i] = indent + line
-	}
-	return append(panel, "")
-}
-
-// agentPageColumn is the narrowest a page's column gets beside the title
-// panel: room for the widest pages.
-const agentPageColumn = 80
-
-// draw lays out the last page for the terminal's size: the title in a panel
-// beside the page when there is room for one, and above it otherwise. No
-// line runs past the terminal's edge.
+// draw lays out the last page for the terminal's size and writes every row
+// of it. No line runs past the terminal's edge.
 func (session *agentTUISession) draw() {
 	session.mu.Lock()
 	defer session.mu.Unlock()
 	if session.build == nil {
 		return
 	}
-	lines := session.build(session.cols())
-	pageWidth := 0
-	for _, line := range lines {
-		pageWidth = max(pageWidth, ansiVisibleWidth(line))
-	}
-	// A page taller than the terminal scrolls by itself; the title beside or
-	// above it stays put. Unknown rows (the size can't be read): nothing scrolls.
-	rows := 0
-	if session.rows() > 0 {
-		rows = session.rows() + 6 - 2
-	}
-	fit := func(lines []string, rows int) []string {
-		if rows <= 0 {
-			return lines
+	cols, rows := session.termCols(), session.termRows()
+	inner := max(cols-2, 1) // between the frame's sides
+	width := session.cols()
+	// A copy: a page drawn from fixed lines is drawn again on resize.
+	page := slices.Clone(session.build(width))
+	// The keys go to the foot of the frame.
+	var keys []string
+	if n := len(page); n > 1 && strings.Contains(page[n-1], agentKeysMark) {
+		keys, page = []string{page[n-1]}, page[:n-1]
+		for len(page) > 0 && strings.TrimSpace(stripAgentANSI(page[len(page)-1])) == "" {
+			page = page[:len(page)-1]
 		}
-		return scrollToFocus(lines, rows)
 	}
-	// Every page carries the same title, chosen by the terminal's size alone:
-	// the panel with Dari's mark beside the page where it fits, the title over
-	// the page where it doesn't, and none only when the rows are too few to
-	// spare for it. A page beside the panel was laid out for its column.
-	var page []string
-	if panel := sidePanelWidth(session.termCols()); panel > 0 {
-		pageWidth = session.cols()
-		// A copy: a page drawn from fixed lines is drawn again on resize.
-		lines = slices.Clone(lines)
-		for i, line := range lines {
-			lines[i] = clipANSI(line, pageWidth)
+	roomy := rows >= agentFooterRows
+	fixed := 2 + len(keys) // the frame's top and bottom, and the keys
+	if roomy {
+		fixed++ // a blank row over the page
+		if len(keys) > 0 {
+			fixed++ // a rule over the keys
 		}
-		lines = fit(lines, rows)
-		// Taller than the page when the terminal has room, so the mark fits.
-		height := max(len(lines), len(dariLogo)+7)
-		if rows > 0 {
-			height = max(len(lines), min(height, rows))
+	}
+	mark := agentHeaderMark(session.subtitle)
+	left := dariLogoWidth() + 8 // the header's column with the mark
+	header := rows >= agentHeaderRows
+	var steps []string // finished steps, beside the mark
+	if header {
+		fixed += len(mark) + 1
+		if inner-left-1 >= agentHeaderSteps {
+			agentScreen.mu.Lock()
+			steps = slices.Clone(agentScreen.lines)
+			agentScreen.mu.Unlock()
+			// The latest, where there are more than the header has rows for.
+			steps = steps[max(len(steps)-(len(mark)-2), 0):]
 		}
-		page = besidePanel(lines, pageWidth, agentPanelGap, titlePanel(panel, height, session.subtitle))
-	} else if header := topTitlePanel(session.termCols(), session.subtitle); rows >= agentTopPanelRows {
-		page = append(header, fit(lines, rows-len(header))...)
-	} else if header := pageHeader(session.termCols(), session.subtitle); rows <= 0 || rows-len(header) >= min(len(lines), 10) {
-		page = append(header, fit(lines, rows-len(header))...)
-	} else {
-		page = fit(lines, rows)
 	}
-	var frame strings.Builder
-	frame.WriteString("\033[H\033[K\r\n")
-	for _, line := range page {
-		frame.WriteString(agentPageMargin + clipANSI(line, session.termCols()) + ansiReset + "\033[K\r\n")
+	room := max(rows-fixed, 0)
+	// With its keys at the foot, all of a page scrolls; a page that kept
+	// them holds them in place under what scrolls.
+	body := scrollToFocus(page, room)
+	if len(keys) > 0 {
+		body = scrollWindow(page, room)
 	}
-	frame.WriteString("\033[J")
-	_, _ = session.stderr.Write([]byte(frame.String()))
+	body = append(body, make([]string, max(room-len(body), 0))...)[:room]
+
+	gray := func(s string) string { return ansiGray + s + ansiReset }
+	// rule is a run of the frame's edge with a label set into its start.
+	rule := func(cells int, label string) string {
+		if label = clipANSI(label, cells-4); cells < 8 || label == "" {
+			return strings.Repeat("─", max(cells, 0))
+		}
+		return "─ " + ansiReset + label + ansiReset + ansiGray + " " + strings.Repeat("─", cells-3-ansiVisibleWidth(label))
+	}
+	// row is a line between the frame's sides. Its right side is set at the
+	// terminal's last column whatever the line's width came to, so a
+	// character this terminal draws wider than was counted does not push the
+	// frame out of line.
+	row := func(line string) string {
+		return gray("│") + line + ansiReset + "\033[K" + fmt.Sprintf("\033[%dG", cols) + gray("│")
+	}
+	center := func(text string, cells int) string {
+		text = clipANSI(text, cells)
+		pad := max(cells-ansiVisibleWidth(text), 0)
+		return strings.Repeat(" ", pad/2) + text + ansiReset + strings.Repeat(" ", pad-pad/2)
+	}
+	name := ansiCoral + "⑂" + ansiReset + " " + ansiBold + "dari.dev" + ansiReset
+	var lines []string
+	switch {
+	case len(steps) > 0:
+		progress := inner - left - 1
+		lines = append(lines, gray("╭"+rule(left, name)+ansiGray+"┬"+rule(progress, ansiBold+"Progress")+"╮"))
+		for i, l := range mark {
+			l = center(l, left) + gray("│")
+			if i > 0 && i <= len(steps) {
+				l += "  " + clipANSI(steps[i-1], progress-2)
+			}
+			lines = append(lines, row(l))
+		}
+		lines = append(lines, gray("├"+strings.Repeat("─", left)+"┴"+strings.Repeat("─", progress)+"┤"))
+	case header:
+		lines = append(lines, gray("╭"+rule(inner, name)+"╮"))
+		for _, l := range mark {
+			lines = append(lines, row(center(l, inner)))
+		}
+		lines = append(lines, gray("├"+strings.Repeat("─", inner)+"┤"))
+	default:
+		lines = append(lines, gray("╭"+rule(inner, name+ansiGray+" · "+session.subtitle)+"╮"))
+	}
+	if roomy {
+		lines = append(lines, row(""))
+	}
+	for _, l := range body {
+		lines = append(lines, row(agentPageMargin+clipANSI(l, width)))
+	}
+	if len(keys) > 0 {
+		if roomy {
+			lines = append(lines, gray("├"+strings.Repeat("─", inner)+"┤"))
+		}
+		lines = append(lines, row(agentPageMargin+clipANSI(keys[0], width)))
+	}
+	lines = append(lines, gray("╰"+strings.Repeat("─", inner)+"╯"))
+	// Raw mode disables output post-processing, so lines end in \r\n. Nothing
+	// is erased after a row's last cell: there the cursor still sits on that
+	// cell, and erasing from it would take the frame's side.
+	_, _ = session.stderr.Write([]byte("\033[H" + strings.Join(lines, "\r\n")))
+}
+
+// agentHeaderMark is the header's lines: Dari's mark, and under it what the
+// command is doing.
+func agentHeaderMark(subtitle string) []string {
+	lines := []string{""}
+	for _, l := range dariLogo {
+		lines = append(lines, ansiSilver+padRight(l, dariLogoWidth())+ansiReset)
+	}
+	return append(lines, "", ansiGray+subtitle+ansiReset, "")
 }
 
 // agentFocusMark marks the lines scrolling keeps in view: the option under
@@ -574,10 +611,21 @@ func scrollToFocus(page []string, rows int) []string {
 		}
 	}
 	body, keys := page[:split], page[split:]
-	// A line above and below say whether more is there.
-	window := rows - 2 - len(keys)
-	if window < 1 {
+	if rows-2-len(keys) < 1 {
 		return page[len(page)-rows:]
+	}
+	return append(scrollWindow(body, rows-len(keys)), keys...)
+}
+
+// scrollWindow fits lines taller than rows by showing the part around the
+// marked ones, with a line above and below saying whether more is there.
+func scrollWindow(body []string, rows int) []string {
+	if len(body) <= rows {
+		return body
+	}
+	window := rows - 2
+	if window < 1 {
+		return body[:max(rows, 0)]
 	}
 	first, last := -1, -1
 	for i, line := range body {
@@ -603,63 +651,7 @@ func scrollToFocus(page []string, rows int) []string {
 		below = ansiGray + "  ↓ more" + ansiReset
 	}
 	shown := append([]string{above}, body[start:start+window]...)
-	return append(append(shown, below), keys...)
-}
-
-// titlePanel is a rounded panel of the given size with the dari.dev title and
-// subtitle at its center, under Dari's mark when there is room for it.
-func titlePanel(width, height int, subtitle string) []string {
-	inner := width - 2
-	title := ansiCoral + "⑂" + ansiReset + " " + ansiBold + "dari.dev" + ansiReset
-	content := []string{title, ansiGray + subtitle + ansiReset}
-	// The largest mark the panel has room for.
-	for _, logo := range [][]string{dariLogo, dariLogoSmall} {
-		logoWidth := 0
-		for _, line := range logo {
-			logoWidth = max(logoWidth, len([]rune(line)))
-		}
-		if inner < logoWidth+2 || height-2 < len(logo)+5 {
-			continue
-		}
-		content = []string{}
-		for _, line := range logo {
-			content = append(content, ansiSilver+padRight(line, logoWidth)+ansiReset)
-		}
-		content = append(content, "", title, ansiGray+subtitle+ansiReset)
-		break
-	}
-	center := func(text string) string {
-		pad := max(inner-ansiVisibleWidth(text), 0)
-		return ansiGray + "│" + ansiReset + strings.Repeat(" ", pad/2) + text + strings.Repeat(" ", pad-pad/2) + ansiGray + "│" + ansiReset
-	}
-	lines := []string{ansiGray + "╭" + strings.Repeat("─", inner) + "╮" + ansiReset}
-	top := (height - 2 - len(content)) / 2
-	for row := 0; row < height-2; row++ {
-		if i := row - top; i >= 0 && i < len(content) {
-			lines = append(lines, center(content[i]))
-		} else {
-			lines = append(lines, center(""))
-		}
-	}
-	return append(lines, ansiGray+"╰"+strings.Repeat("─", inner)+"╯"+ansiReset)
-}
-
-// besidePanel sets the page's lines in a column of pageWidth and the panel
-// to their right.
-func besidePanel(lines []string, pageWidth, gap int, panel []string) []string {
-	out := []string{}
-	for i := 0; i < max(len(lines), len(panel)); i++ {
-		left := ""
-		if i < len(lines) {
-			left = lines[i]
-		}
-		right := ""
-		if i < len(panel) {
-			right = panel[i]
-		}
-		out = append(out, left+ansiReset+strings.Repeat(" ", pageWidth-ansiVisibleWidth(left)+gap)+right)
-	}
-	return out
+	return append(shown, below)
 }
 
 // clipANSI cuts a styled line to width visible cells, keeping its escape

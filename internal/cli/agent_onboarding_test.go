@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -1490,29 +1491,74 @@ func TestAgentPickerLinesGroupByMakerAndAlign(t *testing.T) {
 	}
 }
 
-func TestAgentTUIRenderDrawsPageFromTop(t *testing.T) {
-	var out strings.Builder
-	session := &agentTUISession{stderr: &out}
-	session.render([]string{"one"})
-	got := out.String()
-	// Raw mode needs \r\n, and every row clears what an earlier page left.
-	if !strings.HasPrefix(got, "\033[H") || !strings.HasSuffix(got, "  one"+ansiReset+"\033[K\r\n\033[J") || strings.Contains(strings.ReplaceAll(got, "\r\n", ""), "\n") {
-		t.Fatalf("page = %q", got)
-	}
-	// The welcome box closes evenly.
-	widths := map[int]bool{}
-	for _, line := range agentPageHeader(0)[:4] {
-		widths[ansiVisibleWidth(line)] = true
-	}
-	// On a wide page the box sits in the middle.
-	top := agentPageHeader(100)[0]
-	if lead := len(top) - len(strings.TrimLeft(top, " ")); lead != (100-ansiVisibleWidth(strings.TrimLeft(top, " ")))/2 {
-		t.Fatalf("box indent = %d: %q", lead, top)
-	}
-	if len(widths) != 1 || !strings.Contains(stripANSI(got), "dari.dev") {
-		t.Fatalf("header widths %v:\n%s", widths, stripANSI(got))
+func TestAgentTUIRenderDrawsAFrameOverTheWholeScreen(t *testing.T) {
+	for _, size := range [][2]int{{0, 0}, {120, 40}, {60, 34}, {100, 12}} {
+		var out strings.Builder
+		session := &agentTUISession{stderr: &out}
+		session.setSize(size[0], size[1])
+		session.render([]string{"one", "", agentHintLine("enter continue")})
+		got := out.String()
+		// Raw mode needs \r\n, and the page starts at the top of the screen.
+		if !strings.HasPrefix(got, "\033[H") || strings.Contains(strings.ReplaceAll(got, "\r\n", ""), "\n") {
+			t.Fatalf("%v: page = %q", size, got)
+		}
+		// Every row of the terminal is drawn, the frame's edges across all of it.
+		rows := strings.Split(stripANSI(strings.TrimPrefix(got, "\033[H")), "\r\n")
+		cols, want := session.termCols(), session.termRows()
+		if len(rows) != want {
+			t.Fatalf("%v: drew %d rows, want %d", size, len(rows), want)
+		}
+		for _, edge := range []string{rows[0], rows[len(rows)-1]} {
+			if n := len([]rune(edge)); n != cols {
+				t.Fatalf("%v: edge is %d cells, want %d: %q", size, n, cols, edge)
+			}
+		}
+		// The keys sit on the last row inside the frame, the page above them.
+		if !strings.Contains(rows[0], "dari.dev") || !strings.Contains(rows[len(rows)-2], "enter continue") || !strings.Contains(strings.Join(rows[:len(rows)-2], "\n"), "  one") {
+			t.Fatalf("%v: page:\n%s", size, strings.Join(rows, "\n"))
+		}
+		// A terminal tall enough has Dari's mark over the page.
+		if header := strings.Contains(got, dariLogo[0]); header != (want >= agentHeaderRows) {
+			t.Fatalf("%v: mark shown = %v", size, header)
+		}
 	}
 }
+
+// A page taller than the terminal scrolls to the line under the cursor,
+// with its keys still at the foot and no line of the page held in place.
+func TestAgentTUIScrollsATallPageToItsFocus(t *testing.T) {
+	page := []string{"title", ""}
+	for i := range 40 {
+		page = append(page, agentFocused(fmt.Sprintf("option %02d", i), i == 30))
+	}
+	page = append(page, "", agentHintLine("enter confirm"))
+	var out strings.Builder
+	session := &agentTUISession{stderr: &out}
+	session.setSize(80, 20)
+	session.render(page)
+	rows := strings.Split(stripANSI(out.String()), "\r\n")
+	screen := strings.Join(rows, "\n")
+	if len(rows) != 20 || !strings.Contains(rows[len(rows)-2], "enter confirm") {
+		t.Fatalf("drew %d rows:\n%s", len(rows), screen)
+	}
+	for _, want := range []string{"option 30", "↑ more", "↓ more"} {
+		if !strings.Contains(screen, want) {
+			t.Errorf("the screen lacks %q:\n%s", want, screen)
+		}
+	}
+	if strings.Contains(screen, "option 39") {
+		t.Errorf("the page's last line is held over the keys:\n%s", screen)
+	}
+	// At the page's end its last line is the last one shown, with nothing more below.
+	page[2+30], page[2+39] = "option 30", agentFocused("option 39", true)
+	out.Reset()
+	session.render(page)
+	rows = strings.Split(stripANSI(out.String()), "\r\n")
+	if screen = strings.Join(rows, "\n"); !strings.Contains(rows[len(rows)-5], "option 39") || strings.Contains(screen, "↓ more") {
+		t.Errorf("the end of the page:\n%s", screen)
+	}
+}
+
 func TestAgentPickerNeverSubmitsEmptyLevels(t *testing.T) {
 	// A model with supported levels but no recommended set, no default
 	// level, and no current router levels must still get a level.

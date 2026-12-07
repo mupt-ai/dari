@@ -41,9 +41,6 @@ func main() {
 	if err := srv.listen(); err != nil {
 		fail(err)
 	}
-	if err := remember(srv); err != nil {
-		fail(err)
-	}
 	defer forget()
 	platformMain(srv, args)
 }

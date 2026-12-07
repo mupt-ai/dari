@@ -35,6 +35,12 @@ func platformMain(srv *server, args []string) {
 	// dari:// links open this app, and a paired computer serves after a restart
 	// without a thought.
 	_ = registerProtocol(exe)
+	// A window left by an earlier run shows that run's page, which nothing
+	// serves any more.
+	closeWindow(true)
+	if err := remember(srv); err != nil {
+		fail(err)
+	}
 	srv.onShow = showWindow(srv)
 	srv.onPaired = func() { _ = runAtLogin(exe) }
 	changed := make(chan struct{}, 1)
@@ -44,7 +50,7 @@ func platformMain(srv *server, args []string) {
 		default:
 		}
 	}
-	systray.Run(func() { ready(srv, args, changed) }, func() {})
+	systray.Run(func() { ready(srv, args, changed) }, func() { closeWindow(false) })
 }
 
 func ready(srv *server, args []string, changed <-chan struct{}) {
@@ -198,15 +204,38 @@ func edgePath() string {
 var (
 	user32           = windows.NewLazySystemDLL("user32.dll")
 	findWindow       = user32.NewProc("FindWindowW")
+	postMessage      = user32.NewProc("PostMessageW")
 	showWindowProc   = user32.NewProc("ShowWindow")
 	setForegroundWin = user32.NewProc("SetForegroundWindow")
 )
 
-// focusWindow brings the open Dari window forward, and reports whether there is one.
-func focusWindow() bool {
+// openWindow is the open Dari window, or 0.
+func openWindow() uintptr {
 	class, _ := syscall.UTF16PtrFromString("Chrome_WidgetWin_1")
 	title, _ := syscall.UTF16PtrFromString("Dari")
 	hwnd, _, _ := findWindow.Call(uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(title)))
+	return hwnd
+}
+
+// closeWindow closes the Dari window if it is open: its page is served by
+// this app, so it is of no use once the app has quit. With wait it returns
+// once the window is gone, so a window opened next is not taken for the closing
+// one; quitting does not wait, so a launch that follows is not left talking to
+// an app that is going.
+func closeWindow(wait bool) {
+	hwnd := openWindow()
+	if hwnd == 0 {
+		return
+	}
+	postMessage.Call(hwnd, 0x0010, 0, 0) // WM_CLOSE
+	for i := 0; wait && i < 40 && openWindow() == hwnd; i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// focusWindow brings the open Dari window forward, and reports whether there is one.
+func focusWindow() bool {
+	hwnd := openWindow()
 	if hwnd == 0 {
 		return false
 	}

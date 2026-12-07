@@ -49,12 +49,19 @@ const mark = (provider, label) =>
   h("span", { class: "mark", role: "img", "aria-label": label ?? providerName(provider), style: `--mark:url(plans/${provider}.svg)` });
 
 async function call(path, body, signal) {
-  const response = await fetch(path, {
-    method: body === undefined ? "GET" : "POST",
-    headers: { "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal,
-  });
+  let response;
+  try {
+    response = await fetch(path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
+    });
+  } catch (failure) {
+    if (failure.name === "AbortError") throw failure;
+    // Nothing answered: the app that serves this window has quit.
+    throw new Error("Dari is not running. Open Dari again.");
+  }
   const text = await response.text();
   const data = text ? JSON.parse(text) : null;
   if (!response.ok) throw new Error(data?.error ?? "Something went wrong.");

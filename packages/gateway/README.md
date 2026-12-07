@@ -88,7 +88,6 @@ routers:
         thinking: [medium, high]
     agentModels:           # optional: a coding agent's own list, in place of `models`
       codex: [openai/gpt-6.2-sol, openai/gpt-6.1-terra]
-    subscriptions: true    # prefer connected subscriptions over API keys
     sessionPinning: false  # route each session and subagent once, then keep its model
     nativeCompaction: false # let Codex compact server-side; compacted requests route only to supporting models
     roleModels:            # optional: serve the main agent or subagents one model, without routing
@@ -116,7 +115,7 @@ A router spec is a whole router as one YAML file with no credentials, the same f
 name: Opus 5.5 + DeepSeek Subagents
 models:
   - id: anthropic/claude-opus-5-5
-    sources: [plan, reset, api]   # where it is served from, in order
+    sources: [plan, reset, key]   # where it is served from, in order
   - id: deepseek-ai/DeepSeek-V4.1-Flash-1017
     thinking: [high]
     provider: opencode-go   # served by this provider, not the one its id names
@@ -129,7 +128,7 @@ native_compaction: false
 agents: { codex: [openai/gpt-6.1-sol] }
 ```
 
-Each model lists its `sources`, tried in order: `plan` (connected subscriptions), `reset` (when those plans are out, spend a banked reset, but only if the plan would otherwise be out at least `reset_min_hours`, or the reset would expire first; only right after `plan`), and `api` (the provider's API key). A model without `sources` uses `[plan, api]` here; on hosted Dari a model without them uses `[plan]`. The gateway has no Dari credits. `hosted` settings and a model's `fast` apply only on hosted Dari and are ignored here; `routing.rules` runs only on hosted Dari and is refused. A model's `provider` must be one that serves it, such as `opencode-go`, `fireworks`, `openrouter`, or `vercel-ai-gateway` for the DeepSeek, Kimi, and GLM models; the plan-only provider `vercel-token-pass` serves through a connected subscription. Without a `provider`, a model its maker serves uses its maker's key, and one its maker does not (an open-weights model) uses the first key of any provider that runs it, Fireworks first; `GET /v1/canonical-models` lists each model's `providers`.
+Each model lists its `sources`, tried in order: `plan` (connected subscriptions), `reset` (when those plans are out, spend a banked reset, but only if the plan would otherwise be out at least `reset_min_hours`, or the reset would expire first; only right after `plan`), and `key` (the provider's API key). A model without `sources` uses `[plan, key]` here; on hosted Dari a model without them uses `[plan]`. The gateway has no Dari credits. `hosted` settings and a model's `fast` apply only on hosted Dari and are ignored here; `routing.rules` runs only on hosted Dari and is refused. A model's `provider` must be one that serves it, such as `opencode-go`, `fireworks`, `openrouter`, or `vercel-ai-gateway` for the DeepSeek, Kimi, and GLM models; the plan-only provider `vercel-token-pass` serves through a connected subscription. Without a `provider`, a model its maker serves uses its maker's key, and one its maker does not (an open-weights model) uses the first key of any provider that runs it, Fireworks first; `GET /v1/canonical-models` lists each model's `providers`.
 
 With any gateway key:
 

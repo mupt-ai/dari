@@ -238,7 +238,8 @@ export type AuthorizeOptions = {
   state?: string;
   // "supported", or the kinds to offer: "api_key" and plan kinds such as
   // "openai_codex". Omitting it offers every plan and API key. A plan lives on
-  // the user's own computer; a self-hosted gateway offers API keys only.
+  // the user's own computer; a self-hosted gateway offers the plans its
+  // operator lists in `link.plans`.
   plans?: string[] | "supported";
   // The providers and gateways whose API keys the app can use, such as
   // ["anthropic", "openrouter"]; omit to offer every one.

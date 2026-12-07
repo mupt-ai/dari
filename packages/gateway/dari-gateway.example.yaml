@@ -19,9 +19,9 @@ routers:
     #   codex:
     #     - openai/gpt-6.1-sol
     #     - openai/gpt-6.1-terra
-    # Serve with connected Claude Code / ChatGPT subscriptions before API
-    # keys (default true).
-    subscriptions: true
+    # Where a model is served from, in order: plan (connected subscriptions),
+    # reset (a banked reset), key (the provider's API key). Set `sources` on a
+    # model to change it; the default is [plan, key].
     # Route each session's first turn, then keep that model for the whole
     # session; each subagent is routed once on its own (default false).
     sessionPinning: false

@@ -79,7 +79,7 @@ Connect several Claude Code or ChatGPT accounts instead of switching by hand whe
 dari accounts
 ```
 
-Choose **Add a subscription** for each account. Dari keeps a conversation on one account to preserve its prompt cache, and retries on another when one hits a usage limit. `dari accounts` also shows your plans and usage, and is where you add provider API keys and configure automatic routing.
+Choose **Add a Subscription** for each account. Dari keeps a conversation on one account to preserve its prompt cache, and retries on another when one hits a usage limit. `dari accounts` also shows your plans and usage, and is where you add provider API keys and configure automatic routing.
 
 Subscription restrictions still apply: Claude Code subscriptions serve Claude Code only, ChatGPT subscriptions can serve other supported agents, and pooling does not raise provider limits. See [subscriptions](https://docs.dari.dev/gateway/subscriptions) for details. For scripts:
 

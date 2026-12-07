@@ -213,6 +213,22 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
   const store = users.track === undefined ? linkStore : trackedStore(linkStore, track);
   const protocol = linkGrants(store);
 
+  // A plan a computer stopped reporting stays in its grants, with its limit,
+  // and is back when the computer reports it again; until then a grant is
+  // shown and changed as if it had only the plans and keys that exist.
+  const withPlans = (grant: LinkGrantRecord, existing: ReadonlySet<string>): LinkGrantRecord => ({
+    ...grant,
+    credentialIds: grant.credentialIds.filter((id) => existing.has(id)),
+    limits: grant.limits.filter((limit) => existing.has(limit.credentialId)),
+  });
+  const existingPlans = async (grants: readonly LinkGrantRecord[]) =>
+    new Set((await users.plansWithIds([...new Set(grants.flatMap((grant) => grant.credentialIds))])).map((plan) => plan.id));
+  // The grant as shown, and its plans that are missing now.
+  const splitPlans = async (grant: LinkGrantRecord) => {
+    const existing = await existingPlans([grant]);
+    return { shown: withPlans(grant, existing), missing: grant.credentialIds.filter((id) => !existing.has(id)) };
+  };
+
   // A live grant of this user's; null for anyone else's.
   const ownGrant = async (subject: string | null, grantId: string) => {
     const grant = await store.grant(grantId);
@@ -273,18 +289,27 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
     return grant !== null && grant.clientId === LINK_PERSONAL_CLIENT_ID ? grant : null;
   };
 
-  // Give a grant these of its user's plans and keys. One it no longer shares
-  // keeps no limit.
-  // A grant's new plans, checked, with the limits of the plans it keeps.
+  // A grant's new plans, checked, with the limits of the plans it keeps; its
+  // missing plans stay. One it no longer shares keeps no limit.
   const plansOf = async (grant: LinkGrantRecord, credentialIds: readonly string[]) => {
     if (grant.subject === null) {
       throw new HttpError(400, "This grant has no user whose plans it could share.", "invalid_request");
     }
-    const granted = await ownedCredentials(grant.subject, credentialIds);
-    return { credentialIds: granted, limits: grant.limits.filter((limit) => granted.includes(limit.credentialId)) };
+    const { missing } = await splitPlans(grant);
+    const granted = await ownedCredentials(grant.subject, credentialIds.filter((id) => !missing.includes(id)));
+    const kept = [...new Set([...granted, ...missing])].sort();
+    return { credentialIds: kept, limits: grant.limits.filter((limit) => kept.includes(limit.credentialId)) };
   };
   const setPlans = async (grant: LinkGrantRecord, credentialIds: readonly string[]) =>
     await store.updateGrant(grant.id, await plansOf(grant, credentialIds));
+  // New limits on the plans a grant shows, checked; a missing plan keeps its own.
+  const saveLimits = async (grant: LinkGrantRecord, limits: readonly LinkLimit[]) => {
+    const { shown, missing } = await splitPlans(grant);
+    requireLimitsFit(limits, shown.credentialIds, await users.plansWithIds(shown.credentialIds));
+    return await store.updateGrant(grant.id, {
+      limits: [...limits, ...grant.limits.filter((limit) => missing.includes(limit.credentialId))],
+    });
+  };
 
   const newKey = (): { key: string; issue: LinkTokenIssue } => {
     const key = linkSecret(TOKEN_PREFIX.key);
@@ -298,8 +323,11 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
   const removePlan = async (subject: string, credentialId: string): Promise<boolean> => {
     const plan = (await users.plans(subject)).find((candidate) => candidate.id === credentialId);
     if (plan === undefined) return false;
-    // Every app loses it first, and a grant left with nothing ends, so a
-    // failure part way never leaves a grant on a deleted plan.
+    // Removed first: a computer that is off or refuses leaves every app as it
+    // was. An app still holding the plan after a later failure no longer shows it.
+    if (!(await users.removePlan(subject, credentialId))) return false;
+    track({ name: "link.plan_removed", subject, clientId: null, session: null, properties: planProperties(plan) });
+    // Every app loses it, and a grant left with nothing ends.
     for (const grant of await store.grants(subject)) {
       if (!grant.credentialIds.includes(credentialId)) continue;
       const left = grant.credentialIds.filter((id) => id !== credentialId);
@@ -311,11 +339,7 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
         });
       }
     }
-    const removed = await users.removePlan(subject, credentialId);
-    if (removed) {
-      track({ name: "link.plan_removed", subject, clientId: null, session: null, properties: planProperties(plan) });
-    }
-    return removed;
+    return true;
   };
 
   return {
@@ -347,7 +371,7 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
       remove: removePlan,
       async grant(subject, grantId) {
         const grant = await ownGrant(subject, grantId);
-        return grant === null ? null : publicGrant(grant);
+        return grant === null ? null : publicGrant((await splitPlans(grant)).shown);
       },
       async share(subject, grantId, credentialIds) {
         const grant = await ownGrant(subject, grantId);
@@ -387,7 +411,9 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
         // One lookup for every grant's plans, not one per grant per use.
         const plans = await users.plansWithIds([...new Set(grants.flatMap((grant) => grant.credentialIds))]);
         // One grant, and one step of it, at a time: a hosted store holds a pooled connection per call.
-        return await inSeries(grants, async (grant) => {
+        const existing = new Set(plans.map((plan) => plan.id));
+        return await inSeries(grants, async (stored) => {
+          const grant = withPlans(stored, existing);
           const shared = plans.filter((plan) => grant.credentialIds.includes(plan.id));
           const { byModel: _, ...usage } = await protocol.usage(grant.id, { tags: {} });
           const standing = await standings(grant, shared);
@@ -409,8 +435,7 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
       async setLimits(subject, grantId, limits) {
         const grant = await ownGrant(subject, grantId);
         if (grant === null) return false;
-        await ownedCredentials(subject, grant.credentialIds, limits);
-        return await store.updateGrant(grantId, { limits });
+        return await saveLimits(grant, limits);
       },
     },
     async registerApp({ apiKey, name, redirectUris, confidential }) {
@@ -466,7 +491,9 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
     },
     async grants(apiKey) {
       const subject = await users.manager(apiKey);
-      return await inSeries(await store.grants(subject), managedGrant);
+      const grants = await store.grants(subject);
+      const existing = await existingPlans(grants);
+      return await inSeries(grants, (grant) => managedGrant(withPlans(grant, existing)));
     },
     async plans(apiKey) {
       return await users.plans(await endpointOwner(apiKey));
@@ -478,14 +505,7 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
       return await users.renameDevice?.(await endpointOwner(apiKey), deviceId, name) ?? false;
     },
     async removePlan({ apiKey, credentialId }) {
-      const subject = await endpointOwner(apiKey);
-      const plan = (await users.plans(subject)).find((candidate) => candidate.id === credentialId);
-      // A plan on the user's computer is removed there: it fails while that
-      // computer is offline, after its grants had already let it go.
-      if (plan !== undefined && plan.apiKeyProvider === undefined) {
-        throw new HttpError(400, "Only an API key is removed here; remove a plan on the computer it runs on.", "invalid_request");
-      }
-      return await removePlan(subject, credentialId);
+      return await removePlan(await endpointOwner(apiKey), credentialId);
     },
     async addKey({ apiKey, provider, key }) {
       const subject = await endpointOwner(apiKey);
@@ -538,8 +558,7 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
       const subject = await users.manager(apiKey);
       const grant = await ownGrant(subject, grantId);
       if (grant === null) return false;
-      requireLimitsFit(limits, grant.credentialIds, await users.plansWithIds(grant.credentialIds));
-      return await store.updateGrant(grantId, { limits });
+      return await saveLimits(grant, limits);
     },
     async setBudget({ apiKey, grantId, budget }) {
       const subject = await users.manager(apiKey);

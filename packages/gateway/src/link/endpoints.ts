@@ -30,8 +30,9 @@
    - GET  /v1/link/plans         the plans and keys the user can grant, and
                                  whose API key they can add
    - POST /v1/link/plans         the user adds an API key
-   - DELETE /v1/link/plans/{id}  the user removes an API key; every grant
-                                 stops sharing it, and one left with nothing ends
+   - DELETE /v1/link/plans/{id}  the user removes an API key, or a plan on a
+                                 computer that is on; every grant stops sharing
+                                 it, and one left with nothing ends
    - GET  /v1/link/devices       the user's computers, which hold their plans
    - PUT  /v1/link/devices/{id}  the user names one of their computers
    - POST /v1/link/endpoints     the user makes a personal endpoint: a grant

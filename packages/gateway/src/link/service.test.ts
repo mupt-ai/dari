@@ -57,6 +57,10 @@ function platform() {
     },
     async removePlan(_subject: string, credentialId: string) {
       const at = PLANS.findIndex((entry) => entry.id === credentialId);
+      // As hosted Dari: the computer signs its plan out, so it must be on.
+      if (PLANS[at]?.device?.online === false) {
+        throw new HttpError(409, "Open Dari on Ada's MacBook to continue.", "link_device_offline");
+      }
       if (at >= 0) PLANS.splice(at, 1);
       return at >= 0;
     },
@@ -64,7 +68,7 @@ function platform() {
       events.push(event);
     },
   } as unknown as LinkUsers;
-  return { store, users, events, link: linkPlatform(store, users) };
+  return { store, users, events, plans: PLANS, link: linkPlatform(store, users) };
 }
 
 function spent(store: SqliteLinkStore, grantId: string, credentialId: string, costUsd: number, at: Date) {
@@ -136,7 +140,7 @@ test("a personal endpoint is a grant of its own, called with a key that does not
 });
 
 test("removing a key leaves every grant that shared it, and ends a grant left with nothing", async () => {
-  const { link, events } = platform();
+  const { link, events, plans } = platform();
   const both = (await link.createEndpoint({
     apiKey: KEY,
     name: "Both",
@@ -153,8 +157,16 @@ test("removing a key leaves every grant that shared it, and ends a grant left wi
   expect(events.some((event) => event.name === "link.plan_removed")).toBe(true);
   expect(only.id).not.toBe(both.id);
 
-  // Its limit went with it, and a plan on a computer is not removed here.
-  expect(await codeOf(() => link.removePlan({ apiKey: KEY, credentialId: "ldp_chatgpt" }))).toBe("invalid_request");
+  // A plan on a computer is removed too. One its computer could not sign
+  // out leaves every app as it was.
+  const chatgpt = (await link.createEndpoint({ apiKey: KEY, name: "ChatGPT", credentialIds: ["ldp_chatgpt"], limits: [] })).grant;
+  const macbook = plans.at(-1)!;
+  plans[plans.length - 1] = { ...macbook, device: { ...macbook.device!, online: false } };
+  expect(await codeOf(() => link.removePlan({ apiKey: KEY, credentialId: "ldp_chatgpt" }))).toBe("link_device_offline");
+  expect((await link.grants(KEY)).map((grant) => grant.id)).toContain(chatgpt.id);
+  plans[plans.length - 1] = macbook;
+  expect(await link.removePlan({ apiKey: KEY, credentialId: "ldp_chatgpt" })).toBe(true);
+  expect((await link.grants(KEY)).map((grant) => grant.id)).not.toContain(chatgpt.id);
 
   // Gone is gone, and someone else's key is not theirs to remove.
   expect(await link.removePlan({ apiKey: KEY, credentialId: "key_openai" })).toBe(false);
@@ -238,4 +250,27 @@ test("Link offers API keys and the plans on the user's computers", async () => {
     expect(await codeOf(() => link.createEndpoint({ apiKey: KEY, name: "Mine", credentialIds: [credential], limits: [] })))
       .toBe("invalid_request");
   }
+});
+
+test("a plan its computer stopped reporting leaves its grants until the computer reports it again", async () => {
+  const { link, plans } = platform();
+  const { grant } = await link.createEndpoint({
+    apiKey: KEY,
+    name: "Mine",
+    credentialIds: ["ldp_chatgpt", "key_openai"],
+    limits: [{ credentialId: "ldp_chatgpt", maxPercent: 50 }],
+  });
+  const chatgpt = plans.splice(plans.findIndex((entry) => entry.id === "ldp_chatgpt"), 1)[0]!;
+
+  expect((await link.grants(KEY))[0]).toMatchObject({ credentialIds: ["key_openai"], limits: [] });
+  // The grant still takes changes, and they keep the missing plan and its limit.
+  expect(await link.setLimits({ apiKey: KEY, grantId: grant.id, limits: [{ credentialId: "key_openai", monthlyUsd: 5 }] }))
+    .toBe(true);
+  expect(await link.updateGrant({ apiKey: KEY, grantId: grant.id, credentialIds: ["key_openai", "key_anthropic"] })).toBe(true);
+
+  plans.push(chatgpt);
+  expect((await link.grants(KEY))[0]).toMatchObject({
+    credentialIds: ["key_anthropic", "key_openai", "ldp_chatgpt"],
+    limits: [{ credentialId: "key_openai", monthlyUsd: 5 }, { credentialId: "ldp_chatgpt", maxPercent: 50 }],
+  });
 });

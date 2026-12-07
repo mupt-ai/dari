@@ -68,7 +68,11 @@ func init() {
 				Hidden: true,
 				Args:   cobra.NoArgs,
 				RunE: func(cmd *cobra.Command, _ []string) error {
-					return keepComputerGatewayRunning(cmd.Context(), cmd.ErrOrStderr())
+					executable, err := os.Executable()
+					if err != nil {
+						return err
+					}
+					return keepComputerGatewayRunning(cmd.Context(), executable, cmd.ErrOrStderr())
 				},
 			},
 			&cobra.Command{
@@ -100,8 +104,20 @@ func init() {
 // keepComputerGatewayRunning starts this computer's gateway, and again
 // whenever it stops or its settings change, until ctx ends. launchd runs it
 // at login and restarts it if it exits.
-func keepComputerGatewayRunning(ctx context.Context, stderr io.Writer) error {
+//
+// It exits once executable, the CLI it runs as, is replaced, so launchd
+// restarts it on the new one. Left running, the old CLI would put its own
+// gateway version back after each launch of the new one installed the new
+// gateway, so every launch would download the gateway and restart it.
+func keepComputerGatewayRunning(ctx context.Context, executable string, stderr io.Writer) error {
+	started, err := os.Stat(executable)
+	if err != nil {
+		return err
+	}
 	for {
+		if now, err := os.Stat(executable); err != nil || !os.SameFile(started, now) || !now.ModTime().Equal(started.ModTime()) {
+			return nil
+		}
 		if err := startComputerGateway(ctx); err != nil {
 			fmt.Fprintln(stderr, err)
 		}

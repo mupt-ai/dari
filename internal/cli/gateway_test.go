@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mupt-ai/dari/internal/cli/agents"
 	"github.com/mupt-ai/dari/internal/cli/agents/claude"
@@ -814,5 +815,39 @@ func TestLoginItemFollowsAgentSetups(t *testing.T) {
 	syncLoginItem(context.Background(), &stderr)
 	if installed != 1 || removed != 2 {
 		t.Fatalf("self-hosted gateway: installed %d, removed %d", installed, removed)
+	}
+}
+
+// The login item exits once its CLI is replaced, as `dari update` does, so
+// launchd restarts it on the new one instead of the old one putting its own
+// gateway back.
+func TestLoginItemExitsWhenItsCLIIsReplaced(t *testing.T) {
+	dir := t.TempDir()
+	executable := filepath.Join(dir, "dari")
+	if err := os.WriteFile(executable, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realStart, realInterval := startComputerGateway, gatewayCheckInterval
+	t.Cleanup(func() { startComputerGateway, gatewayCheckInterval = realStart, realInterval })
+	gatewayCheckInterval = time.Millisecond
+	starts := 0
+	startComputerGateway = func(context.Context) error {
+		if starts++; starts == 2 {
+			replacement := filepath.Join(dir, "dari.new")
+			if err := os.WriteFile(replacement, []byte("new"), 0o755); err != nil {
+				return err
+			}
+			return os.Rename(replacement, executable)
+		}
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := keepComputerGatewayRunning(ctx, executable, io.Discard); err != nil || ctx.Err() != nil {
+		t.Fatalf("err=%v ctx=%v", err, ctx.Err())
+	}
+	if starts != 2 {
+		t.Fatalf("starts = %d, want none after the replacement", starts)
 	}
 }

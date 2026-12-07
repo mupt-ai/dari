@@ -23,7 +23,12 @@ import (
 
 // binaryName is the gateway's file: on Windows, which runs only .exe files,
 // dari-gateway.exe.
-var binaryName = "dari-gateway" + exeSuffix
+var binaryName = releaseProject + exeSuffix
+
+// releaseProject is the gateway's name in a release: its archives are
+// dari-gateway_<version>_<os>_<arch>.tar.gz on every platform, Windows
+// included, so the archive is never looked up by the .exe file name.
+const releaseProject = "dari-gateway"
 
 // maxLogBytes is how large the gateway's log grows before a start moves it
 // aside to gateway.log.1, replacing the one moved there before.
@@ -85,7 +90,7 @@ func install(ctx context.Context, cliVersion string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	version, err := selfupdate.Install(ctx, cliVersion, gatewayReleaseURL(cliVersion), binaryName, p.binary)
+	version, err := selfupdate.Install(ctx, cliVersion, gatewayReleaseURL(cliVersion), releaseProject, p.binary)
 	if err != nil {
 		return "", err
 	}

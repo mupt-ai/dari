@@ -52,6 +52,23 @@ func TestReleaseAssetForPlatform(t *testing.T) {
 	}
 }
 
+// The gateway's archive is found by its project name on Windows too, where
+// the file inside it is dari-gateway.exe.
+func TestArchiveForGatewayOnWindows(t *testing.T) {
+	release := Release{Assets: []Asset{
+		{Name: "dari_1.2.3_windows_x86_64.tar.gz"},
+		{Name: "dari-gateway_1.2.3_windows_x86_64.tar.gz"},
+		{Name: "dari-gateway_1.2.3_windows_arm64.tar.gz"},
+	}}
+	asset, err := release.archiveFor("dari-gateway", "windows", "amd64")
+	if err != nil || asset.Name != "dari-gateway_1.2.3_windows_x86_64.tar.gz" {
+		t.Fatalf("archiveFor = %q, %v", asset.Name, err)
+	}
+	if _, err := release.archiveFor("dari-gateway.exe", "windows", "amd64"); err == nil {
+		t.Fatal("an archive was found by the .exe file name")
+	}
+}
+
 func TestChecksumForAsset(t *testing.T) {
 	raw := []byte("abc123  dari_1.2.3_macOS_arm64.tar.gz\nffff  other.txt\n")
 	got, ok := checksumForAsset(raw, "dari_1.2.3_macOS_arm64.tar.gz")

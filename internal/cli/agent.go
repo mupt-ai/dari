@@ -60,9 +60,6 @@ type agentLaunch struct {
 	// reconfigure opens the models picker on a router set up earlier, as
 	// `dari setup <agent>` does.
 	reconfigure bool
-	// onComputer routes a hosted launch through this computer's gateway,
-	// which serves the user's plan here and syncs Activity to Dari.
-	onComputer bool
 	// private runs the launch on localModel alone until the user lets its
 	// agent leave private mode (private_session.go).
 	private bool
@@ -161,12 +158,7 @@ func runAgentLaunch(ctx context.Context, launch agentLaunch, stdin io.Reader, st
 	}
 
 	if agent.RoutesOnlyWhenSetUp() && !agents.OnlyRequestsInfo(launch.args) {
-		// Their launches run on the setup in the agent's own config, in the
-		// organization it was made in, so one launch cannot run in another.
-		if agents.ArgsContainFlag(launch.args, "--org") {
-			fmt.Fprintf(stderr, "%s routes on the setup in its own config, so --org does not apply to it; to move it, run `dari org switch` and then `dari setup %s --cli`\n", agent.Label, launch.name)
-			return 1
-		}
+		// Their launches run on the setup in the agent's own config.
 		if agents.ArgsContainFlag(launch.args, "--router") || agents.ArgsContainFlag(launch.args, "--pay") || agents.ArgsContainFlag(launch.args, "--default") {
 			fmt.Fprintf(stderr, "%s routes on the setup in its own config; choose its router with `dari setup %s --cli --router <router>`\n", agent.Label, launch.name)
 			return 1
@@ -175,18 +167,17 @@ func runAgentLaunch(ctx context.Context, launch agentLaunch, stdin io.Reader, st
 			fmt.Fprintf(stderr, "%s routes through Dari only once it is set up; run `dari setup %s --cli` first\n", agent.Label, launch.name)
 			return 1
 		}
-		// Its config may name the local gateway, which launches start as they
-		// do for every other agent. It routes on its own config, not on the
-		// current mode, so a gateway that cannot be read or started only warns.
-		if gw, err := currentGateway(); err == nil && gw != nil && gw.local {
-			if err := gw.ensure(ctx, stderr); err != nil {
-				agentStep(stderr, fmt.Sprintf("Could not start the local gateway (%v); run `dari gateway start`", err))
-			}
+		// Its config names this computer's gateway, which launches start as
+		// they do for every other agent. It routes on its own config, so a
+		// gateway that will not start only warns.
+		if err := startComputerGateway(ctx); err != nil {
+			agentStep(stderr, fmt.Sprintf("Could not start this computer's gateway (%v); run `dari gateway start`", err))
 		}
 	}
 
-	key := "unused"
-	baseURL := routingBaseURL
+	// A launch that only asks for help, and OpenClaw and Hermes, which route
+	// on the setup in their own config, route nothing of their own.
+	var key, baseURL string
 	var models agents.Models
 	// OpenClaw and Hermes route on the setup in their own config, so their
 	// launches need no routing of their own.
@@ -197,7 +188,7 @@ func runAgentLaunch(ctx context.Context, launch agentLaunch, stdin io.Reader, st
 			return 1
 		}
 		if launch.localModel != "" && !slices.Contains(models.Menu(), launch.startPick()) {
-			fmt.Fprintf(stderr, "This launch's router does not offer local %s. --local needs this computer's gateway: a launch with --org does not use it, and one started before this version needs `dari gateway restart`.\n", launch.localModel)
+			fmt.Fprintf(stderr, "This launch's router does not offer local %s. --local needs this computer's gateway: a launch through DARI_GATEWAY_URL does not use it, and one started before this version needs `dari gateway restart`.\n", launch.localModel)
 			return 1
 		}
 		if local != nil {
@@ -221,11 +212,11 @@ func runAgentLaunch(ctx context.Context, launch agentLaunch, stdin io.Reader, st
 	}
 
 	// Status lines render in the agent and in this launcher (Codex, Muse); both
-	// read this. A gateway chosen with `dari gateway setup` reports nothing to
-	// hosted Activity, so its launches lose the link, and a hosted launch clears
-	// one inherited from such a session.
+	// read this. A standalone gateway reports nothing to hosted Activity, so
+	// its launches lose the link, and a connected launch clears one inherited
+	// from such a session.
 	noActivityLink := ""
-	if gw, err := currentGateway(); err == nil && gw != nil {
+	if gw, err := standaloneGateway(); err == nil && gw != nil {
 		noActivityLink = "1"
 	}
 	if err := os.Setenv(agents.NoActivityLinkEnv, noActivityLink); err != nil {
@@ -307,9 +298,10 @@ func inheritsStdio(stdin io.Reader, stdout, stderr io.Writer) bool {
 	return stdin == os.Stdin && stdout == os.Stdout && stderr == os.Stderr
 }
 
-// resolveAgentRouting returns the key and base URL a launch routes through. In
-// gateway mode it makes no hosted calls and offers the gateway's models.
-// Otherwise it signs in, sets up the agent's router, and uses that router; an
+// resolveAgentRouting returns the key and base URL a launch routes through. On
+// a standalone gateway it makes no hosted calls and offers the gateway's
+// models. Otherwise it signs in, sets up the agent's router, and uses that
+// router through this computer's gateway, connected to the user's account; an
 // experimental router's flag, which it takes out of the launch's arguments,
 // launches on that router instead.
 func resolveAgentRouting(ctx context.Context, launch *agentLaunch, stdin io.Reader, stderr io.Writer) (string, string, agents.Models, error) {
@@ -317,32 +309,40 @@ func resolveAgentRouting(ctx context.Context, launch *agentLaunch, stdin io.Read
 	if err != nil {
 		return "", "", agents.Models{}, err
 	}
-	if choice.org != "" {
-		if err := useLaunchOrg(ctx, choice, stderr); err != nil {
-			return "", "", agents.Models{}, err
-		}
-	}
-	gateway, err := agentGateway(ctx, stdin, stderr)
+	gw, err := agentGateway(ctx, stdin, stderr)
 	if err != nil {
 		return "", "", agents.Models{}, err
 	}
-	if gateway != nil {
-		baseURL, err := gatewayAgentRouter(ctx, gateway, launch, choice, stdin, stderr)
-		if err != nil {
-			return "", "", agents.Models{}, err
-		}
-		models, err := gatewayAgentModels(ctx, gateway, baseURL, *launch, stdin, stderr)
-		if err != nil {
-			return "", "", agents.Models{}, err
-		}
-		// The launch starts on the user's saved pick; say so accurately.
-		models.Saved = launch.startPick()
-		models = reportGatewayModels(ctx, gateway, baseURL, launch.name, models, stderr)
-		if !launch.setup() && (launch.reconfigure || (choice.name != "" && choice.makeDefault)) {
-			syncAgentSetup(ctx, launch.name, gateway.key, baseURL, models, stderr)
-		}
-		return gateway.key, baseURL, models, nil
+	if gw != nil {
+		return resolveStandaloneRouting(ctx, gw, launch, choice, stdin, stderr)
 	}
+	return resolveConnectedRouting(ctx, launch, choice, stdin, stderr)
+}
+
+// resolveStandaloneRouting routes a launch through a gateway no Dari account
+// is behind: its own routers and its own models.
+func resolveStandaloneRouting(ctx context.Context, gw *gatewayConfig, launch *agentLaunch, choice agentRouterChoice, stdin io.Reader, stderr io.Writer) (string, string, agents.Models, error) {
+	baseURL, err := gatewayAgentRouter(ctx, gw, launch, choice, stdin, stderr)
+	if err != nil {
+		return "", "", agents.Models{}, err
+	}
+	models, err := gatewayAgentModels(ctx, gw, baseURL, *launch, stdin, stderr)
+	if err != nil {
+		return "", "", agents.Models{}, err
+	}
+	// The launch starts on the user's saved pick; say so accurately.
+	models.Saved = launch.startPick()
+	models = reportGatewayModels(ctx, gw, baseURL, launch.name, models, stderr)
+	if !launch.setup() && (launch.reconfigure || (choice.name != "" && choice.makeDefault)) {
+		syncAgentSetup(ctx, launch.name, gw.key, baseURL, models, stderr)
+	}
+	return gw.key, baseURL, models, nil
+}
+
+// resolveConnectedRouting routes a launch through this computer's gateway,
+// connected to the user's Dari account: it signs in, sets up the agent's
+// router there, and uses it.
+func resolveConnectedRouting(ctx context.Context, launch *agentLaunch, choice agentRouterChoice, stdin io.Reader, stderr io.Writer) (string, string, agents.Models, error) {
 	// Onboarding pages follow one another on the alternate screen; their
 	// summary prints once setup is done.
 	holdAgentScreen()
@@ -374,14 +374,10 @@ func resolveAgentRouting(ctx context.Context, launch *agentLaunch, stdin io.Read
 	// The launch runs through this computer's gateway, which serves its plans
 	// here and sends the rest on to the same router at Dari. Setup writes the
 	// same route, so the agent run directly reaches a plan kept on this
-	// computer as a launch does. A launch in another organization (--org)
-	// goes straight to Dari.
-	key, url := access.key, baseURL
-	if choice.org == "" {
-		if key, url, err = onComputerRouting(ctx, access.key, baseURL, stderr); err != nil {
-			return "", "", agents.Models{}, err
-		}
-		launch.onComputer = true
+	// computer as a launch does.
+	key, url, err := onComputerRouting(ctx, access.key, baseURL, stderr)
+	if err != nil {
+		return "", "", agents.Models{}, err
 	}
 	// Discovery must use the same agent identity as the requests it will make.
 	models, err := routerModels(ctx, url, key, launch.name)
@@ -396,9 +392,8 @@ func resolveAgentRouting(ctx context.Context, launch *agentLaunch, stdin io.Read
 	}
 	reportAgentModels(launch.name, models, true, stderr)
 	// The agent's router changed, or its models did: the agent run directly
-	// follows, where it is set up. A launch in another organization (--org)
-	// leaves that setup on the organization it was made in.
-	if !launch.setup() && choice.org == "" && (launch.reconfigure || choice.makeDefault || (choice.name != "" && agentUsesRouter(ctx, client, launch.name, routerID, stderr))) {
+	// follows, where it is set up.
+	if !launch.setup() && (launch.reconfigure || choice.makeDefault || (choice.name != "" && agentUsesRouter(ctx, client, launch.name, routerID, stderr))) {
 		syncAgentSetup(ctx, launch.name, key, url, models, stderr)
 	}
 	return key, url, models, nil
@@ -413,39 +408,6 @@ func onComputerRouting(ctx context.Context, hostedKey, baseURL string, stderr io
 		return "", "", err
 	}
 	return gw.key, gw.url + strings.TrimPrefix(baseURL, routingBaseURL), nil
-}
-
-// useLaunchOrg makes the launch run in the organization `--org` names, one
-// the user is signed in to, in place of the current one. Only this process
-// changes: the current organization, and the agent run directly, stay as they
-// are.
-func useLaunchOrg(ctx context.Context, choice agentRouterChoice, stderr io.Writer) error {
-	switch {
-	case choice.makeDefault:
-		return errors.New("--org runs one launch in another organization and saves nothing; leave out --default, or run `dari org switch` first")
-	case auth.EnvAPIKeyValue() != "":
-		return errors.New("--org picks one of the organizations you are signed in to, and DARI_API_KEY is one organization's key already; unset it, or leave out --org")
-	case explicitRoutingKey(io.Discard) != "":
-		return errors.New("--org routes with that organization's own key, and " + agents.RoutingAPIKeyEnv + " sets another; unset it, or leave out --org")
-	}
-	if gw, err := currentGateway(); err != nil {
-		return err
-	} else if gw != nil {
-		return errors.New("--org is for hosted Dari; a gateway has no organizations")
-	}
-	apiURL, err := (&globalFlags{}).resolveAPIURL()
-	if err != nil {
-		return err
-	}
-	org, err := auth.ActAs(ctx, apiURL, choice.org)
-	if errors.Is(err, auth.ErrNotLoggedIn) {
-		return errors.New("--org uses your browser sign-in, which is missing or has expired; run `dari auth login`")
-	}
-	if err != nil {
-		return fmt.Errorf("--org: %w", err)
-	}
-	agentStep(stderr, "Organization: "+org.Name+" (this launch only)")
-	return nil
 }
 
 // agentUsesRouter reports whether the router is the agent's default, as it
@@ -488,13 +450,18 @@ func reportAgentModels(name string, models agents.Models, hosted bool, stderr io
 // key instead, since the inherited key belongs to the org the parent started in.
 const launchedRoutingKeyEnv = "DARI_ROUTING_API_KEY_FROM_LAUNCH"
 
-// explicitRoutingKey returns the DARI_ROUTING_API_KEY the user set, ignoring
-// one inherited from a parent launch.
-func explicitRoutingKey(stderr io.Writer) string {
+// userRoutingKey is the DARI_ROUTING_API_KEY the user set, ignoring one
+// inherited from a parent launch.
+func userRoutingKey() string {
 	if os.Getenv(launchedRoutingKeyEnv) != "" {
 		return ""
 	}
-	key := strings.TrimSpace(os.Getenv(agents.RoutingAPIKeyEnv))
+	return strings.TrimSpace(os.Getenv(agents.RoutingAPIKeyEnv))
+}
+
+// explicitRoutingKey is userRoutingKey, said aloud when set.
+func explicitRoutingKey(stderr io.Writer) string {
+	key := userRoutingKey()
 	if key != "" {
 		agentStep(stderr, "Using "+agents.RoutingAPIKeyEnv+" from the environment; unset it to use your current org's key")
 	}
@@ -534,7 +501,7 @@ func agentKeyScope(ctx context.Context, apiURL string, stdin io.Reader, stderr i
 	}
 	if !api.URLsMatch(s.APIURL, apiURL) || s.CurrentOrg() == nil {
 		if !agentInputIsTerminal(stdin) {
-			agentStep(stderr, "Routing is set to hosted Dari, which needs a browser sign-in. For a local gateway run `dari gateway setup --mode local`")
+			agentStep(stderr, "Connecting this computer's gateway to Dari needs a browser sign-in. To use only this computer's accounts, connect one with `dari accounts` first")
 		}
 		s, err = loginWithBrowser(ctx, apiURL, stdin, stderr, "Sign in to set up your coding agents")
 		if err != nil {
@@ -562,8 +529,7 @@ func createAgentRoutingKey(ctx context.Context, apiURL string) (string, error) {
 	key, err := issueAgentRoutingKey(ctx, apiURL)
 	httpErr := api.AsHTTPError(err)
 	if httpErr != nil && httpErr.Status == http.StatusUnauthorized && auth.EnvAPIKeyValue() == "" {
-		// The managed key was refused: replace it without switching to its
-		// organization, which a launch with --org is not on.
+		// The managed key was refused: replace it.
 		if s, loadErr := state.Load(); loadErr == nil {
 			if org := s.CurrentOrg(); org != nil && auth.ReplaceOrgKey(ctx, apiURL, org.ID, org.APIKey) == nil {
 				key, err = issueAgentRoutingKey(ctx, apiURL)
@@ -602,18 +568,24 @@ func issueAgentRoutingKey(ctx context.Context, apiURL string) (string, error) {
 	return issued.APIKey, err
 }
 
+// buildAgentCommand is the agent's command, routed through baseURL with key.
+// A launch that routes nothing (no baseURL) runs the agent as it is.
 func buildAgentCommand(path string, launch agentLaunch, key, baseURL string, models agents.Models) (agents.Command, error) {
-	command := agents.Command{Path: path, Args: launch.args, Env: agents.WithEnvironment(os.Environ(), map[string]string{
-		agents.RoutingAPIKeyEnv: key, agents.RoutingBaseURLEnv: baseURL, launchedRoutingKeyEnv: "1",
-	})}
+	command := agents.Command{Path: path, Args: launch.args, Env: os.Environ()}
 	agent, ok := agentNamed(launch.name)
 	if !ok {
 		return agents.Command{}, fmt.Errorf("unsupported coding agent %q", launch.name)
 	}
+	if baseURL == "" {
+		return command, nil
+	}
+	command.Env = agents.WithEnvironment(command.Env, map[string]string{
+		agents.RoutingAPIKeyEnv: key, agents.RoutingBaseURLEnv: baseURL, launchedRoutingKeyEnv: "1",
+	})
 	// Without Configure, launches run on the setup `dari setup <agent> --cli`
 	// wrote into the agent's own config.
 	if agent.Configure != nil {
-		if err := agent.Configure(&command, key, baseURL, models, launch.onComputer); err != nil {
+		if err := agent.Configure(&command, key, baseURL, models); err != nil {
 			return agents.Command{}, err
 		}
 	}

@@ -32,6 +32,7 @@ import (
 	"github.com/mupt-ai/dari/internal/cli/agents"
 	"github.com/mupt-ai/dari/internal/cli/agents/claude"
 	"github.com/mupt-ai/dari/internal/cli/agents/pi"
+	"github.com/mupt-ai/dari/internal/gateway"
 	"github.com/mupt-ai/dari/internal/state"
 )
 
@@ -306,7 +307,7 @@ var startComputerGateway = func(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	_, err := computerGateway(ctx, strings.NewReader(""), io.Discard, false)
+	_, err := computerGateway(ctx, strings.NewReader(""), io.Discard)
 	return err
 }
 
@@ -382,7 +383,12 @@ func commitSessions(ctx context.Context, dir string, now time.Time) []commitSess
 	}
 	keys := map[string]string{}
 	candidates, _ := state.CachedRoutingKeys()
-	if gw, err := currentGateway(); err == nil && gw != nil {
+	// Every launch ran through this computer's gateway or the one
+	// DARI_GATEWAY_URL names, whose keys are not cached with the routing keys.
+	if settings, _, err := gateway.Load(); err == nil && settings.LocalKey != "" {
+		candidates = append(candidates, settings.LocalKey)
+	}
+	if gw, err := gatewayFromEnv(); err == nil && gw != nil {
 		candidates = append(candidates, gw.key)
 	}
 	if key != "" {

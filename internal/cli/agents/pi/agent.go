@@ -15,7 +15,7 @@ var Agent = agents.Agent{
 	CodingAgent:   "pi",
 	Suggestion:    "default",
 	Subscriptions: []string{"openai_codex", "xai_grok", "opencode_go", "vercel_token_pass"},
-	Configure: func(command *agents.Command, _, baseURL string, models agents.Models, _ bool) error {
+	Configure: func(command *agents.Command, _, baseURL string, models agents.Models) error {
 		return Configure(command, baseURL, models)
 	},
 	SavedModel: func() string {

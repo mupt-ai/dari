@@ -8,12 +8,12 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mupt-ai/dari/internal/api"
-	"github.com/mupt-ai/dari/internal/gateway"
 )
 
 // private shows or sets this computer's private mode: on, none of its
 // requests reach Activity, whichever plan or Dari serves them. Only a gateway
-// connected to hosted Dari syncs Activity, so only it has the switch.
+// connected to hosted Dari syncs Activity, so only a signed-in computer has
+// the switch.
 func init() {
 	commandRegistrars = append(commandRegistrars, func(root *cobra.Command, _ *globalFlags) {
 		root.AddCommand(&cobra.Command{
@@ -22,19 +22,19 @@ func init() {
 			Args:      cobra.MatchAll(cobra.MaximumNArgs(1), cobra.OnlyValidArgs),
 			ValidArgs: []string{"on", "off"},
 			RunE: func(cmd *cobra.Command, args []string) error {
-				settings, ok, err := gateway.Load()
+				standalone, err := standaloneGateway()
 				if err != nil {
 					return err
 				}
-				if ok && settings.Mode != gateway.ModeHosted {
-					const note = "Private mode doesn't apply to a local or self-hosted gateway: its Activity already stays on that gateway."
+				if standalone != nil {
+					const note = "Private mode needs this computer signed in to Dari: otherwise, or through DARI_GATEWAY_URL, Activity already stays on the gateway."
 					if len(args) == 0 {
 						fmt.Fprintln(cmd.OutOrStdout(), note)
 						return nil
 					}
 					return errors.New(note)
 				}
-				client, err := computerClient(cmd.Context(), cmd.InOrStdin(), cmd.ErrOrStderr(), false)
+				client, err := computerClient(cmd.Context(), cmd.InOrStdin(), cmd.ErrOrStderr())
 				if err != nil {
 					return err
 				}

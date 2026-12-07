@@ -610,7 +610,7 @@ func fetchActivity(cmd *cobra.Command, gf *globalFlags, organizationID, endpoint
 		}
 		return client.Do(cmd.Context(), http.MethodGet, path, nil, response)
 	}
-	gw, err := currentGateway()
+	gw, err := standaloneGateway()
 	if err != nil {
 		return err
 	}
@@ -631,7 +631,7 @@ func fetchActivity(cmd *cobra.Command, gf *globalFlags, organizationID, endpoint
 // currentActivityClient reaches the current organization's Activity: on the
 // gateway this machine routes through, or on hosted Dari's routing service.
 func currentActivityClient(cmd *cobra.Command, gf *globalFlags) (*api.Client, error) {
-	gw, err := currentGateway()
+	gw, err := standaloneGateway()
 	if err != nil {
 		return nil, err
 	}

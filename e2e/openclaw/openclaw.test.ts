@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { DONE } from "../lib/model.ts";
+import { DONE, LOCAL_MODEL } from "../lib/model.ts";
 import { launch, ON_PLAN_GPT } from "../lib/stack.ts";
 import { expectAnswer, PICKED_EFFORT } from "../lib/suite.ts";
 
@@ -33,4 +33,16 @@ test.concurrent("openclaw serves a dari/model/<id> at the thinking level picked 
   });
   expectAnswer(session, DONE);
   expect(session.calls.map((call) => call.effort)).toEqual(session.calls.map(() => PICKED_EFFORT));
+}, 180_000);
+
+// `--local` runs OpenClaw on the local engine, which this computer's gateway
+// serves, as it does every other launch.
+test.concurrent("openclaw --local runs on the local model through this computer's gateway", async () => {
+  const session = await launch("openclaw", ["--local", "agent", "--agent", "main", "--message", "hello"], { model: ON_PLAN_GPT, viaDari: true });
+  expectAnswer(session, DONE);
+  expect(session.calls.length).toBeGreaterThan(0);
+  for (const call of session.calls) {
+    expect(call.api).toBe("openai_chat");
+    expect(call.model).toBe(LOCAL_MODEL);
+  }
 }, 180_000);

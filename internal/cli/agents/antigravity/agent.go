@@ -20,7 +20,7 @@ var Agent = agents.Agent{
 	Subscriptions: []string{"openai_codex", "xai_grok", "opencode_go", "vercel_token_pass"},
 	// The launch's proxy must outlive a Ctrl-C that only interrupts a turn.
 	HandlesInterrupt: true,
-	Configure: func(command *agents.Command, key, baseURL string, models agents.Models, _ bool) error {
+	Configure: func(command *agents.Command, key, baseURL string, models agents.Models) error {
 		return Configure(command, key, baseURL, models)
 	},
 	Prepare: func(_ context.Context, command *agents.Command, _ []string, key, _ string, _ agents.Models) error {

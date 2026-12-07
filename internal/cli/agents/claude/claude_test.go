@@ -12,24 +12,20 @@ import (
 	"time"
 )
 
-func TestBuildClaudeAgentCommandPassesStatusLineInline(t *testing.T) {
-	if !agents.CanReplaceProcess {
-		t.Skip("settings go in a temporary file where the launcher cannot hand over its process")
-	}
+func TestBuildClaudeAgentCommandPassesStatusLineAndHooks(t *testing.T) {
 	command := agents.Command{Path: "/claude", Args: []string{"--print", "review"}}
-	if err := Configure(&command, "dari_route", "https://routing.dari.dev", agents.Models{Routing: true}, false); err != nil {
+	if err := Configure(&command, "dari_route", "https://routing.dari.dev", agents.Models{Routing: true}); err != nil {
 		t.Fatal(err)
 	}
-	// Inline settings leave no file behind, so the launcher has nothing to clean up.
-	if command.Cleanup != nil {
-		t.Fatal("Claude command should not need cleanup: its settings are inline")
-	}
-
 	settingsIndex := slices.Index(command.Args, "--settings")
 	if settingsIndex < 0 || settingsIndex+1 >= len(command.Args) {
 		t.Fatalf("args do not contain --settings: %q", command.Args)
 	}
-	data := command.Args[settingsIndex+1]
+	data, err := os.ReadFile(command.Args[settingsIndex+1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer command.Cleanup()
 	var settings struct {
 		StatusLine struct {
 			Type            string `json:"type"`
@@ -53,8 +49,8 @@ func TestBuildClaudeAgentCommandPassesStatusLineInline(t *testing.T) {
 		} `json:"hooks"`
 		Env map[string]string `json:"env"`
 	}
-	if err := json.Unmarshal([]byte(data), &settings); err != nil {
-		t.Fatalf("--settings is not inline JSON: %v", err)
+	if err := json.Unmarshal(data, &settings); err != nil {
+		t.Fatalf("--settings is not JSON: %v", err)
 	}
 	// The picker lists only the router's models, in place of Claude's own.
 	if !settings.ModelPicker.ReplaceBuiltInOptions || len(settings.ModelPicker.Options) == 0 {
@@ -87,17 +83,13 @@ func TestBuildClaudeAgentCommandPassesStatusLineInline(t *testing.T) {
 	if settings.Env["ANTHROPIC_BASE_URL"] != "https://routing.dari.dev" {
 		t.Fatalf("settings env = %v; want the launch's router", settings.Env)
 	}
-	if strings.Contains(data, "dari_route") {
-		t.Fatal("Claude status settings contain the secret key")
-	}
 }
 
-// A launch through this computer's gateway has the gateway's own key, which
-// must win over the hosted key `dari setup claude --cli` saved in Claude
-// Code's settings, without showing in the process arguments.
+// A launch's key must win over the one `dari setup claude --cli` saved in
+// Claude Code's settings, without showing in the process arguments.
 func TestBuildClaudeAgentCommandCarriesItsOwnKeyInAPrivateFile(t *testing.T) {
 	command := agents.Command{Path: "/claude", Args: []string{"--print", "review"}}
-	if err := Configure(&command, "dari_local", "http://127.0.0.1:7340/rtr_1", agents.Models{Routing: true}, true); err != nil {
+	if err := Configure(&command, "dari_local", "http://127.0.0.1:7340/rtr_1", agents.Models{Routing: true}); err != nil {
 		t.Fatal(err)
 	}
 	if command.Cleanup == nil {
@@ -148,7 +140,7 @@ func TestBuildClaudeAgentCommandCarriesItsOwnKeyInAPrivateFile(t *testing.T) {
 
 func TestBuildClaudeAgentCommandSkipsStatusLineWhenSettingsFlagPresent(t *testing.T) {
 	command := agents.Command{Path: "/claude", Args: []string{"--settings", "mine.json"}}
-	if err := Configure(&command, "dari_route", "https://routing.dari.dev", agents.Models{Routing: true}, false); err != nil {
+	if err := Configure(&command, "dari_route", "https://routing.dari.dev", agents.Models{Routing: true}); err != nil {
 		t.Fatal(err)
 	}
 	if command.Cleanup != nil {

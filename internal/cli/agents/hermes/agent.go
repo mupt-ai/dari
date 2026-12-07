@@ -3,6 +3,7 @@ package hermes
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/mupt-ai/dari/internal/cli/agents"
 )
@@ -56,9 +57,9 @@ func configPath(ctx context.Context) (string, error) {
 // launch's own.
 func local(_ context.Context, command agents.Command, local agents.Local) (agents.Command, error) {
 	if local.Window < localContextWindow {
-		return command, fmt.Errorf("Hermes needs at least %d context tokens; restart the engine with `dari local run %s --context-window %d`", localContextWindow, local.Model, localContextWindow)
+		return command, fmt.Errorf("Hermes needs at least %d context tokens; restart the engine with `dari local run %s --context-window %d`", localContextWindow, strings.TrimPrefix(local.Model, agents.ExplicitModelPrefix+"local/"), localContextWindow)
 	}
-	cfg := map[string]any{"model": map[string]any{"default": local.Model, "provider": "custom", "base_url": local.Endpoint, "context_length": local.Window}}
+	cfg := map[string]any{"model": map[string]any{"default": local.Model, "provider": "custom", "base_url": local.Endpoint, "api_key": local.Key, "context_length": local.Window}}
 	if _, err := local.Config("config.yaml", cfg); err != nil {
 		return command, err
 	}
@@ -67,6 +68,6 @@ func local(_ context.Context, command agents.Command, local agents.Local) (agent
 		args = args[1:]
 	}
 	command.Args = append([]string{"chat", "--provider", "custom", "--model", local.Model}, args...)
-	command.Env = agents.WithEnvironment(command.Env, map[string]string{"HERMES_HOME": local.Dir, "CUSTOM_BASE_URL": local.Endpoint, "OPENAI_API_KEY": "local"})
+	command.Env = agents.WithEnvironment(command.Env, map[string]string{"HERMES_HOME": local.Dir, "CUSTOM_BASE_URL": local.Endpoint})
 	return command, nil
 }

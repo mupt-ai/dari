@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -14,28 +15,31 @@ import (
 	"github.com/mupt-ai/dari/internal/auth"
 	"github.com/mupt-ai/dari/internal/cli/agents"
 	"github.com/mupt-ai/dari/internal/gateway"
+	"github.com/mupt-ai/dari/internal/state"
 )
 
-// A Dari Gateway serves the routing and subscription paths of the hosted API.
-// The agent launchers and subscription commands use one, and make no hosted
-// control-plane calls, when DARI_GATEWAY_URL is set or `dari gateway setup`
-// chose a local or self-hosted gateway.
+// Every launch routes through a Dari Gateway: the one this CLI runs on this
+// computer, connected to hosted Dari while the user is signed in and
+// standalone, serving only the plans and keys saved here, while nobody is.
+// DARI_GATEWAY_URL points the launchers and subscription commands at another
+// gateway instead; they then make no hosted control-plane calls.
 const (
 	gatewayURLEnv = agents.GatewayURLEnv
 	gatewayKeyEnv = "DARI_GATEWAY_KEY"
 )
 
-// A self-hosted gateway reads each model provider's API key from the standard
-// variable in its own environment; the local gateway serves only the keys
+// A gateway run elsewhere reads each model provider's API key from the standard
+// variable in its own environment; this computer's gateway serves only the keys
 // saved on its Accounts page, never ones exported in the shell.
-var errGatewayProviderKeys = fmt.Errorf("a self-hosted gateway reads provider keys from its own environment, such as " +
+var errGatewayProviderKeys = fmt.Errorf("a gateway run elsewhere reads provider keys from its own environment, such as " +
 	"ANTHROPIC_API_KEY, OPENAI_API_KEY, META_API_KEY, OPENROUTER_API_KEY, or AI_GATEWAY_API_KEY for Vercel AI Gateway; " +
-	"for the local gateway, save them with `dari accounts`, or run `dari gateway setup` to save keys on the hosted Dari API")
+	"for this computer's gateway, save them with `dari accounts` (signed out) or `dari accounts provider` (signed in)")
 
 type gatewayConfig struct {
 	url string
 	key string
-	// local is the gateway this CLI runs on this machine.
+	// local is the gateway this CLI runs on this computer; the other is the
+	// one DARI_GATEWAY_URL names.
 	local    bool
 	settings gateway.Settings
 }
@@ -66,27 +70,74 @@ func normalizeGatewayURL(raw string) (string, error) {
 	return base, nil
 }
 
-// currentGateway returns the gateway the CLI routes through: DARI_GATEWAY_URL,
-// else the one `dari gateway setup` saved. nil means the hosted Dari API.
-func currentGateway() (*gatewayConfig, error) {
+// signedIn reports whether this machine routes through hosted Dari: a browser
+// sign-in, or a Dari key in the environment. The routing key a parent launch
+// exported for its agent is its gateway's, so it is not one.
+func signedIn() bool {
+	if auth.EnvAPIKeyValue() != "" || userRoutingKey() != "" {
+		return true
+	}
+	s, err := state.Load()
+	return err == nil && (s.SupabaseSession != nil || s.CurrentOrg() != nil)
+}
+
+// standaloneGateway is the gateway a launch routes through when it is not
+// connected to hosted Dari: the one DARI_GATEWAY_URL names, else this
+// computer's own while nobody is signed in. nil means the user is signed in,
+// and this computer's gateway runs connected to their account.
+func standaloneGateway() (*gatewayConfig, error) {
 	if gw, err := gatewayFromEnv(); gw != nil || err != nil {
 		return gw, err
 	}
-	settings, ok, err := gateway.Load()
-	if err != nil || !ok {
-		return nil, err
+	if signedIn() {
+		return nil, nil
 	}
-	switch settings.Mode {
-	case gateway.ModeLocal:
-		return &gatewayConfig{url: gateway.LocalURL(), key: settings.LocalKey, local: true, settings: settings}, nil
-	case gateway.ModeSelfHosted:
-		return &gatewayConfig{url: settings.URL, key: settings.Key, settings: settings}, nil
-	}
-	return nil, nil
+	return computerGatewayConfig()
 }
 
-// ensure starts a local gateway that is not running; other gateways run
-// elsewhere.
+// computerGatewayConfig is this computer's gateway as its saved settings
+// describe it, with its key made the first time. It is not started.
+func computerGatewayConfig() (*gatewayConfig, error) {
+	settings, _, err := gateway.Load()
+	if err != nil {
+		return nil, err
+	}
+	if settings.LocalKey == "" {
+		if settings, err = mintGatewayKey(); err != nil {
+			return nil, err
+		}
+	}
+	return &gatewayConfig{url: gateway.LocalURL(), key: settings.LocalKey, local: true, settings: settings}, nil
+}
+
+// mintGatewayKey saves a key for this computer's gateway unless another
+// process saved one first. It holds a lock across reading and writing, so two
+// first launches agree on one key and neither drops what the other saved.
+func mintGatewayKey() (gateway.Settings, error) {
+	dir, err := gateway.Dir()
+	if err != nil {
+		return gateway.Settings{}, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return gateway.Settings{}, err
+	}
+	lock, err := lockFile(filepath.Join(dir, "settings.lock"), true)
+	if err != nil {
+		return gateway.Settings{}, err
+	}
+	defer lock.Close()
+	settings, _, err := gateway.Load()
+	if err != nil || settings.LocalKey != "" {
+		return settings, err
+	}
+	if settings.LocalKey, err = gateway.NewKey(); err != nil {
+		return settings, err
+	}
+	return settings, gateway.Save(settings)
+}
+
+// ensure starts this computer's gateway if it is not running; other gateways
+// run elsewhere.
 func (gw *gatewayConfig) ensure(ctx context.Context, stderr io.Writer) error {
 	if !gw.local {
 		return nil
@@ -94,10 +145,10 @@ func (gw *gatewayConfig) ensure(ctx context.Context, stderr io.Writer) error {
 	return gateway.EnsureRunning(ctx, gw.settings, cliVersion, func(line string) { agentStep(stderr, line) })
 }
 
-// subscriptionClient authenticates subscription commands with the gateway key
-// in gateway mode, and otherwise with the current organization's key.
+// subscriptionClient authenticates subscription commands with the standalone
+// gateway's key, and otherwise with the current organization's key.
 func subscriptionClient(ctx context.Context, gf *globalFlags, stderr io.Writer) (*api.Client, error) {
-	gw, err := currentGateway()
+	gw, err := standaloneGateway()
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +166,7 @@ func subscriptionClient(ctx context.Context, gf *globalFlags, stderr io.Writer) 
 }
 
 // subscriptionRequest is orgKeyRequest for the subscription commands, which
-// talk to the gateway in gateway mode.
+// talk to the standalone gateway when there is one.
 func subscriptionRequest(cmd *cobra.Command, gf *globalFlags, method, path string, body, out any) error {
 	client, err := subscriptionClient(cmd.Context(), gf, cmd.ErrOrStderr())
 	if err != nil {

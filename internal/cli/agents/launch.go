@@ -16,7 +16,7 @@ const (
 	RoutingBaseURLEnv = "DARI_ROUTING_BASE_URL"
 	GatewayURLEnv     = "DARI_GATEWAY_URL"
 	// NoActivityLinkEnv is set by a launch whose requests do not go through
-	// hosted Dari, such as one through a local or self-hosted gateway: the
+	// hosted Dari, such as one through a standalone gateway: the
 	// Activity dashboard never sees them, so status lines leave out its link.
 	NoActivityLinkEnv = "DARI_NO_ACTIVITY_LINK"
 	RoutingModel      = "dari/routing"

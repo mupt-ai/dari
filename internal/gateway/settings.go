@@ -1,5 +1,5 @@
-// Package gateway holds where the coding agents route: the hosted Dari API, a
-// Dari Gateway this CLI runs on this machine, or one the user runs elsewhere.
+// Package gateway runs the Dari Gateway on this computer, which every launch
+// routes through, and keeps its settings.
 package gateway
 
 import (
@@ -15,28 +15,11 @@ import (
 	"github.com/mupt-ai/dari/internal/state"
 )
 
-// Mode is where the coding agents route.
-type Mode string
-
-const (
-	// ModeHosted routes through the hosted Dari API.
-	ModeHosted Mode = "hosted"
-	// ModeLocal routes through a gateway this CLI installs and runs on this
-	// machine.
-	ModeLocal Mode = "local"
-	// ModeSelfHosted routes through a gateway the user runs elsewhere.
-	ModeSelfHosted Mode = "self_hosted"
-)
-
-// Settings is the saved routing choice. URL and Key reach a self-hosted
-// gateway. The rest belong to the local gateway and are kept while another
-// mode is chosen, so returning to it changes nothing agents rely on: LocalKey
-// is its generated client key, AutoRoutingKey the Dari API key it routes
-// with, and ProviderKeys provider API keys by environment variable name.
+// Settings is what this computer's gateway keeps. LocalKey is its generated
+// client key. AutoRoutingKey, the Dari API key it routes with, and
+// ProviderKeys, provider API keys by environment variable name, serve it only
+// while nobody is signed in to Dari: signed in, Dari's account supplies both.
 type Settings struct {
-	Mode           Mode              `json:"mode"`
-	URL            string            `json:"url,omitempty"`
-	Key            string            `json:"key,omitempty"`
 	LocalKey       string            `json:"local_key,omitempty"`
 	AutoRoutingKey string            `json:"auto_routing_key,omitempty"`
 	ProviderKeys   map[string]string `json:"provider_keys,omitempty"`
@@ -45,7 +28,7 @@ type Settings struct {
 	AgentRouters map[string]string `json:"agent_routers,omitempty"`
 	// GatewayID names this machine's gateway to hosted Dari, and
 	// EncryptionKey encrypts the plan tokens in its database; both are
-	// generated once (EnsureIdentity) and kept across modes.
+	// generated once (EnsureIdentity).
 	GatewayID     string `json:"gateway_id,omitempty"`
 	EncryptionKey string `json:"encryption_key,omitempty"`
 	// LinkURL, LinkDeviceToken, LinkRelayURL, and LinkUserEmail are what
@@ -58,9 +41,9 @@ type Settings struct {
 	LinkRelayURL    string `json:"link_relay_url,omitempty"`
 	LinkUserEmail   string `json:"link_user_email,omitempty"`
 	LinkPaused      bool   `json:"link_paused,omitempty"`
-	// Hosted connects the local gateway to hosted Dari for this start only:
-	// it syncs its plans and Activity there and forwards what it cannot
-	// serve. Never saved; nil starts it unconnected.
+	// Hosted connects the gateway to hosted Dari for this start only: it
+	// syncs its plans and Activity there and forwards what it cannot serve.
+	// Never saved; nil starts it unconnected, as when nobody is signed in.
 	Hosted *Hosted `json:"-"`
 }
 
@@ -90,9 +73,6 @@ func EnsureIdentity(settings *Settings) error {
 		}
 		settings.EncryptionKey = base64.StdEncoding.EncodeToString(raw)
 	}
-	if settings.Mode == "" {
-		settings.Mode = ModeHosted
-	}
 	saved, ok, err := Load()
 	if err != nil {
 		return err
@@ -102,7 +82,7 @@ func EnsureIdentity(settings *Settings) error {
 		saved.GatewayID, saved.EncryptionKey = settings.GatewayID, settings.EncryptionKey
 		return Save(saved)
 	}
-	return Save(Settings{Mode: settings.Mode, GatewayID: settings.GatewayID, EncryptionKey: settings.EncryptionKey, LocalKey: settings.LocalKey})
+	return Save(Settings{GatewayID: settings.GatewayID, EncryptionKey: settings.EncryptionKey, LocalKey: settings.LocalKey})
 }
 
 // Dir is the gateway's directory beside the CLI state: settings, and a local
@@ -139,11 +119,6 @@ func Load() (Settings, bool, error) {
 	var settings Settings
 	if err := json.Unmarshal(raw, &settings); err != nil {
 		return Settings{}, false, fmt.Errorf("read %s: %w", path, err)
-	}
-	switch settings.Mode {
-	case ModeHosted, ModeLocal, ModeSelfHosted:
-	default:
-		return Settings{}, false, fmt.Errorf("%s has unknown mode %q; run `dari gateway setup`", path, settings.Mode)
 	}
 	return settings, true, nil
 }

@@ -122,7 +122,7 @@ func TestLinkPairAndUnpair(t *testing.T) {
 func TestLinkKeepOnlyPointsTheLoginItemHere(t *testing.T) {
 	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
 	starts, loginItems := fakeComputer(t)
-	if err := gateway.Save(gateway.Settings{Mode: gateway.ModeHosted, LinkDeviceToken: "ldv_1", LinkRelayURL: "https://relay.test", LinkPaused: true}); err != nil {
+	if err := gateway.Save(gateway.Settings{LinkDeviceToken: "ldv_1", LinkRelayURL: "https://relay.test", LinkPaused: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := runLinkCmd(t, "keep"); err != nil {
@@ -144,7 +144,7 @@ func TestLinkKeepOnlyPointsTheLoginItemHere(t *testing.T) {
 func TestLinkPauseAndResumeLeaveTheLoginItemAlone(t *testing.T) {
 	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
 	starts, loginItems := fakeComputer(t)
-	if err := gateway.Save(gateway.Settings{Mode: gateway.ModeHosted, LinkDeviceToken: "ldv_1", LinkRelayURL: "https://relay.test"}); err != nil {
+	if err := gateway.Save(gateway.Settings{LinkDeviceToken: "ldv_1", LinkRelayURL: "https://relay.test"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, command := range []string{"pause", "resume"} {

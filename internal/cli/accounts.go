@@ -24,11 +24,12 @@ func init() {
 	commandRegistrars = append(commandRegistrars, func(root *cobra.Command, gf *globalFlags) {
 		cmd := &cobra.Command{
 			Use:   "accounts",
-			Short: "Manage your subscriptions, API keys, and auto-routing, hosted or on a gateway",
-			Long: "With no subcommand, opens the Accounts page wherever coding agents route, which needs a terminal.\n" +
-				"The subcommands work without one, for scripts and agents, and print JSON. `subscription`\n" +
-				"works hosted or on a gateway; `provider` and `list` manage organization credentials on hosted Dari;\n" +
-				"`auto-routing` and `key` set the local gateway's Dari API key and provider API keys.",
+			Short: "Manage your subscriptions, API keys, and auto-routing",
+			Long: "With no subcommand, opens the Accounts page, which needs a terminal. The subcommands work\n" +
+				"without one, for scripts and agents, and print JSON. `subscription` connects plans on this\n" +
+				"computer; `provider` and `list` manage organization credentials on Dari while you are signed in;\n" +
+				"`auto-routing` and `key` set the Dari API key and provider API keys this computer's gateway uses\n" +
+				"while you are signed out.",
 			Args: cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
 				return runAccounts(cmd.Context(), gf, cmd.InOrStdin(), cmd.ErrOrStderr())
@@ -45,14 +46,14 @@ func init() {
 	})
 }
 
-// newAccountsAutoRoutingCmd sets the Dari API key a local gateway routes with,
-// as the Accounts page does.
+// newAccountsAutoRoutingCmd sets the Dari API key this computer's gateway
+// routes with while signed out, as the Accounts page does.
 func newAccountsAutoRoutingCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "auto-routing <dari-api-key|off>",
-		Short: "Local gateway only: route with Dari's routing policy, using your Dari API key",
-		Long: "Auto-routing picks the model for each request with Dari's routing policy. The local gateway calls it with a Dari API key.\n" +
-			"A self-hosted gateway's operator sets DARI_AUTO_ROUTING_API_KEY on the server instead; hosted Dari includes it with the Autorouting plan.",
+		Short: "Signed out only: route with Dari's routing policy, using your Dari API key",
+		Long: "Auto-routing picks the model for each request with Dari's routing policy. This computer's gateway calls it with a Dari API key.\n" +
+			"A gateway run elsewhere has its operator set DARI_AUTO_ROUTING_API_KEY on the server instead; signed in, the Autorouting plan includes it.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			gw, err := localGateway()
@@ -77,10 +78,10 @@ func newAccountsLocalKeyCmd() *cobra.Command {
 	}
 	return &cobra.Command{
 		Use:   "key [PROVIDER <api-key|off>]",
-		Short: "Local gateway only: list provider API keys, or save or remove one",
+		Short: "Signed out only: list provider API keys, or save or remove one",
 		Long: "With no arguments, lists the providers and whether each has a key saved (never the key itself).\n" +
 			"With a provider and a key, saves it; with `off`, removes it. Providers: " + strings.Join(names, ", ") + ".\n" +
-			"Hosted Dari keeps provider keys as organization credentials: use `dari accounts provider`.",
+			"Signed in, Dari keeps provider keys as organization credentials: use `dari accounts provider`.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 0 && len(args) != 2 {
 				return errors.New("expected no arguments, or a provider and an API key (or off)")
@@ -120,8 +121,8 @@ func newAccountsLocalKeyCmd() *cobra.Command {
 	}
 }
 
-// runAccounts opens the Accounts page wherever coding agents route: the
-// hosted Dari API, or the local or self-hosted gateway.
+// runAccounts opens the Accounts page: the user's Dari account when signed in,
+// else this computer's gateway, or the one DARI_GATEWAY_URL names.
 func runAccounts(ctx context.Context, gf *globalFlags, stdin io.Reader, stderr io.Writer) error {
 	agentSubtitle = "Subscriptions and keys"
 	if !agentInputIsTerminal(stdin) {

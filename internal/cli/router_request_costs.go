@@ -36,7 +36,7 @@ func newRouterRequestCostsCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			gateway, err := currentGateway()
+			gateway, err := standaloneGateway()
 			if err != nil {
 				return err
 			}

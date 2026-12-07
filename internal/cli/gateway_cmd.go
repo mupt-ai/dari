@@ -15,36 +15,19 @@ import (
 
 func init() {
 	commandRegistrars = append(commandRegistrars, func(root *cobra.Command, gf *globalFlags) {
-		var mode, url, key, autoRoutingKey string
 		cmd := &cobra.Command{
 			Use:   "gateway",
-			Short: "Choose a routing mode and manage the local gateway",
-			Long: "Launches run through a gateway on this computer. Hosted, it serves your plans here\n" +
-				"and hands the rest to Dari; Fully local, it calls providers directly. Self-hosted\n" +
-				"launches use your team's gateway instead. Choose with `dari gateway setup`.\n\n" +
+			Short: "Manage this computer's gateway",
+			Long: "Every launch runs through a gateway on this computer. Signed in, it serves your plans here\n" +
+				"and hands the rest to Dari; signed out, it calls providers directly with the plans and keys\n" +
+				"you connected, and nothing reaches Dari. DARI_GATEWAY_URL and DARI_GATEWAY_KEY point launches\n" +
+				"at your team's gateway instead.\n\n" +
 				"Launches start this computer's gateway on their own. Agents run directly after\n" +
 				"`dari setup <agent> --cli` route through it too: on macOS it then starts when you\n" +
-				"log in, and elsewhere `start` it after a restart. Use `dari accounts` for\n" +
-				"accounts and keys supported by the selected mode. Activity and team analytics\n" +
-				"require Hosted mode.",
+				"log in, and elsewhere `start` it after a restart. Use `dari accounts` for plans and\n" +
+				"keys. Activity and team analytics need a sign-in.",
 		}
 		cmd.AddCommand(
-			&cobra.Command{
-				Use:   "setup",
-				Short: "Choose hosted, fully local, or self-hosted routing",
-				Long: "Choose where coding agents route. Without --mode this opens the menu, which needs a terminal.\n" +
-					"With --mode it saves the choice without a terminal, for scripts and agents:\n" +
-					"  dari gateway setup --mode hosted\n" +
-					"  dari gateway setup --mode local [--auto-routing-key KEY]\n" +
-					"  dari gateway setup --mode self-hosted --url URL --key KEY",
-				Args: cobra.NoArgs,
-				RunE: func(cmd *cobra.Command, _ []string) error {
-					if mode == "" {
-						return runGatewaySetup(cmd.Context(), cmd.InOrStdin(), cmd.ErrOrStderr())
-					}
-					return setGatewayModeFromFlags(cmd.Context(), mode, url, key, autoRoutingKey, cmd.InOrStdin(), cmd.ErrOrStderr())
-				},
-			},
 			newGatewayStatusCmd(),
 			&cobra.Command{
 				Use:   "start",
@@ -56,9 +39,9 @@ func init() {
 						return err
 					}
 					if selfHosted {
-						return errors.New("agents route through a self-hosted gateway, which runs elsewhere; nothing to start here")
+						return errors.New("DARI_GATEWAY_URL points agents at a gateway that runs elsewhere; nothing to start here")
 					}
-					_, err = computerGateway(cmd.Context(), cmd.InOrStdin(), cmd.ErrOrStderr(), false)
+					_, err = computerGateway(cmd.Context(), cmd.InOrStdin(), cmd.ErrOrStderr())
 					return err
 				},
 			},
@@ -88,15 +71,6 @@ func init() {
 				},
 			},
 		)
-		for _, sub := range cmd.Commands() {
-			if sub.Name() != "setup" {
-				continue
-			}
-			sub.Flags().StringVar(&mode, "mode", "", "hosted, local, or self-hosted; omit for the menu")
-			sub.Flags().StringVar(&url, "url", "", "self-hosted: the gateway's URL")
-			sub.Flags().StringVar(&key, "key", "", "self-hosted: one of the gateway's DARI_GATEWAY_KEYS")
-			sub.Flags().StringVar(&autoRoutingKey, "auto-routing-key", "", "local: Dari API key for auto-routing")
-		}
 		root.AddCommand(cmd)
 	})
 }
@@ -132,17 +106,20 @@ func keepComputerGatewayRunning(ctx context.Context, executable string, stderr i
 // gatewayCheckInterval is how often the login item checks the gateway.
 var gatewayCheckInterval = 15 * time.Second
 
-// localGateway is the saved local gateway, or an error naming how to choose
-// one.
+// localGateway is this computer's gateway while it runs standalone: its
+// auto-routing and provider keys apply only then, since signed in, Dari's
+// account supplies them.
 func localGateway() (*gatewayConfig, error) {
-	settings, ok, err := gateway.Load()
-	if err != nil {
+	gw, err := standaloneGateway()
+	switch {
+	case err != nil:
 		return nil, err
+	case gw == nil:
+		return nil, errors.New("this computer's gateway is connected to your Dari account, which supplies auto-routing and provider keys; use `dari accounts provider`, or sign out with `dari auth logout`")
+	case !gw.local:
+		return nil, errors.New("DARI_GATEWAY_URL points at a gateway that runs elsewhere; its operator sets its keys")
 	}
-	if !ok || settings.Mode != gateway.ModeLocal {
-		return nil, errors.New("routing is not set to a local gateway; choose Fully local with `dari gateway setup`")
-	}
-	return &gatewayConfig{url: gateway.LocalURL(), key: settings.LocalKey, local: true, settings: settings}, nil
+	return gw, nil
 }
 
 func newGatewayStatusCmd() *cobra.Command {
@@ -152,7 +129,7 @@ func newGatewayStatusCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			out := cmd.OutOrStdout()
-			gw, err := currentGateway()
+			gw, err := standaloneGateway()
 			if err != nil {
 				return err
 			}
@@ -160,7 +137,7 @@ func newGatewayStatusCmd() *cobra.Command {
 			if gateway.Healthy(cmd.Context()) {
 				running = "running"
 			}
-			// This computer's gateway, which Hosted and Fully local launches run through.
+			// This computer's gateway, which every launch runs through.
 			printComputerGateway := func() {
 				if version := gateway.InstalledVersion(); version != "" {
 					fmt.Fprintf(out, "Version:   v%s\n", version)
@@ -173,7 +150,6 @@ func newGatewayStatusCmd() *cobra.Command {
 			}
 			switch {
 			case gw == nil:
-				fmt.Fprintln(out, "Mode:      Hosted")
 				fmt.Fprintf(out, "Endpoint:  %s, then %s\n", gateway.LocalURL(), routingBaseURL)
 				fmt.Fprintf(out, "Runtime:   local gateway %s, connected to Dari\n", running)
 				fmt.Fprintln(out, "Activity:  available")
@@ -183,24 +159,17 @@ func newGatewayStatusCmd() *cobra.Command {
 				if gw.settings.AutoRoutingKey != "" {
 					autorouting = "on"
 				}
-				fmt.Fprintln(out, "Mode:      Fully local")
 				fmt.Fprintf(out, "Endpoint:  %s\n", gw.url)
-				fmt.Fprintf(out, "Runtime:   local gateway %s\n", running)
+				fmt.Fprintf(out, "Runtime:   local gateway %s, not signed in to Dari\n", running)
 				fmt.Fprintln(out, "Activity:  served by the gateway")
-				fmt.Fprintf(out, "Hosted:    %s (`dari router`, `api-keys`, `org` act on it)\n", hostedAccount())
 				fmt.Fprintf(out, "Auto-routing: %s\n", autorouting)
 				printComputerGateway()
 			default:
-				source := "saved settings"
-				if os.Getenv(gatewayURLEnv) != "" {
-					source = gatewayURLEnv
-				}
-				fmt.Fprintln(out, "Mode:      Self-hosted")
 				fmt.Fprintf(out, "Endpoint:  %s\n", gw.url)
 				fmt.Fprintln(out, "Runtime:   external gateway")
 				fmt.Fprintln(out, "Activity:  served by the gateway")
 				fmt.Fprintf(out, "Hosted:    %s (`dari router`, `api-keys`, `org` act on it)\n", hostedAccount())
-				fmt.Fprintf(out, "Configured via: %s\n", source)
+				fmt.Fprintf(out, "Configured via: %s\n", gatewayURLEnv)
 			}
 			return nil
 		},

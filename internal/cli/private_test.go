@@ -15,7 +15,9 @@ import (
 )
 
 func TestPrivateModeSetsThisComputersGateway(t *testing.T) {
-	if err := gateway.Save(gateway.Settings{Mode: gateway.ModeHosted, LocalKey: "local"}); err != nil {
+	// Signed in, this computer's gateway is connected to Dari.
+	t.Setenv("DARI_API_KEY", "dari_management")
+	if err := gateway.Save(gateway.Settings{LocalKey: "local"}); err != nil {
 		t.Fatal(err)
 	}
 	private := false
@@ -33,7 +35,7 @@ func TestPrivateModeSetsThisComputersGateway(t *testing.T) {
 	}))
 	defer server.Close()
 	original := computerClient
-	computerClient = func(context.Context, io.Reader, io.Writer, bool) (*api.Client, error) {
+	computerClient = func(context.Context, io.Reader, io.Writer) (*api.Client, error) {
 		return api.New(server.URL), nil
 	}
 	t.Cleanup(func() { computerClient = original })
@@ -53,16 +55,14 @@ func TestPrivateModeSetsThisComputersGateway(t *testing.T) {
 	}
 }
 
-func TestPrivateModeDoesNotApplyToALocalGateway(t *testing.T) {
-	if err := gateway.Save(gateway.Settings{Mode: gateway.ModeLocal, LocalKey: "local"}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = gateway.Save(gateway.Settings{Mode: gateway.ModeHosted}) })
+func TestPrivateModeDoesNotApplyWhileSignedOut(t *testing.T) {
+	setGatewayEnv(t, "")
+	t.Setenv("DARI_GATEWAY_KEY", "")
 	cmd := newRootCmd("dev")
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
 	cmd.SetArgs([]string{"private", "on"})
-	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "doesn't apply") {
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "needs this computer signed in") {
 		t.Fatal(err)
 	}
 }

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -68,8 +69,8 @@ func init() {
 // base URL its agent routes through, the server whose tool asks to leave
 // private mode, and what ends the session.
 func startPrivateSession(ctx context.Context, launch agentLaunch, key, baseURL string, models agents.Models) (string, agents.PrivateTool, func(), error) {
-	if !launch.onComputer {
-		return "", agents.PrivateTool{}, nil, errors.New("--private needs this computer's gateway connected to Dari, which a launch with --org, or on a gateway from `dari gateway setup`, does not use")
+	if standalone, err := standaloneGateway(); err != nil || standalone != nil {
+		return "", agents.PrivateTool{}, nil, cmp.Or(err, errors.New("--private needs this computer's gateway connected to Dari: sign in with `dari auth login`, and leave DARI_GATEWAY_URL unset"))
 	}
 	executable, err := agents.StatusExecutable()
 	if err != nil {

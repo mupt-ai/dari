@@ -36,7 +36,7 @@ Create a routing key and call the endpoint returned by `dari router get`:
 dari api-keys create --name example-client --type routing
 export DARI_ROUTING_API_KEY="dari_..."
 
-curl https://routing.dari.dev/rtr_.../chat/completions \
+curl https://routing.dari.dev/rtr_.../v1/chat/completions \
   -H "Authorization: Bearer $DARI_ROUTING_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"model":"dari/routing","messages":[{"role":"user","content":"Explain prompt caching."}]}'

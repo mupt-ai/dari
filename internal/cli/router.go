@@ -21,9 +21,9 @@ func init() {
 		cmd := &cobra.Command{
 			Use:     "router",
 			Aliases: []string{"routers"},
-			Short:   "Manage routers: your hosted org's, or on a local or self-hosted gateway, a router spec file each",
+			Short:   "Manage routers: your hosted org's, or on a gateway, a router spec file each",
 		}
-		cmd.PersistentFlags().Bool("hosted", false, "Act on your hosted Dari org even while agents route through a gateway")
+		cmd.PersistentFlags().Bool("hosted", false, "Act on your hosted Dari org even while DARI_GATEWAY_URL routes agents through a gateway")
 		cmd.AddCommand(
 			newRouterListCmd(gf),
 			newRouterGetCmd(gf),

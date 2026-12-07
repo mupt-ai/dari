@@ -22,7 +22,7 @@ var Agent = agents.Agent{
 	RouterKey:        "dari-cli:codex",
 	SessionEnv:       "CODEX_THREAD_ID",
 	HandlesInterrupt: true,
-	Configure: func(command *agents.Command, _, baseURL string, models agents.Models, _ bool) error {
+	Configure: func(command *agents.Command, _, baseURL string, models agents.Models) error {
 		effort := ""
 		if home, err := Home(); err == nil {
 			effort = savedEffort(home)

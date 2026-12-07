@@ -90,79 +90,41 @@ func chooseSubscriptionPlace(provider agentSubscriptionProvider, flag string) (s
 	return place, err
 }
 
-// selfHostedGateway reports whether subscriptions go to a gateway the user
-// runs elsewhere, where they have no place to choose.
+// selfHostedGateway reports whether DARI_GATEWAY_URL points launches and
+// subscriptions at a gateway run elsewhere, where they have no place to
+// choose.
 func selfHostedGateway() (bool, error) {
-	gw, err := currentGateway()
-	return gw != nil && !gw.local, err
+	gw, err := gatewayFromEnv()
+	return gw != nil, err
 }
 
-// computerGateway starts this computer's gateway and returns it. In local
-// mode it is the local gateway as it is; otherwise it is connected to hosted
-// Dari when the user is signed in, which needHosted requires (signing in when
-// it must).
-func computerGateway(ctx context.Context, stdin io.Reader, stderr io.Writer, needHosted bool) (*gatewayConfig, error) {
-	settings, ok, err := gateway.Load()
-	if err != nil {
-		return nil, err
-	}
-	if ok && settings.Mode == gateway.ModeLocal {
-		gw := &gatewayConfig{url: gateway.LocalURL(), key: settings.LocalKey, local: true, settings: settings}
-		return gw, gw.ensure(ctx, stderr)
-	}
-	settings, err = hostedGatewaySettings()
-	if err != nil {
-		return nil, err
-	}
+// computerGateway starts this computer's gateway and returns it: connected to
+// hosted Dari while the user is signed in, standalone otherwise.
+func computerGateway(ctx context.Context, stdin io.Reader, stderr io.Writer) (*gatewayConfig, error) {
 	hostedKey := ""
-	if needHosted || signedIn() {
+	if signedIn() {
 		access, err := resolveAgentRoutingAccess(ctx, stdin, stderr)
 		if err != nil {
 			return nil, err
 		}
 		hostedKey = access.key
 	}
-	return connectedGateway(ctx, settings, hostedKey, stderr)
+	return launchGateway(ctx, hostedKey, stderr)
 }
 
-// hostedGatewaySettings loads this computer's gateway settings, or new
-// hosted-mode ones, with a local key saved when missing.
-func hostedGatewaySettings() (gateway.Settings, error) {
-	settings, ok, err := gateway.Load()
-	if err != nil {
-		return settings, err
-	}
-	if !ok {
-		settings = gateway.Settings{Mode: gateway.ModeHosted}
-	}
-	if settings.LocalKey != "" {
-		return settings, nil
-	}
-	if settings.LocalKey, err = gateway.NewKey(); err != nil {
-		return settings, err
-	}
-	return settings, gateway.Save(settings)
-}
-
-// connectedGateway starts this computer's gateway connected to hosted Dari
-// with the user's routing key ("" starts it unconnected).
-func connectedGateway(ctx context.Context, settings gateway.Settings, hostedKey string, stderr io.Writer) (*gatewayConfig, error) {
-	if hostedKey != "" {
-		settings.Hosted = &gateway.Hosted{URL: routingBaseURL, Key: hostedKey}
-	}
-	gw := &gatewayConfig{url: gateway.LocalURL(), key: settings.LocalKey, local: true, settings: settings}
-	return gw, gw.ensure(ctx, stderr)
-}
-
-// launchGateway starts this computer's gateway, connected with the launch's
-// routing key. Every launch runs through it, so one that will not start fails
-// the launch. Tests replace it so none starts.
+// launchGateway starts this computer's gateway, connected to hosted Dari with
+// the user's routing key ("" starts it standalone). Every launch runs through
+// it, so one that will not start fails the launch. Tests replace it so none
+// starts.
 var launchGateway = func(ctx context.Context, hostedKey string, stderr io.Writer) (*gatewayConfig, error) {
-	settings, err := hostedGatewaySettings()
+	gw, err := computerGatewayConfig()
 	if err != nil {
 		return nil, err
 	}
-	return connectedGateway(ctx, settings, hostedKey, stderr)
+	if hostedKey != "" {
+		gw.settings.Hosted = &gateway.Hosted{URL: routingBaseURL, Key: hostedKey}
+	}
+	return gw, gw.ensure(ctx, stderr)
 }
 
 func hostedSubscriptionClient(gf *globalFlags) (*api.Client, error) {
@@ -182,10 +144,10 @@ func thisComputer() string {
 	return hostname
 }
 
-// computerClient is the API of this computer's gateway, started, and
-// connected to hosted Dari when needHosted. Tests replace it so none starts.
-var computerClient = func(ctx context.Context, stdin io.Reader, stderr io.Writer, needHosted bool) (*api.Client, error) {
-	gw, err := computerGateway(ctx, stdin, stderr, needHosted)
+// computerClient is the API of this computer's gateway, started as
+// computerGateway starts it. Tests replace it so none starts.
+var computerClient = func(ctx context.Context, stdin io.Reader, stderr io.Writer) (*api.Client, error) {
+	gw, err := computerGateway(ctx, stdin, stderr)
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +199,7 @@ var confirmMove = func(stdin io.Reader, stderr io.Writer, s placedSubscription, 
 
 // connectOnComputer signs a plan in on this computer's gateway.
 func connectOnComputer(ctx context.Context, provider agentSubscriptionProvider, stdin io.Reader, stderr io.Writer) error {
-	client, err := computerClient(ctx, stdin, stderr, true)
+	client, err := computerClient(ctx, stdin, stderr)
 	if err != nil {
 		return err
 	}
@@ -290,25 +252,28 @@ func hasBankedResets(subscription subscriptionCredential) bool {
 type placedSubscription struct {
 	subscriptionCredential
 	place subscriptionPlace
-	// where names the place: Cloud, Local, or a self-hosted Gateway.
+	// where names the place: Cloud, Local, or a DARI_GATEWAY_URL Gateway.
 	where string
 }
 
 // listPlacedSubscriptions lists the user's plans in every place: hosted
-// Dari's and this computer's gateway's. In local mode only the local gateway's. With lenient, a
-// gateway that cannot be read only warns, for a listing; a command that
-// picks one plan must not mistake a missing local plan for none.
+// Dari's and this computer's gateway's, or signed out only this computer's.
+// With lenient, a gateway that cannot be read only warns, for a listing; a
+// command that picks one plan must not mistake a missing local plan for none.
 func listPlacedSubscriptions(ctx context.Context, gf *globalFlags, stderr io.Writer, lenient bool) ([]placedSubscription, error) {
-	settings, ok, err := gateway.Load()
-	if err != nil {
-		return nil, err
-	}
-	if ok && settings.Mode == gateway.ModeLocal {
-		gw := &gatewayConfig{url: gateway.LocalURL(), key: settings.LocalKey, local: true, settings: settings}
+	if !signedIn() {
+		gw, err := computerGatewayConfig()
+		if err != nil {
+			return nil, err
+		}
 		if err := gw.ensure(ctx, stderr); err != nil {
 			return nil, err
 		}
 		return localPlacedSubscriptions(ctx, gatewayClient(gw))
+	}
+	settings, _, err := gateway.Load()
+	if err != nil {
+		return nil, err
 	}
 	client, err := hostedSubscriptionClient(gf)
 	if err != nil {
@@ -339,7 +304,7 @@ func listPlacedSubscriptions(ctx context.Context, gf *globalFlags, stderr io.Wri
 
 // readComputerPlans starts this computer's gateway and lists its plans.
 func readComputerPlans(ctx context.Context, stderr io.Writer) ([]placedSubscription, *api.Client, error) {
-	client, err := computerClient(ctx, nil, stderr, false)
+	client, err := computerClient(ctx, nil, stderr)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -409,7 +374,7 @@ func placedClient(ctx context.Context, gf *globalFlags, s placedSubscription, st
 	if s.place == placeDari {
 		return hostedSubscriptionClient(gf)
 	}
-	return computerClient(ctx, nil, stderr, false)
+	return computerClient(ctx, nil, stderr)
 }
 
 func disconnectPlaced(ctx context.Context, client *api.Client, name string) error {
@@ -426,7 +391,7 @@ func moveSubscription(ctx context.Context, gf *globalFlags, s placedSubscription
 		return err
 	}
 	// Dari holds no plans, so a plan moves only to this computer.
-	dest, err := computerClient(ctx, stdin, stderr, true)
+	dest, err := computerClient(ctx, stdin, stderr)
 	if err != nil {
 		return err
 	}
@@ -454,11 +419,11 @@ func moveSubscription(ctx context.Context, gf *globalFlags, s placedSubscription
 	return nil
 }
 
-var errNoPlaces = errors.New("with a local or self-hosted gateway every subscription lives on it; there is no place to choose")
+var errNoPlaces = errors.New("signed out of Dari, or with DARI_GATEWAY_URL set, every subscription lives on that gateway; there is no place to choose")
 
-// routesThroughGateway reports whether subscriptions go to a gateway (fully
-// local or self-hosted) rather than having a place to choose.
+// routesThroughGateway reports whether subscriptions go to a standalone
+// gateway rather than having a place to choose.
 func routesThroughGateway() (bool, error) {
-	gw, err := currentGateway()
+	gw, err := standaloneGateway()
 	return gw != nil, err
 }

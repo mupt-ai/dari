@@ -15,7 +15,7 @@ var Agent = agents.Agent{
 	Suggestion:    "muse",
 	Subscriptions: []string{"meta_muse", "xai_grok", "opencode_go", "vercel_token_pass"},
 	RouterKey:     "dari-cli:muse-code",
-	Configure: func(command *agents.Command, key, _ string, models agents.Models, _ bool) error {
+	Configure: func(command *agents.Command, key, _ string, models agents.Models) error {
 		Configure(command, key, models)
 		return nil
 	},

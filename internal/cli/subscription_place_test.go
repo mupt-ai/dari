@@ -78,7 +78,7 @@ func TestPlansOnThisComputerCountAsConnected(t *testing.T) {
 	}))
 	defer computer.Close()
 	original := computerClient
-	computerClient = func(context.Context, io.Reader, io.Writer, bool) (*api.Client, error) {
+	computerClient = func(context.Context, io.Reader, io.Writer) (*api.Client, error) {
 		return api.New(computer.URL), nil
 	}
 	t.Cleanup(func() { computerClient = original })
@@ -92,7 +92,7 @@ func TestPlansOnThisComputerCountAsConnected(t *testing.T) {
 // database, so its plans are read.
 func storeGatewayDatabase(t *testing.T) {
 	t.Helper()
-	if err := gateway.Save(gateway.Settings{Mode: gateway.ModeHosted, GatewayID: "gw_here", LocalKey: "local", EncryptionKey: "k"}); err != nil {
+	if err := gateway.Save(gateway.Settings{GatewayID: "gw_here", LocalKey: "local", EncryptionKey: "k"}); err != nil {
 		t.Fatal(err)
 	}
 	dir, err := gateway.Dir()
@@ -145,7 +145,7 @@ func planServer(t *testing.T, listing map[string]any, signedInAs string, log *[]
 func connectCodex(t *testing.T, hosted, computer *httptest.Server, on string, move bool) string {
 	t.Helper()
 	original, browser, confirm := computerClient, openAgentBrowser, confirmMove
-	computerClient = func(context.Context, io.Reader, io.Writer, bool) (*api.Client, error) {
+	computerClient = func(context.Context, io.Reader, io.Writer) (*api.Client, error) {
 		return api.New(computer.URL), nil
 	}
 	openAgentBrowser = func(string) bool { return false }

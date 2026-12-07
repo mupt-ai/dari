@@ -28,7 +28,7 @@ var errNoProviderCredentials = errors.New("no connected account or API key can s
 var errRouterKeyRefused = errors.New("the key was not accepted")
 
 // routerModels builds a launch's model menu from the router's /v1/models at
-// baseURL, the same list in hosted and gateway mode: dari/routing when the
+// baseURL, the same list signed in or on a standalone gateway: dari/routing when the
 // router may autoroute, then every enabled model. A gateway lists the models
 // it serves agent; "" names none.
 func routerModels(ctx context.Context, baseURL, key, agent string) (agents.Models, error) {

@@ -54,9 +54,8 @@ func ForgetPick(settingsPath string) {
 // routes through Dari as `dari claude` does: the router and key, the model to
 // start on (the launch's default, which keeps the user's last /model pick),
 // the router's models in /model, and Dari's status line unless the user has
-// their own. Setup reruns it, as does a routing mode switch, so the settings
-// follow the routing mode and the claude.ai login of the Claude Code at
-// executable. Each value it replaces is recorded the first time.
+// their own. Setup reruns it, so the settings follow the claude.ai login of
+// the Claude Code at executable. Each value it replaces is recorded the first time.
 func CLISetup(settingsPath, executable, baseURL, key string, models agents.Models) error {
 	settings, err := readJSON(settingsPath)
 	if err != nil {

@@ -165,7 +165,7 @@ func printHostedNote(cmd *cobra.Command) {
 	if top.GroupID != hostedGroup || top.Name() == "auth" {
 		return
 	}
-	if gw, err := currentGateway(); gw == nil || err != nil {
+	if gw, err := standaloneGateway(); gw == nil || err != nil {
 		return
 	}
 	fmt.Fprintf(cmd.ErrOrStderr(), "Hosted Dari (%s): your gateway doesn't use this; it authenticates with DARI_GATEWAY_KEYS.\n", hostedAccount())

@@ -356,7 +356,7 @@ func command(settings Settings, out io.Writer) (*exec.Cmd, error) {
 		return nil, err
 	}
 	if settings.LocalKey == "" {
-		return nil, errors.New("the local gateway has no key; run `dari gateway setup`")
+		return nil, errors.New("the local gateway has no key; run `dari gateway start`")
 	}
 	env := map[string]string{
 		"DARI_GATEWAY_KEYS": settings.LocalKey,
@@ -380,7 +380,7 @@ func command(settings Settings, out io.Writer) (*exec.Cmd, error) {
 	}
 	if settings.Hosted != nil {
 		// A connected gateway serves the user's hosted routers on its plans
-		// and hosted keys; local-mode routing settings do not apply.
+		// and hosted keys; the signed-out settings below do not apply.
 		env["DARI_HOSTED_URL"] = settings.Hosted.URL
 		env["DARI_HOSTED_API_KEY"] = settings.Hosted.Key
 		env["DARI_GATEWAY_ID"] = settings.GatewayID

@@ -118,10 +118,11 @@ func runLinkPair(ctx context.Context, code, base string, stdout, stderr io.Write
 	if _, err := normalizeGatewayURL(base); err != nil {
 		return fmt.Errorf("--url: %w", err)
 	}
-	settings, err := hostedGatewaySettings()
+	computer, err := computerGatewayConfig()
 	if err != nil {
 		return err
 	}
+	settings := computer.settings
 	if err := gateway.EnsureIdentity(&settings); err != nil {
 		return err
 	}
@@ -342,12 +343,9 @@ func runLinkUnpair(ctx context.Context, stdout, stderr io.Writer) error {
 }
 
 func setLinkPaused(ctx context.Context, paused bool, stdout, stderr io.Writer) error {
-	settings, ok, err := gateway.Load()
+	settings, _, err := gateway.Load()
 	if err != nil {
 		return err
-	}
-	if !ok {
-		settings = gateway.Settings{Mode: gateway.ModeHosted}
 	}
 	settings.LinkPaused = paused
 	if err := gateway.Save(settings); err != nil {

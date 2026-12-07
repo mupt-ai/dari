@@ -135,6 +135,9 @@ export async function launch(agent: Agent, args: string[], options: {
   setUp?: boolean;
   // The organization's router is a zero data retention router.
   zdr?: boolean;
+  // Run `dari <agent>` itself, as Hermes and OpenClaw otherwise run directly
+  // on their setup.
+  viaDari?: boolean;
   // Continue the same saved session (e.g. a native /compact command).
   followUp?: string[];
   // A single Pi RPC command: close stdin only after its reply.
@@ -464,8 +467,9 @@ export async function launch(agent: Agent, args: string[], options: {
       await Bun.sleep(100);
       files = read();
     }
-    let result = await run(setupOnly ? [agent, ...args] : [dari, agent, ...args]);
-    if (options.followUp && result.exitCode === 0) result = await run([...(setupOnly ? [agent] : [dari, agent]), ...options.followUp], {}, options.rpcCommand);
+    const direct = setupOnly && !options.viaDari;
+    let result = await run(direct ? [agent, ...args] : [dari, agent, ...args]);
+    if (options.followUp && result.exitCode === 0) result = await run([...(direct ? [agent] : [dari, agent]), ...options.followUp], {}, options.rpcCommand);
     const { exitCode, stdout } = result;
     const stderr = exitCode === 0 ? result.stderr : result.stderr + gatewayLog(gatewayDir);
 

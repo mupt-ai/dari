@@ -39,9 +39,9 @@ Dari Auto Routing (choosing among a router's models with Dari's trained policy) 
 ## Run
 
 > [!IMPORTANT]
-> **Activity stays on your gateway.** Requests through your own gateway never reach Dari. The gateway keeps their Activity itself, read with `dari activity` or the Activity API; the Activity dashboard and billing are hosted only (`dari gateway setup --mode hosted`).
+> **Activity stays on your gateway.** Requests through your own gateway never reach Dari. The gateway keeps their Activity itself, read with `dari activity` or the Activity API; the Activity dashboard and billing are hosted only (sign in with `dari auth login`).
 
-The easiest way to run it on your own machine is the [Dari CLI](https://github.com/mupt-ai/dari): choose **Fully local** in `dari gateway setup` (or on your first `dari claude`), and it installs this gateway's standalone binary, runs it in the background, and connects your agents.
+The easiest way to run it on your own machine is the [Dari CLI](https://github.com/mupt-ai/dari): run `dari claude` (or any agent) while signed out, and it installs this gateway's standalone binary, runs it in the background, and connects your agents.
 
 To run it yourself, use [Bun](https://bun.sh) 1.3 or later, or the standalone binary for your platform from the [releases](https://github.com/mupt-ai/dari/releases). Configuration is optional: without a [router spec](#configure) for `default`, the gateway serves a default router of current Anthropic and OpenAI models, each once its provider has a subscription or API key. To choose models, write `routers/default.yaml` (start from [`router.example.yaml`](router.example.yaml)); for custom provider endpoints or Dari Link, a `dari-gateway.yaml` (start from [`dari-gateway.example.yaml`](dari-gateway.example.yaml)). Then:
 

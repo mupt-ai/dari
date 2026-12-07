@@ -295,15 +295,30 @@ func (s *localSession) offer(model string) error {
 }
 
 // runLocalHarness runs an agent that routes only on the setup in its own
-// config on the local model alone.
+// config on the local model alone, served by this computer's gateway.
 func runLocalHarness(ctx context.Context, path string, l agentLaunch, in io.Reader, out, stderr io.Writer) int {
+	// Checked before the engine starts, which can mean a download.
+	if self, err := selfHostedGateway(); err != nil || self {
+		fmt.Fprintln(stderr, cmp.Or(err, errors.New("--local runs through this computer's gateway, and DARI_GATEWAY_URL routes through another; unset it")))
+		return 1
+	}
 	s, ctx, err := startLocalSession(ctx, l, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
 	defer s.close()
-	cmd, err := s.harness(ctx, path, l)
+	if err := s.offer(l.localModel); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	// Unconnected unless the user is signed in: the model needs no account.
+	gw, err := computerGateway(ctx, in, stderr)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	cmd, err := s.harness(ctx, path, l, gw)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

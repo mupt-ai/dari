@@ -15,16 +15,17 @@ import (
 	"github.com/mupt-ai/dari/internal/api"
 )
 
-// `dari router` acts on wherever coding agents route: the hosted org, or a
-// local or self-hosted gateway, which runs router spec files. --hosted acts
-// on the hosted org from a gateway.
+// `dari router` acts on wherever coding agents route: the hosted org when
+// signed in, else this computer's gateway or the one DARI_GATEWAY_URL names,
+// which run router spec files. --hosted acts on the hosted org while
+// DARI_GATEWAY_URL routes through a gateway.
 
 // routerGateway is the gateway `dari router` acts on, or nil for hosted.
 func routerGateway(cmd *cobra.Command) (*gatewayConfig, error) {
 	if hosted, _ := cmd.Flags().GetBool("hosted"); hosted {
 		return nil, nil
 	}
-	gw, err := currentGateway()
+	gw, err := standaloneGateway()
 	if err != nil || gw == nil {
 		return nil, err
 	}
@@ -115,7 +116,7 @@ func newRouterPullCmd(gf *globalFlags) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "pull <template|router_id>",
 		Short: "Copy a template, or one of your hosted routers, onto the gateway (or a template into your org)",
-		Long: "Copy a router to where your agents route. On a local or self-hosted gateway it fetches the\n" +
+		Long: "Copy a router to where your agents route. On a gateway it fetches the\n" +
 			"template's or hosted router's spec from hosted Dari and saves it on the gateway, under its\n" +
 			"name or --as. Hosted, it copies a template into your org, as `dari setup <agent> --router\n" +
 			"<template>` does.",

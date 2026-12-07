@@ -134,7 +134,7 @@ func newProviderCredentialAddCmd(gf *globalFlags) *cobra.Command {
 		Short: "Save an API key, Microsoft Azure, AWS IAM, or AWS Role credential",
 		Args:  cobra.RangeArgs(2, 3),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			gateway, err := currentGateway()
+			gateway, err := standaloneGateway()
 			if err != nil {
 				return err
 			}
@@ -491,7 +491,7 @@ func newSubscriptionConnectCmd(gf *globalFlags) *cobra.Command {
 	return cmd
 }
 
-// connectInSteps signs a plan in on this computer (or the self-hosted gateway)
+// connectInSteps signs a plan in on this computer (or the DARI_GATEWAY_URL gateway)
 // without reading a terminal, for Dari for Mac and scripts: one run starts the
 // sign-in and prints it, later runs with its session ask whether it finished.
 func connectInSteps(ctx context.Context, gf *globalFlags, cmd *cobra.Command, provider agentSubscriptionProvider, session, code string) error {
@@ -503,7 +503,7 @@ func connectInSteps(ctx context.Context, gf *globalFlags, cmd *cobra.Command, pr
 	if selfHosted {
 		client, err = subscriptionClient(ctx, gf, cmd.ErrOrStderr())
 	} else {
-		client, err = computerClient(ctx, nil, cmd.ErrOrStderr(), false)
+		client, err = computerClient(ctx, nil, cmd.ErrOrStderr())
 	}
 	if err != nil {
 		return err
@@ -571,7 +571,7 @@ func newSubscriptionRenameCmd(gf *globalFlags) *cobra.Command {
 }
 
 // newPlacedSubscriptionCmd acts on one plan where it lives: on hosted Dari, on
-// this computer's gateway, or on a self-hosted gateway.
+// this computer's gateway, or on the DARI_GATEWAY_URL gateway.
 func newPlacedSubscriptionCmd(gf *globalFlags, use, short, method string, path func(name string) string, body func(args []string) any) *cobra.Command {
 	var on string
 	cmd := &cobra.Command{

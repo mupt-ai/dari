@@ -335,7 +335,7 @@ func TestClaudeCommandUsesSelectedRouter(t *testing.T) {
 // key, which `dari setup claude --cli`'s saved hosted key would otherwise
 // override; a launch straight to Dari keeps the key out of its settings.
 func TestClaudeLaunchThroughThisComputerCarriesTheGatewayKey(t *testing.T) {
-	command, err := buildAgentCommand("/claude", agentLaunch{name: "claude", onComputer: true}, "gateway-key", "http://127.0.0.1:7340/rtr_a", agents.Models{Routing: true})
+	command, err := buildAgentCommand("/claude", agentLaunch{name: "claude"}, "gateway-key", "http://127.0.0.1:7340/rtr_a", agents.Models{Routing: true})
 	if err != nil {
 		t.Fatal(err)
 	}

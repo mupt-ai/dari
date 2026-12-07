@@ -26,7 +26,7 @@ func TestCommandEnvironment(t *testing.T) {
 	t.Setenv("ANTHROPIC_AUTH_TOKEN", "from-shell")
 	t.Setenv("DARI_GATEWAY_CONFIG", "/elsewhere/dari-gateway.yaml")
 	t.Setenv("DARI_AUTO_ROUTING_API_KEY", "from-shell")
-	settings := Settings{Mode: ModeLocal, LocalKey: "gw-key", ProviderKeys: map[string]string{"ANTHROPIC_API_KEY": "saved"}}
+	settings := Settings{LocalKey: "gw-key", ProviderKeys: map[string]string{"ANTHROPIC_API_KEY": "saved"}}
 
 	cmd, err := command(settings, nil)
 	if err != nil {
@@ -237,7 +237,7 @@ func TestStartFailureIsTheGatewaysOwnLastWord(t *testing.T) {
 
 func TestConnectedCommandSyncsToHostedAndRestartsOnChange(t *testing.T) {
 	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
-	settings := Settings{Mode: ModeHosted, LocalKey: "dgw_local", ProviderKeys: map[string]string{"ANTHROPIC_API_KEY": "local-only"}}
+	settings := Settings{LocalKey: "dgw_local", ProviderKeys: map[string]string{"ANTHROPIC_API_KEY": "local-only"}}
 	if err := EnsureIdentity(&settings); err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +282,7 @@ func TestConnectedCommandSyncsToHostedAndRestartsOnChange(t *testing.T) {
 // restarts it.
 func TestCommandServesLinkOverTheRelay(t *testing.T) {
 	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
-	base := Settings{Mode: ModeHosted, LocalKey: "dgw_local"}
+	base := Settings{LocalKey: "dgw_local"}
 	if err := EnsureIdentity(&base); err != nil {
 		t.Fatal(err)
 	}

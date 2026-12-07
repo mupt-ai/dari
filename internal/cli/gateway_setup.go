@@ -7,283 +7,42 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"slices"
 	"sort"
 	"strings"
 
 	"github.com/mupt-ai/dari/internal/api"
-	"github.com/mupt-ai/dari/internal/auth"
 	"github.com/mupt-ai/dari/internal/cli/agents"
 	"github.com/mupt-ai/dari/internal/gateway"
-	"github.com/mupt-ai/dari/internal/state"
 )
 
-// agentGateway returns the gateway a launch routes through, nil for the
-// hosted Dari API. The first launch on a machine where nobody signed in asks
-// where to route; machines already signed in stay hosted.
+// agentGateway is the standalone gateway a launch routes through, nil when
+// it runs connected to the user's Dari account. Signed out with nothing on
+// this computer to run on yet, a launch in a terminal first asks whether to
+// sign in: choosing to returns nil, and the hosted launch signs in. Once this
+// computer has a plan or key, nobody is asked again.
 func agentGateway(ctx context.Context, stdin io.Reader, stderr io.Writer) (*gatewayConfig, error) {
-	gw, err := currentGateway()
-	if gw != nil || err != nil {
+	gw, err := standaloneGateway()
+	if gw == nil || err != nil || !gw.local || !agentInputIsTerminal(stdin) {
 		return gw, err
 	}
-	if _, saved, err := gateway.Load(); saved || err != nil {
+	if err := gw.ensure(ctx, stderr); err != nil {
 		return nil, err
 	}
-	if signedIn() || !agentInputIsTerminal(stdin) {
+	if _, err := routerModels(ctx, gw.url, gw.key, ""); !errors.Is(err, errNoProviderCredentials) {
+		return gw, nil
+	}
+	choice, err := runAgentRootChoiceTUI(stdin, stderr, "Sign In to Dari?", nil, []agentChoiceOption{
+		{label: "Sign In", note: "Recommended", description: "Your routers, Dari credits, and your team's Activity."},
+		{label: "Use This Computer's Accounts", description: "Only plans and API keys you connect here. Sign in later with `dari auth login`."},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if choice == 0 {
 		return nil, nil
 	}
-	if err := runGatewaySetup(ctx, stdin, stderr); err != nil {
-		return nil, err
-	}
-	return currentGateway()
-}
-
-// signedIn reports whether this machine already routes through the hosted
-// Dari API: a browser sign-in, or a Dari key in the environment.
-func signedIn() bool {
-	if auth.EnvAPIKeyValue() != "" || strings.TrimSpace(os.Getenv("DARI_ROUTING_API_KEY")) != "" {
-		return true
-	}
-	s, err := state.Load()
-	return err == nil && s.CurrentOrg() != nil
-}
-
-const (
-	gatewaySetupHosted = iota
-	gatewaySetupLocal
-	gatewaySetupSelfHosted
-)
-
-// runGatewaySetup asks where the coding agents route and saves the answer.
-// saveGatewayMode saves a routing choice. The local gateway's secrets (its
-// auto-routing and provider API keys) survive a switch to another mode, so
-// coming back to Fully local keeps them. The local gateway stops on every
-// switch: leaving local it would keep serving with its old credentials, and
-// entering it a process with an older key would refuse the new one.
-func saveGatewayMode(ctx context.Context, settings gateway.Settings) error {
-	previous, _, err := gateway.Load()
-	if err != nil {
-		return err
-	}
-	// The local key outlives mode switches, so agents set up with it, such
-	// as OpenClaw and Hermes, keep working after a round trip.
-	settings.LocalKey = previous.LocalKey
-	settings.GatewayID, settings.EncryptionKey = previous.GatewayID, previous.EncryptionKey
-	// A self-hosted gateway is remembered, so switching back is one choice.
-	if settings.Mode != gateway.ModeSelfHosted {
-		settings.URL, settings.Key = previous.URL, previous.Key
-	}
-	if settings.AutoRoutingKey == "" {
-		settings.AutoRoutingKey = previous.AutoRoutingKey
-	}
-	if settings.ProviderKeys == nil {
-		settings.ProviderKeys = previous.ProviderKeys
-	}
-	if settings.Mode == gateway.ModeLocal && settings.LocalKey == "" {
-		if settings.LocalKey, err = gateway.NewKey(); err != nil {
-			return err
-		}
-	}
-	if err := gateway.Save(settings); err != nil {
-		return err
-	}
-	_, err = gateway.Stop(ctx)
-	return err
-}
-
-// switchGatewayMode saves a routing choice and brings the machine along:
-// set-up agents move to it, and a gateway with nothing connected opens the
-// Accounts page, since the accounts of the previous mode stay there.
-func switchGatewayMode(ctx context.Context, settings gateway.Settings, stdin io.Reader, stderr io.Writer) error {
-	if err := saveGatewayMode(ctx, settings); err != nil {
-		return err
-	}
-	interactive := agentInputIsTerminal(stdin)
-	if !interactive {
-		// The menu prints its own choice.
-		agentStep(stderr, gatewayModeDone[settings.Mode])
-	}
-	if gw, err := currentGateway(); interactive && err == nil && gw != nil {
-		if err := gw.ensure(ctx, stderr); err != nil {
-			return err
-		}
-		if _, err := routerModels(ctx, gw.url, gw.key, ""); errors.Is(err, errNoProviderCredentials) {
-			agentStep(stderr, "This gateway has no accounts yet; accounts stay with the mode they were connected in")
-			page := accountsPage{client: api.New(gw.url).WithBearer(gw.key), providers: allSubscriptionProviders, gw: gw}
-			if _, err := page.run(ctx, stdin, stderr); err != nil {
-				return err
-			}
-		}
-	}
-	moveAgentSetups(ctx, stdin, stderr)
-	return nil
-}
-
-// gatewayModeDone is the line each mode prints once saved.
-var gatewayModeDone = map[gateway.Mode]string{
-	gateway.ModeHosted:     "Routing through hosted Dari",
-	gateway.ModeLocal:      "Routing through a local gateway",
-	gateway.ModeSelfHosted: "Routing through a self-hosted gateway",
-}
-
-// checkSelfHostedGateway confirms a self-hosted gateway accepts key.
-func checkSelfHostedGateway(ctx context.Context, url, key string) error {
-	_, err := routerModels(ctx, url, key, "")
-	switch {
-	case err == nil, errors.Is(err, errNoProviderCredentials):
-		return nil
-	case errors.Is(err, errRouterKeyRefused):
-		return errors.New("That isn't one of the gateway's keys.")
-	}
-	return fmt.Errorf("Couldn't reach the gateway at %s.", url)
-}
-
-// setGatewayModeFromFlags saves the routing choice named by --mode without a
-// terminal, for scripts and agents. Flags stand in for the menu's answers.
-func setGatewayModeFromFlags(ctx context.Context, mode, url, key, autoRoutingKey string, stdin io.Reader, stderr io.Writer) error {
-	var settings gateway.Settings
-	switch mode {
-	case "hosted":
-		settings = gateway.Settings{Mode: gateway.ModeHosted}
-	case "local":
-		settings = gateway.Settings{Mode: gateway.ModeLocal, AutoRoutingKey: autoRoutingKey}
-	case "self-hosted":
-		if url == "" || key == "" {
-			return errors.New("--mode self-hosted needs --url and --key")
-		}
-		normalized, err := normalizeGatewayURL(url)
-		if err != nil {
-			return err
-		}
-		if err := checkSelfHostedGateway(ctx, normalized, key); err != nil {
-			return err
-		}
-		settings = gateway.Settings{Mode: gateway.ModeSelfHosted, URL: normalized, Key: key}
-	default:
-		return fmt.Errorf("--mode must be hosted, local, or self-hosted, got %q", mode)
-	}
-	return switchGatewayMode(ctx, settings, stdin, stderr)
-}
-
-func runGatewaySetup(ctx context.Context, stdin io.Reader, stderr io.Writer) error {
-	agentSubtitle = "Where your agents route"
-	if !agentInputIsTerminal(stdin) {
-		return errors.New("gateway setup needs an interactive terminal; use `dari gateway setup --mode hosted|local|self-hosted` instead")
-	}
-	// Esc on any later step comes back to the first page; esc there closes.
-	for {
-		err := func() error {
-			choice, err := runAgentRootChoiceTUI(stdin, stderr, "Where Should Your Coding Agents Route?", nil, []agentChoiceOption{
-				gatewaySetupHosted: {
-					label:       "Hosted",
-					note:        "Recommended",
-					description: "Dari runs it. Shared with your team, with Activity and billing.",
-					done:        gatewayModeDone[gateway.ModeHosted],
-				},
-				gatewaySetupLocal: {
-					label:       "Fully Local",
-					description: "Runs on this machine, straight to providers. No Activity.",
-					done:        gatewayModeDone[gateway.ModeLocal],
-				},
-				gatewaySetupSelfHosted: {
-					label:       "Self-Hosted",
-					description: "A gateway your team runs. No Activity.",
-					done:        gatewayModeDone[gateway.ModeSelfHosted],
-				},
-			})
-			if errors.Is(err, errAgentChoiceCanceled) {
-				return errGatewaySetupClosed
-			}
-			if err != nil {
-				return err
-			}
-			switch choice {
-			case gatewaySetupHosted:
-				return switchGatewayMode(ctx, gateway.Settings{Mode: gateway.ModeHosted}, stdin, stderr)
-			case gatewaySetupLocal:
-				settings := gateway.Settings{Mode: gateway.ModeLocal}
-				if previous, _, _ := gateway.Load(); previous.AutoRoutingKey == "" {
-					if settings.AutoRoutingKey, err = askAutoRoutingKey(stdin, stderr); err != nil {
-						return err
-					}
-				}
-				return switchGatewayMode(ctx, settings, stdin, stderr)
-			default:
-				settings := gateway.Settings{Mode: gateway.ModeSelfHosted}
-				// The gateway used before needs no typing again.
-				if previous, _, _ := gateway.Load(); previous.URL != "" && previous.Key != "" {
-					reuse, err := runAgentChoiceTUI(stdin, stderr, "Self-Hosted Gateway", nil, []agentChoiceOption{
-						{label: "Use " + previous.URL},
-						{label: "Use Another Gateway"},
-					})
-					if err != nil {
-						return err
-					}
-					if reuse == 0 {
-						if err := checkSelfHostedGateway(ctx, previous.URL, previous.Key); err != nil {
-							return err
-						}
-						settings.URL, settings.Key = previous.URL, previous.Key
-						return switchGatewayMode(ctx, settings, stdin, stderr)
-					}
-				}
-				if ok, err := runAgentTextInputTUI(stdin, stderr, "Gateway URL", []string{
-					"Your team's gateway.",
-				}, "https://gateway.example.com", func(value string) error {
-					settings.URL, err = normalizeGatewayURL(value)
-					return err
-				}); err != nil || !ok {
-					return cmpErr(err, errAgentChoiceCanceled)
-				}
-				if ok, err := runAgentSecretInputTUI(stdin, stderr, "Gateway Key", []string{
-					"One of its DARI_GATEWAY_KEYS.",
-				}, func(value string) error {
-					if err := checkSelfHostedGateway(ctx, settings.URL, value); err != nil {
-						return err
-					}
-					settings.Key = value
-					return nil
-				}); err != nil || !ok {
-					return cmpErr(err, errAgentChoiceCanceled)
-				}
-				return switchGatewayMode(ctx, settings, stdin, stderr)
-			}
-		}()
-		if errors.Is(err, errAgentChoiceCanceled) {
-			continue
-		}
-		return err
-	}
-}
-
-var errGatewaySetupClosed = errors.New("gateway setup canceled")
-
-func cmpErr(err, fallback error) error {
-	if err != nil {
-		return err
-	}
-	return fallback
-}
-
-// askAutoRoutingKey offers auto-routing, which needs a Dari API key. An empty
-// answer skips it.
-func askAutoRoutingKey(stdin io.Reader, stderr io.Writer) (string, error) {
-	choice, err := runAgentChoiceTUI(stdin, stderr, "Auto-Routing", []string{
-		"Dari picks the model for each request. Needs a Dari API key.",
-	}, []agentChoiceOption{
-		{label: "Skip for Now", description: "Switch models with /model."},
-		{label: "Add a Dari API Key", description: "From app.dari.dev."},
-	})
-	if err != nil || choice == 0 {
-		return "", err
-	}
-	key := ""
-	_, err = runAgentSecretInputTUI(stdin, stderr, "Dari API Key", nil, func(value string) error {
-		key = value
-		return nil
-	})
-	return key, err
+	return gw, nil
 }
 
 // localProviderKeys are the provider API keys the Accounts page saves for a

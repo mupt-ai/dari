@@ -9,9 +9,9 @@ import (
 )
 
 // An agent that routes only on the setup in its own config cannot offer the
-// local model beside its router, so its --local launch runs on the model alone,
-// with a config of its own.
-func (s *localSession) harness(ctx context.Context, path string, l agentLaunch) (agents.Command, error) {
+// local model beside its router, so its --local launch runs on the model
+// alone, with a config of its own that names this computer's gateway.
+func (s *localSession) harness(ctx context.Context, path string, l agentLaunch, gw *gatewayConfig) (agents.Command, error) {
 	cmd := agents.Command{Path: path, Args: l.args, Env: os.Environ()}
 	agent, ok := agentNamed(l.name)
 	if !ok || agent.Local == nil {
@@ -19,8 +19,9 @@ func (s *localSession) harness(ctx context.Context, path string, l agentLaunch) 
 	}
 	output, input := localLimits(l.localModel, s.window)
 	return agent.Local(ctx, cmd, agents.Local{
-		Model:    l.localModel,
-		Endpoint: s.base + "/v1",
+		Model:    l.startPick(),
+		Endpoint: gw.url + "/v1",
+		Key:      gw.key,
 		Window:   s.window,
 		Output:   output,
 		Input:    input,

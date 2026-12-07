@@ -193,9 +193,7 @@ func SignedInToClaudeAI(executable string) bool {
 // StartModel unless the user passed their own --model and, unless they passed
 // their own --settings,
 // adds Dari's status line and lists the router's models in /model.
-// ownKey is a launch whose key is not the hosted routing key `dari setup
-// claude --cli` saves, such as one through this computer's gateway.
-func Configure(command *agents.Command, key, baseURL string, models agents.Models, ownKey bool) error {
+func Configure(command *agents.Command, key, baseURL string, models agents.Models) error {
 	headers := agents.EnvironmentValue(command.Env, customHeadersEnv)
 	env := routingEnvironment(key, baseURL, headers, SignedInToClaudeAI(command.Path), models)
 	command.Env = agents.WithEnvironment(command.Env, env)
@@ -204,7 +202,7 @@ func Configure(command *agents.Command, key, baseURL string, models agents.Model
 		command.Env = agents.WithoutEnvironment(command.Env, subagentModelEnv)
 	}
 	if !agents.ArgsContainFlag(command.Args, "--settings") {
-		if err := injectSettings(command, models, env, ownKey); err != nil {
+		if err := injectSettings(command, models, env); err != nil {
 			return err
 		}
 	}
@@ -253,20 +251,15 @@ func statusLineSettings() (map[string]any, error) {
 
 // injectSettings passes the status line, the model picker, and Dari's hooks:
 // each prompt notes the session in its repository (for `dari git-hook`), and
-// a model switch keeps the pick out of plain `claude`. Where
-// the launcher can hand its process over, they go inline, so no file is left
-// behind. Elsewhere they go in a temporary file: an npm claude.cmd shim does not
-// pass an inline JSON argument through intact.
+// a model switch keeps the pick out of plain `claude`.
 //
-// They carry the launch's router too. `dari setup claude --cli` writes a
-// router and the hosted routing key into Claude Code's own settings, whose
-// env wins over the process environment; without this a launch on another
-// router (--router) would be sent to the one set up. The hosted key is the
-// same for every router, so it stays out of the arguments, which other
-// processes can read. A launch with its own key (ownKey) carries it too, in
-// a temporary file only this user can read, or the saved hosted key would
-// be sent in its place and refused.
-func injectSettings(command *agents.Command, models agents.Models, env map[string]string, ownKey bool) error {
+// They carry the launch's router and key too. `dari setup claude --cli`
+// writes a router and key into Claude Code's own settings, whose env wins
+// over the process environment; without this a launch on another router
+// (--router), or with another gateway's key, would be sent where setup
+// pointed. The key must stay out of the arguments, which other processes can
+// read, so the settings go in a temporary file only this user can read.
+func injectSettings(command *agents.Command, models agents.Models, env map[string]string) error {
 	statusLine, err := statusLineSettings()
 	if err != nil {
 		return err
@@ -279,9 +272,7 @@ func injectSettings(command *agents.Command, models agents.Models, env map[strin
 	// one in Claude Code's own settings.
 	routing := map[string]string{subagentModelEnv: ""}
 	for name, value := range env {
-		if ownKey || (name != "ANTHROPIC_AUTH_TOKEN" && name != "ANTHROPIC_API_KEY" && name != customHeadersEnv) {
-			routing[name] = value
-		}
+		routing[name] = value
 	}
 	hook := []any{map[string]any{"hooks": []any{map[string]any{
 		"type":    "command",
@@ -299,10 +290,6 @@ func injectSettings(command *agents.Command, models agents.Models, env map[strin
 	})
 	if err != nil {
 		return fmt.Errorf("encode Claude status settings: %w", err)
-	}
-	if agents.CanReplaceProcess && !ownKey {
-		command.Args = agents.InsertBeforeDoubleDash(command.Args, []string{"--settings", string(body)})
-		return nil
 	}
 	path, err := writeSettingsFile(body)
 	if err != nil {

@@ -249,10 +249,7 @@ func TestSubscriptionsConnectAndDisconnectWithoutATerminal(t *testing.T) {
 	}))
 	defer computer.Close()
 	original := computerClient
-	computerClient = func(_ context.Context, _ io.Reader, _ io.Writer, needHosted bool) (*api.Client, error) {
-		if needHosted {
-			t.Error("asked for a Dari sign-in")
-		}
+	computerClient = func(context.Context, io.Reader, io.Writer) (*api.Client, error) {
 		return api.New(computer.URL), nil
 	}
 	t.Cleanup(func() { computerClient = original })

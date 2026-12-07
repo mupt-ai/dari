@@ -38,7 +38,7 @@ func newSetupCmd() *cobra.Command {
 		Use:   "setup <agent>",
 		Short: "Choose an agent's router, models, and payment; --cli and --desktop set up the agent run directly",
 		Long: "Choose the router a coding agent uses, its models, and how each is paid for, hosted or on a\n" +
-			"local or self-hosted gateway. Agents are " + strings.Join(agentNames(), ", ") + ".\n\n" +
+			"gateway. Agents are " + strings.Join(agentNames(), ", ") + ".\n\n" +
 			"With no flags it opens the models picker on the agent's router. --router uses another:\n" +
 			"  dari setup claude --router opus-5-5-deepseek-subagents   # a template (`dari router experiments`)\n" +
 			"  dari setup claude --router ./router.yaml                  # a router spec file\n" +
@@ -186,7 +186,7 @@ func gatewayAgentRouter(ctx context.Context, gw *gatewayConfig, launch *agentLau
 	}
 	// Checked before anything is saved on the gateway.
 	if choice.makeDefault && !gw.local {
-		return "", errors.New("--default works on a local gateway; point a self-hosted gateway's agents at <gateway>/<router>")
+		return "", errors.New("--default works on this computer's gateway; point agents on a gateway run elsewhere at <gateway>/<router>")
 	}
 	if err := gw.ensure(ctx, stderr); err != nil {
 		return "", err

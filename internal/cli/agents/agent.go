@@ -43,10 +43,8 @@ type Agent struct {
 	// whose sessions all run in one long-lived gateway reading its own
 	// config: a launch cannot route only itself, so the agent routes through
 	// Dari once `dari setup <name> --cli` has written that config, and a
-	// launch before then is refused rather than run unrouted. ownKey is a
-	// launch whose key is not the hosted routing key setup saves, such as one
-	// through this computer's gateway.
-	Configure func(command *Command, key, baseURL string, models Models, ownKey bool) error
+	// launch before then is refused rather than run unrouted.
+	Configure func(command *Command, key, baseURL string, models Models) error
 	// Prepare finishes a launch that runs a session, after Configure.
 	Prepare func(ctx context.Context, command *Command, args []string, key, baseURL string, models Models) error
 	// StartModel is the model a launch starts on; nil starts on
@@ -132,9 +130,11 @@ type Setup struct {
 
 // Local is a launch on a model served on this computer.
 type Local struct {
+	// Model is the gateway's name for it, dari/model/local/<model>.
 	Model string
-	// Endpoint is the model's OpenAI-compatible API, ending in /v1.
-	Endpoint string
+	// Endpoint is the gateway's OpenAI-compatible API, ending in /v1, which
+	// serves the model, and Key the gateway's key.
+	Endpoint, Key string
 	// Window is the model's context window, and Output the most it writes
 	// in one response.
 	Window, Output int

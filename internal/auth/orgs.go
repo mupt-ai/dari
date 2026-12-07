@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"strings"
 
 	"github.com/mupt-ai/dari/internal/api"
 	"github.com/mupt-ai/dari/internal/state"
@@ -145,63 +144,6 @@ func ReplaceOrgKey(ctx context.Context, apiURL, orgID, rejected string) error {
 	}
 	_, err := ensureStoredOrgKey(ctx, apiURL, orgID, rejected)
 	return err
-}
-
-// ActAs makes this process act as one of the signed-in user's organizations,
-// named by ID or slug, in place of the current one, which stays as it is for
-// every other process. Its managed CLI key is the cached one, or is fetched
-// with the saved login.
-func ActAs(ctx context.Context, apiURL, identifier string) (*state.Organization, error) {
-	if EnvAPIKeyValue() != "" {
-		return nil, ErrNeedsUserLogin
-	}
-	s, err := state.Load()
-	if err != nil {
-		return nil, err
-	}
-	if !api.URLsMatch(s.APIURL, apiURL) {
-		return nil, ErrNotLoggedIn
-	}
-	org, ok := findStoredOrg(s, identifier)
-	if !ok {
-		// An organization joined since the last sync is not saved yet.
-		if s, _, err = ListOrganizations(ctx, apiURL); err != nil {
-			return nil, signInError(err)
-		}
-		if org, ok = findStoredOrg(s, identifier); !ok {
-			return nil, fmt.Errorf("unknown organization %q; list yours with `dari org list`", identifier)
-		}
-	}
-	if org.APIKey == "" {
-		if s, err = ensureStoredOrgKey(ctx, apiURL, org.ID, ""); err != nil {
-			return nil, signInError(err)
-		}
-		org = s.Organizations[org.ID]
-	}
-	state.ActAs(org.ID)
-	return &org, nil
-}
-
-// signInError reports a sign-in that can no longer be refreshed as
-// ErrNotLoggedIn: it has to be made again.
-func signInError(err error) error {
-	if he := api.AsHTTPError(err); he != nil && (he.Status == http.StatusBadRequest || he.Status == http.StatusUnauthorized) {
-		return fmt.Errorf("%w: %s", ErrNotLoggedIn, strings.TrimSpace(he.Detail))
-	}
-	return err
-}
-
-// findStoredOrg matches identifier against a saved org's id or slug.
-func findStoredOrg(s *state.CliState, identifier string) (state.Organization, bool) {
-	if org, ok := s.Organizations[identifier]; ok {
-		return org, true
-	}
-	for _, org := range s.Organizations {
-		if org.Slug == identifier {
-			return org, true
-		}
-	}
-	return state.Organization{}, false
 }
 
 // syncOrganizations reconciles a freshly-fetched org list with the locally

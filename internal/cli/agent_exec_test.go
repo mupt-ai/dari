@@ -68,7 +68,9 @@ func TestLaunchHandsProcessToAgent(t *testing.T) {
 		agent    string
 		replaced bool
 	}{
-		{"claude", true},
+		// Claude Code carries its key in a settings file only this user can
+		// read, which the launcher stays to remove.
+		{"claude", false},
 		{"pi", true},
 		{"opencode", true},
 		// With its status bridge off, Codex has nothing for the launcher to

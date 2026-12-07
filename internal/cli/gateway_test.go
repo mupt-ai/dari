@@ -18,7 +18,6 @@ import (
 
 	"github.com/mupt-ai/dari/internal/cli/agents"
 	"github.com/mupt-ai/dari/internal/cli/agents/claude"
-	"github.com/mupt-ai/dari/internal/gateway"
 )
 
 const gatewayTestKey = "gw_test_key"
@@ -414,33 +413,6 @@ for arg in "$@"; do printf 'ARG %s\n' "$arg" >> "` + record + `"; done
 	}
 	if after, err := os.ReadFile(config); err != nil || string(after) != string(data) {
 		t.Fatalf("launch changed Hermes's config: %v", err)
-	}
-}
-
-// A self-hosted gateway chosen in `dari gateway setup` routes launches just
-// as DARI_GATEWAY_URL does.
-func TestSavedSelfHostedGatewayRoutesLaunches(t *testing.T) {
-	gw := httptest.NewServer(requireGatewayKey(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(gatewayCatalog))
-	})))
-	defer gw.Close()
-
-	hostedAPIMustNotBeCalled(t)
-	setGatewayEnv(t, "")
-	t.Setenv("DARI_GATEWAY_KEY", "")
-	if err := gateway.Save(gateway.Settings{Mode: gateway.ModeSelfHosted, URL: gw.URL, Key: gatewayTestKey}); err != nil {
-		t.Fatal(err)
-	}
-	record := fakeAgentExecutable(t, "claude")
-
-	var stderr strings.Builder
-	code := runAgentLaunch(context.Background(), agentLaunch{name: "claude", args: []string{"hello"}}, strings.NewReader(""), io.Discard, &stderr)
-	if code != 0 {
-		t.Fatalf("exit %d, stderr %q", code, stderr.String())
-	}
-	env, _ := readLaunchRecord(t, record)
-	if env["ANTHROPIC_BASE_URL"] != gw.URL || env["ANTHROPIC_AUTH_TOKEN"] != gatewayTestKey {
-		t.Errorf("Claude env = %q, %q", env["ANTHROPIC_BASE_URL"], env["ANTHROPIC_AUTH_TOKEN"])
 	}
 }
 
@@ -849,5 +821,35 @@ func TestLoginItemExitsWhenItsCLIIsReplaced(t *testing.T) {
 	}
 	if starts != 2 {
 		t.Fatalf("starts = %d, want none after the replacement", starts)
+	}
+}
+
+// First uses that race each want this computer's gateway key; they must all
+// end up with the one that was saved.
+func TestComputerGatewayKeyIsMintedOnce(t *testing.T) {
+	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
+	keys := make([]string, 8)
+	var wg sync.WaitGroup
+	for i := range keys {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			gw, err := computerGatewayConfig()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			keys[i] = gw.key
+		}()
+	}
+	wg.Wait()
+	saved, err := computerGatewayConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range keys {
+		if key == "" || key != saved.key {
+			t.Fatalf("keys = %v, saved = %q", keys, saved.key)
+		}
 	}
 }

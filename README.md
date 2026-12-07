@@ -34,7 +34,7 @@ dari claude
 # Or: dari codex, dari opencode, dari pi, dari agy
 ```
 
-The first launch asks where requests go, signs you in if needed, and offers to connect a coding-agent subscription. Hosted Dari is the default and needs no server setup. Grok Build, OpenClaw, and Hermes Agent use [saved setup](#use-your-agent) instead.
+The first launch signs you in if you choose to, and offers to connect a coding-agent subscription. Every launch goes through a gateway on this computer, so no server setup is needed. Grok Build, OpenClaw, and Hermes Agent use [saved setup](#use-your-agent) instead.
 
 With automatic routing, Dari chooses a model and reasoning level for each request. To choose yourself, use the agent's `/model` command.
 
@@ -49,13 +49,7 @@ dari codex exec "Fix the failing tests"
 
 The agent must be on `PATH`, or set `DARI_<AGENT>_PATH`. Supported status lines show the serving model, thinking level, and lease turns left (turns before the routing choice is reconsidered).
 
-**Another organization.** `--org <slug or ID>` runs one launch in another of your organizations; `dari org switch` changes the default for every command. Without `--router` the launch uses that organization's router for the agent:
-
-```bash
-dari codex --org acme --router rtr_123 exec "Fix the failing tests"
-```
-
-`--org` uses your browser sign-in on hosted Dari, so it does not go with `DARI_API_KEY`, `DARI_ROUTING_API_KEY`, a gateway, or `--default`. Grok Build, OpenClaw, and Hermes Agent route on their own setup, so they do not take it.
+**Another organization.** A launch runs in your current organization, which `dari org switch` changes for every command, and every launch goes through this computer's gateway, which is connected to that organization.
 
 **Running the agent without `dari`.** A launch routes only its own session and leaves the agent's config alone. To route the agent every time, write Dari into its own config:
 
@@ -64,7 +58,7 @@ dari setup claude --cli      # also: codex, pi, opencode, agy
 dari setup claude --remove   # undo it and restore what was there
 ```
 
-Setup follows `dari gateway setup` between routing modes and keeps your last `/model` choice while that model remains available; rerun it after changing the router's models. Codex 0.156 or newer reads its `/model` list from the router and keeps it current (`dari setup codex --refresh` updates it at once). Plain `claude` starts the gateway when a session opens, and on macOS setup also starts it at login; elsewhere, run `dari gateway start` after a restart.
+Setup keeps your last `/model` choice while that model remains available; rerun it after changing the router's models. Codex 0.156 or newer reads its `/model` list from the router and keeps it current (`dari setup codex --refresh` updates it at once). Plain `claude` starts the gateway when a session opens, and on macOS setup also starts it at login; elsewhere, run `dari gateway start` after a restart.
 
 - **Desktop apps:** `dari setup claude --desktop` configures the Claude app, or pass `--cli --desktop` for both. The Codex app shares `codex`'s config, so either flag sets up both. `dari setup agy --cli` also covers the Antigravity app, through a one-line addition to your shell profile.
 - **Grok Build:** run `dari setup grok --cli`, then `grok` or `dari grok`. It adds one Dari model to `~/.grok/config.toml` (or `$GROK_HOME/config.toml`); `--router <router>` changes the saved router. The desktop Agents Window is not configured.
@@ -89,18 +83,19 @@ dari accounts subscription connect codex         # repeat for another ChatGPT ac
 dari accounts subscription list
 ```
 
-## Choose Where Requests Go
+## Where Requests Go
 
-Hosted Dari is the default. You can also run fully locally, or connect to a gateway your team hosts:
+Every launch goes through a gateway on this computer; no server setup is required. Signed in with `dari auth login`, it serves your plans here and hands the rest to Dari. Signed out, it calls providers directly with the plans and keys you connect with `dari accounts`, and nothing reaches Dari. Check it with:
 
 ```bash
-dari gateway setup
 dari gateway status
 ```
 
-Switching modes updates agents already configured with Dari. Accounts stay with the mode in which you connected them. Activity, per-request costs, and usage analytics exist only in hosted mode; local and self-hosted requests are not recorded there. A local gateway uses credentials saved through `dari accounts`, not keys exported in your shell, and automatic routing in local mode needs a Dari API key.
+To use a gateway your team hosts instead, set `DARI_GATEWAY_URL` and `DARI_GATEWAY_KEY`.
 
-See the [gateway quickstart](https://docs.dari.dev/gateway/quickstart) and the [self-hosting guide](https://docs.dari.dev/gateway/self-hosting).
+Activity, per-request costs, and usage analytics need a sign-in. Requests through your own gateway do not go through hosted Dari and are not recorded there.
+
+See the [gateway quickstart](https://docs.dari.dev/gateway/quickstart) for running a gateway yourself and the [self-hosting guide](https://docs.dari.dev/gateway/self-hosting) for running your own server. Signed out, the gateway uses credentials saved through `dari accounts`, not provider keys exported in your shell. Automatic routing while signed out requires a Dari API key.
 
 ## Run Models Locally
 

@@ -37,7 +37,7 @@ func TestMain(m *testing.M) {
 	installLoginItem = func(string) (bool, error) { return false, nil }
 	removeLoginItem = func() (bool, error) { return false, nil }
 	loadLoginItem = func() error { return nil }
-	computerClient = func(context.Context, io.Reader, io.Writer, bool) (*api.Client, error) {
+	computerClient = func(context.Context, io.Reader, io.Writer) (*api.Client, error) {
 		return nil, errors.New("tests never start this computer's gateway")
 	}
 	code := m.Run()

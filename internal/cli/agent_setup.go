@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mupt-ai/dari/internal/auth"
 	"github.com/mupt-ai/dari/internal/cli/agents"
 	"github.com/mupt-ai/dari/internal/cli/agents/codex"
 	"github.com/mupt-ai/dari/internal/gateway"
@@ -171,35 +170,6 @@ func syncAgentSetup(ctx context.Context, name, key, baseURL string, models agent
 	syncLoginItem(ctx, stderr)
 }
 
-// moveAgentSetups rewrites every set-up agent's own config for the current
-// routing, so `claude`, `codex`, the desktop apps, OpenClaw, and Hermes follow
-// a mode switch at once instead of on their next `dari <agent>` launch. An
-// agent that cannot move is named with how to finish it; the others still move.
-func moveAgentSetups(ctx context.Context, stdin io.Reader, stderr io.Writer) {
-	agentNames := setUpAgents(ctx)
-	if len(agentNames) == 0 {
-		return
-	}
-	// Hosted routing needs a sign-in, which a switch must not start on its own.
-	if gw, err := currentGateway(); err != nil || (gw == nil && !signedIn()) {
-		agentStep(stderr, fmt.Sprintf("Set up agents (%s) still route the old way; sign in with `dari auth login`, then run `dari gateway setup --mode hosted` again to move them", strings.Join(agentNames, ", ")))
-		return
-	}
-	for _, name := range agentNames {
-		// Claude Code and the Claude app are set up apart; each moves only if set up.
-		cli, desktop := agentSetUp(ctx, name)
-		agent, _ := agentNamed(name)
-		target, applies := agentSetupTarget(agent, cli, desktop)
-		if err := moveAgentSetup(ctx, name, cli, desktop, stdin, stderr); err != nil {
-			command := agentLaunch{name: name, setupCLI: cli, setupDesktop: desktop}.setupCommand()
-			agentPrintln(stderr, fmt.Sprintf("%s still routes the old way (%v); run `%s`", capitalized(target), err, command))
-			continue
-		}
-		agentStep(stderr, capitalized(target)+" moved; "+applies)
-	}
-	syncLoginItem(ctx, stderr)
-}
-
 // The login item's install and removal. Tests replace them so none touches
 // this computer's login items.
 var (
@@ -209,8 +179,9 @@ var (
 
 // syncLoginItem keeps this computer's gateway running while an agent set up
 // to run directly routes through it or the computer is paired to Dari Link,
-// and stops that once neither holds: after a removal, or a switch to a self-hosted gateway, which runs
-// elsewhere. A set-up agent has no launcher to start the gateway.
+// and stops that once neither holds: after a removal, or with DARI_GATEWAY_URL
+// pointing at a gateway that runs elsewhere. A set-up agent has no launcher to
+// start the gateway.
 func syncLoginItem(ctx context.Context, stderr io.Writer) {
 	selfHosted, err := selfHostedGateway()
 	if err != nil {
@@ -240,77 +211,6 @@ func syncLoginItem(ctx context.Context, stderr io.Writer) {
 func linkPaired() bool {
 	settings, _, err := gateway.Load()
 	return err == nil && settings.LinkDeviceToken != ""
-}
-
-func moveAgentSetup(ctx context.Context, name string, cli, desktop bool, stdin io.Reader, stderr io.Writer) error {
-	key, baseURL, models, err := existingAgentRouting(ctx, name, stdin, stderr)
-	if err != nil {
-		return err
-	}
-	// Keep the user's last model pick, as a launch does.
-	models.Saved = savedAgentModel(name)
-	return writeAgentSetup(ctx, name, cli, desktop, key, baseURL, models)
-}
-
-// existingAgentRouting is where an agent routes in the current mode, found
-// without onboarding: a switch rewrites configs and never opens a model
-// picker or creates a router. An agent with no hosted router yet is named
-// with how to set it up.
-func existingAgentRouting(ctx context.Context, name string, stdin io.Reader, stderr io.Writer) (string, string, agents.Models, error) {
-	gw, err := currentGateway()
-	if err != nil {
-		return "", "", agents.Models{}, err
-	}
-	if gw != nil {
-		if err := gw.ensure(ctx, stderr); err != nil {
-			return "", "", agents.Models{}, err
-		}
-		models, err := routerModels(ctx, gw.url, gw.key, name)
-		return gw.key, gw.url, models, err
-	}
-	access, err := resolveAgentRoutingAccess(ctx, stdin, stderr)
-	if err != nil {
-		return "", "", agents.Models{}, err
-	}
-	client, err := auth.OrgKeyClient(access.apiURL)
-	if err != nil {
-		return "", "", agents.Models{}, err
-	}
-	routers, err := listAgentRouters(ctx, client)
-	if err != nil {
-		return "", "", agents.Models{}, err
-	}
-	setup := agentSetups[name]
-	router, ok := setup.assignedAgentRouter(routers)
-	if !ok && setup.ownsRouter() {
-		// Launch decides between the agent's own routers the same way: its own
-		// provider's subscription connected uses the subscription router even
-		// over an earlier opt-out; otherwise an opt-out keeps the managed one.
-		optedOut, err := agentSubscriptionOptedOut(ctx, client, name)
-		if err != nil {
-			return "", "", agents.Models{}, err
-		}
-		subscribed, err := connectedAgentSubscriptions(ctx, client, setup.subscriptions)
-		if err != nil {
-			return "", "", agents.Models{}, err
-		}
-		ownConnected := slices.Contains(subscribed, setup.subscriptions[0])
-		clientKey, _ := setup.ownRouter(ownConnected || (!optedOut && len(subscribed) > 0))
-		router, ok = findAgentRouter(routers, func(router agentRouter) bool { return router.ClientKey == clientKey })
-	}
-	if !ok && !setup.ownsRouter() {
-		router, ok = findAgentRouter(routers, func(router agentRouter) bool { return router.IsDefault })
-	}
-	if !ok || len(router.EnabledModels) == 0 {
-		return "", "", agents.Models{}, errors.New("it has no hosted router yet")
-	}
-	// Through this computer's gateway, as a launch and `dari setup` route.
-	key, url, err := onComputerRouting(ctx, access.key, agentRoutingBaseURL(router.ID), stderr)
-	if err != nil {
-		return "", "", agents.Models{}, err
-	}
-	models, err := routerModels(ctx, url, key, name)
-	return key, url, models, err
 }
 
 // codexBackgroundRestartNote is for a Codex whose setup moved from a copy of

@@ -1,5 +1,5 @@
-import { agentSuite } from "./suite.ts";
-import { CHATGPT_PLAN_TOKEN, ON_PLAN_GPT } from "./stack.ts";
+import { agentSuite } from "../lib/suite.ts";
+import { CHATGPT_PLAN_TOKEN, ON_PLAN_GPT } from "../lib/stack.ts";
 
 // Muse runs a goal reminder alongside its normal turn.
 agentSuite({
@@ -17,7 +17,7 @@ agentSuite({
     keeps: ['"model": "muse-spark-1.3"'],
     steps: (model) => [
       { after: "trust this workspace", type: "\r" },
-      { after: "Voice input", type: ["/model", "\r"] },
+      { after: "Auto-review", type: ["/model", "\r"] },
       {
         after: "Choose model",
         // The list is one model a row, the row the cursor is on marked.

@@ -335,3 +335,32 @@ func TestClaudeModelSwitchKeepsThePickOutOfClaudeSettings(t *testing.T) {
 		t.Fatalf("SavedModel = %q after Default", got)
 	}
 }
+
+// Claude Code runs its model-switch hook before it saves the pick, so the pick
+// is still in its settings when the session ends, and the end moves it.
+func TestClaudeSessionEndMovesAPickTheSwitchHookMissed(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	path := filepath.Join(dir, "settings.json")
+	if err := os.WriteFile(path, []byte(`{"model":"sonnet"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	claude.SavedModel(path) // a launch
+	if err := os.WriteFile(path, []byte(`{"model":"dari/routing"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	input := `{"session_id":"s1","cwd":"/nowhere","hook_event_name":"SessionEnd","reason":"prompt_input_exit"}`
+	if err := claudeHook(context.Background(), strings.NewReader(input), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"sonnet"`) || strings.Contains(string(body), "dari/") {
+		t.Fatalf("settings after the session = %s; want the user's own default", body)
+	}
+	if got := claude.SavedModel(path); got != "dari/routing" {
+		t.Fatalf("SavedModel = %q", got)
+	}
+}

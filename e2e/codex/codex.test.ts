@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { DONE } from "./model.ts";
-import { agentSuite, expectAnswer } from "./suite.ts";
-import { launch, CHATGPT_PLAN_TOKEN, ON_PLAN_GPT } from "./stack.ts";
+import { DONE } from "../lib/model.ts";
+import { agentSuite, expectAnswer } from "../lib/suite.ts";
+import { launch, CHATGPT_PLAN_TOKEN, DARI_OPENAI_KEY, ON_DARI_GPT, ON_PLAN_GPT } from "../lib/stack.ts";
 
 agentSuite({
   agent: "codex",
@@ -15,7 +15,7 @@ agentSuite({
     "danger-full-access",
     // Codex asks for OpenAI's hosted web search on every turn, and only an
     // OpenAI model can serve a turn that does. Without the tool the selector
-    // may send the turn to Claude too. (failover.test.ts keeps it on.)
+    // may send the turn to Claude too. (The usage-limit test keeps it on.)
     ...(servedBy === "dari" ? ["-c", 'web_search="disabled"'] : []),
     prompt,
   ],
@@ -32,6 +32,8 @@ agentSuite({
       { after: "Model changed", type: ["/quit", "\r"] },
     ],
   },
+  atLimit: { plan: "ChatGPT", dariKey: DARI_OPENAI_KEY },
+  private: { model: ON_DARI_GPT, reachesTool: true },
 });
 
 test("codex auto-compacts between tool calls in the same session", async () => {

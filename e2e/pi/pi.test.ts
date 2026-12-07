@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { DONE } from "./model.ts";
-import { agentSuite, expectAnswer } from "./suite.ts";
-import { launch, CHATGPT_PLAN_TOKEN, ON_PLAN_GPT } from "./stack.ts";
+import { DONE } from "../lib/model.ts";
+import { agentSuite, expectAnswer } from "../lib/suite.ts";
+import { launch, CHATGPT_PLAN_TOKEN, ON_DARI_GPT, ON_PLAN_GPT } from "../lib/stack.ts";
 
 // Pi has no subagents.
 agentSuite({
@@ -20,6 +20,7 @@ agentSuite({
       { after: "Default model", type: "\x04" },
     ],
   },
+  private: { model: ON_DARI_GPT, reachesTool: true },
 });
 
 test("pi records its web search separately from the turn that called it", async () => {

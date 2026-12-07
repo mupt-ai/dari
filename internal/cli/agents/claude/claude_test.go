@@ -47,6 +47,9 @@ func TestBuildClaudeAgentCommandPassesStatusLineInline(t *testing.T) {
 			PostModelSwitch []struct {
 				Hooks []struct{ Command string } `json:"hooks"`
 			} `json:"PostModelSwitch"`
+			SessionEnd []struct {
+				Hooks []struct{ Command string } `json:"hooks"`
+			} `json:"SessionEnd"`
 		} `json:"hooks"`
 		Env map[string]string `json:"env"`
 	}
@@ -66,6 +69,12 @@ func TestBuildClaudeAgentCommandPassesStatusLineInline(t *testing.T) {
 	if switched := settings.Hooks.PostModelSwitch; len(switched) != 1 || len(switched[0].Hooks) != 1 ||
 		!strings.HasSuffix(switched[0].Hooks[0].Command, " agent-hook --claude") {
 		t.Fatalf("PostModelSwitch hooks = %+v", switched)
+	}
+	// Claude Code runs that hook before it saves the pick, so a session's end
+	// moves it too.
+	if ended := settings.Hooks.SessionEnd; len(ended) != 1 || len(ended[0].Hooks) != 1 ||
+		!strings.HasSuffix(ended[0].Hooks[0].Command, " agent-hook --claude") {
+		t.Fatalf("SessionEnd hooks = %+v", ended)
 	}
 	if settings.StatusLine.Type != "command" {
 		t.Fatalf("statusLine.type = %q", settings.StatusLine.Type)

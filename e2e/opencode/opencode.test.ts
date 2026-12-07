@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 
-import { DONE } from "./model.ts";
-import { agentSuite, expectAnswer } from "./suite.ts";
-import { CHATGPT_PLAN_TOKEN, launch, ON_PLAN_GPT } from "./stack.ts";
+import { DONE } from "../lib/model.ts";
+import { agentSuite, expectAnswer } from "../lib/suite.ts";
+import { CHATGPT_PLAN_TOKEN, launch, ON_DARI_GPT, ON_PLAN_GPT } from "../lib/stack.ts";
 
 agentSuite({
   agent: "opencode",
@@ -12,6 +12,7 @@ agentSuite({
   auxiliaryType: "title",
   onPlan: { model: ON_PLAN_GPT, token: CHATGPT_PLAN_TOKEN },
   subagentType: "general",
+  private: { model: ON_DARI_GPT, reachesTool: false },
 });
 
 // OpenCode does not mark its requests; the plugin `dari opencode` installs does.

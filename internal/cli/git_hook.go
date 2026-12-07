@@ -273,7 +273,7 @@ func claudeHook(ctx context.Context, input io.Reader, now time.Time) error {
 	if hook.Event == "SessionStart" {
 		return startComputerGateway(ctx)
 	}
-	if hook.Event == "PostModelSwitch" {
+	if hook.Event == "PostModelSwitch" || hook.Event == "SessionEnd" {
 		settings, err := claude.SettingsPath()
 		if err != nil {
 			return err

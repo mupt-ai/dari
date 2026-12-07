@@ -1,8 +1,8 @@
 import { test, expect } from "bun:test";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
-import { agentSuite } from "./suite.ts";
-import { launch, CLAUDE_PLAN_TOKEN, ON_PLAN_CLAUDE } from "./stack.ts";
+import { agentSuite } from "../lib/suite.ts";
+import { launch, CLAUDE_PLAN_TOKEN, DARI_ANTHROPIC_KEY, ON_DARI_CLAUDE, ON_PLAN_CLAUDE } from "../lib/stack.ts";
 
 agentSuite({
   agent: "claude",
@@ -27,6 +27,8 @@ agentSuite({
       { after: "Set model", type: ["/exit", "\r"] },
     ],
   },
+  atLimit: { plan: "Claude Code", dariKey: DARI_ANTHROPIC_KEY },
+  private: { model: ON_DARI_CLAUDE, reachesTool: true },
 });
 
 test("claude's /compact is a separate Activity step in the resumed session", async () => {

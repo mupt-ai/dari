@@ -293,7 +293,9 @@ func injectSettings(command *agents.Command, models agents.Models, env map[strin
 		// Replace Claude Code's built-in lineup: only the router's models appear.
 		"modelPicker": map[string]any{"options": pickerOptions(models), "replaceBuiltInOptions": true},
 		// A /model pick moves out of Claude Code's own settings (SavedModel).
-		"hooks": map[string]any{"UserPromptSubmit": hook, "PostModelSwitch": hook},
+		// Claude Code runs the model-switch hook before it saves the pick, so
+		// the session ending is where the pick is certain to be there.
+		"hooks": map[string]any{"UserPromptSubmit": hook, "PostModelSwitch": hook, "SessionEnd": hook},
 	})
 	if err != nil {
 		return fmt.Errorf("encode Claude status settings: %w", err)

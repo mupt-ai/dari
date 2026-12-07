@@ -1,5 +1,5 @@
-import { agentSuite } from "./suite.ts";
-import { CHATGPT_PLAN_TOKEN, ON_PLAN_GPT } from "./stack.ts";
+import { agentSuite } from "../lib/suite.ts";
+import { CHATGPT_PLAN_TOKEN, ON_DARI_GPT, ON_PLAN_GPT } from "../lib/stack.ts";
 
 // `--dangerously-skip-permissions` runs the scripted model's `echo` without asking.
 agentSuite({
@@ -8,4 +8,5 @@ agentSuite({
   args: (prompt) => ["--dangerously-skip-permissions", "-p", prompt],
   subagentType: "research",
   onPlan: { model: ON_PLAN_GPT, token: CHATGPT_PLAN_TOKEN },
+  private: { model: ON_DARI_GPT, reachesTool: true, args: (prompt) => ["-p", prompt] },
 });

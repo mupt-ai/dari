@@ -33,8 +33,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { secretBoxFromEnv } from "../packages/gateway/src/self_host/secret_box.ts";
-import { SubscriptionStore } from "../packages/gateway/src/self_host/subscriptions/index.ts";
+import { secretBoxFromEnv } from "../../packages/gateway/src/self_host/secret_box.ts";
+import { SubscriptionStore } from "../../packages/gateway/src/self_host/subscriptions/index.ts";
 import { startModel, type ModelCall } from "./model.ts";
 
 // Served by the Claude Code plan on this computer (to Claude Code only), and
@@ -62,7 +62,7 @@ export const ROLE_PROMPTS = { main: "E2E_MAIN_ROLE_PROMPT", subagent: "E2E_SUBAG
 
 const GATEWAY_KEY = "e2e-gateway-key";
 const DARI_KEY = "dari_e2e_user_key";
-const ROOT = join(import.meta.dir, "..");
+const ROOT = join(import.meta.dir, "..", "..");
 const GATEWAY_MAIN = join(ROOT, "packages/gateway/src/self_host/main.ts");
 
 export type Agent = "claude" | "codex" | "opencode" | "pi" | "muse" | "agy" | "hermes" | "openclaw" | "grok";

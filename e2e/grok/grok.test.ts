@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { DONE } from "./model.ts";
-import { DARI_ANTHROPIC_KEY, launch, ON_PLAN_CLAUDE } from "./stack.ts";
+import { DONE } from "../lib/model.ts";
+import { DARI_ANTHROPIC_KEY, launch, ON_PLAN_CLAUDE } from "../lib/stack.ts";
 
 test("Grok Build routes through saved CLI setup", async () => {
   const result = await launch("grok", ["-p", "Say hello"], { model: ON_PLAN_CLAUDE, setUp: true });

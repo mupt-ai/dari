@@ -48,6 +48,16 @@ export type AgentSpec = {
     seed?: (home: string) => Record<string, string>;
     steps(model: string): Step[];
   };
+  // The agent keeps working when its plan is at its usage limit: hosted Dari
+  // serves the same model with this key. Absent when the agent has no plan
+  // that can run out.
+  atLimit?: { plan: string; dariKey: string };
+  // The agent runs under `--private`, on the local engine. `reachesTool` is
+  // false for an agent that starts its turn before its MCP servers connect
+  // (`opencode run`), which cannot reach the tool there.
+  // `args` replaces `args(prompt)` for an agent whose permission flag would
+  // let it approve leaving private mode itself (agy).
+  private?: { model: string; reachesTool: boolean; args?: (prompt: string) => string[] };
 };
 
 const TIMEOUT_MS = 180_000;
@@ -109,6 +119,45 @@ export function agentSuite(spec: AgentSpec): void {
       expect(parent?.session).toBeTruthy();
       expect(child?.agentId).toBeTruthy();
       expect(child?.session).toBe(parent?.session);
+    }, TIMEOUT_MS);
+  }
+
+  if (spec.atLimit) {
+    const { plan, dariKey } = spec.atLimit;
+    // A plan at its usage limit must not stop the agent: hosted Dari serves
+    // the same model, and the agent never sees the refusal.
+    test.concurrent(`hosted Dari serves ${spec.agent} when this computer's ${plan} plan is at its limit`, async () => {
+      const session = await launch(spec.agent, spec.args("e2e:tool", "computer"), { model: spec.onPlan.model, plansAtLimit: true });
+      expectAnswer(session, `${DONE} ${TOOL_OUTPUT}`);
+      const refused = session.calls.filter((call) => call.step === "refused");
+      // Once refused, the plan is held until it resets: it is not asked again.
+      expect(refused.map((call) => call.token)).toEqual([spec.onPlan.token]);
+      const turn = session.calls.filter((call) => call.step === "shell" || call.step === "answer");
+      expect(turn.map((call) => call.token)).toEqual([dariKey, dariKey]);
+      // Codex's turn asks for OpenAI's hosted web search; Dari is sent it too.
+      const hostedTools = (turn[0]!.body.tools as Array<{ type?: string }>).filter((tool) => tool.type?.startsWith("web_search"));
+      expect(hostedTools).toHaveLength(spec.agent === "codex" ? 1 : 0);
+      const steps = session.activity.filter((step) => step.model === spec.onPlan.model && step.requestClass === "main");
+      expect(steps.map((step) => step.servedBy)).toEqual(["dari", "dari"]);
+    }, TIMEOUT_MS);
+  }
+
+  if (spec.private) {
+    const { model, reachesTool } = spec.private;
+    const args = spec.private.args ?? ((prompt: string) => spec.args(prompt, "computer"));
+    // `dari <agent> --private`: the session runs on the local engine whatever
+    // its router would pick, nothing reaches hosted Dari or Activity, and the
+    // agent can ask to leave private mode. A run with no one to ask stays private.
+    test(`${spec.agent} --private stays on this computer, and asks before it leaves`, async () => {
+      const session = await launch(spec.agent, ["--private", ...args("e2e:private")], { model });
+      expect(session.exitCode, session.stderr).toBe(0);
+      // The agent had the tool and called it.
+      if (reachesTool) expect(session.calls.some((call) => call.reply.type === "tool")).toBe(true);
+      // Every call the agent made, the engine served, before and after.
+      expect(session.calls.length).toBeGreaterThan(0);
+      expect(session.calls.filter((call) => call.api !== "openai_chat")).toEqual([]);
+      expect(session.dariRequests).toEqual([]);
+      expect(session.activity).toEqual([]);
     }, TIMEOUT_MS);
   }
 

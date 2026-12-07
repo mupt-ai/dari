@@ -1,9 +1,11 @@
+import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { CanonicalModel } from "../models/canonical.js";
+import { writeRouterSpecs } from "./routers_test_support.js";
 
 // End to end through the gateway entrypoint, the real runtime, and Pi's
 // OpenAI-compatible client, against a local stand-in for an
@@ -48,17 +50,14 @@ beforeAll(async () => {
   });
   dir = mkdtempSync(join(tmpdir(), "dari-gateway-"));
   configPath = join(dir, "dari-gateway.yaml");
+  writeRouterSpecs(join(dir, "routers"), {
+    default: {
+      models: [{ id: "local/model-a", thinking: ["off"] }, { id: "local/model-b", thinking: ["off"] }],
+      routing: { retries: 0 },
+    },
+    solo: { models: ["local/model-b"] },
+  });
   writeFileSync(configPath, `
-routers:
-  default:
-    models:
-      - id: local/model-a
-        thinking: [off]
-      - id: local/model-b
-        thinking: [off]
-    retries: 0
-  solo:
-    models: [local/model-b]
 providers:
   local:
     baseUrl: http://127.0.0.1:${upstream.port}/v1
@@ -241,9 +240,8 @@ test("a provider key the provider rejects stops the gateway from starting", asyn
   expect(stderr).not.toContain("revoked");
 });
 
-// `dari gateway models` saves lists through this API. A saved list is served
-// at once in place of the config file's, and removing it serves the file's
-// again.
+// The CLI's model picker saves lists through this API, each as its router's
+// spec, served at once; removing the saved spec serves the spec file again.
 test("model lists saved through the API are served until they are removed", async () => {
   const lists = (path: string, method = "GET", models?: unknown) =>
     fetch(`${baseUrl}${path}`, {
@@ -296,10 +294,12 @@ test("model lists saved through the API are served until they are removed", asyn
     expect(unauthorized.status).toBe(401);
     expect(await offered()).toEqual(["dari/model/local/model-c"]);
     expect(await offered("codex")).toEqual(["dari/model/local/model-b"]);
+    // An agent's own list can be dropped again.
+    expect(await (await lists("/v1/router/models/codex", "DELETE")).json())
+      .toEqual({ ...configured, models: [{ id: "local/model-c", thinking: ["off"] }] });
+    expect(await offered("codex")).toEqual(["dari/model/local/model-c"]);
   } finally {
-    for (const path of ["/v1/router/models", "/v1/router/models/codex", "/solo/v1/router/models"]) {
-      await lists(path, "DELETE");
-    }
+    for (const id of ["default", "solo"]) await lists(`/v1/routers/${id}`, "DELETE");
   }
   expect(await (await lists("/v1/router/models")).json()).toEqual(configured);
   expect(await offered("codex")).toEqual(["dari/model/local/model-a", "dari/model/local/model-b"]);
@@ -325,7 +325,7 @@ payment: { allow: [key] }
 hosted: { speculative_routing: true }
 `;
   expect(await (await routers()).json()).toEqual({
-    routers: [{ id: "default", name: "default", source: "config" }, { id: "solo", name: "solo", source: "config" }],
+    routers: [{ id: "default", name: "default", source: "file" }, { id: "solo", name: "solo", source: "file" }],
   });
 
   try {
@@ -334,9 +334,9 @@ hosted: { speculative_routing: true }
     expect(await saved.json()).toEqual({ id: "deepseek", name: "DeepSeek on Go" });
     expect(await (await routers()).json()).toEqual({
       routers: [
-        { id: "default", name: "default", source: "config" },
-        { id: "solo", name: "solo", source: "config" },
+        { id: "default", name: "default", source: "file" },
         { id: "deepseek", name: "DeepSeek on Go", source: "saved" },
+        { id: "solo", name: "solo", source: "file" },
       ],
     });
     const read = await routers("/deepseek");
@@ -357,16 +357,7 @@ hosted: { speculative_routing: true }
     expect(served.headers.get("x-dari-selected-model")).toBe("deepseek-ai/DeepSeek-V4.1-Flash-1017");
     await served.text();
     expect(upstreamCalls).toEqual([{ model: "deepseek-v4.1-flash", authorization: "Bearer local-secret", stream: true }]);
-    // Its models change with the spec, not the model-list API.
-    expect((await fetch(`${baseUrl}/deepseek/v1/router/models`, { headers: authorized() })).status).toBe(200);
-    const listPut = await fetch(`${baseUrl}/deepseek/v1/router/models`, {
-      method: "PUT",
-      headers: authorized(),
-      body: JSON.stringify({ models: ["local/model-a"] }),
-    });
-    expect(listPut.status).toBe(400);
-
-    // A spec in place of a config file router, sent as JSON.
+    // A spec in place of a spec file's router, sent as JSON.
     const replaced = await routers("/solo", "PUT", { spec: { name: "Solo Spec", models: ["local/model-a"] } });
     expect(replaced.status).toBe(200);
     expect(await routers("/solo").then((response) => response.text())).toBe("name: Solo Spec\nmodels:\n  - local/model-a\n");
@@ -388,7 +379,7 @@ hosted: { speculative_routing: true }
     const rules = await routers("/bad", "PUT", { spec_yaml: "name: Bad\nmodels: [local/model-a]\nrouting: { rules: [{ when: x }] }" });
     expect((await rules.json() as { error: { message: string } }).error.message).toContain("routing.rules runs only on hosted Dari");
     expect((await routers("/bad")).status).toBe(404);
-    // Config file routers are edited in the file.
+    // Spec file routers are edited in the file.
     expect((await routers("/default", "DELETE")).status).toBe(400);
     expect((await routers("/missing", "DELETE")).status).toBe(404);
     const unauthorized = await fetch(`${baseUrl}/v1/routers/deepseek`, {
@@ -403,10 +394,51 @@ hosted: { speculative_routing: true }
   }
   expect((await routers("/deepseek")).status).toBe(404);
   expect((await fetch(`${baseUrl}/deepseek/v1/models`, { headers: authorized() })).status).toBe(404);
-  // The config file's router serves again, and reads back as a spec.
-  expect(await (await routers("/solo")).text()).toBe(
-    "name: solo\nreset_min_hours: 24\nmodels:\n  - local/model-b\nrouting:\n  session_pinning: false\n  retries: 1\npayment:\n  allow:\n    - subscription\n    - key\nnative_compaction: false\n",
-  );
+  // The spec file's router serves again, as written.
+  expect(await (await routers("/solo")).text()).toBe("name: solo\nmodels:\n  - local/model-b\n");
+});
+
+// A ZDR router treats every request as private: served as usual, marked
+// private, and never recorded in Activity.
+test("a ZDR router's requests leave no Activity row", async () => {
+  const send = (routerId: string) => fetch(`${baseUrl}/${routerId}/v1/chat/completions`, {
+    method: "POST",
+    headers: authorized(),
+    body: JSON.stringify({ model: "dari/routing", messages: [{ role: "user", content: "hello" }] }),
+  });
+  const rows = (routerId: string) => {
+    const db = new Database(join(dir, "gateway.db"), { readonly: true });
+    try {
+      return db.query<{ n: number }, [string]>("select count(*) as n from routing_requests where router_id = ?").get(routerId)!.n;
+    } finally {
+      db.close();
+    }
+  };
+  const saved = await fetch(`${baseUrl}/v1/routers/zdr`, {
+    method: "PUT",
+    headers: authorized(),
+    body: JSON.stringify({ spec: { name: "ZDR", models: ["local/model-a"], zdr: true } }),
+  });
+  expect(saved.status).toBe(200);
+  try {
+    const zdr = await send("zdr");
+    expect(zdr.status).toBe(200);
+    expect(zdr.headers.get("x-dari-private")).toBe("true");
+    // It says private just as an `x-dari-private` request's response does.
+    const body = await zdr.json() as { dari_routing: Record<string, unknown> };
+    expect(body.dari_routing).toMatchObject({ private: true });
+    expect(JSON.stringify(body)).toContain("served by model-a");
+    // The same request on a router without ZDR is recorded, so by then the
+    // ZDR one would have been too.
+    const retained = await send("solo");
+    expect(retained.headers.get("x-dari-private")).toBeNull();
+    await retained.text();
+    for (let attempt = 0; attempt < 50 && rows("solo") === 0; attempt += 1) await Bun.sleep(20);
+    expect(rows("solo")).toBeGreaterThan(0);
+    expect(rows("zdr")).toBe(0);
+  } finally {
+    await fetch(`${baseUrl}/v1/routers/zdr`, { method: "DELETE", headers: authorized() });
+  }
 });
 
 // The CLI's model picker offers Dari's canonical models, under Dari's names,
@@ -438,7 +470,7 @@ test("the canonical models are listed for the model picker", async () => {
 
 // The CLI's first launch on a local gateway offers its model picker until
 // someone has chosen models.
-test("without a config file the gateway serves default models nobody chose", async () => {
+test("without router specs the gateway serves default models nobody chose", async () => {
   const port = await freePort();
   const unconfigured = Bun.spawn(["bun", join(import.meta.dir, "main.ts")], {
     cwd: mkdtempSync(join(tmpdir(), "dari-gateway-empty-")),

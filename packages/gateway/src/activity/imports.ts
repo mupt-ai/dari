@@ -120,7 +120,7 @@ export function importedRequestReport(
   const retained = encodeRetainedInteractionRequest(interaction);
   // The tool events' context hash only pairs a call with its result, so any
   // one name for the router serves.
-  const tools = { routerId: IMPORTED_ROUTER_NAME, request: interaction, zdr: false };
+  const tools = { routerId: IMPORTED_ROUTER_NAME, request: interaction };
   return {
     request_id: turn.request_id,
     client_request_id: null,

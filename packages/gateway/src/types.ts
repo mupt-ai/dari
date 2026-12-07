@@ -205,6 +205,8 @@ export type ResolvedRouter = {
   link_pins?: Array<{ model: string; thinking?: ReasoningEffort | null }> | null;
   // Tags a Dari Link child token carries onto every request it makes.
   link_tags?: Record<string, string> | null;
+  // Zero data retention: every request is private (unless a Dari Link
+  // grant's, kept without content), and providers are asked not to retain it.
   zdr?: boolean;
   // The request asked to stay out of Activity (`x-dari-private: true`): the
   // platform records only what billing needs, and the response says so.

@@ -8,9 +8,8 @@ import { SqliteLinkStore } from "../link/sqlite_store.js";
 import { parseGatewayConfig } from "./config.js";
 import { readLocalModels } from "./local_models.js";
 import { resolveSelfHostedRouter, type SelfHostedResolverDeps } from "./resolve.js";
-import { RouterModelStore } from "./router_models.js";
-import { RouterSpecStore } from "./router_specs.js";
 import { SubscriptionStore } from "./subscriptions/index.js";
+import { testRouters } from "./routers_test_support.js";
 
 const entry = (overrides: Record<string, unknown> = {}) => JSON.stringify({
   pid: process.pid,
@@ -51,9 +50,8 @@ test("an engine at another address is not offered beside the first", () => {
 test("a connected gateway serves a local model from its engine, not hosted Dari", async () => {
   const db = new Database(":memory:");
   const deps: SelfHostedResolverDeps = {
-    config: parseGatewayConfig({ routers: { default: { models: ["anthropic/claude-sonnet-5-5"] } } }),
-    routerModels: new RouterModelStore(db),
-    routerSpecs: new RouterSpecStore(db),
+    config: parseGatewayConfig({}),
+    routers: testRouters({ default: { models: ["anthropic/claude-sonnet-5-5"] } }, db),
     gatewayKeys: ["gw"],
     subscriptions: new SubscriptionStore(db),
     links: new SqliteLinkStore(db),

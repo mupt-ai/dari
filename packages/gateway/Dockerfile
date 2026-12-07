@@ -16,10 +16,9 @@ RUN cd packages/router && bun run build
 COPY packages/gateway/src ./packages/gateway/src
 RUN rm -rf node_modules && bun install --frozen-lockfile --production
 
-# Mount a config file and a volume for the database, e.g.
-#   docker run -v ./dari-gateway.yaml:/config/dari-gateway.yaml -v gateway-data:/data ...
-# A config mounted at /config/dari-gateway.yaml is served; without one the
-# gateway serves its default router.
+# Mount a config file, router specs, and a volume for the database, e.g.
+#   docker run -v ./dari-gateway.yaml:/config/dari-gateway.yaml -v ./routers:/config/routers -v gateway-data:/data ...
+# Each is optional: without router specs the gateway serves its default router.
 # DARI_GATEWAY_HOST=0.0.0.0 lets published ports reach the server; outside the container it defaults to loopback.
 ENV DARI_GATEWAY_DB=/data/dari-gateway.db \
     DARI_GATEWAY_HOST=0.0.0.0 \
@@ -28,4 +27,4 @@ VOLUME /data
 EXPOSE 8080
 
 WORKDIR /app/packages/gateway
-CMD ["sh", "-c", "if [ -z \"$DARI_GATEWAY_CONFIG\" ] && [ -f /config/dari-gateway.yaml ]; then export DARI_GATEWAY_CONFIG=/config/dari-gateway.yaml; fi; exec bun run start"]
+CMD ["sh", "-c", "if [ -z \"$DARI_GATEWAY_CONFIG\" ] && [ -f /config/dari-gateway.yaml ]; then export DARI_GATEWAY_CONFIG=/config/dari-gateway.yaml; fi; if [ -z \"$DARI_GATEWAY_ROUTERS_DIR\" ] && [ -d /config/routers ]; then export DARI_GATEWAY_ROUTERS_DIR=/config/routers; fi; exec bun run start"]

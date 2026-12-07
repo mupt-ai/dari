@@ -1,8 +1,8 @@
 /**
- * The model lists saved through the gateway's API, which `dari gateway models`
- * calls: a router's own list and each coding agent's. They live in SQLite and
- * are served in place of the config file's, so the file is never rewritten
- * and a change needs no restart.
+ * A router's model lists, which the Dari CLI's model picker (`dari setup
+ * <agent>` on a gateway) reads and saves: the router's own list and each
+ * coding agent's. Saving one saves the router's spec with that list changed,
+ * so a change needs no restart.
  */
 import type { Database } from "bun:sqlite";
 
@@ -10,77 +10,8 @@ import { errorResponse, HttpError } from "../http/errors.js";
 import { CLIENT_HARNESSES } from "../harnesses/index.js";
 import { DEFAULT_ROUTER_ALIAS } from "../platform/routing_contract.js";
 import type { ClientHarness } from "../types.js";
-import {
-  DEFAULT_GATEWAY_CONFIG,
-  parseRouterModels,
-  type GatewayConfig,
-  type RouterConfig,
-  type RouterModelConfig,
-} from "./config.js";
+import { parseRouterModels, type RouterConfig, type RouterModelConfig } from "./config.js";
 import type { RouterSpecStore } from "./router_specs.js";
-
-// A router's own list is saved under no agent.
-const ROUTER_LIST = "";
-
-export class RouterModelStore {
-  constructor(private readonly db: Database) {
-    db.run(`CREATE TABLE IF NOT EXISTS router_models (
-      router_id TEXT NOT NULL,
-      agent TEXT NOT NULL,
-      models TEXT NOT NULL,
-      PRIMARY KEY (router_id, agent)
-    )`);
-  }
-
-  /** The router as served: each saved list in place of its config's. */
-  served(routerId: string, router: RouterConfig): RouterConfig {
-    const rows = this.db
-      .query<{ agent: string; models: string }, [string]>(
-        "SELECT agent, models FROM router_models WHERE router_id = ?",
-      )
-      .all(routerId);
-    if (rows.length === 0) return router;
-    const served = { ...router, agentModels: { ...router.agentModels } };
-    for (const row of rows) {
-      const models = JSON.parse(row.models) as RouterModelConfig[];
-      if (row.agent === ROUTER_LIST) served.models = models;
-      else served.agentModels[row.agent as ClientHarness] = models;
-    }
-    return served;
-  }
-
-  /** The routers with a saved list. */
-  routersWithSavedLists(): string[] {
-    return this.db
-      .query<{ router_id: string }, []>("SELECT DISTINCT router_id FROM router_models ORDER BY router_id")
-      .all()
-      .map((row) => row.router_id);
-  }
-
-  /** Whether the router's own list is a saved one. */
-  hasRouterList(routerId: string): boolean {
-    return this.db
-      .query("SELECT 1 FROM router_models WHERE router_id = ? AND agent = ?")
-      .get(routerId, ROUTER_LIST) !== null;
-  }
-
-  /** Save the router's own list, or one coding agent's. */
-  save(routerId: string, agent: ClientHarness | undefined, models: RouterModelConfig[]): void {
-    this.db
-      .query(
-        `INSERT INTO router_models (router_id, agent, models) VALUES (?, ?, ?)
-         ON CONFLICT (router_id, agent) DO UPDATE SET models = excluded.models`,
-      )
-      .run(routerId, agent ?? ROUTER_LIST, JSON.stringify(models));
-  }
-
-  /** Forget a saved list, so the config's is served again. */
-  remove(routerId: string, agent: ClientHarness | undefined): void {
-    this.db
-      .query("DELETE FROM router_models WHERE router_id = ? AND agent = ?")
-      .run(routerId, agent ?? ROUTER_LIST);
-  }
-}
 
 /** `/v1/router/models` for the default router, `/<router>/v1/router/models` for another; a coding agent's list is one segment below. */
 export const ROUTER_MODELS_ROUTE = /^(?:\/([^/]+))?\/v1\/router\/models(?:\/([^/]+))?$/;
@@ -90,25 +21,23 @@ export const ROUTER_MODELS_ROUTE = /^(?:\/([^/]+))?\/v1\/router\/models(?:\/([^/
  *
  * - `GET /v1/router/models` returns the lists as served.
  * - `PUT /v1/router/models` with `{ "models": [...] }` saves the router's own
- *   list, and `DELETE` goes back to the config file's.
- * - `PUT` and `DELETE /v1/router/models/<agent>` do the same for one coding
- *   agent's list.
+ *   list, and `PUT /v1/router/models/<agent>` one coding agent's;
+ *   `DELETE /v1/router/models/<agent>` drops the agent's own list.
  *
- * Each answers with the lists as served after the change. A router served
- * from a spec has its spec's lists, which change with the spec. Returns null
+ * Each answers with the lists as served after the change. `chosen` is false
+ * while the router is the built-in default, which nobody chose. Returns null
  * for any other path.
  */
 export async function handleRouterModelsRequest(
   request: Request,
-  deps: { config: GatewayConfig; routerModels: RouterModelStore; routerSpecs: RouterSpecStore },
+  deps: { routerSpecs: RouterSpecStore; changed: (routerId: string) => void },
 ): Promise<Response | null> {
   const route = ROUTER_MODELS_ROUTE.exec(new URL(request.url).pathname);
   if (route === null) return null;
   try {
     const routerId = route[1] ?? DEFAULT_ROUTER_ALIAS;
     const spec = deps.routerSpecs.get(routerId);
-    const configured = deps.config.routers[routerId];
-    if (spec === undefined && configured === undefined) {
+    if (spec === undefined) {
       throw new HttpError(404, `Router ${routerId} is not configured on this gateway.`, "router_not_found");
     }
     const agent = route[2] as ClientHarness | undefined;
@@ -119,34 +48,35 @@ export async function handleRouterModelsRequest(
         "coding_agent_not_found",
       );
     }
-    if (spec !== undefined && (request.method === "PUT" || request.method === "DELETE")) {
-      throw new HttpError(
-        400,
-        `Router ${routerId} is served from a router spec; change its models in the spec (PUT /v1/routers/${routerId}).`,
-        "router_spec_models",
-      );
-    }
-    if (request.method === "PUT") {
-      deps.routerModels.save(routerId, agent, await requestedModels(request, routerId));
-    } else if (request.method === "DELETE") {
-      deps.routerModels.remove(routerId, agent);
+    let router = spec.router;
+    if (request.method === "PUT" || (request.method === "DELETE" && agent !== undefined)) {
+      const models = request.method === "PUT" ? await requestedModels(request, routerId) : undefined;
+      router = withModels(router, agent, models);
+      deps.routerSpecs.saveRouter(routerId, spec.name, router);
+      deps.changed(routerId);
     } else if (request.method !== "GET" || agent !== undefined) {
       throw new HttpError(405, "Method not allowed.", "method_not_allowed");
     }
-    const served = spec?.router ?? deps.routerModels.served(routerId, configured!);
     return Response.json(
       {
-        models: served.models,
-        agent_models: served.agentModels,
-        // False while the router serves the gateway's built-in default
-        // models, which nobody chose.
-        chosen: spec !== undefined || deps.config !== DEFAULT_GATEWAY_CONFIG || deps.routerModels.hasRouterList(routerId),
+        models: router.models,
+        agent_models: router.agentModels,
+        chosen: deps.routerSpecs.get(routerId)!.source !== "default",
       },
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {
     return errorResponse(error);
   }
+}
+
+// The router with its own list, or agent's, replaced; no list drops agent's.
+function withModels(router: RouterConfig, agent: ClientHarness | undefined, models: RouterModelConfig[] | undefined): RouterConfig {
+  if (agent === undefined) return { ...router, models: models! };
+  const agentModels = { ...router.agentModels };
+  if (models === undefined) delete agentModels[agent];
+  else agentModels[agent] = models;
+  return { ...router, agentModels };
 }
 
 async function requestedModels(request: Request, routerId: string): Promise<RouterModelConfig[]> {
@@ -156,4 +86,37 @@ async function requestedModels(request: Request, routerId: string): Promise<Rout
   } catch (error) {
     throw new HttpError(400, error instanceof Error ? error.message : String(error), "invalid_request_error", "models");
   }
+}
+
+/**
+ * Model lists earlier gateways saved beside their routers, each saved now as
+ * its router's spec with the lists in place, once. A list for a router no
+ * spec serves any more is dropped.
+ */
+export function migrateSavedModelLists(db: Database, routerSpecs: RouterSpecStore): void {
+  const table = db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'router_models'").get();
+  if (table === null) return;
+  const rows = db
+    .query<{ router_id: string; agent: string; models: string }, []>("SELECT router_id, agent, models FROM router_models")
+    .all();
+  // A list that cannot be saved yet is kept for the next start.
+  let kept = false;
+  for (const routerId of new Set(rows.map((row) => row.router_id))) {
+    const spec = routerSpecs.get(routerId);
+    if (spec === undefined || spec.source === "saved") continue;
+    let router = spec.router;
+    for (const row of rows.filter((row) => row.router_id === routerId)) {
+      router = withModels(router, row.agent === "" ? undefined : row.agent as ClientHarness, JSON.parse(row.models) as RouterModelConfig[]);
+    }
+    try {
+      routerSpecs.saveRouter(routerId, spec.name, router);
+    } catch (error) {
+      kept = true;
+      console.warn(
+        "dari-gateway saved model list is not served",
+        JSON.stringify({ router: routerId, error: error instanceof Error ? error.message : String(error) }),
+      );
+    }
+  }
+  if (!kept) db.run("DROP TABLE router_models");
 }

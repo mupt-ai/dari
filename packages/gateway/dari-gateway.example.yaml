@@ -1,48 +1,11 @@
 # Copy to dari-gateway.yaml and point DARI_GATEWAY_CONFIG at it.
 #
-# Each router is an endpoint: `default` serves /v1/..., any other router
-# serves /<router>/v1/.... Clients send `model: dari/routing` to let the
-# router choose, or `model: dari/model/<id>` to pin one of its models.
-#
-# A router can also be a router spec, the YAML file hosted Dari applies:
-# saved with PUT /v1/routers/<id>, or read from DARI_GATEWAY_ROUTERS_DIR as
-# <id>.yaml. A spec is served in place of the router of its id here.
-routers:
-  default:
-    models:
-      - anthropic/claude-sonnet-5-5
-      - id: openai/gpt-6.1-sol
-        thinking: [medium, high]
-    # A coding agent's own list, served to it in place of `models`. Agents
-    # are claude_code, codex, muse_code, opencode, pi, openclaw, and hermes.
-    # agentModels:
-    #   codex:
-    #     - openai/gpt-6.1-sol
-    #     - openai/gpt-6.1-terra
-    # Where a model is served from, in order: plan (connected subscriptions),
-    # reset (a banked reset), key (the provider's API key). Set `sources` on a
-    # model to change it; the default is [plan, key].
-    # Route each session's first turn, then keep that model for the whole
-    # session; each subagent is routed once on its own (default false).
-    sessionPinning: false
-    # Serve an agent role one of the router's models without routing: the
-    # main agent, and subagents (including workflow agents). A role left out
-    # is routed; background work keeps its own routing.
-    # roleModels:
-    #   main: anthropic/claude-fable-5-2
-    #   subagent: openai/gpt-6.1-terra
-    # Append text to the end of a role's system prompt, for example to nudge
-    # the main agent to delegate. Background work never gets it.
-    # rolePrompts:
-    #   main: Delegate codebase exploration and independent edits to subagents.
-    # Let Codex compact context server-side with the provider's native
-    # compaction; requests carrying compaction state are routed only to
-    # models that support it (default false).
-    nativeCompaction: false
-
-  local:
-    models:
-      - local/qwen3-coder
+# Routers are not configured here. Each is a router spec, the same YAML hosted
+# Dari applies (`dari router apply`), in routers/<id>.yaml beside this file
+# (or in DARI_GATEWAY_ROUTERS_DIR), or saved with PUT /v1/routers/<id>.
+# `default` serves /v1/..., any other router /<id>/v1/...; without a
+# routers/default.yaml the gateway serves its built-in default router. See
+# router.example.yaml.
 
 # Dari Link: the plans your users may connect on the approval page, which this
 # gateway then keeps and serves to the apps they allow. None unless listed; read

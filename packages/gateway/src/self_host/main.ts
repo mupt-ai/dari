@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { chmodSync, existsSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { hostname as hostName } from "node:os";
 import { Database } from "bun:sqlite";
 import { builtinModels } from "@mupt-ai/pi-ai/providers/all";
@@ -20,7 +21,7 @@ import { HostedSync, readHostedAccounts } from "./hosted_sync.js";
 import { createSelfHostedPlatform } from "./platform.js";
 import { checkProviderKey } from "../providers/key_check.js";
 import { CANONICAL_MODELS } from "../models/canonical.js";
-import { allRouterModels, keyProviders, loadGatewayConfig, type GatewayConfig, type RouterConfig } from "./config.js";
+import { allRouterModels, DEFAULT_CONFIG_PATH, keyProviders, loadGatewayConfig, type GatewayConfig, type RouterConfig } from "./config.js";
 import {
   configuredProviderApiKey,
   gatewayKeyIndex,
@@ -30,16 +31,8 @@ import {
 import { SqliteLinkStore } from "../link/sqlite_store.js";
 import { secretBoxFromEnv } from "./secret_box.js";
 import { PrefixStore } from "./prefix_store.js";
-import { handleRouterModelsRequest, ROUTER_MODELS_ROUTE, RouterModelStore } from "./router_models.js";
-import {
-  handleRouterSpecsRequest,
-  loadRouterSpecDirectory,
-  ROUTERS_ROUTE,
-  RouterSpecStore,
-  servedRouter,
-  servedRouterIds,
-  type ServedRouters,
-} from "./router_specs.js";
+import { handleRouterModelsRequest, migrateSavedModelLists, ROUTER_MODELS_ROUTE } from "./router_models.js";
+import { handleRouterSpecsRequest, loadRouterSpecDirectory, ROUTERS_ROUTE, RouterSpecStore } from "./router_specs.js";
 import { handlePrivateModeRequest, PRIVATE_MODE_ROUTE, PrivateMode } from "./private_mode.js";
 import { SessionPinStore } from "./session_pin_store.js";
 import { handleSubscriptionRequest, SubscriptionStore } from "./subscriptions/index.js";
@@ -63,12 +56,13 @@ const PRUNE_INTERVAL_MS = 60 * 60_000;
  * Start a self-hosted Dari Gateway from environment variables:
  *
  * - `DARI_GATEWAY_KEYS` (required): comma-separated bearer keys clients use.
- * - `DARI_GATEWAY_CONFIG`: router config file. Unset, `dari-gateway.yaml`
- *   serves when present, and otherwise the default router.
+ * - `DARI_GATEWAY_CONFIG`: config file (providers, Dari Link). Unset,
+ *   `dari-gateway.yaml` is read when present.
  * - `DARI_GATEWAY_ROUTERS_DIR`: a directory of router specs, read at startup:
- *   each `<id>.yaml` (or `.yml`) is router `<id>`, served in place of a
- *   config file router of that id. Specs saved through `PUT /v1/routers/<id>`
- *   are served in place of both.
+ *   each `<id>.yaml` (or `.yml`) is router `<id>`. Unset, `routers/` beside the
+ *   config file is read when present. Specs saved through
+ *   `PUT /v1/routers/<id>` are served in place of a file's, and without either
+ *   `default` serves the built-in default router.
  * - `DARI_GATEWAY_LOCAL_MODELS`: a directory the Dari CLI registers the models
  *   engines on this computer serve in (local_models.ts); every router lists
  *   them after its own models.
@@ -76,9 +70,10 @@ const PRUNE_INTERVAL_MS = 60 * 60_000;
  *   launches with --private in (private_sessions.ts), on a gateway connected
  *   to hosted Dari.
  * - `DARI_GATEWAY_DB`: SQLite database for subscriptions, Dari Link grants,
- *   saved model lists and router specs, prefix-cache state, and Activity:
- *   each request's log row and, outside ZDR routers, its request and response
- *   bodies (default `dari-gateway.db`). It holds subscription tokens.
+ *   saved router specs, prefix-cache state, and Activity: each request's log
+ *   row and its request and response bodies, none for a private request, as
+ *   every request on a ZDR router is (default `dari-gateway.db`). It holds
+ *   subscription tokens.
  * - `DARI_GATEWAY_RETENTION_DAYS`: how many days of Activity, and of requests
  *   waiting to sync to hosted Dari, the database keeps (default 7).
  * - `DARI_GATEWAY_ENCRYPTION_KEY`: encrypts the subscription tokens and API
@@ -132,9 +127,11 @@ export async function startSelfHostedGateway(
     vault = new LinkCredentialVault(options.credentialStore, secrets);
   }
   const retentionDays = retentionDaysFromEnv(env.DARI_GATEWAY_RETENTION_DAYS);
-  const config = await loadGatewayConfig(env.DARI_GATEWAY_CONFIG?.trim() || undefined);
-  const routersDir = env.DARI_GATEWAY_ROUTERS_DIR?.trim();
-  const specFiles = routersDir ? await loadRouterSpecDirectory(routersDir) : undefined;
+  const configPath = env.DARI_GATEWAY_CONFIG?.trim() || undefined;
+  const config = await loadGatewayConfig(configPath);
+  const namedRoutersDir = env.DARI_GATEWAY_ROUTERS_DIR?.trim();
+  const routersDir = namedRoutersDir || join(dirname(configPath ?? DEFAULT_CONFIG_PATH), "routers");
+  const specFiles = namedRoutersDir || existsSync(routersDir) ? await loadRouterSpecDirectory(routersDir) : undefined;
   const databasePath = env.DARI_GATEWAY_DB ?? "dari-gateway.db";
   const created = databasePath !== ":memory:" && !existsSync(databasePath);
   const db = new Database(databasePath, { create: true });
@@ -152,16 +149,15 @@ export async function startSelfHostedGateway(
   if (subscriptions.clearLegacyPrivate()) privateMode.set(true);
   const prefixes = new PrefixStore(db);
   const sessionPins = new SessionPinStore(db);
-  const routerModels = new RouterModelStore(db);
   const routerSpecs = new RouterSpecStore(db, specFiles);
-  const routers: ServedRouters = { config, routerModels, routerSpecs };
+  migrateSavedModelLists(db, routerSpecs);
   const links = new SqliteLinkStore(db, secrets);
   await vault?.load(subscriptions, links);
   const activity = new ActivityStore(db);
   // Activity lists the routers served, so it follows each saved spec.
   const syncActivityRouters = () => activity.syncDirectory(
     SELF_HOSTED_ORGANIZATION_ID,
-    servedRouterIds(routers).map((id) => ({ id, zdr: servedRouter(routers, id)!.zdr })),
+    routerSpecs.ids().map((id) => ({ id, zdr: routerSpecs.router(id)!.zdr })),
     gatewayKeys.length,
   );
   syncActivityRouters();
@@ -180,8 +176,7 @@ export async function startSelfHostedGateway(
   const platformDeps = {
     activity,
     config,
-    routerModels,
-    routerSpecs,
+    routers: routerSpecs,
     gatewayKeys,
     subscriptions,
     links,
@@ -212,7 +207,7 @@ export async function startSelfHostedGateway(
       );
     }
   };
-  const served = servedRouterIds(routers).map((routerId) => [routerId, servedRouter(routers, routerId)!] as const);
+  const served = routerSpecs.ids().map((routerId) => [routerId, routerSpecs.router(routerId)!] as const);
   // A connected gateway serves hosted routers, not these.
   if (hosted === null) for (const [routerId, router] of served) await warnWithoutCredentials(routerId, router);
   await checkConfiguredProviderKeys(config, served.map(([, router]) => router), (provider) =>
@@ -220,7 +215,7 @@ export async function startSelfHostedGateway(
   // A saved or removed spec changes what is served at once.
   const routersChanged = (routerId: string) => {
     syncActivityRouters();
-    const router = servedRouter(routers, routerId);
+    const router = routerSpecs.router(routerId);
     if (router !== undefined) void warnWithoutCredentials(routerId, router);
   };
   const selectorBackend: SelectorBackend = autoRoutingKey
@@ -295,8 +290,8 @@ export async function startSelfHostedGateway(
       return Response.json({ data: CANONICAL_MODELS }, { headers: { "Cache-Control": "no-store" } });
     }
     return (await subscriptionApi(request))
-      ?? (await handleRouterModelsRequest(request, routers))
-      ?? (await handleRouterSpecsRequest(request, { ...routers, changed: routersChanged }))
+      ?? (await handleRouterModelsRequest(request, { routerSpecs, changed: routersChanged }))
+      ?? (await handleRouterSpecsRequest(request, { routerSpecs, changed: routersChanged }))
       ?? errorResponse(new HttpError(404, "Not found", "not_found"));
   };
 
@@ -310,9 +305,7 @@ export async function startSelfHostedGateway(
       hostname,
       // The bound port, so PORT=0 reports the port the OS assigned.
       port: server.port,
-      routers: servedRouterIds(routers),
-      // These serve lists saved with `dari gateway models`, not the config file's.
-      saved_model_lists: routerModels.routersWithSavedLists(),
+      routers: routerSpecs.ids(),
       // These serve router specs saved through the API.
       saved_routers: routerSpecs.savedIds(),
       auto_routing: autoRoutingKey ? "dari" : "priority",

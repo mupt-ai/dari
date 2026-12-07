@@ -840,15 +840,3 @@ test("input skills and output tools share one collision-free ordinal timeline", 
   expect(emitted.map((event) => event.ordinal)).toEqual([0, 2]);
   expect(new Set(emitted.map((event) => event.ordinal)).size).toBe(2);
 });
-
-test("ZDR suppresses named skill events", () => {
-  expect(events({
-    request: request("anthropic_messages", [message("user", [
-      { type: "text", text: claudeCommand("probe", "") },
-      { type: "text", text: claudeExpansion("/repo/probe", "body") },
-    ])]),
-    output: output(ANTHROPIC),
-    identity: CLAUDE,
-    zdr: true,
-  })).toEqual([]);
-});

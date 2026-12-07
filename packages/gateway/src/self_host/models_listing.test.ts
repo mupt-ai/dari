@@ -7,12 +7,11 @@ import { parseGatewayConfig } from "./config.js";
 import { createSelfHostedPlatform } from "./platform.js";
 import { SqliteLinkStore } from "../link/sqlite_store.js";
 import { PrefixStore } from "./prefix_store.js";
-import { RouterModelStore } from "./router_models.js";
-import { RouterSpecStore } from "./router_specs.js";
 import { SessionPinStore } from "./session_pin_store.js";
 import { SubscriptionStore } from "./subscriptions/index.js";
 import { tokens } from "./subscriptions/test_support.js";
 import { ActivityStore } from "./activity_store.js";
+import { testRouters } from "./routers_test_support.js";
 
 // A Claude Code plan serves Anthropic models only to Claude Code, so a model
 // list for Claude Code (named by the Dari CLI's launcher) includes them, and
@@ -23,12 +22,9 @@ test("the model list counts a Claude Code plan only for Claude Code", async () =
   const subscriptions = new SubscriptionStore(db);
   subscriptions.connect(tokens({ expiresAt: new Date(Date.now() + 86_400_000) }), null);
   const platform = createSelfHostedPlatform({
-    config: parseGatewayConfig({
-      routers: { default: { models: ["anthropic/claude-sonnet-5-5", "openai/gpt-6.1-sol"] } },
-    }),
+    config: parseGatewayConfig({}),
+    routers: testRouters({ default: { models: ["anthropic/claude-sonnet-5-5", "openai/gpt-6.1-sol"] } }, db),
     activity: new ActivityStore(db),
-    routerModels: new RouterModelStore(db),
-    routerSpecs: new RouterSpecStore(db),
     gatewayKeys: ["k"],
     subscriptions,
     links: new SqliteLinkStore(db),

@@ -7,11 +7,12 @@ import { sqliteActivityDb } from "./sql.js";
 
 const database = new Database(":memory:");
 database.run(`create table users (id text primary key, email text not null, display_name text)`);
+database.run(`create table model_routers (id text primary key, zdr integer not null default 0)`);
 database.run(`create table organization_api_keys (
   id text primary key, organization_id text not null, label text not null, key_prefix text not null,
   expires_at text, revoked_at text)`);
 database.run(`create table routing_requests (
-  id text primary key, organization_id text not null, router_id text, api_key_id text, attributed_user_id text,
+  id text primary key, zdr integer not null default 0, organization_id text not null, router_id text, api_key_id text, attributed_user_id text,
   received_at text not null, source_protocol text not null, request_kind text, conversation_id text,
   agent_session_id text, selected_model text, selected_provider text, provider_key_source text, status text,
   selected_reasoning_effort text, provider_total_tokens integer, provider_cache_read_tokens integer,

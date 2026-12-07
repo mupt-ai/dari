@@ -470,7 +470,7 @@ func gatewayModelListsError(err error) error {
 	_ = json.Unmarshal([]byte(he.Detail), &refused)
 	switch {
 	case refused.Error.Code == "not_found":
-		return errors.New("this gateway does not save model lists yet; update Dari Gateway, or set `models` in its config file")
+		return errors.New("this gateway does not save model lists yet; update Dari Gateway, or write its models in a router spec")
 	case refused.Error.Message != "":
 		return errors.New(refused.Error.Message)
 	}

@@ -36,6 +36,20 @@ agentSuite({
   private: { model: ON_DARI_CLAUDE, reachesTool: true },
 });
 
+// A ZDR router's requests are private, as a --private launch's are: served on
+// this computer's plan or by hosted Dari alike, nothing reaches Activity, and
+// the status line says private with no link.
+for (const model of [ON_PLAN_CLAUDE, ON_DARI_CLAUDE]) {
+  test(`claude on a ZDR router is private, served ${model === ON_PLAN_CLAUDE ? "on this computer's plan" : "by hosted Dari"}`, async () => {
+    const session = await launch("claude", ["-p", "e2e:tool", "--dangerously-skip-permissions"], { model, zdr: true });
+    expect(session.exitCode, session.stderr).toBe(0);
+    expect(session.calls.length).toBeGreaterThan(0);
+    expect(session.activity).toEqual([]);
+    expect(session.statusLine?.text).toContain("private");
+    expect(session.statusLine?.linkOpens).toBe("no link");
+  }, 180_000);
+}
+
 test("claude's /compact is a separate Activity step in the resumed session", async () => {
   const session = await launch("claude", ["-p", "e2e:tool", "--dangerously-skip-permissions"], {
     model: ON_PLAN_CLAUDE, followUp: ["-p", "/compact", "--continue"],

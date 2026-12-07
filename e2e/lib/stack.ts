@@ -133,6 +133,8 @@ export async function launch(agent: Agent, args: string[], options: {
   plansAtLimit?: boolean;
   // `dari setup <agent> --cli` runs first.
   setUp?: boolean;
+  // The organization's router is a zero data retention router.
+  zdr?: boolean;
   // Continue the same saved session (e.g. a native /compact command).
   followUp?: string[];
   // A single Pi RPC command: close stdin only after its reply.
@@ -151,15 +153,16 @@ export async function launch(agent: Agent, args: string[], options: {
   const dir = mkdtempSync(join(tmpdir(), "dari-e2e-"));
   const model = startModel(options.plansAtLimit ? [CLAUDE_PLAN_TOKEN, CHATGPT_PLAN_TOKEN] : []);
 
-  // Hosted Dari's own serving: a gateway on API keys, with Activity.
+  // Hosted Dari's own serving: a gateway on API keys, with Activity. Its
+  // router is a spec beside its config (JSON is YAML).
   const dariConfig = join(dir, "dari.json");
+  mkdirSync(join(dir, "routers"));
+  writeFileSync(join(dir, "routers", "default.yaml"), JSON.stringify({
+    name: "default",
+    models: [ON_PLAN_CLAUDE, ON_PLAN_GPT, ON_DARI_CLAUDE, ON_DARI_GPT].map((id) => ({ id, sources: ["key"] })),
+    roles: { main: { prompt: ROLE_PROMPTS.main }, subagent: { prompt: ROLE_PROMPTS.subagent } },
+  }));
   writeFileSync(dariConfig, JSON.stringify({
-    routers: {
-      default: {
-        models: [ON_PLAN_CLAUDE, ON_PLAN_GPT, ON_DARI_CLAUDE, ON_DARI_GPT].map((id) => ({ id, sources: ["key"] })),
-        rolePrompts: ROLE_PROMPTS,
-      },
-    },
     providers: {
       anthropic: { baseUrl: `${model.url}/anthropic`, api: "anthropic-messages", apiKeyEnv: "ANTHROPIC_API_KEY" },
       openai: { baseUrl: `${model.url}/openai/v1`, api: "openai-responses", apiKeyEnv: "OPENAI_API_KEY" },
@@ -186,7 +189,7 @@ export async function launch(agent: Agent, args: string[], options: {
     ],
     reset_min_hours: 24,
     native_compaction: false,
-    zdr: false,
+    zdr: options.zdr === true,
     session_pinning: false,
     retries: 0,
     role_models: {},
@@ -326,7 +329,6 @@ export async function launch(agent: Agent, args: string[], options: {
     accountEmail: "e2e@example.com",
   }, null);
   writeFileSync(join(gatewayDir, "config.json"), JSON.stringify({
-    routers: { default: { models: [ON_PLAN_CLAUDE] } },
     providers: {
       anthropic: { baseUrl: `${model.url}/anthropic`, api: "anthropic-messages" },
       chatgpt: { baseUrl: `${model.url}/chatgpt` },

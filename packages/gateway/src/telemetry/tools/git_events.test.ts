@@ -28,7 +28,7 @@ const PUSH_AND_OPEN = {
 };
 
 test("a pull request opened from a quietly pushed branch", () => {
-  expect(gitEvents(claudeCode(PUSH_AND_OPEN), false)).toEqual([
+  expect(gitEvents(claudeCode(PUSH_AND_OPEN))).toEqual([
     { kind: "push", repository: "mupt-ai/dari-mono", branch: "activity", number: null, title: null, ordinal: 2 },
     { kind: "opened", repository: "mupt-ai/dari-mono", number: 1216, title: "Serve Activity from the gateway (1/2)", branch: "activity", ordinal: 2 },
   ]);
@@ -44,7 +44,7 @@ test("a push names its repository and every branch it updated, but not tags or d
     " * [new tag]         v1.2 -> v1.2",
     " - [deleted]         old",
   ].join("\n");
-  expect(gitEvents(claudeCode({ command: "git push --all", output }), false).map((event) => event.branch)).toEqual([
+  expect(gitEvents(claudeCode({ command: "git push --all", output })).map((event) => event.branch)).toEqual([
     "fix-login", "rebased", "feature",
   ]);
 });
@@ -54,17 +54,16 @@ test("gh pr commands on one pull request link it; listings and API calls do not"
     { command: "gh pr list --json url", output: "https://github.com/acme/web/pull/1\nhttps://github.com/acme/web/pull/2" },
     { command: "gh pr checks https://github.com/acme/web/pull/7 --watch", output: "All checks were successful" },
   );
-  expect(gitEvents(request, false)).toEqual([
+  expect(gitEvents(request)).toEqual([
     { kind: "referenced", repository: "acme/web", number: 7, title: null, branch: null, ordinal: 4 },
   ]);
 });
 
 test("a request reports only its newly submitted results", () => {
   const request = claudeCode(PUSH_AND_OPEN, { command: "gh pr view https://github.com/acme/web/pull/9", output: "title: Fix" });
-  expect(gitEvents(request, false).map((event) => event.number)).toEqual([9]);
+  expect(gitEvents(request).map((event) => event.number)).toEqual([9]);
 });
 
-test("nothing is read from a ZDR request or from a failed command", () => {
-  expect(gitEvents(claudeCode(PUSH_AND_OPEN), true)).toEqual([]);
-  expect(gitEvents(claudeCode({ ...PUSH_AND_OPEN, isError: true }), false)).toEqual([]);
+test("nothing is read from a failed command", () => {
+  expect(gitEvents(claudeCode({ ...PUSH_AND_OPEN, isError: true }))).toEqual([]);
 });

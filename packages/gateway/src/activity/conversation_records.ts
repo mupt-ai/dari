@@ -3,7 +3,7 @@
    list and the detail both show. A conversation is the steps sharing a
    protocol, agent session marker, router, API key, and attributed person. */
 
-import { SUPPORTED_SOURCE_PROTOCOLS } from "./filters.js";
+import { shown, SUPPORTED_SOURCE_PROTOCOLS } from "./filters.js";
 import type { ActivityReader } from "./http.js";
 import { AGENT_SESSION_KEY, thinkingLevelValue, type ReasoningEffort } from "./shared.js";
 import { or, sql, type ActivityDb, type Sql } from "./sql.js";
@@ -36,7 +36,6 @@ export type ConversationRecord = {
   conversationId: string | null;
   agentSessionId: string | null;
   conversationTitle: string | null;
-  zdr: boolean;
   status: string;
   errorCode: string | null;
   errorMessage: string | null;
@@ -80,7 +79,7 @@ function recordColumns(db: ActivityDb): Sql {
   return sql`
     r.id, r.request_id, r.organization_id, r.source_protocol, r.router_id, r.api_key_id, r.attributed_user_id,
     r.request_kind, r.conversation_id, r.agent_session_id, r.conversation_title,
-    r.zdr, r.status, r.error_code, r.error_message,
+    r.status, r.error_code, r.error_message,
     r.selected_model, r.selected_provider,
     r.provider_input_tokens, r.provider_cache_read_tokens, r.provider_cache_write_tokens,
     r.provider_output_tokens, r.provider_total_tokens,
@@ -109,7 +108,6 @@ function readRecord(db: ActivityDb, row: Record<string, unknown>): ConversationR
     conversationId: text(row.conversation_id),
     agentSessionId: text(row.agent_session_id),
     conversationTitle: text(row.conversation_title),
-    zdr: readBool(row.zdr),
     status: String(row.status),
     errorCode: text(row.error_code),
     errorMessage: text(row.error_message),
@@ -147,6 +145,7 @@ export async function loadRecords(db: ActivityDb, condition: Sql): Promise<Conve
     select ${recordColumns(db)}
     from routing_requests r
     where ${condition}
+      and ${shown()}
     order by r.received_at, r.id`);
   return rows.map((row) => readRecord(db, row));
 }
@@ -156,7 +155,8 @@ export async function findRecord(db: ActivityDb, ref: string, organizationId?: s
   const byId = await db.all(sql`
     select ${recordColumns(db)}
     from routing_requests r
-    where r.id = ${ref}`);
+    where r.id = ${ref}
+      and ${shown()}`);
   if (byId.length > 0) return readRecord(db, byId[0]!);
   if (organizationId === undefined) return null;
   const byRequest = await db.all(sql`
@@ -164,6 +164,7 @@ export async function findRecord(db: ActivityDb, ref: string, organizationId?: s
     from routing_requests r
     where r.organization_id = ${organizationId}
       and r.request_id = ${ref}
+      and ${shown()}
     limit 1`);
   return byRequest.length > 0 ? readRecord(db, byRequest[0]!) : null;
 }
@@ -238,7 +239,7 @@ export async function conversationTitles(db: ActivityDb, organizationId: string,
 }
 
 export type Entities = {
-  routers: Map<string, { name: string; zdr: boolean }>;
+  routers: Map<string, { name: string }>;
   keys: Map<string, { label: string; keyPrefix: string }>;
   users: Map<string, { displayName: string | null; email: string }>;
 };
@@ -248,9 +249,9 @@ export async function loadEntities(db: ActivityDb, records: readonly Conversatio
   const ids = (pick: (record: ConversationRecord) => string | null) =>
     [...new Set(records.map(pick).filter((id): id is string => Boolean(id)))];
   const entities: Entities = { routers: new Map(), keys: new Map(), users: new Map() };
-  const routers = await db.all(sql`select id, name, zdr from model_routers where id in (${ids((r) => r.routerId)})`);
+  const routers = await db.all(sql`select id, name from model_routers where id in (${ids((r) => r.routerId)})`);
   for (const row of routers) {
-    entities.routers.set(String(row.id), { name: String(row.name), zdr: readBool(row.zdr) });
+    entities.routers.set(String(row.id), { name: String(row.name) });
   }
   const keys = await db.all(sql`
     select id, label, key_prefix from organization_api_keys where id in (${ids((r) => r.apiKeyId)})`);
@@ -299,9 +300,6 @@ export function selectedEffort(record: ConversationRecord): ReasoningEffort | nu
 }
 
 /** The conversation summary over its steps, oldest first. */
-/** Titles are model-generated from content, so ZDR sessions get a fixed one. */
-export const ZDR_SESSION_TITLE = "Zero Data Retention Session";
-
 export function conversationSummary(
   records: readonly ConversationRecord[],
   entities: Entities,
@@ -321,8 +319,6 @@ export function conversationSummary(
   let unpriced = 0;
   let hasError = false;
   let hasAborted = false;
-  let allZdr = true;
-  let anyZdr = false;
   for (const record of records) {
     runs.add(contextRun(record));
     if (record.requestKind === "user_message") messagesSent += 1;
@@ -336,17 +332,14 @@ export function conversationSummary(
     }
     if (record.status === "provider_error" || record.status === "selector_error") hasError = true;
     if (record.status === "aborted") hasAborted = true;
-    allZdr &&= record.zdr;
-    anyZdr ||= record.zdr;
   }
-  const retention = router?.zdr || allZdr ? "zdr" : anyZdr ? "mixed" : "retained";
   return {
     conversation_ref: first.id,
     conversation_id: first.conversationId || null,
     agent_session_id: first.agentSessionId || null,
     context_runs: runs.size,
     source_protocol: first.sourceProtocol,
-    title: retention === "zdr" ? ZDR_SESSION_TITLE : title || ([...records].reverse().find((record) => record.conversationTitle)?.conversationTitle ?? null),
+    title: title || ([...records].reverse().find((record) => record.conversationTitle)?.conversationTitle ?? null),
     router_id: first.routerId,
     router_name: router?.name ?? null,
     api_key_id: first.apiKeyId,
@@ -369,7 +362,6 @@ export function conversationSummary(
     has_error: hasError,
     has_aborted: hasAborted,
     terminal_status: last.status,
-    retention,
   };
 }
 

@@ -196,7 +196,6 @@ test("does not treat a user-quoted Pi catalog as skill evidence", () => {
       [readTool()],
     ),
     output: skillReadOutput({ path: PI_SKILL_PATH }),
-    zdr: false,
   }).map((event) => event.event_type)).toEqual(["tool_call"]);
 });
 
@@ -208,7 +207,6 @@ test("does not count skill reads described inside a compaction transcript", () =
       user(`<conversation>\n[Assistant]: read(path="${PI_SKILL_PATH}")\n</conversation>`),
     ]),
     output: textOutput("Summary"),
-    zdr: false,
   })).toEqual([]);
 });
 
@@ -221,7 +219,6 @@ test("preserves distinct explicit use and file-read evidence for one skill", () 
       [readTool()],
     ),
     output: skillReadOutput({ path: PI_SKILL_PATH }),
-    zdr: false,
   });
 
   expect(emitted.filter((event) => event.event_type === "skill_use")).toEqual([
@@ -258,7 +255,6 @@ test("counts repeated reads of one cataloged skill once per response", () => {
         input: { path: PI_SKILL_PATH },
       },
     ], "tool_use"),
-    zdr: false,
   });
 
   expect(emitted.filter((event) => event.event_type === "skill_load")).toHaveLength(1);
@@ -296,15 +292,6 @@ test("does not combine fields across malformed Pi skill blocks", () => {
   ]);
 });
 
-test("does not emit named skill analytics under ZDR", () => {
-  expect(toolSkillEvents({
-    routerId: "rtr_1",
-    request: request([user(EXPANDED_SKILL)]),
-    output: undefined,
-    zdr: true,
-  })).toEqual([]);
-});
-
 function events(
   items: InteractionItem[],
   requestPurpose?: InteractionRequest["requestPurpose"],
@@ -313,7 +300,6 @@ function events(
     routerId: "rtr_1",
     request: request(items, requestPurpose),
     output: undefined,
-    zdr: false,
   });
 }
 
@@ -345,7 +331,6 @@ function automaticEvents(
       [readTool()],
     ),
     output: skillReadOutput(toolInput),
-    zdr: false,
   });
 }
 

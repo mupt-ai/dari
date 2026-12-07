@@ -1,29 +1,34 @@
 /**
- * Router specs (see parseRouterSpec): whole routers saved through the
- * gateway's API, which the Dari CLI pushes, and those read at startup from
- * `DARI_GATEWAY_ROUTERS_DIR`. A spec is served in place of the config file's
- * router of its id: a saved one first, then a file's. Saved specs live in
- * SQLite, so a change needs no restart.
+ * The gateway's routers, each a router spec (see parseRouterSpec): those saved
+ * through the gateway's API, which the Dari CLI pushes, then those read at
+ * startup from spec files, then for `default` the built-in DEFAULT_ROUTER_SPEC.
+ * Saved specs live in SQLite, so a change needs no restart.
  */
 import type { Database } from "bun:sqlite";
 import { readdirSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 
 import { errorResponse, HttpError } from "../http/errors.js";
+import { DEFAULT_ROUTER_ALIAS } from "../platform/routing_contract.js";
 import {
+  DEFAULT_ROUTER_SPEC,
   parseRouterSpec,
   parseRouterSpecText,
   ROUTER_ID_PATTERN,
   routerSpecFor,
   routerSpecYaml,
-  type GatewayConfig,
   type RouterConfig,
   type RouterSpec,
 } from "./config.js";
-import type { RouterModelStore } from "./router_models.js";
 
 // A spec as written: its YAML text, kept so it reads back as it was sent.
 export type StoredRouterSpec = RouterSpec & { text: string };
+
+// Where a served spec comes from: saved through the API, a spec file, or the
+// built-in default router.
+export type RouterSource = "saved" | "file" | "default";
+
+const DEFAULT_ROUTER = storedSpec(DEFAULT_ROUTER_ALIAS, DEFAULT_ROUTER_SPEC);
 
 export class RouterSpecStore {
   private readonly saved = new Map<string, StoredRouterSpec>();
@@ -52,17 +57,25 @@ export class RouterSpecStore {
     }
   }
 
-  /** The spec served for a router id: a saved one, else a file's. */
-  get(routerId: string): (StoredRouterSpec & { source: "saved" | "file" }) | undefined {
+  /** The spec served for a router id: a saved one, else a file's, else the built-in default. */
+  get(routerId: string): (StoredRouterSpec & { source: RouterSource }) | undefined {
     const saved = this.saved.get(routerId);
     if (saved !== undefined) return { ...saved, source: "saved" };
     const file = this.files.get(routerId);
-    return file === undefined ? undefined : { ...file, source: "file" };
+    if (file !== undefined) return { ...file, source: "file" };
+    return routerId === DEFAULT_ROUTER_ALIAS ? { ...DEFAULT_ROUTER, source: "default" } : undefined;
   }
 
-  /** The ids of every spec, saved or from a file. */
+  /** The router served for an id. */
+  router(routerId: string): RouterConfig | undefined {
+    return this.get(routerId)?.router;
+  }
+
+  /** Every router id served: `default` first, then the rest by name. */
   ids(): string[] {
-    return [...new Set([...this.files.keys(), ...this.saved.keys()])];
+    const ids = new Set([...this.files.keys(), ...this.saved.keys()]);
+    ids.delete(DEFAULT_ROUTER_ALIAS);
+    return [DEFAULT_ROUTER_ALIAS, ...[...ids].sort()];
   }
 
   /** The ids with a saved spec. */
@@ -80,6 +93,11 @@ export class RouterSpecStore {
     this.saved.set(routerId, spec);
   }
 
+  /** Save a router, as the spec it amounts to under its name. */
+  saveRouter(routerId: string, name: string, router: RouterConfig): void {
+    this.save(routerId, storedSpec(routerId, routerSpecYaml(routerSpecFor(name, router))));
+  }
+
   /** Forget a saved spec; returns it, or undefined when there was none. */
   remove(routerId: string): StoredRouterSpec | undefined {
     const saved = this.saved.get(routerId);
@@ -89,7 +107,7 @@ export class RouterSpecStore {
   }
 }
 
-function storedSpec(routerId: string, text: string): StoredRouterSpec {
+export function storedSpec(routerId: string, text: string): StoredRouterSpec {
   return { ...parseRouterSpec(routerId, parseRouterSpecText(text)), text };
 }
 
@@ -116,26 +134,6 @@ export async function loadRouterSpecDirectory(dir: string): Promise<Map<string, 
   return specs;
 }
 
-export type ServedRouters = {
-  config: GatewayConfig;
-  routerModels: RouterModelStore;
-  routerSpecs: RouterSpecStore;
-};
-
-/** The router served under an id: its spec, else the config file's with its saved model lists. */
-export function servedRouter(routers: ServedRouters, routerId: string): RouterConfig | undefined {
-  const spec = routers.routerSpecs.get(routerId);
-  if (spec !== undefined) return spec.router;
-  const configured = routers.config.routers[routerId];
-  return configured === undefined ? undefined : routers.routerModels.served(routerId, configured);
-}
-
-/** Every router id the gateway serves: the config file's first. */
-export function servedRouterIds(routers: ServedRouters): string[] {
-  const configured = Object.keys(routers.config.routers);
-  return [...configured, ...routers.routerSpecs.ids().filter((id) => !configured.includes(id)).sort()];
-}
-
 export const ROUTERS_ROUTE = /^\/v1\/routers(?:\/([^/]+))?$/;
 
 // Hosted Dari's limit on a spec's text.
@@ -145,21 +143,20 @@ const SPEC_TEXT_MAX_LENGTH = 200_000;
  * Serve router specs. The caller authenticates the gateway key.
  *
  * - `GET /v1/routers` lists `{ routers: [{ id, name, source }] }`, where
- *   `source` is `saved` for a spec saved through this API and `config` for a
- *   router from the config file or a spec file.
- * - `GET /v1/routers/<id>` answers the router's spec as YAML: a saved or
- *   file spec as written, a config file router as the spec it amounts to.
+ *   `source` is `saved` for a spec saved through this API, `file` for a spec
+ *   file, and `default` for the built-in default router.
+ * - `GET /v1/routers/<id>` answers the router's spec as YAML, as written.
  * - `PUT /v1/routers/<id>` with `{ "spec_yaml": "<YAML>" }` (or a JSON
  *   `{ "spec": {...} }`) saves the spec and serves it at once, in place of any
  *   router of that id, answering `{ id, name }`.
  * - `DELETE /v1/routers/<id>` forgets a saved spec, answering `{ id, name }`;
- *   a router of that id from the config file serves again.
+ *   a spec file of that id, or the built-in default, serves again.
  *
  * `changed` runs after each save or removal. Returns null for any other path.
  */
 export async function handleRouterSpecsRequest(
   request: Request,
-  deps: ServedRouters & { changed: (routerId: string) => void },
+  deps: { routerSpecs: RouterSpecStore; changed: (routerId: string) => void },
 ): Promise<Response | null> {
   const route = ROUTERS_ROUTE.exec(new URL(request.url).pathname);
   if (route === null) return null;
@@ -167,17 +164,16 @@ export async function handleRouterSpecsRequest(
     const routerId = route[1];
     if (routerId === undefined) {
       if (request.method !== "GET") throw new HttpError(405, "Method not allowed.", "method_not_allowed");
-      const routers = servedRouterIds(deps).map((id) => {
-        const spec = deps.routerSpecs.get(id);
-        return { id, name: spec?.name ?? id, source: spec?.source === "saved" ? "saved" : "config" };
+      const routers = deps.routerSpecs.ids().map((id) => {
+        const spec = deps.routerSpecs.get(id)!;
+        return { id, name: spec.name, source: spec.source };
       });
       return Response.json({ routers }, { headers: { "Cache-Control": "no-store" } });
     }
     if (request.method === "GET") {
       const spec = deps.routerSpecs.get(routerId);
-      const router = servedRouter(deps, routerId);
-      if (router === undefined) throw routerNotFound(routerId);
-      return new Response(spec?.text ?? routerSpecYaml(routerSpecFor(routerId, router)), {
+      if (spec === undefined) throw routerNotFound(routerId);
+      return new Response(spec.text, {
         headers: { "Content-Type": "application/yaml; charset=utf-8", "Cache-Control": "no-store" },
       });
     }
@@ -192,10 +188,10 @@ export async function handleRouterSpecsRequest(
     }
     if (request.method === "DELETE") {
       if (deps.routerSpecs.get(routerId)?.source !== "saved") {
-        if (servedRouter(deps, routerId) === undefined) throw routerNotFound(routerId);
+        if (deps.routerSpecs.get(routerId) === undefined) throw routerNotFound(routerId);
         throw new HttpError(
           400,
-          `Router ${routerId} comes from the gateway's config files; edit them to change or remove it.`,
+          `Router ${routerId} comes from a spec file or is the built-in default; only a saved spec can be removed.`,
           "router_not_saved",
         );
       }

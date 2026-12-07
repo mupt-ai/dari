@@ -7,8 +7,6 @@ import { parseGatewayConfig } from "../self_host/config.js";
 import { SqliteLinkStore } from "./sqlite_store.js";
 import { createSelfHostedPlatform } from "../self_host/platform.js";
 import { PrefixStore } from "../self_host/prefix_store.js";
-import { RouterModelStore } from "../self_host/router_models.js";
-import { RouterSpecStore } from "../self_host/router_specs.js";
 import { SecretBox } from "../self_host/secret_box.js";
 import { SessionPinStore } from "../self_host/session_pin_store.js";
 import { SubscriptionStore } from "../self_host/subscriptions/index.js";
@@ -17,6 +15,7 @@ import { addTestApp, approveTestGrant } from "./test_support.js";
 import type { LinkApprovalPage, LinkConnect, LinkDevice, LinkEvent, LinkPlanAdded, LinkSignIn, LinkSubscription } from "../platform/platform.js";
 import { HttpError } from "../http/errors.js";
 import { ActivityStore } from "../self_host/activity_store.js";
+import { testRouters } from "../self_host/routers_test_support.js";
 
 const BASE = "http://gateway.test";
 const REDIRECT_URI = "http://127.0.0.1:9999/callback";
@@ -38,13 +37,9 @@ function gateway(
   const subscriptions = new SubscriptionStore(db, secrets);
   const links = new SqliteLinkStore(db, secrets);
   const selfHosted = createSelfHostedPlatform({
-    config: parseGatewayConfig({
-      routers: { default: { models: ["anthropic/claude-sonnet-5-5", "openai/gpt-5.5"] } },
-      ...(link === undefined ? {} : { link }),
-    }),
+    config: parseGatewayConfig(link === undefined ? {} : { link }),
+    routers: testRouters({ default: { models: ["anthropic/claude-sonnet-5-5", "openai/gpt-5.5"] } }, db),
     activity: new ActivityStore(db),
-    routerModels: new RouterModelStore(db),
-    routerSpecs: new RouterSpecStore(db),
     gatewayKeys: ["k"],
     subscriptions,
     links,
@@ -304,10 +299,9 @@ test("without an encryption key the page connects nothing and says why", async (
   const subscriptions = new SubscriptionStore(db);
   const links = new SqliteLinkStore(db);
   const platform = createSelfHostedPlatform({
-    config: parseGatewayConfig({ routers: { default: { models: ["openai/gpt-5.5"] } } }),
+    config: parseGatewayConfig({}),
+    routers: testRouters({ default: { models: ["openai/gpt-5.5"] } }, db),
     activity: new ActivityStore(db),
-    routerModels: new RouterModelStore(db),
-    routerSpecs: new RouterSpecStore(db),
     gatewayKeys: ["k"],
     subscriptions,
     links,

@@ -425,19 +425,11 @@ test("automatic reads respect the shared telemetry cap after output calls", () =
   ]);
 });
 
-test("does not emit named Codex skill reads under ZDR", () => {
-  expect(events(
-    [execCall("call_zdr", `cat ${DOCS_PATH}`)],
-    { zdr: true },
-  )).toEqual([]);
-});
-
 function events(
   items: InteractionOutput["items"],
   overrides: {
     request?: InteractionRequest;
     identity?: HarnessConversationIdentity;
-    zdr?: boolean;
   } = {},
 ) {
   return toolSkillEvents({
@@ -450,7 +442,6 @@ function events(
     harnessConversationIdentity: "identity" in overrides
       ? overrides.identity
       : CODEX,
-    zdr: overrides.zdr ?? false,
   });
 }
 

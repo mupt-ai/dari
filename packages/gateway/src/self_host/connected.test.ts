@@ -11,6 +11,7 @@ import { secretBoxFromEnv } from "./secret_box.js";
 import { anthropicReply, chatReply, codexReply } from "./stub_gateway.js";
 import { SubscriptionStore } from "./subscriptions/index.js";
 import { tokens } from "./subscriptions/test_support.js";
+import { writeRouterSpecs } from "./routers_test_support.js";
 
 // A connected gateway as its own process, against one stand-in for hosted
 // Dari, Anthropic, and the Codex backend.
@@ -138,10 +139,8 @@ beforeAll(async () => {
     accountEmail: "me@example.com",
   }, null, new Date());
   const configPath = join(dir, "dari-gateway.yaml");
+  writeRouterSpecs(join(dir, "routers"), { default: { models: ["anthropic/claude-sonnet-5-5"] } });
   writeFileSync(configPath, `
-routers:
-  default:
-    models: [anthropic/claude-sonnet-5-5]
 providers:
   anthropic:
     baseUrl: http://127.0.0.1:${stub.port}/anthropic

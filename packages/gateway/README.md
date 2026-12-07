@@ -43,7 +43,7 @@ Dari Auto Routing (choosing among a router's models with Dari's trained policy) 
 
 The easiest way to run it on your own machine is the [Dari CLI](https://github.com/mupt-ai/dari): choose **Fully local** in `dari gateway setup` (or on your first `dari claude`), and it installs this gateway's standalone binary, runs it in the background, and connects your agents.
 
-To run it yourself, use [Bun](https://bun.sh) 1.3 or later, or the standalone binary for your platform from the [releases](https://github.com/mupt-ai/dari/releases). A config file is optional: without `DARI_GATEWAY_CONFIG` or a `dari-gateway.yaml` in the working directory, the gateway serves a default router of current Anthropic and OpenAI models, each once its provider has a subscription or API key. To choose models, write a `dari-gateway.yaml` (start from [`dari-gateway.example.yaml`](dari-gateway.example.yaml)). Then:
+To run it yourself, use [Bun](https://bun.sh) 1.3 or later, or the standalone binary for your platform from the [releases](https://github.com/mupt-ai/dari/releases). Configuration is optional: without a [router spec](#configure) for `default`, the gateway serves a default router of current Anthropic and OpenAI models, each once its provider has a subscription or API key. To choose models, write `routers/default.yaml` (start from [`router.example.yaml`](router.example.yaml)); for custom provider endpoints or Dari Link, a `dari-gateway.yaml` (start from [`dari-gateway.example.yaml`](dari-gateway.example.yaml)). Then:
 
 ```bash
 export DARI_GATEWAY_KEYS="$(openssl rand -hex 24)" # keys your clients send
@@ -56,7 +56,7 @@ Or with Docker:
 ```bash
 docker run -p 8080:8080 \
   -e DARI_GATEWAY_KEYS -e ANTHROPIC_API_KEY \
-  -v "$PWD/dari-gateway.yaml:/config/dari-gateway.yaml" \
+  -v "$PWD/routers:/config/routers" \
   -v dari-gateway-data:/data \
   ghcr.io/mupt-ai/dari-gateway
 ```
@@ -64,11 +64,11 @@ docker run -p 8080:8080 \
 | Variable | Meaning |
 | --- | --- |
 | `DARI_GATEWAY_KEYS` | Required. Comma-separated bearer keys clients authenticate with. |
-| `DARI_GATEWAY_CONFIG` | Router config file. Default `dari-gateway.yaml`. |
+| `DARI_GATEWAY_CONFIG` | Config file: custom provider endpoints and Dari Link. Default `dari-gateway.yaml`, when present. |
 | `DARI_GATEWAY_LOCAL_MODELS` | Optional. A directory the Dari CLI registers the models engines on this computer serve in, one `.json` per running launch; every router lists them after its own models and serves them from the engine, never from hosted Dari. |
 | `DARI_GATEWAY_PRIVATE_SESSIONS` | Optional, on a gateway connected to hosted Dari. A directory the Dari CLI registers each `dari <agent> --private` launch in; calls under `/private/<token>` are served on the launch's local model alone, until the user lets its agent leave private mode, and stay out of Activity. |
-| `DARI_GATEWAY_ROUTERS_DIR` | Optional. A directory of [router specs](#router-specs), read at startup: each `<id>.yaml` or `<id>.yml` is router `<id>`. |
-| `DARI_GATEWAY_DB` | SQLite database for subscriptions, Dari Link grants, model lists saved with `dari setup <agent>`, router specs saved through the API, conversation state, and Activity (each request's log row and, outside ZDR routers, its request and response bodies). Default `dari-gateway.db`. Without `DARI_GATEWAY_ENCRYPTION_KEY` it stores subscription tokens in plaintext; protect it like a secret either way. |
+| `DARI_GATEWAY_ROUTERS_DIR` | A directory of [router specs](#configure), read at startup: each `<id>.yaml` or `<id>.yml` is router `<id>`. Default `routers/` beside the config file, when present. |
+| `DARI_GATEWAY_DB` | SQLite database for subscriptions, Dari Link grants, router specs saved through the API (and by `dari setup <agent>`), conversation state, and Activity (each request's log row and its request and response bodies; none for a ZDR router's requests). Default `dari-gateway.db`. Without `DARI_GATEWAY_ENCRYPTION_KEY` it stores subscription tokens in plaintext; protect it like a secret either way. |
 | `DARI_GATEWAY_RETENTION_DAYS` | How many days of Activity the database keeps, and of requests still waiting to sync to hosted Dari. Older ones are deleted at startup and every hour. Default `7`. |
 | `DARI_GATEWAY_ENCRYPTION_KEY` | Encrypts the subscription tokens, pending sign-ins, and API keys in the database: a 32-byte key in base64 (`openssl rand -base64 32`). Each value is sealed with AES-256-GCM and bound to its own row, so a copied database, or a token moved into another row, is useless without the key. Keep the key outside the database's storage and backups (a secret manager, not the same disk). To rotate, list the new key first and the old one after a comma, start the gateway once (it re-encrypts everything under the first), then drop the old one. Required for Dari Link: without it the approval page takes nobody's plans or keys. Losing the key loses the stored subscriptions; users connect again. |
 | `DARI_LINK_SESSION_SECRET` | Signs the cookie that remembers the user of Dari Link's approval and connections pages. Unset, each gateway process makes its own, so a restart forgets who connected which plans. Set it on any gateway that serves Dari Link. |
@@ -79,37 +79,7 @@ docker run -p 8080:8080 \
 
 ## Configure
 
-```yaml
-routers:
-  default:                 # serves /v1/...
-    models:
-      - anthropic/claude-sonnet-5-5
-      - id: openai/gpt-6.2-sol
-        thinking: [medium, high]
-    agentModels:           # optional: a coding agent's own list, in place of `models`
-      codex: [openai/gpt-6.2-sol, openai/gpt-6.1-terra]
-    sessionPinning: false  # route each session and subagent once, then keep its model
-    nativeCompaction: false # let Codex compact server-side; compacted requests route only to supporting models
-    roleModels:            # optional: serve the main agent or subagents one model, without routing
-      subagent: openai/gpt-6.2-sol
-    rolePrompts:           # optional: append to the main agent's or subagents' system prompt
-      main: Delegate codebase exploration to subagents.
-  local:                   # serves /local/v1/...
-    models: [local/qwen3-coder]
-
-providers:                 # endpoints outside the built-in catalog
-  local:
-    baseUrl: http://localhost:8000/v1
-    apiKeyEnv: LOCAL_API_KEY
-```
-
-Model ids are `provider/model`. Clients send `model: "dari/routing"` to let the router choose, or `model: "dari/model/<id>"` to pin one of its models. A Claude Code subscription serves Anthropic models only for Claude Code itself; a ChatGPT subscription serves OpenAI models for every client; other plans serve every client the models they serve (see **Cross-plan failover**). Each coding agent is offered the router's models that a credential can serve it, or its own `agentModels` list (`claude_code`, `codex`, `muse_code`, `opencode`, `pi`, `openclaw`, `hermes`) when the router has one.
-
-`dari setup <agent>` opens the model picker on a running gateway, with any gateway key. It calls `PUT /v1/router/models[/<agent>]` (`GET` reads the lists, `DELETE` removes a saved one). The gateway saves the list in its database and serves it at once in place of the config file's.
-
-### Router specs
-
-A router spec is a whole router as one YAML file with no credentials, the same file hosted Dari applies:
+Each router is a router spec: a whole router as one YAML file with no credentials, the same file hosted Dari applies with `dari router apply`. `routers/<id>.yaml` is router `<id>`, served at `/<id>/v1/...`; `routers/default.yaml` is served at `/v1/...`.
 
 ```yaml
 name: Opus 5.5 + DeepSeek Subagents
@@ -119,23 +89,38 @@ models:
   - id: deepseek-ai/DeepSeek-V4.1-Flash-1017
     thinking: [high]
     provider: opencode-go   # served by this provider, not the one its id names
+  - local/qwen3-coder       # a model of a provider under `providers` in dari-gateway.yaml
 reset_min_hours: 24         # spend a banked reset only when a plan would be out this long
 roles:
   main: { model: anthropic/claude-opus-5-5 }
   subagent: { model: deepseek-ai/DeepSeek-V4.1-Flash-1017, prompt: Be brief. }
 routing: { session_pinning: false, retries: 1 }
-native_compaction: false
-agents: { codex: [openai/gpt-6.1-sol] }
+native_compaction: false    # let Codex compact server-side; compacted requests route only to supporting models
+zdr: false                  # zero data retention: keep no trace, ask providers not to retain
+agents: { codex: [openai/gpt-6.1-sol] }   # a coding agent's own list, in place of `models`
 ```
 
-Each model lists its `sources`, tried in order: `plan` (connected subscriptions), `reset` (when those plans are out, spend a banked reset, but only if the plan would otherwise be out at least `reset_min_hours`, or the reset would expire first; only right after `plan`), and `key` (the provider's API key). A model without `sources` uses `[plan, key]` here; on hosted Dari a model without them uses `[plan]`. The gateway has no Dari credits. `hosted` settings and a model's `fast` apply only on hosted Dari and are ignored here; `routing.rules` runs only on hosted Dari and is refused. A model's `provider` must be one that serves it, such as `opencode-go`, `fireworks`, `openrouter`, or `vercel-ai-gateway` for the DeepSeek, Kimi, and GLM models; the plan-only provider `vercel-token-pass` serves through a connected subscription. Without a `provider`, a model its maker serves uses its maker's key, and one its maker does not (an open-weights model) uses the first key of any provider that runs it, Fireworks first; `GET /v1/canonical-models` lists each model's `providers`.
+The config file holds what is not a router:
+
+```yaml
+providers:                 # endpoints outside the built-in catalog
+  local:
+    baseUrl: http://localhost:8000/v1
+    apiKeyEnv: LOCAL_API_KEY
+```
+
+Model ids are `provider/model`. Clients send `model: "dari/routing"` to let the router choose, or `model: "dari/model/<id>"` to pin one of its models. A Claude Code subscription serves Anthropic models only for Claude Code itself; a ChatGPT subscription serves OpenAI models for every client; other plans serve every client the models they serve (see **Cross-plan failover**). Each coding agent is offered the router's models that a credential can serve it, or its own `agents` list (`claude_code`, `codex`, `muse_code`, `opencode`, `pi`, `openclaw`, `hermes`) when the router has one.
+
+Each model lists its `sources`, tried in order: `plan` (connected subscriptions), `reset` (when those plans are out, spend a banked reset, but only if the plan would otherwise be out at least `reset_min_hours`, or the reset would expire first; only right after `plan`), and `key` (the provider's API key). A model without `sources` uses `[plan, key]` here; on hosted Dari a model without them uses `[plan]`. The gateway has no Dari credits. `hosted` settings and a model's `fast` apply only on hosted Dari and are ignored here; `routing.rules` runs only on hosted Dari and is refused; `zdr` makes every request to the router private, recorded nowhere, and asks providers not to retain it; it is the gateway's own, refused by hosted Dari, which sets a router's ZDR itself. A model's `provider` must be one that serves it, such as `opencode-go`, `fireworks`, `openrouter`, or `vercel-ai-gateway` for the DeepSeek, Kimi, and GLM models; the plan-only provider `vercel-token-pass` serves through a connected subscription. Without a `provider`, a model its maker serves uses its maker's key, and one its maker does not (an open-weights model) uses the first key of any provider that runs it, Fireworks first; `GET /v1/canonical-models` lists each model's `providers`.
 
 With any gateway key:
 
-- `PUT /v1/routers/<id>` with `{"spec_yaml": "<the file's text>"}` (or `{"spec": {...}}`) checks the spec, saves it, and serves it at once at `/<id>/v1/...` (`default` at `/v1/...`), in place of any router of that id. It answers `{"id", "name"}`, or 400 with the reason.
-- `GET /v1/routers` lists `{"routers": [{"id", "name", "source"}]}`, `source` being `saved` or `config` (the config file or `DARI_GATEWAY_ROUTERS_DIR`).
-- `GET /v1/routers/<id>` answers the spec as `application/yaml`: a saved or file spec as written, and a config file router as the spec it amounts to.
-- `DELETE /v1/routers/<id>` removes a saved spec, so a config router of that id serves again. Routers from files are changed in their files.
+- `PUT /v1/routers/<id>` with `{"spec_yaml": "<the file's text>"}` (or `{"spec": {...}}`) checks the spec, saves it, and serves it at once at `/<id>/v1/...` (`default` at `/v1/...`), in place of a spec file of that id. It answers `{"id", "name"}`, or 400 with the reason.
+- `GET /v1/routers` lists `{"routers": [{"id", "name", "source"}]}`, `source` being `saved`, `file`, or `default` (the built-in default router).
+- `GET /v1/routers/<id>` answers the spec as `application/yaml`, as written.
+- `DELETE /v1/routers/<id>` removes a saved spec, so a spec file of that id, or the built-in default, serves again. Routers from files are changed in their files.
+
+`dari setup <agent>` opens the model picker on a running gateway, with any gateway key. It reads `GET /v1/router/models` and saves with `PUT /v1/router/models[/<agent>]` (`DELETE /v1/router/models/<agent>` drops an agent's own list), which saves the router's spec with that list changed, served at once.
 
 ### Model catalog
 

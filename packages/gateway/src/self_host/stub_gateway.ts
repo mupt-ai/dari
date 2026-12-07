@@ -60,7 +60,7 @@
  */
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -363,10 +363,9 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
   const keyIds = keys.map((key) => links.addKey(STUB_USER, key, `stub-key-${key}`).id);
   const stubUrl = `http://127.0.0.1:${provider.port}`;
   const configPath = join(dir, "dari-gateway.yaml");
+  mkdirSync(join(dir, "routers"));
+  writeFileSync(join(dir, "routers", "default.yaml"), `name: Default\nmodels: [${models.join(", ")}]\n`);
   writeFileSync(configPath, `
-routers:
-  default:
-    models: [${models.join(", ")}]
 providers:
   vercel-token-pass:
     baseUrl: ${stubUrl}/vercel-token-pass

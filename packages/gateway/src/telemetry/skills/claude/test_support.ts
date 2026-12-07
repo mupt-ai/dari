@@ -23,14 +23,12 @@ export function events(args: {
   request: InteractionRequest;
   output: InteractionOutput;
   identity?: HarnessConversationIdentity;
-  zdr?: boolean;
 }) {
   return toolSkillEvents({
     routerId: "rtr_1",
     request: args.request,
     output: args.output,
     harnessConversationIdentity: args.identity,
-    zdr: args.zdr ?? false,
   });
 }
 

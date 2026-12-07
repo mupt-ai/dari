@@ -1,0 +1,2 @@
+name: Default
+models: [anthropic/claude-sonnet-5-5, openai/gpt-6.2-sol]

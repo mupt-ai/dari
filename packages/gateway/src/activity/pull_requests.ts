@@ -18,6 +18,7 @@ import {
   recordKey,
   type ConversationRecord,
 } from "./conversation_records.js";
+import { shown } from "./filters.js";
 import type { ActivityRequest, ActivityRoute } from "./http.js";
 import { notFound } from "./params.js";
 import { sql, type ActivityDb } from "./sql.js";
@@ -216,6 +217,7 @@ async function sessionTotals(db: ActivityDb, organizationId: string, sessions: r
         cast(max(r.received_at) as text) as last_at
       from routing_requests r
       where r.organization_id = ${organizationId}
+        and ${shown()}
         and r.agent_session_id in (${ids.slice(start, start + SESSION_BATCH)})
       group by r.source_protocol, r.agent_session_id, r.attributed_user_id, r.selected_model`);
     for (const row of rows) {

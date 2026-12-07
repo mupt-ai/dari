@@ -11,6 +11,7 @@ services:
       DARI_LINK_SESSION_SECRET: ${DARI_LINK_SESSION_SECRET:?}
     volumes:
       - ./dari-gateway.yaml:/config/dari-gateway.yaml:ro
+      - ./routers:/config/routers:ro
       - gateway-data:/data
   caddy:
     image: caddy:2

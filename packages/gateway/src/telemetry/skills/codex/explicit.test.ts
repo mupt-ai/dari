@@ -347,7 +347,6 @@ function events(args: {
     request: args.request,
     output: args.output,
     harnessConversationIdentity: args.identity,
-    zdr: false,
   });
 }
 

@@ -80,7 +80,6 @@ test.each(["openai_chat", "openai_responses"] as const)(
       routerId: "rtr_1",
       request: firstRequest,
       output: output(calls),
-      zdr: false,
     });
     const continuation = request(sourceProtocol, [
       user,
@@ -103,7 +102,6 @@ test.each(["openai_chat", "openai_responses"] as const)(
     const observed = toolResultObservations({
       routerId: "rtr_1",
       request: continuation,
-      zdr: false,
     });
 
     expect(emitted).toHaveLength(2);
@@ -143,7 +141,6 @@ test("exchange correlation ignores request-level instructions and tools", () => 
     routerId: "rtr_1",
     request: firstRequest,
     output: output([calls[0]]),
-    zdr: false,
   });
   const observed = toolResultObservations({
     routerId: "rtr_1",
@@ -162,7 +159,6 @@ test("exchange correlation ignores request-level instructions and tools", () => 
       instructions: "Different request-level instructions.",
       tools: [],
     },
-    zdr: false,
   });
 
   expect(observed[0]?.exchange_context_hash).toBe(
@@ -181,7 +177,6 @@ test("skill-like tool names remain tool calls without explicit skill evidence", 
       name: "skill_loader",
       input: { skill: "implementation-journal" },
     }]),
-    zdr: false,
   });
 
   expect(emitted).toEqual([
@@ -211,7 +206,6 @@ test("Chat correlation canonicalizes function argument key order", () => {
     routerId: "rtr_1",
     request: firstRequest,
     output: output([call]),
-    zdr: false,
   });
   const observed = toolResultObservations({
     routerId: "rtr_1",
@@ -226,7 +220,6 @@ test("Chat correlation canonicalizes function argument key order", () => {
         outputShape: "string",
       },
     ]),
-    zdr: false,
   });
 
   expect(observed[0]?.exchange_context_hash).toBe(
@@ -247,7 +240,6 @@ test("Chat correlation treats empty and null tool-only assistant content as equi
     routerId: "rtr_1",
     request: firstRequest,
     output: output([call]),
-    zdr: false,
   });
   const observed = toolResultObservations({
     routerId: "rtr_1",
@@ -268,7 +260,6 @@ test("Chat correlation treats empty and null tool-only assistant content as equi
         outputShape: "string",
       },
     ]),
-    zdr: false,
   });
 
   expect(observed[0]?.exchange_context_hash).toBe(
@@ -297,7 +288,6 @@ test("Chat correlation follows serialized assistant text regrouping", () => {
     routerId: "rtr_1",
     request: firstRequest,
     output: providerOutput,
-    zdr: false,
   });
   const replay = internalChatCompletionsToInteraction({
     model: "dari/routing",
@@ -316,7 +306,6 @@ test("Chat correlation follows serialized assistant text regrouping", () => {
         outputShape: "string",
       },
     ]),
-    zdr: false,
   });
 
   expect(observed[0]?.exchange_context_hash).toBe(
@@ -343,7 +332,6 @@ test("Chat correlation follows serialized reasoning regrouping", () => {
     routerId: "rtr_1",
     request: firstRequest,
     output: providerOutput,
-    zdr: false,
   });
   const replay = internalChatCompletionsToInteraction({
     model: "dari/routing",
@@ -362,7 +350,6 @@ test("Chat correlation follows serialized reasoning regrouping", () => {
         outputShape: "string",
       },
     ]),
-    zdr: false,
   });
 
   expect(observed[0]?.exchange_context_hash).toBe(
@@ -390,7 +377,6 @@ test("Responses correlation ignores replayed provider item ids", () => {
     routerId: "rtr_1",
     request: firstRequest,
     output: output([reasoning, call]),
-    zdr: false,
   });
   const observed = toolResultObservations({
     routerId: "rtr_1",
@@ -407,7 +393,6 @@ test("Responses correlation ignores replayed provider item ids", () => {
         outputShape: "string",
       },
     ]),
-    zdr: false,
   });
 
   expect(observed[0]?.exchange_context_hash).toBe(
@@ -429,7 +414,6 @@ test("Responses correlation treats string and text-part content as equivalent", 
     routerId: "rtr_1",
     request: firstRequest,
     output: output([call]),
-    zdr: false,
   });
   const replayedUser = { ...user, contentShape: "parts" as const };
   const observed = toolResultObservations({
@@ -445,7 +429,6 @@ test("Responses correlation treats string and text-part content as equivalent", 
         outputShape: "string",
       },
     ]),
-    zdr: false,
   });
 
   expect(observed[0]?.exchange_context_hash).toBe(
@@ -480,7 +463,6 @@ test("Responses correlation normalizes regenerated hosted search metadata", () =
     routerId: "rtr_1",
     request: firstRequest,
     output: output([hostedCall, functionCall]),
-    zdr: false,
   });
   expect(emitted).toEqual([
     {
@@ -517,7 +499,6 @@ test("Responses correlation normalizes regenerated hosted search metadata", () =
         outputShape: "string",
       },
     ]),
-    zdr: false,
   });
 
   expect(observed[0]?.exchange_context_hash).toBe(
@@ -544,7 +525,6 @@ test("Chat correlation tolerates provider hosted statuses omitted at the wire bo
     routerId: "rtr_1",
     request: firstRequest,
     output: providerOutput,
-    zdr: false,
   });
   const replay = internalChatCompletionsToInteraction({
     model: "dari/routing",
@@ -563,7 +543,6 @@ test("Chat correlation tolerates provider hosted statuses omitted at the wire bo
         outputShape: "string",
       },
     ]),
-    zdr: false,
   });
 
   expect(observed[0]?.exchange_context_hash).toBe(
@@ -597,7 +576,7 @@ test("completed historical tool loops followed by a user message are not observe
   ]);
 
   expect(
-    toolResultObservations({ routerId: "rtr_1", request: interaction, zdr: false })
+    toolResultObservations({ routerId: "rtr_1", request: interaction })
   ).toEqual([]);
 });
 
@@ -615,7 +594,6 @@ test("Responses custom tool calls and outputs preserve correlation", () => {
     routerId: "rtr_1",
     request: firstRequest,
     output: output([customCall]),
-    zdr: false,
   });
   const observed = toolResultObservations({
     routerId: "rtr_1",
@@ -631,7 +609,6 @@ test("Responses custom tool calls and outputs preserve correlation", () => {
         outputShape: "string",
       },
     ]),
-    zdr: false,
   });
 
   expect(observed).toEqual([
@@ -656,7 +633,6 @@ test("a result without preceding context remains explicitly uncorrelated", () =>
           outputShape: "string",
         },
       ]),
-      zdr: false,
     })
   ).toEqual([
     {
@@ -666,40 +642,6 @@ test("a result without preceding context remains explicitly uncorrelated", () =>
     },
   ]);
 });
-
-test.each(["openai_responses", "anthropic_messages"] as const)(
-  "%s ZDR suppresses both emitted call events and result observations",
-  (sourceProtocol) => {
-    const firstRequest = request(sourceProtocol, [user]);
-    const continuation = request(sourceProtocol, [
-      user,
-      calls[0],
-      {
-        type: "tool_result",
-        callId: "call_read",
-        kind: "function",
-        output: "contents",
-        outputShape: "string",
-      },
-    ]);
-
-    expect(
-      toolSkillEvents({
-        routerId: "rtr_1",
-        request: firstRequest,
-        output: output(calls),
-        zdr: true,
-      })
-    ).toEqual([]);
-    expect(
-      toolResultObservations({
-        routerId: "rtr_1",
-        request: continuation,
-        zdr: true,
-      })
-    ).toEqual([]);
-  },
-);
 
 test("unindexable provider call ids cannot discard the parent telemetry report", () => {
   const oversizedCall = {
@@ -712,7 +654,6 @@ test("unindexable provider call ids cannot discard the parent telemetry report",
       routerId: "rtr_1",
       request: request("openai_chat", [user]),
       output: output([oversizedCall]),
-      zdr: false,
     })
   ).toEqual([]);
 });

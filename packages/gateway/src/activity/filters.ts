@@ -148,10 +148,22 @@ export function timeRange(db: ActivityDb, filters: ActivityFilters, alias = "r")
   return sql`${r}.received_at >= ${timestamp(db, filters.start)} and ${r}.received_at < ${timestamp(db, filters.end)}`;
 }
 
+/**
+ * A row Activity shows. A ZDR router's requests are private and leave none,
+ * so nothing of a ZDR router is shown: not its rows stored before it turned
+ * ZDR, nor rows stored without content.
+ */
+export function shown(alias = "r"): Sql {
+  const r = raw(alias);
+  return sql`${r}.zdr is false
+    and not exists (select 1 from model_routers zdr_router where zdr_router.id = ${r}.router_id and zdr_router.zdr is true)`;
+}
+
 /** The organization, time range, and source protocols, and the one person a member reads. */
 export function baseCriteria(db: ActivityDb, organizationId: string, filters: ActivityFilters): Sql {
   const own = filters.onlyUserId === undefined ? sql`` : sql`and r.attributed_user_id = ${filters.onlyUserId}`;
   return sql`r.organization_id = ${organizationId}
+    and ${shown()}
     and ${timeRange(db, filters)}
     and r.source_protocol in (${filters.protocols})
     ${own}`;

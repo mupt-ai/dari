@@ -9,7 +9,7 @@ import type { GatewayPlatform } from "../platform/platform.js";
 import { DEFAULT_ROUTER_ALIAS, HOSTED_DARI_PROVIDER, PRIVATE_HEADER } from "../platform/routing_contract.js";
 import type { Source } from "../models/sources.js";
 import { LOCAL_PROVIDER } from "./local_models.js";
-import { parseGatewayConfig, type RouterConfig } from "./config.js";
+import { parseRouterSpec, type RouterConfig } from "./config.js";
 import type { HostedSync } from "./hosted_sync.js";
 import type { PrivateMode } from "./private_mode.js";
 import { createSelfHostedPlatform } from "./platform.js";
@@ -85,7 +85,7 @@ export function createConnectedPlatform(deps: SelfHostedPlatformDeps & {
       const router = (await deps.hostedRouter(request.routerId)).config;
       return await resolveSelfHostedRouter({
         ...deps,
-        config: { ...deps.config, routers: { [request.routerId]: router } },
+        routers: { router: (routerId) => (routerId === request.routerId ? router : undefined) },
         prefixHits: (args) => deps.prefixes.hits(args),
       }, request);
     },
@@ -161,21 +161,18 @@ async function readHostedRouter(hosted: HostedConnection, fetchImpl: typeof fetc
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const router = await response.json() as HostedRouter;
-  // A model's null thinking offers every level it supports.
-  const config = parseGatewayConfig({
-    routers: {
-      [routerId]: {
-        models: router.models,
-        resetMinHours: router.reset_min_hours,
-        nativeCompaction: router.native_compaction,
-        zdr: router.zdr,
-        sessionPinning: router.session_pinning,
-        retries: router.retries,
-        roleModels: router.role_models,
-        rolePrompts: router.role_prompts,
-      },
-    },
-  }).routers[routerId]!;
+  // Read as the spec it amounts to. A model's null thinking offers every
+  // level it supports.
+  const role = (name: string) => ({ model: router.role_models[name] ?? null, prompt: router.role_prompts[name] ?? null });
+  const config = parseRouterSpec(routerId, {
+    name: routerId,
+    models: router.models,
+    reset_min_hours: router.reset_min_hours,
+    native_compaction: router.native_compaction,
+    zdr: router.zdr,
+    routing: { session_pinning: router.session_pinning, retries: router.retries },
+    roles: { main: role("main"), subagent: role("subagent") },
+  }).router;
   return { config, customRules: router.custom_rules === true };
 }
 

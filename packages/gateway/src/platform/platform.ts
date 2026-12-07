@@ -731,15 +731,15 @@ export type SubscriptionUsageReport = {
 };
 
 export type RequestRecord = {
-  // The full request log row: routing decision, usage, costs, and (outside
-  // ZDR) request and response content.
+  // The full request log row: routing decision, usage, costs, and (unless
+  // `zdr`, a Dari Link grant that saves no history) request and response
+  // content.
   row: Record<string, unknown>;
   // A content-free summary of the same request.
   summary: RequestSummary;
   distinctId: string;
   interaction: InteractionRequest;
   isNewConversation: boolean;
-  zdr: boolean;
   harnessConversationIdentity?: HarnessConversationIdentity;
   // Parsed from the request's X-Dari-Tags header, plus a Dari Link child
   // token's tags; empty when absent.
@@ -792,7 +792,6 @@ export type RequestSummary = {
   status: "completed" | "provider_error" | "selector_error" | "aborted";
   error_code: string | null;
   stream: boolean;
-  zdr: boolean;
   strategy: RoutingStrategy;
   selected_model: string | null;
   selected_provider: Provider | null;

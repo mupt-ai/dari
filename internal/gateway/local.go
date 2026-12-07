@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -298,6 +299,56 @@ func startFailure(logPath string) string {
 	return ""
 }
 
+// moveConfigRouters moves the routers CLI versions before 2026-11-11 wrote
+// into the config file out into router specs beside it, where the gateway
+// reads them now; it refuses a config file that still holds them.
+func moveConfigRouters(path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var config map[string]json.RawMessage
+	if json.Unmarshal(raw, &config) != nil || config["routers"] == nil {
+		return nil
+	}
+	var routers map[string]struct {
+		Models      json.RawMessage `json:"models"`
+		AgentModels json.RawMessage `json:"agentModels,omitempty"`
+	}
+	if err := json.Unmarshal(config["routers"], &routers); err != nil {
+		return fmt.Errorf("read the routers in %s: %w", path, err)
+	}
+	dir := filepath.Join(filepath.Dir(path), "routers")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	for id, router := range routers {
+		spec := map[string]any{"name": id, "models": router.Models}
+		if len(router.AgentModels) > 0 {
+			spec["agents"] = router.AgentModels
+		}
+		// JSON is YAML, so the spec is written as it is.
+		data, err := json.Marshal(spec)
+		if err != nil {
+			return err
+		}
+		file := filepath.Join(dir, id+".yaml")
+		// A spec already there is the user's; it wins.
+		if _, err := os.Stat(file); err == nil {
+			continue
+		}
+		if err := os.WriteFile(file, data, 0o600); err != nil {
+			return err
+		}
+	}
+	delete(config, "routers")
+	data, err := json.Marshal(config)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600)
+}
+
 // command returns the local gateway process for settings, logging to out.
 func command(settings Settings, out io.Writer) (*exec.Cmd, error) {
 	p, err := paths()
@@ -317,9 +368,11 @@ func command(settings Settings, out io.Writer) (*exec.Cmd, error) {
 		// Launches with --private, and whether each may leave private mode.
 		"DARI_GATEWAY_PRIVATE_SESSIONS": privateSessionsDir(p),
 	}
-	// Earlier CLI versions wrote the chosen models here; the gateway now
-	// saves them itself, in place of this file's.
+	// The config file sets custom provider endpoints; it is optional.
 	if _, err := os.Stat(p.config); err == nil {
+		if err := moveConfigRouters(p.config); err != nil {
+			return nil, err
+		}
 		env["DARI_GATEWAY_CONFIG"] = p.config
 	}
 	if settings.EncryptionKey != "" {

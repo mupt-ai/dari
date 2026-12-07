@@ -48,8 +48,6 @@ import { linkTokenGrant } from "../link/service.js";
 import { deviceGrant } from "./device_plan.js";
 import { readLocalModels } from "./local_models.js";
 import type { LinkCredentialVault } from "./credential_store.js";
-import type { RouterModelStore } from "./router_models.js";
-import { servedRouter, type RouterSpecStore } from "./router_specs.js";
 import { refreshedAccessToken } from "./subscriptions/access.js";
 import {
   activeModelHolds,
@@ -67,12 +65,12 @@ import {
 export const SELF_HOSTED_ORGANIZATION_ID = "self-hosted";
 export const SELF_HOSTED_USER_ID = "self-hosted";
 
+export type RouterLookup = { router(routerId: string): RouterConfig | undefined };
+
 export type SelfHostedResolverDeps = {
   config: GatewayConfig;
-  // Model lists saved through the API, served in place of the config's.
-  routerModels: RouterModelStore;
-  // Router specs, each served in place of the config's router of its id.
-  routerSpecs: RouterSpecStore;
+  // The router served for each id (router_specs.ts).
+  routers: RouterLookup;
   gatewayKeys: readonly string[];
   subscriptions: SubscriptionStore;
   links: SqliteLinkStore;
@@ -135,7 +133,7 @@ export async function resolveSelfHostedRouter(
   if (grant !== null && request.routerId !== DEFAULT_ROUTER_ALIAS) {
     throw new HttpError(403, "Dari Link tokens serve only the default router.", "permission_denied");
   }
-  const router = grant === null ? servedRouter(deps, request.routerId) : undefined;
+  const router = grant === null ? deps.routers.router(request.routerId) : undefined;
   if (grant === null && router === undefined) {
     throw new HttpError(404, `Router ${request.routerId} is not configured on this gateway.`, "router_not_found");
   }
@@ -283,7 +281,8 @@ export async function resolveSelfHostedRouter(
     // and managed credits.
     const hosted = deps.devicePlan === undefined && !localIds.has(model.id) ? deps.hosted : undefined;
     if (hosted !== undefined) {
-      const dari = async () => hostedCandidate(hosted, request, model.id);
+      // A ZDR router's request is private, so hosted Dari keeps only what billing needs.
+      const dari = async () => hostedCandidate(hosted, { ...request, private: request.private === true || router?.zdr === true }, model.id);
       plans.push({ servesClient: true, candidate: dari });
       keyCandidate = dari;
       managedCandidate = dari;

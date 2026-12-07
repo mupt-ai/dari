@@ -39,6 +39,7 @@
     "!src/test_support",
     "!src/**/test_support.ts",
     "dari-gateway.example.yaml",
+    "router.example.yaml",
     "README.md",
     "LICENSE"
   ],

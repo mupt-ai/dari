@@ -7,7 +7,7 @@ import { canonicalInstant } from "./values.js";
 const ORG = "org_1";
 const at = (seconds: number) => canonicalInstant(Date.UTC(2026, 2, 10) * 1000 + seconds * 1_000_000 + 250);
 
-function platform(routerZdr = 0, caller: ActivityCaller = { organizationId: ORG }): ActivityPlatform {
+function platform(rowZdr = 0, caller: ActivityCaller = { organizationId: ORG }, routerZdr = 0): ActivityPlatform {
   const db = new Database(":memory:");
   db.exec(`
     create table routing_requests (
@@ -34,7 +34,7 @@ function platform(routerZdr = 0, caller: ActivityCaller = { organizationId: ORG 
     api_key_id, request_kind, conversation_id, zdr, status, selected_model, selected_provider, provider_total_tokens,
     provider_total_cost_usd, provider_pricing_known, message_count, has_tools, model_switched, received_at, completed_at,
     decision_details, blob_bucket, request_blob_key, request_blob_format, request_metadata)
-    values (?, ?, '${ORG}', 'openai_chat', 'rtr_1', 'oak_1', ?, 'conv-a', 0, 'completed', ?, 'openai', 100, ?, 1, 2, 1, ?, ?, ?, ?, 'bucket', ?, ?, ?)`);
+    values (?, ?, '${ORG}', 'openai_chat', 'rtr_1', 'oak_1', ?, 'conv-a', ${rowZdr}, 'completed', ?, 'openai', 100, ?, 1, 2, 1, ?, ?, ?, ?, 'bucket', ?, ?, ?)`);
   insert.run("rreq_1", "req-1", "user_message", "openai/gpt-a", "0.0100000000", 0, at(0), at(2),
     JSON.stringify({ selected_reasoning_effort: "high", selector_lease_turns: 3 }), "key-1", "chat_projection_v1",
     JSON.stringify({ subscription_account: "me@example.com" }));
@@ -139,15 +139,22 @@ test("a member reads their own sessions and no one else's", async () => {
   expect(JSON.parse(refused.body).detail).toBe(`User 'usr_ada' cannot manage organization '${ORG}'.`);
 });
 
-test("summarizes a ZDR session without a content title or payload links", async () => {
+// A ZDR router's requests are private and leave no row. Rows stored before
+// then are never listed, opened, or served.
+test("a stored ZDR session is not in Activity", async () => {
   const p = platform(1);
   const list = JSON.parse((await get(p, `conversations?${RANGE}`)).body);
-  expect(list.conversations[0]).toMatchObject({ title: "Zero Data Retention Session", retention: "zdr" });
-  const detail = JSON.parse((await get(p, "conversations/rreq_1?limit=10")).body);
-  expect(detail.conversation.title).toBe("Zero Data Retention Session");
-  for (const step of detail.steps) {
-    expect(step).toMatchObject({ zdr: true, client_request_url: null, client_response_url: null, selector_output_url: null });
-  }
+  expect(list.conversations).toEqual([]);
+  expect((await get(p, "conversations/rreq_1?limit=10")).status).toBe(404);
+  expect((await get(p, "requests/rreq_1/client-request")).status).toBe(404);
+});
+
+test("a router turned ZDR later shows none of its earlier steps", async () => {
+  const p = platform(0, { organizationId: ORG }, 1);
+  const list = JSON.parse((await get(p, `conversations?${RANGE}`)).body);
+  expect(list.conversations).toEqual([]);
+  expect((await get(p, "conversations/rreq_1?limit=10")).status).toBe(404);
+  expect((await get(p, "requests/rreq_1/client-request")).status).toBe(404);
 });
 
 test("an excerpt is cut around the match even where lowercasing changes a length", async () => {

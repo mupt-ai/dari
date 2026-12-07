@@ -13,10 +13,11 @@ function fixture() {
   const database = new Database(":memory:");
   database.run(`create table routing_requests (id text primary key, organization_id text, received_at text,
     source_protocol text, router_id text, api_key_id text, attributed_user_id text, selected_model text,
-    selected_provider text, status text, provider_key_source text)`);
+    selected_provider text, status text, provider_key_source text, zdr integer not null default 0)`);
   database.run(`create table routing_tool_skill_events (id text primary key, routing_request_id text, event_type text,
     capability_id text, observed_name text, skill_version text, evidence_source text)`);
   database.run("create table users (id text primary key, display_name text, email text)");
+  database.run("create table model_routers (id text primary key, zdr integer not null default 0)");
   database.run("create table organization_api_keys (id text primary key, organization_id text, label text, key_prefix text)");
   database.run("insert into users values ('u1', 'Ada', 'ada@example.com')");
   database.run("insert into organization_api_keys values ('k1', 'org', 'Batch', 'dari_abc')");
@@ -26,7 +27,7 @@ function fixture() {
     ["r3", START + DAY * 2, null],
   ];
   for (const [id, at, user] of requests) {
-    database.run("insert into routing_requests values (?, 'org', ?, 'openai_chat', null, 'k1', ?, 'm', 'p', 'completed', 'user')", [id, canonicalInstant(at), user]);
+    database.run("insert into routing_requests values (?, 'org', ?, 'openai_chat', null, 'k1', ?, 'm', 'p', 'completed', 'user', 0)", [id, canonicalInstant(at), user]);
   }
   const events: Array<[string, string, string, string, string, string | null, string]> = [
     ["e1", "r1", "tool_call", "tool:read", "Read", null, "model_tool_call"],

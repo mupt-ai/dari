@@ -98,7 +98,6 @@ test("Anthropic client-visible replay correlates parallel results surrounded by 
     routerId: "rtr_1",
     request: firstRequest,
     output: providerOutput,
-    zdr: false,
   });
   const clientVisibleContent = anthropicContent(providerOutput);
   const replayedWithoutThinking = clientVisibleContent.filter(
@@ -125,7 +124,6 @@ test("Anthropic client-visible replay correlates parallel results surrounded by 
   const observed = toolResultObservations({
     routerId: "rtr_1",
     request: continuation,
-    zdr: false,
   });
 
   expect(observed).toEqual([
@@ -164,7 +162,6 @@ test("Anthropic client-visible replay correlates parallel results surrounded by 
     toolResultObservations({
       routerId: "rtr_1",
       request: replayedWithThinking,
-      zdr: false,
     }).map((result) => result.exchange_context_hash),
   ).toEqual([
     emitted[0]?.exchange_context_hash,
@@ -201,7 +198,7 @@ test("Anthropic historical results before a later assistant response are not obs
   });
 
   expect(
-    toolResultObservations({ routerId: "rtr_1", request: interaction, zdr: false }),
+    toolResultObservations({ routerId: "rtr_1", request: interaction }),
   ).toEqual([]);
 });
 
@@ -244,7 +241,6 @@ test("Anthropic chained results correlate only with the latest emitted call acro
     routerId: "rtr_1",
     request: secondRequest,
     output: switchedProviderOutput,
-    zdr: false,
   });
   const continuation = anthropicMessagesToInteraction({
     model: "dari/routing",
@@ -276,7 +272,6 @@ test("Anthropic chained results correlate only with the latest emitted call acro
     toolResultObservations({
       routerId: "rtr_1",
       request: continuation,
-      zdr: false,
     }),
   ).toEqual([
     {

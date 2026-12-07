@@ -235,12 +235,6 @@ test("reports Claude file reads only for validated Claude Code traffic", () => {
 
   const generic = events({ request: input, output: result });
   expect(generic.map((event) => event.event_type)).toEqual(["tool_call"]);
-  expect(events({
-    request: input,
-    output: result,
-    identity: CLAUDE,
-    zdr: true,
-  })).toEqual([]);
 });
 
 function observations(

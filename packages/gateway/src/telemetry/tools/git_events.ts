@@ -42,8 +42,7 @@ const TITLE = /(?:--title|-t)(?:=|\s+)(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+))/;
 const HEAD = /--head(?:=|\s+)["']?([^\s"']+)/;
 
 /** The GitHub pull requests and pushes in the request's newly submitted tool results. */
-export function gitEvents(request: InteractionRequest, zdr: boolean): GitEventReport[] {
-  if (zdr) return [];
+export function gitEvents(request: InteractionRequest): GitEventReport[] {
   return gitEventsIn(request.items, newlySubmittedToolResults(request).results.map(({ ordinal }) => ordinal));
 }
 

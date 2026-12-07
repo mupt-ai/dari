@@ -6,7 +6,6 @@ import type { GatewayPlatform } from "../platform/platform.js";
 import { subscriptionOAuthProviderFor } from "../providers/subscription_limits.js";
 import { SELF_HOSTED_BLOB_BUCKET, type ActivityStore } from "./activity_store.js";
 import type { PrefixStore } from "./prefix_store.js";
-import { servedRouter } from "./router_specs.js";
 import type { SessionPinStore } from "./session_pin_store.js";
 import {
   gatewayKeyIndex,
@@ -19,7 +18,7 @@ import { refreshedAccessToken } from "./subscriptions/access.js";
 import { hasBankedResets, providerBaseUrls, recoverHeldPlans } from "./subscriptions/resets.js";
 
 /**
- * The self-hosted platform: routers from the config file and router specs,
+ * The self-hosted platform: routers from router specs,
  * subscriptions, Dari Link grants, prefix-cache state, session pins, and
  * Activity in the gateway's SQLite database, and one content-free log line
  * per request.
@@ -43,7 +42,7 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
       deps.prefixes.write(write);
     },
     writePendingLease: async (write) => {
-      deps.prefixes.writePendingLease(write, servedRouter(deps, write.router_id)?.zdr ?? false);
+      deps.prefixes.writePendingLease(write, deps.routers.router(write.router_id)?.zdr ?? false);
     },
     readSessionPin: async (key) => deps.sessionPins.read(key),
     writeSessionPin: async (write) => {
@@ -100,10 +99,14 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
     },
     recordRequest(record) {
       console.info("routing request", JSON.stringify(record.summary));
-      try {
-        deps.activity.record(record.row);
-      } catch (error) {
-        console.error("activity record failed", error instanceof Error ? error.message : String(error));
+      // A private request, as every request on a ZDR router is, leaves no
+      // Activity row; nor does a ZDR row that is somehow not private.
+      if (!record.private && record.row.zdr !== true) {
+        try {
+          deps.activity.record(record.row);
+        } catch (error) {
+          console.error("activity record failed", error instanceof Error ? error.message : String(error));
+        }
       }
       if (record.link !== undefined) {
         const { summary } = record;

@@ -1,6 +1,3 @@
-routers:
-  default:
-    models: [anthropic/claude-sonnet-5-5, openai/gpt-6.2-sol]
 link:
   # The plans your users may connect. This gateway keeps their sign-ins.
   # Read each provider's terms first; none is offered unless listed.

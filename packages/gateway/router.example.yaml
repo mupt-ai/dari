@@ -1,0 +1,29 @@
+# Copy to routers/default.yaml beside dari-gateway.yaml: the router served at
+# /v1/.... Clients send `model: dari/routing` to let the router choose, or
+# `model: dari/model/<id>` to pin one of its models. Every setting but `name`
+# and `models` is optional.
+name: Default
+models:
+  - anthropic/claude-sonnet-5-5
+  - id: openai/gpt-6.1-sol
+    thinking: [medium, high]
+    # Where the model is served from, in order: connected plans, then API keys.
+    sources: [plan, key]
+  - local/qwen3-coder          # a model of a provider under `providers`
+# A coding agent's own list, served to it in place of `models`. Agents are
+# claude_code, codex, muse_code, opencode, pi, openclaw, and hermes.
+# agents:
+#   codex: [openai/gpt-6.1-sol, openai/gpt-6.1-terra]
+# Serve an agent role one of the router's models without routing, and append
+# text to the end of its system prompt. A role left out is routed.
+# roles:
+#   main: { model: anthropic/claude-sonnet-5-5, prompt: Delegate exploration to subagents. }
+#   subagent: { model: openai/gpt-6.1-sol }
+routing:
+  session_pinning: false     # route each session once, then keep its model
+  retries: 1                 # same-model retries before the next model, 0 to 5
+# Let Codex compact context server-side with the provider's native compaction.
+native_compaction: false
+# Zero data retention: every request is private, recorded nowhere, and
+# providers are asked not to retain it.
+zdr: false

@@ -69,6 +69,40 @@ func TestCommandEnvironment(t *testing.T) {
 	}
 }
 
+// A config file an earlier CLI wrote its chosen models into starts the
+// gateway with them as router specs, and the file keeps everything else.
+func TestCommandMovesConfigRoutersIntoSpecs(t *testing.T) {
+	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
+	p, err := paths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(p.config), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"routers":{"default":{"models":["anthropic/claude-sonnet-5-5"],"agentModels":{"codex":["openai/gpt-6.2-sol"]}}},"providers":{"local":{"baseUrl":"http://127.0.0.1:1/v1"}}}`
+	if err := os.WriteFile(p.config, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := command(Settings{LocalKey: "k"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	spec, err := os.ReadFile(filepath.Join(filepath.Dir(p.config), "routers", "default.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"agents":{"codex":["openai/gpt-6.2-sol"]},"models":["anthropic/claude-sonnet-5-5"],"name":"default"}`; string(spec) != want {
+		t.Errorf("spec = %s, want %s", spec, want)
+	}
+	config, err := os.ReadFile(p.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"providers":{"local":{"baseUrl":"http://127.0.0.1:1/v1"}}}`; string(config) != want {
+		t.Errorf("config = %s, want %s", config, want)
+	}
+}
+
 // fakeGateway installs a program as the gateway binary that never answers
 // HTTP, like a gateway still starting, and starts it as Start would.
 func fakeGateway(t *testing.T) *os.Process {

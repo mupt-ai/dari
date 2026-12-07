@@ -50,10 +50,7 @@ async function startGateway(options: {
     subscriptions,
     links,
     env: {},
-    config: parseGatewayConfig({
-      routers: { default: { models: ["openai/gpt-5.5"] } },
-      link: { plans: ["vercel_token_pass", "anthropic_claude_code"] },
-    }),
+    config: parseGatewayConfig({ link: { plans: ["vercel_token_pass", "anthropic_claude_code"] } }),
     fetch,
     ...(vault === undefined ? {} : { vault }),
   });
@@ -201,7 +198,7 @@ test("a store that never answers fails the change instead of leaving it half mad
     subscriptions: new SubscriptionStore(db, box, vault),
     links,
     env: {},
-    config: parseGatewayConfig({ routers: { default: { models: ["openai/gpt-5.5"] } } }),
+    config: parseGatewayConfig({}),
     fetch: fakeFetch([jsonResponse({ data: [] })]),
     vault,
   });
@@ -238,7 +235,7 @@ test("a write that lands after the gateway gave up is undone", async () => {
     subscriptions: new SubscriptionStore(db, box, vault),
     links,
     env: {},
-    config: parseGatewayConfig({ routers: { default: { models: ["openai/gpt-5.5"] } } }),
+    config: parseGatewayConfig({}),
     fetch: fakeFetch([jsonResponse({ data: [] })]),
     vault,
   });

@@ -6,12 +6,11 @@ import { ActivityStore } from "./activity_store.js";
 import { parseGatewayConfig } from "./config.js";
 import { createSelfHostedPlatform } from "./platform.js";
 import { PrefixStore } from "./prefix_store.js";
-import { RouterModelStore } from "./router_models.js";
-import { RouterSpecStore } from "./router_specs.js";
 import { SessionPinStore } from "./session_pin_store.js";
 import { SubscriptionStore } from "./subscriptions/index.js";
 import { tokens } from "./subscriptions/test_support.js";
 import type { Source } from "../models/sources.js";
+import { testRouters } from "./routers_test_support.js";
 
 // With every Claude Code plan at its limit, a banked reset is spent on the
 // plan out longest when the model's sources and the router's threshold say so
@@ -21,10 +20,9 @@ function gatewayWithTwoHeldPlans(policy: { sources: Source[]; resetMinHours: num
   const subscriptions = new SubscriptionStore(db);
   const calls: string[] = [];
   const platform = createSelfHostedPlatform({
-    config: parseGatewayConfig({ routers: { default: { models: ["anthropic/claude-sonnet-5-5"] } } }),
+    config: parseGatewayConfig({}),
+    routers: testRouters({ default: { models: ["anthropic/claude-sonnet-5-5"] } }, db),
     activity: new ActivityStore(db),
-    routerModels: new RouterModelStore(db),
-    routerSpecs: new RouterSpecStore(db),
     gatewayKeys: ["k"],
     subscriptions,
     links: new SqliteLinkStore(db),
@@ -97,10 +95,9 @@ function gatewayWithCodexPlans(
   const calls: string[] = [];
   const spent: string[] = [];
   const platform = createSelfHostedPlatform({
-    config: parseGatewayConfig({ routers: { default: { models: ["openai/gpt-5.5"] } } }),
+    config: parseGatewayConfig({}),
+    routers: testRouters({ default: { models: ["openai/gpt-5.5"] } }, db),
     activity: new ActivityStore(db),
-    routerModels: new RouterModelStore(db),
-    routerSpecs: new RouterSpecStore(db),
     gatewayKeys: ["k"],
     subscriptions,
     links: new SqliteLinkStore(db),

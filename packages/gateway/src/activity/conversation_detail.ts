@@ -111,7 +111,6 @@ export const conversation: ActivityRoute = async (request) => {
     and ${groupsCondition([recordKey(reference)])}`);
   if (all.length === 0) throw unknown;
   const entities = await loadEntities(db, all);
-  const currentRouterZdr = reference.routerId !== null && (entities.routers.get(reference.routerId)?.zdr ?? false);
 
   let wantedClass: string | null = requestClass ?? null;
   let wantedAgent: string | null = agentId ?? null;
@@ -170,7 +169,7 @@ export const conversation: ActivityRoute = async (request) => {
     focused_request_class: focusedRequestClass,
     focused_agent_id: focusedAgentId,
     context_runs: contextRuns,
-    steps: page.map((record) => conversationStep(record, organizationId, currentRouterZdr, skills.get(record.id) ?? [])),
+    steps: page.map((record) => conversationStep(record, organizationId, skills.get(record.id) ?? [])),
     tool_exchanges: exchanges.items,
     tool_exchanges_truncated: exchanges.next_offset !== null,
     limit,
@@ -180,7 +179,7 @@ export const conversation: ActivityRoute = async (request) => {
   };
 };
 
-function conversationStep(record: ConversationRecord, organizationId: string, currentRouterZdr: boolean, skillEvents: object[]) {
+function conversationStep(record: ConversationRecord, organizationId: string, skillEvents: object[]) {
   const details = decisionDetails(record);
   const agent = agentContext(record);
   const effort = selectedEffort(record);
@@ -200,9 +199,7 @@ function conversationStep(record: ConversationRecord, organizationId: string, cu
       }
     }
   }
-  const zdr = record.zdr || currentRouterZdr;
-  // ZDR content is never served, even when an older blob is still stored.
-  const available = (key: string | null) => !zdr && Boolean(record.blobBucket) && Boolean(key);
+  const available = (key: string | null) => Boolean(record.blobBucket) && Boolean(key);
   const url = (name: string) => `/v1/organizations/${organizationId}/routing/activity/requests/${record.id}/${name}`;
   return {
     id: record.id,
@@ -234,7 +231,6 @@ function conversationStep(record: ConversationRecord, organizationId: string, cu
     has_declared_tools: record.hasTools,
     received_at: formatInstant(record.receivedAt),
     completed_at: record.completedAt === null ? null : formatInstant(record.completedAt),
-    zdr,
     decision_source: typeof details?.decision_source === "string" ? details.decision_source : null,
     selector_reason: record.selectorReason,
     selector_policy_bypassed: bypassed,

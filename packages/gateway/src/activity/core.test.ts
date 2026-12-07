@@ -8,12 +8,12 @@ import { parseDecimal } from "./values.js";
 
 const database = new Database(":memory:");
 database.run(`create table users (id text primary key, email text not null, display_name text)`);
-database.run(`create table model_routers (id text primary key, name text not null)`);
+database.run(`create table model_routers (id text primary key, name text not null, zdr integer not null default 0)`);
 database.run(`create table organization_api_keys (
   id text primary key, organization_id text not null, label text not null, key_prefix text not null,
   created_for_user_id text, attributed_to_user_id text)`);
 database.run(`create table routing_requests (
-  id text primary key, organization_id text not null, router_id text, api_key_id text, attributed_user_id text,
+  id text primary key, zdr integer not null default 0, organization_id text not null, router_id text, api_key_id text, attributed_user_id text,
   received_at text not null, source_protocol text not null, request_kind text, conversation_id text, status text,
   selected_model text, selected_provider text, provider_key_source text, selected_reasoning_effort text,
   provider_input_tokens integer, provider_cache_read_tokens integer, provider_cache_write_tokens integer,
@@ -21,7 +21,7 @@ database.run(`create table routing_requests (
   provider_pricing_known integer, provider_latency_ms integer, prefix_warm_tokens integer,
   benchmark_model_id text, benchmark_replay_cost_usd numeric, model_switched integer)`);
 database.run(`insert into users values ('usr_ada', 'ada@example.com', 'Ada')`);
-database.run(`insert into model_routers values ('rtr', 'Main')`);
+database.run(`insert into model_routers (id, name) values ('rtr', 'Main')`);
 database.run(`insert into organization_api_keys values ('key_a', 'org', 'Laptop', 'dari_a', 'usr_ada', null)`);
 const insert = database.prepare(`insert into routing_requests
   (id, organization_id, router_id, api_key_id, attributed_user_id, received_at, source_protocol, request_kind,

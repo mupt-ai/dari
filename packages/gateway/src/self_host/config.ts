@@ -15,25 +15,6 @@ import type { ClientHarness, RouterRole, RouterRoleModels, RouterRolePrompts, Su
  * The self-hosted gateway's configuration file (YAML or JSON):
  *
  * ```yaml
- * routers:
- *   default:
- *     models:
- *       - anthropic/claude-sonnet-5-5
- *       - id: openai/gpt-6.2-sol
- *         thinking: [medium, high]
- *     agentModels:          # optional: a coding agent's own list
- *       codex:
- *         - openai/gpt-6.2-sol
- *       - id: anthropic/claude-opus-5-5
- *         sources: [plan, reset, key] # optional; default [plan, key]
- *     resetMinHours: 24     # spend a banked reset only when a plan is out this long
- *     sessionPinning: false # route each session and subagent once, then keep its model
- *     roleModels:           # optional: serve an agent role one model, without routing
- *       main: anthropic/claude-fable-5-2
- *       subagent: openai/gpt-6.2-sol
- *     rolePrompts:          # optional: append to an agent role's system prompt
- *       main: Delegate codebase exploration to subagents.
- *     nativeCompaction: false # let Codex compact server-side with the provider's native compaction
  * link:                     # optional: Dari Link
  *   allowHttpRedirectHosts:  # http (not https) redirect URIs allowed on these
  *     - "*.example.ts.net"   # private dev hosts; `*.` matches any subdomain
@@ -49,15 +30,13 @@ import type { ClientHarness, RouterRole, RouterRoleModels, RouterRolePrompts, Su
  *     baseUrl: https://chatgpt.com/backend-api
  * ```
  *
- * Secrets never live here: gateway keys come from `DARI_GATEWAY_KEYS`,
- * provider API keys from each provider's standard environment variable, and
- * personal subscriptions from the gateway database. Model lists saved through
- * the gateway's API (`dari gateway models`) live in the database too, and are
- * served in place of this file's. So do router specs (parseRouterSpec), each a
- * whole router, which are served in place of this file's router of their id.
+ * Routers are not here: each is a router spec (parseRouterSpec), the same
+ * document hosted Dari applies. Secrets never live here either: gateway keys
+ * come from `DARI_GATEWAY_KEYS`, provider API keys from each provider's
+ * standard environment variable, and personal subscriptions from the gateway
+ * database.
  */
 export type GatewayConfig = {
-  routers: Record<string, RouterConfig>;
   providers: Record<string, ProviderEndpointConfig>;
   link?: LinkConfig;
 };
@@ -139,30 +118,28 @@ export const ROUTER_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9.-]*$/;
 const MODEL_ID_PATTERN = /^[a-z0-9][a-z0-9.-]*\/\S+$/;
 
-// Served when no config file is set or found. A model is served once its
-// provider has a credential (a connected subscription or the provider's API
-// key); dari/routing without Auto Routing serves the first available one.
-export const DEFAULT_GATEWAY_CONFIG: GatewayConfig = parseGatewayConfig({
-  routers: {
-    default: {
-      models: [
-        "anthropic/claude-sonnet-5-5",
-        "anthropic/claude-opus-5-5",
-        "anthropic/claude-fable-5-2",
-        "anthropic/claude-haiku-5-5",
-        "openai/gpt-6.2-sol",
-        "openai/gpt-6.1-terra",
-      ],
-    },
-  },
-});
+export const DEFAULT_GATEWAY_CONFIG: GatewayConfig = { providers: {} };
 
-const DEFAULT_CONFIG_PATH = "dari-gateway.yaml";
+// The router served as `default` until a spec of that id is saved or read.
+// A model is served once its provider has a credential (a connected
+// subscription or the provider's API key); dari/routing without Auto Routing
+// serves the first available one.
+export const DEFAULT_ROUTER_SPEC = `name: Default
+models:
+  - anthropic/claude-sonnet-5-5
+  - anthropic/claude-opus-5-5
+  - anthropic/claude-fable-5-2
+  - anthropic/claude-haiku-5-5
+  - openai/gpt-6.2-sol
+  - openai/gpt-6.1-terra
+`;
+
+export const DEFAULT_CONFIG_PATH = "dari-gateway.yaml";
 
 /**
  * Load the config at `path`, which must exist. Without a path, load
  * `dari-gateway.yaml` from the working directory when present, and otherwise
- * serve DEFAULT_GATEWAY_CONFIG.
+ * use DEFAULT_GATEWAY_CONFIG.
  */
 export async function loadGatewayConfig(path: string | undefined): Promise<GatewayConfig> {
   if (path === undefined) {
@@ -173,7 +150,7 @@ export async function loadGatewayConfig(path: string | undefined): Promise<Gatew
   if (!(await file.exists())) {
     throw new Error(
       `Gateway config not found at ${path}. Write one from dari-gateway.example.yaml, `
-        + "or unset DARI_GATEWAY_CONFIG to serve the default router "
+        + "or unset DARI_GATEWAY_CONFIG to run without one "
         + "(in the container image, mount it at /config/dari-gateway.yaml).",
     );
   }
@@ -183,18 +160,11 @@ export async function loadGatewayConfig(path: string | undefined): Promise<Gatew
 }
 
 export function parseGatewayConfig(raw: unknown): GatewayConfig {
-  if (!isRecord(raw) || !isRecord(raw.routers)) {
-    throw new Error("Gateway config needs a `routers` map.");
-  }
-  const routers: Record<string, RouterConfig> = {};
-  for (const [id, router] of Object.entries(raw.routers)) {
-    if (!ROUTER_ID_PATTERN.test(id)) {
-      throw new Error(`Router id "${id}" may use only letters, digits, "-" and "_".`);
-    }
-    routers[id] = parseRouter(id, router);
-  }
-  if (Object.keys(routers).length === 0) {
-    throw new Error("Gateway config needs at least one router.");
+  if (!isRecord(raw)) throw new Error("Gateway config must be a map.");
+  if (raw.routers !== undefined) {
+    throw new Error(
+      "Gateway config no longer holds routers: write each as a router spec, routers/<id>.yaml beside the config file.",
+    );
   }
   const providers: Record<string, ProviderEndpointConfig> = {};
   if (raw.providers !== undefined) {
@@ -206,7 +176,7 @@ export function parseGatewayConfig(raw: unknown): GatewayConfig {
       providers[id] = parseProvider(id, provider);
     }
   }
-  return { routers, providers, ...(raw.link === undefined ? {} : { link: parseLink(raw.link) }) };
+  return { providers, ...(raw.link === undefined ? {} : { link: parseLink(raw.link) }) };
 }
 
 function parseLink(raw: unknown): LinkConfig {
@@ -270,24 +240,6 @@ export function routerModelsFor(router: RouterConfig, clientHarness?: ClientHarn
 /** Every model a router can serve, to any client. */
 export function allRouterModels(router: RouterConfig): RouterModelConfig[] {
   return [router.models, ...Object.values(router.agentModels)].flat();
-}
-
-function parseRouter(id: string, raw: unknown): RouterConfig {
-  if (!isRecord(raw)) throw new Error(`Router "${id}" needs a non-empty \`models\` list.`);
-  const agentModels = parseAgentModels(id, `routers.${id}.agentModels`, raw.agentModels);
-  const models = parseRouterModels(id, "models", raw.models);
-  return {
-    models,
-    agentModels,
-    roleModels: parseRoleMap(`routers.${id}.roleModels`, raw.roleModels, (field, model) =>
-      roleModel(field, model, [models, ...Object.values(agentModels)].flat())),
-    rolePrompts: parseRoleMap(`routers.${id}.rolePrompts`, raw.rolePrompts, rolePrompt),
-    retries: optionalRetries(raw.retries, `routers.${id}.retries`) ?? 1,
-    resetMinHours: optionalResetMinHours(raw.resetMinHours, `routers.${id}.resetMinHours`),
-    sessionPinning: optionalBoolean(raw.sessionPinning, `routers.${id}.sessionPinning`) ?? false,
-    nativeCompaction: optionalBoolean(raw.nativeCompaction, `routers.${id}.nativeCompaction`) ?? false,
-    zdr: optionalBoolean(raw.zdr, `routers.${id}.zdr`) ?? false,
-  };
 }
 
 function parseAgentModels(routerId: string, field: string, raw: unknown): RouterConfig["agentModels"] {
@@ -434,6 +386,7 @@ function optionalRetries(value: unknown, field: string): number | undefined {
  * routing: { session_pinning: false, retries: 1 }
  * payment: { allow: [subscription, key, credits] }
  * native_compaction: false
+ * zdr: false                  # every request private; providers asked not to retain
  * agents: { codex: [openai/gpt-6.1-sol] }
  * ```
  *
@@ -441,10 +394,12 @@ function optionalRetries(value: unknown, field: string): number | undefined {
  * serve it; the gateway has no credits. `payment` is checked and left unused.
  * `hosted` settings and a model's `fast` apply only on hosted Dari, and are
  * accepted and left unused; `routing.rules` runs only there and is refused.
+ * `zdr` is the gateway's own: hosted Dari sets a router's ZDR itself.
+ * Either way a ZDR router treats every request as private.
  */
 export type RouterSpec = { name: string; router: RouterConfig };
 
-const SPEC_FIELDS = ["name", "reset_min_hours", "models", "roles", "routing", "payment", "native_compaction", "agents", "hosted"];
+const SPEC_FIELDS = ["name", "reset_min_hours", "models", "roles", "routing", "payment", "native_compaction", "zdr", "agents", "hosted"];
 const SPEC_MODEL_FIELDS = ["id", "thinking", "provider", "fast", "sources"];
 const PAYMENT_KINDS = ["subscription", "key", "credits"];
 const SPEC_NAME_MAX_LENGTH = 120;
@@ -502,12 +457,12 @@ export function parseRouterSpec(id: string, raw: unknown): RouterSpec {
       resetMinHours: optionalResetMinHours(spec.reset_min_hours ?? undefined, "reset_min_hours"),
       sessionPinning: optionalBoolean(routing.session_pinning ?? undefined, "routing.session_pinning") ?? false,
       nativeCompaction: optionalBoolean(spec.native_compaction ?? undefined, "native_compaction") ?? false,
-      zdr: false,
+      zdr: optionalBoolean(spec.zdr ?? undefined, "zdr") ?? false,
     },
   };
 }
 
-/** The spec of a router, such as one from the config file. */
+/** The spec a router amounts to, such as one whose model lists were just changed. */
 export function routerSpecFor(name: string, router: RouterConfig): Record<string, unknown> {
   const roles = Object.fromEntries(ROUTER_ROLES.flatMap((role) => {
     const model = router.roleModels[role];
@@ -525,6 +480,7 @@ export function routerSpecFor(name: string, router: RouterConfig): Record<string
     // The gateway pays with plans and API keys; it has no credits.
     payment: { allow: ["subscription", "key"] },
     native_compaction: router.nativeCompaction,
+    ...(router.zdr ? { zdr: true } : {}),
     ...(agents.length > 0
       ? { agents: Object.fromEntries(agents.map(([agent, models]) => [agent, models!.map(specModel)])) }
       : {}),

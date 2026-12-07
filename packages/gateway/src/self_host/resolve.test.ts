@@ -10,8 +10,8 @@ import { parseGatewayConfig, parseRouterSpec } from "./config.js";
 import { providersWithoutCredentials, resolveSelfHostedRouter, type SelfHostedResolverDeps } from "./resolve.js";
 import { linkGrants } from "../link/grants.js";
 import { SqliteLinkStore } from "../link/sqlite_store.js";
-import { RouterModelStore } from "./router_models.js";
-import { RouterSpecStore } from "./router_specs.js";
+import type { RouterSpecStore } from "./router_specs.js";
+import { testRouters } from "./routers_test_support.js";
 import { SubscriptionStore } from "./subscriptions/index.js";
 import { codexAccessToken, tokens } from "./subscriptions/test_support.js";
 import { addTestApp, approveTestGrant } from "../link/test_support.js";
@@ -21,22 +21,20 @@ const FUTURE = new Date(Date.now() + 24 * 60 * 60_000);
 function deps(overrides: {
   apiKeys?: Record<string, string>;
   config?: unknown;
+  routers?: Record<string, Record<string, unknown>>;
   autoRouting?: boolean;
-} = {}): SelfHostedResolverDeps & { subscriptions: SubscriptionStore } {
+} = {}): SelfHostedResolverDeps & { subscriptions: SubscriptionStore; routers: RouterSpecStore } {
   const db = new Database(":memory:");
   return {
-    config: parseGatewayConfig(overrides.config ?? {
-      routers: {
-        default: {
-          models: [
-            "anthropic/claude-sonnet-4-5",
-            { id: "openai/gpt-5.5", thinking: ["medium", "high"] },
-          ],
-        },
+    config: parseGatewayConfig(overrides.config ?? {}),
+    routers: testRouters(overrides.routers ?? {
+      default: {
+        models: [
+          "anthropic/claude-sonnet-4-5",
+          { id: "openai/gpt-5.5", thinking: ["medium", "high"] },
+        ],
       },
-    }),
-    routerModels: new RouterModelStore(db),
-    routerSpecs: new RouterSpecStore(db),
+    }, db),
     gatewayKeys: ["gw-1", "gw-2"],
     subscriptions: new SubscriptionStore(db),
     links: new SqliteLinkStore(db),
@@ -114,7 +112,7 @@ describe("resolveSelfHostedRouter", () => {
   test("a Muse Code plan serves Meta models only for Muse Code, as Meta's own key", async () => {
     const resolver = deps({
       apiKeys: { meta: "meta-api-key" },
-      config: { routers: { default: { models: ["meta/muse-spark-1.3"] } } },
+      routers: { default: { models: ["meta/muse-spark-1.3"] } },
     });
     const plan = resolver.subscriptions.connect(
       tokens({ provider: "meta_muse", accessToken: "meta-minted-key", refreshToken: "meta-sign-in", expiresAt: FUTURE }),
@@ -143,7 +141,7 @@ describe("resolveSelfHostedRouter", () => {
   });
 
   test("an exhausted Muse Code plan with no API key names the plan", async () => {
-    const resolver = deps({ config: { routers: { default: { models: ["meta/muse-spark-1.3"] } } } });
+    const resolver = deps({ routers: { default: { models: ["meta/muse-spark-1.3"] } } });
     const plan = resolver.subscriptions.connect(tokens({ provider: "meta_muse", expiresAt: FUTURE }), null)!;
     resolver.subscriptions.markUnavailable(plan.id, FUTURE, "usage_limit");
     const exhausted = await rejection(resolveSelfHostedRouter(resolver, request({ clientHarness: "muse_code" })));
@@ -205,7 +203,7 @@ describe("resolveSelfHostedRouter", () => {
     expect(resolved.provider_key_sources?.anthropic).toBe("user");
 
     const withoutKey = deps({
-      config: { routers: { default: { models: ["anthropic/claude-sonnet-4-5"] } } },
+      routers: { default: { models: ["anthropic/claude-sonnet-4-5"] } },
     });
     const held = withoutKey.subscriptions.connect(tokens({ expiresAt: FUTURE }), null)!;
     withoutKey.subscriptions.markUnavailable(held.id, FUTURE, "usage_limit");
@@ -217,7 +215,7 @@ describe("resolveSelfHostedRouter", () => {
 
   test("a model held at its own limit leaves routing while the plan serves the rest", async () => {
     const resolver = deps({
-      config: { routers: { default: { models: ["anthropic/claude-sonnet-5-5", "anthropic/claude-fable-5"] } } },
+      routers: { default: { models: ["anthropic/claude-sonnet-5-5", "anthropic/claude-fable-5"] } },
     });
     const plan = resolver.subscriptions.connect(tokens({ expiresAt: FUTURE }), null)!;
     resolver.subscriptions.holdModel(plan.id, "anthropic/claude-fable-5", FUTURE, "seven day fable");
@@ -234,16 +232,14 @@ describe("resolveSelfHostedRouter", () => {
   test("a model's sources set the order of its plans and key, skipping managed", async () => {
     const resolver = deps({
       apiKeys: { anthropic: "sk-ant" },
-      config: {
-        routers: { default: {
-          resetMinHours: 6,
+      routers: { default: {
+          reset_min_hours: 6,
           models: [
             { id: "anthropic/claude-sonnet-4-5", sources: ["managed", "key", "plan"] },
             { id: "anthropic/claude-opus-4-5", sources: ["key"] },
             "anthropic/claude-haiku-4-5",
           ],
         } },
-      },
     });
     resolver.subscriptions.connect(tokens({ expiresAt: FUTURE }), null);
     const resolved = await resolveSelfHostedRouter(resolver, request({ clientHarness: "claude_code" }));
@@ -262,8 +258,8 @@ describe("resolveSelfHostedRouter", () => {
 
   test("configured endpoints get an execution config and their own key", async () => {
     const resolver = deps({
+      routers: { default: { models: ["local/qwen3"] } },
       config: {
-        routers: { default: { models: ["local/qwen3"] } },
         providers: { local: { baseUrl: "http://127.0.0.1:8000/v1/", apiKeyEnv: "LOCAL_KEY" } },
       },
     });
@@ -280,10 +276,8 @@ describe("resolveSelfHostedRouter", () => {
 
   test("a model bound to OpenCode Go runs as its OpenCode Go model on the Go plan", async () => {
     const resolver = deps({
-      config: {
-        routers: {
-          default: { models: [{ id: "deepseek-ai/DeepSeek-V4.1-Flash-1017", provider: "opencode-go", thinking: ["high"] }] },
-        },
+      routers: {
+        default: { models: [{ id: "deepseek-ai/DeepSeek-V4.1-Flash-1017", provider: "opencode-go", thinking: ["high"] }] },
       },
     });
     const plan = resolver.subscriptions.connect(
@@ -310,7 +304,7 @@ describe("resolveSelfHostedRouter", () => {
 
   test("a model bound to Vercel Token Pass runs as Vercel's featured model on the Token Pass key", async () => {
     const resolver = deps({
-      config: { routers: { default: { models: [{ id: "zai-org/GLM-5.3", provider: "vercel-token-pass" }] } } },
+      routers: { default: { models: [{ id: "zai-org/GLM-5.3", provider: "vercel-token-pass" }] } },
     });
     resolver.subscriptions.connect(
       tokens({ provider: "vercel_token_pass", accessToken: "vck_pass", refreshToken: "vck_pass", expiresAt: FUTURE }),
@@ -334,10 +328,10 @@ describe("resolveSelfHostedRouter", () => {
   // Kimi's id names its maker, which serves no API; any provider or gateway
   // the catalog runs it on serves it with its key.
   test("a model its maker does not serve runs on the key of a provider that runs it", async () => {
-    const config = { routers: { default: { models: ["moonshotai/Kimi-K3.1-Pro"] } } };
-    expect((await rejection(resolveSelfHostedRouter(deps({ config }), request()))).status).toBe(424);
+    const routers = { default: { models: ["moonshotai/Kimi-K3.1-Pro"] } };
+    expect((await rejection(resolveSelfHostedRouter(deps({ routers }), request()))).status).toBe(424);
     const fireworks = await resolveSelfHostedRouter(
-      deps({ config, apiKeys: { fireworks: "fw-key", openrouter: "or-key" } }),
+      deps({ routers, apiKeys: { fireworks: "fw-key", openrouter: "or-key" } }),
       request(),
     );
     expect(fireworks).toMatchObject({ enabled_models: ["moonshotai/Kimi-K3.1-Pro"], provider_keys: { fireworks: "fw-key" } });
@@ -349,7 +343,7 @@ describe("resolveSelfHostedRouter", () => {
       ["openrouter", "https://openrouter.ai/api/v1"],
       ["vercel-ai-gateway", "https://ai-gateway.vercel.sh/v1"],
     ] as const) {
-      const resolved = await resolveSelfHostedRouter(deps({ config, apiKeys: { [gateway]: "gw-provider-key" } }), request());
+      const resolved = await resolveSelfHostedRouter(deps({ routers, apiKeys: { [gateway]: "gw-provider-key" } }), request());
       expect(resolved.provider_keys).toEqual({ [gateway]: "gw-provider-key" });
       expect(resolved.model_configs?.["moonshotai/Kimi-K3.1-Pro"]).toMatchObject({
         provider: gateway,
@@ -360,14 +354,14 @@ describe("resolveSelfHostedRouter", () => {
       expect(resolved.model_prices?.["moonshotai/Kimi-K3.1-Pro"]).toBeDefined();
     }
     // A model its maker serves stays with its maker's key.
-    const openai = deps({ config: { routers: { default: { models: ["openai/gpt-6.1-sol"] } } }, apiKeys: { openrouter: "or-key" } });
+    const openai = deps({ routers: { default: { models: ["openai/gpt-6.1-sol"] } }, apiKeys: { openrouter: "or-key" } });
     expect((await rejection(resolveSelfHostedRouter(openai, request()))).status).toBe(424);
   });
 
   test("xAI models are served on a Grok plan, and on the xAI key without one", async () => {
     const resolver = deps({
       apiKeys: { xai: "xai-key" },
-      config: { routers: { default: { models: ["xai/grok-4.7"] } } },
+      routers: { default: { models: ["xai/grok-4.7"] } },
     });
     expect((await resolveSelfHostedRouter(resolver, request())).provider_key_sources).toEqual({ xai: "user" });
     resolver.subscriptions.connect(tokens({ provider: "xai_grok", accessToken: "grok-access", expiresAt: FUTURE }), null);
@@ -381,7 +375,7 @@ describe("resolveSelfHostedRouter", () => {
   // Plans serve a model in a fixed order, not the order they were connected.
   test("a model is served by its plans in order", async () => {
     const resolver = deps({
-      config: { routers: { default: { models: ["moonshotai/Kimi-K3"] } } },
+      routers: { default: { models: ["moonshotai/Kimi-K3"] } },
     });
     resolver.subscriptions.connect(
       tokens({ provider: "vercel_token_pass", accessToken: "vck_pass", refreshToken: "vck_pass", expiresAt: FUTURE }),
@@ -403,22 +397,20 @@ describe("resolveSelfHostedRouter", () => {
     ]);
   });
 
-  test("a saved router spec is served in place of the config file's router", async () => {
+  test("a saved router spec is served in place of a spec file's", async () => {
     const resolver = deps({ apiKeys: { openai: "sk-openai", anthropic: "sk-ant" } });
-    const db = new Database(":memory:");
-    resolver.routerSpecs = new RouterSpecStore(db);
-    resolver.routerSpecs.save("default", {
+    resolver.routers.save("default", {
       ...parseRouterSpec("default", { name: "Spec", models: ["openai/gpt-6.1-sol"], payment: { allow: ["key"] } }),
       text: "",
     });
-    resolver.routerSpecs.save("specced", {
+    resolver.routers.save("specced", {
       ...parseRouterSpec("specced", { name: "Other", models: ["anthropic/claude-opus-5-5"] }),
       text: "",
     });
     expect((await resolveSelfHostedRouter(resolver, request())).enabled_models).toEqual(["openai/gpt-6.1-sol"]);
     expect((await resolveSelfHostedRouter(resolver, request({ routerId: "specced" }))).enabled_models)
       .toEqual(["anthropic/claude-opus-5-5"]);
-    resolver.routerSpecs.remove("default");
+    resolver.routers.remove("default");
     expect((await resolveSelfHostedRouter(resolver, request())).enabled_models)
       .toEqual(["anthropic/claude-sonnet-4-5", "openai/gpt-5.5"]);
   });
@@ -427,14 +419,14 @@ describe("resolveSelfHostedRouter", () => {
 describe("providersWithoutCredentials", () => {
   test("lists providers that neither an API key nor a connected subscription can serve", async () => {
     const resolverDeps = deps({ apiKeys: { openai: "sk-openai" } });
-    expect(await providersWithoutCredentials(resolverDeps, resolverDeps.config.routers.default!)).toEqual([
+    expect(await providersWithoutCredentials(resolverDeps, resolverDeps.routers.router("default")!)).toEqual([
       "anthropic",
     ]);
   });
 
   test("counts the key of a provider that runs a model its maker does not serve", async () => {
-    const resolverDeps = deps({ apiKeys: { "vercel-ai-gateway": "vck" }, config: { routers: { default: { models: ["moonshotai/Kimi-K3"] } } } });
-    expect(await providersWithoutCredentials(resolverDeps, resolverDeps.config.routers.default!)).toEqual([]);
+    const resolverDeps = deps({ apiKeys: { "vercel-ai-gateway": "vck" }, routers: { default: { models: ["moonshotai/Kimi-K3"] } } });
+    expect(await providersWithoutCredentials(resolverDeps, resolverDeps.routers.router("default")!)).toEqual([]);
   });
 
   // Muse Spark Open runs on Fireworks and the gateways, not Meta: a Meta key
@@ -442,9 +434,9 @@ describe("providersWithoutCredentials", () => {
   test("names the providers that run a model its maker does not serve", async () => {
     const resolverDeps = deps({
       apiKeys: { meta: "meta-key" },
-      config: { routers: { default: { models: ["meta/muse-spark-open", "meta/muse-spark-1.2"] } } },
+      routers: { default: { models: ["meta/muse-spark-open", "meta/muse-spark-1.2"] } },
     });
-    expect(await providersWithoutCredentials(resolverDeps, resolverDeps.config.routers.default!)).toEqual([
+    expect(await providersWithoutCredentials(resolverDeps, resolverDeps.routers.router("default")!)).toEqual([
       "fireworks",
       "openrouter",
       "vercel-ai-gateway",
@@ -452,52 +444,40 @@ describe("providersWithoutCredentials", () => {
   });
 
   test("counts a plan that serves the provider's model though another provider", async () => {
-    const resolverDeps = deps({ config: { routers: { default: { models: ["moonshotai/Kimi-K3"] } } } });
+    const resolverDeps = deps({ routers: { default: { models: ["moonshotai/Kimi-K3"] } } });
     resolverDeps.subscriptions.connect(tokens({ provider: "opencode_go", accessToken: "go-key", expiresAt: FUTURE }), null);
-    expect(await providersWithoutCredentials(resolverDeps, resolverDeps.config.routers.default!)).toEqual([]);
+    expect(await providersWithoutCredentials(resolverDeps, resolverDeps.routers.router("default")!)).toEqual([]);
   });
 });
 
-describe("parseGatewayConfig", () => {
+describe("parseRouterSpec", () => {
   test("rejects malformed routers", () => {
-    expect(() => parseGatewayConfig({})).toThrow("routers");
-    expect(() => parseGatewayConfig({ routers: { default: { models: [] } } })).toThrow("non-empty");
-    expect(() => parseGatewayConfig({ routers: { default: { models: ["gpt-5"] } } })).toThrow("provider/model");
-    expect(() => parseGatewayConfig({ routers: { default: { models: ["a/b", "a/b"] } } })).toThrow("twice");
-    expect(() =>
-      parseGatewayConfig({ routers: { default: { models: [{ id: "a/b", thinking: ["huge"] }] } } }),
-    ).toThrow("thinking");
-    expect(() =>
-      parseGatewayConfig({ routers: { default: { models: ["a/b"] } }, providers: { a: {} } }),
-    ).toThrow("baseUrl");
-    expect(() =>
-      parseGatewayConfig({ routers: { default: { models: ["a/b"], agentModels: { cursor: ["a/b"] } } } }),
-    ).toThrow("unknown coding agent");
-    expect(() =>
-      parseGatewayConfig({ routers: { default: { models: ["a/b"], agentModels: { codex: [] } } } }),
-    ).toThrow("agentModels.codex");
-    expect(() =>
-      parseGatewayConfig({ routers: { default: { models: ["a/b"], roleModels: { reviewer: "a/b" } } } }),
-    ).toThrow("unknown role");
-    expect(() =>
-      parseGatewayConfig({ routers: { default: { models: ["a/b"], roleModels: { main: "a/c" } } } }),
-    ).toThrow("roleModels.main");
-    expect(() =>
-      parseGatewayConfig({ routers: { default: { models: ["a/b"], rolePrompts: { main: " " } } } }),
-    ).toThrow("rolePrompts.main");
+    const spec = (fields: Record<string, unknown>) => () => parseRouterSpec("default", { name: "Spec", models: ["a/b"], ...fields });
+    expect(spec({ models: [] })).toThrow("non-empty");
+    expect(spec({ models: ["gpt-5"] })).toThrow("provider/model");
+    expect(spec({ models: ["a/b", "a/b"] })).toThrow("twice");
+    expect(spec({ models: [{ id: "a/b", thinking: ["huge"] }] })).toThrow("thinking");
+    expect(spec({ agents: { cursor: ["a/b"] } })).toThrow("unknown coding agent");
+    expect(spec({ agents: { codex: [] } })).toThrow("agents.codex");
+    expect(spec({ roles: { reviewer: { model: "a/b" } } })).toThrow("reviewer");
+    expect(spec({ roles: { main: { model: "a/c" } } })).toThrow("roles.main.model");
+    expect(spec({ roles: { main: { prompt: " " } } })).toThrow("roles.main.prompt");
+    expect(spec({ zdr: "yes" })).toThrow("zdr");
+    expect(() => parseGatewayConfig({ providers: { a: {} } })).toThrow("baseUrl");
+    expect(() => parseGatewayConfig({ routers: {} })).toThrow("router spec");
   });
 
   test("serves a router's role models", async () => {
     const resolved = await resolveSelfHostedRouter(
       deps({
         apiKeys: { anthropic: "sk-ant", openai: "sk-openai" },
-        config: {
-          routers: {
-            default: {
-              models: ["anthropic/claude-sonnet-4-5"],
-              agentModels: { codex: ["openai/gpt-5.5"] },
-              roleModels: { main: "anthropic/claude-sonnet-4-5", subagent: "openai/gpt-5.5" },
-              rolePrompts: { main: " Delegate exploration to subagents. " },
+        routers: {
+          default: {
+            models: ["anthropic/claude-sonnet-4-5"],
+            agents: { codex: ["openai/gpt-5.5"] },
+            roles: {
+              main: { model: "anthropic/claude-sonnet-4-5", prompt: " Delegate exploration to subagents. " },
+              subagent: { model: "openai/gpt-5.5" },
             },
           },
         },
@@ -509,9 +489,9 @@ describe("parseGatewayConfig", () => {
   });
 
   test("applies router defaults", () => {
-    expect(parseGatewayConfig({ routers: { default: { models: ["a/b"] } } })).toEqual({
-      routers: {
-        default: {
+    expect(parseRouterSpec("default", { name: "Spec", models: ["a/b"] })).toEqual({
+      name: "Spec",
+      router: {
           models: [{ id: "a/b" }],
           agentModels: {},
           retries: 1,
@@ -521,9 +501,7 @@ describe("parseGatewayConfig", () => {
           zdr: false,
           roleModels: {},
           rolePrompts: {},
-        },
       },
-      providers: {},
     });
   });
 });
@@ -534,13 +512,11 @@ describe("parseGatewayConfig", () => {
 test("serves a coding agent its own model list", async () => {
   const resolver = deps({
     apiKeys: { anthropic: "sk-ant", openai: "sk-openai", deepseek: "sk-deepseek" },
-    config: {
-      routers: {
-        default: {
-          models: ["anthropic/claude-sonnet-4-5", { id: "openai/gpt-5.5", thinking: ["medium"] }],
-          agentModels: {
-            codex: [{ id: "openai/gpt-5.5", thinking: ["high"] }, "deepseek/deepseek-chat"],
-          },
+    routers: {
+      default: {
+        models: ["anthropic/claude-sonnet-4-5", { id: "openai/gpt-5.5", thinking: ["medium"] }],
+        agents: {
+          codex: [{ id: "openai/gpt-5.5", thinking: ["high"] }, "deepseek/deepseek-chat"],
         },
       },
     },
@@ -617,7 +593,7 @@ test("a provisional resolve neither marks a plan used nor refreshes it", async (
 // off the list, and never the gateway owner's own plan.
 test("a grant with a Vercel Token Pass is served the models the plan runs", async () => {
   const routers = { default: { models: ["anthropic/claude-sonnet-4-5", { id: "openai/gpt-5.5", thinking: ["medium", "high"] }] } };
-  const resolver = deps({ config: { routers, link: { plans: ["vercel_token_pass", "opencode_go"] } } });
+  const resolver = deps({ routers, config: { link: { plans: ["vercel_token_pass", "opencode_go"] } } });
   const app = addTestApp(resolver.links, "App", ["http://127.0.0.1:1/callback"], false);
   const plan = resolver.subscriptions.connect(
     tokens({ provider: "vercel_token_pass", accessToken: "vck-plan-key", expiresAt: FUTURE }),
@@ -679,6 +655,6 @@ test("a grant with a Vercel Token Pass is served the models the plan runs", asyn
   expect((await rejection(resolve([owners.id]))).status).toBe(424);
 
   // Off the operator's list, the user's plan stops serving its grants.
-  resolver.config = parseGatewayConfig({ routers, link: { plans: ["opencode_go"] } });
+  resolver.config = parseGatewayConfig({ link: { plans: ["opencode_go"] } });
   expect((await rejection(resolve([plan.id]))).status).toBe(424);
 });

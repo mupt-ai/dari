@@ -381,7 +381,7 @@ export class RequestReporter {
       const scrubbedError = outcome.errorMessage ? guardedLogText(outcome.errorMessage) : null;
       if (outcome.status !== "completed" && outcome.status !== "aborted") {
         // Provider errors can echo request content; logs are outside the
-        // ingest boundary's ZDR scrub, so only the code is logged.
+        // ingest boundary's content scrub, so only the code is logged.
         console.error(
           "routing request failed",
           JSON.stringify({
@@ -629,14 +629,12 @@ export class RequestReporter {
           request: a.interaction,
           output: completedOutput ?? undefined,
           harnessConversationIdentity: a.harnessConversationIdentity,
-          zdr: a.zdr,
         }),
         tool_result_observations: toolResultObservations({
           routerId: a.routerId,
           request: a.interaction,
-          zdr: a.zdr,
         }),
-        git_events: gitEvents(a.interaction, a.zdr),
+        git_events: gitEvents(a.interaction),
         prefix_entry: prefixEntry,
         touched_prefix_hash: touchedHash,
         ...(link === undefined
@@ -673,7 +671,6 @@ export class RequestReporter {
           status: outcome.status,
           error_code: outcome.errorCode ?? null,
           stream: a.interaction.stream,
-          zdr: a.zdr,
           strategy: a.strategy,
           selected_model: selectedModel,
           selected_provider: selectedProvider,
@@ -707,7 +704,6 @@ export class RequestReporter {
           a.credentials.organization_id,
         interaction: a.interaction,
         isNewConversation: a.isNewConversation,
-        zdr: a.zdr,
         harnessConversationIdentity: a.harnessConversationIdentity,
         tags: a.tags,
       });

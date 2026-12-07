@@ -48,9 +48,7 @@ export function toolSkillEvents(args: {
   request: InteractionRequest;
   output: InteractionOutput | undefined;
   harnessConversationIdentity?: HarnessConversationIdentity;
-  zdr: boolean;
 }): ToolSkillEventReport[] {
-  if (args.zdr) return [];
   const outputEvents = (args.output?.items ?? [])
     .flatMap((item, ordinal) =>
       item.type === "tool_call"
@@ -134,9 +132,7 @@ export function toolSkillEvents(args: {
 export function toolResultObservations(args: {
   routerId: string;
   request: InteractionRequest;
-  zdr: boolean;
 }): ToolResultObservationReport[] {
-  if (args.zdr) return [];
   const submitted = newlySubmittedToolResults(args.request);
   if (submitted.results.length === 0) return [];
 

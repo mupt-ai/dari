@@ -1,12 +1,13 @@
 /* Tool exchanges: emitted tool calls matched at read time with the results
-   later requests submitted. A result matches the latest earlier completed,
-   non-ZDR call with the same exchange context and call ID on the same router,
+   later requests submitted. A result matches the latest earlier completed
+   call with the same exchange context and call ID on the same router,
    key, and protocol. */
 
 import {
   dimensionCriteria,
   readActivityQuery,
   readSourceScope,
+  shown,
   sourceProtocols,
   timeRange,
   validatedFilters,
@@ -150,7 +151,7 @@ export async function loadToolExchanges(
           and cr.router_id = rr.router_id
           and (cr.api_key_id = rr.api_key_id or (cr.api_key_id is null and rr.api_key_id is null))
           and cr.source_protocol = rr.source_protocol
-          and cr.zdr is false
+          and ${shown("cr")}
           and cr.completed_at is not null
           and cr.completed_at <= rr.received_at
         order by cr.completed_at desc, cr.id desc, ce.id desc
@@ -162,7 +163,7 @@ export async function loadToolExchanges(
     where rr.organization_id = ${organizationId}
       and ${named ? yes : timeRange(db, filters, "rr")}
       and rr.source_protocol in (${filters.protocols})
-      and rr.zdr is false`;
+      and ${shown("rr")}`;
 
   // One select per state, with the same columns: `e` and `cr` are the call
   // and its request, `o` and `rr` the result and its request.
@@ -214,7 +215,7 @@ export async function loadToolExchanges(
       and cr.organization_id = ${organizationId}
       and ${inScope("cr")}
       and cr.source_protocol in (${filters.protocols})
-      and cr.zdr is false
+      and ${shown("cr")}
       and ${ofCapability("e")}
       and not exists (select 1 from selected_tool_result_matches s where s.call_event_id = e.id)
       and ${dimensionCriteria(filters, "cr")}`;
@@ -240,7 +241,7 @@ export async function loadToolExchanges(
     where rr.organization_id = ${organizationId}
       and ${inScope("rr")}
       and rr.source_protocol in (${filters.protocols})
-      and rr.zdr is false
+      and ${shown("rr")}
       and not exists (
         select 1
         from selected_tool_result_matches s

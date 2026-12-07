@@ -3,10 +3,10 @@
  * gateway's SQLite database, in the same tables and columns hosted Dari keeps
  * in Postgres, so the gateway's Activity reads (`../activity/`) serve both.
  *
- * Routers come from the config file and API keys are the gateway keys; both
+ * Routers come from router specs and API keys are the gateway keys; both
  * are mirrored into the tables Activity joins for their names. There are no
- * people. Retained request and response bodies live in their own table, and
- * nothing is retained for a ZDR router.
+ * people. Retained request and response bodies live in their own table. A
+ * private request, as every request on a ZDR router is, is never recorded.
  */
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
@@ -25,7 +25,7 @@ const REASON_MAX_CHARS = 2000;
 const JSON_COLUMN_MAX_BYTES = 64 * 1024;
 // The blob "bucket" every retained body is filed under.
 export const SELF_HOSTED_BLOB_BUCKET = "gateway";
-// The router imported requests are filed under; no config file serves it.
+// The router imported requests are filed under; no router spec serves it.
 // A colon keeps it out of ROUTER_ID_PATTERN, so no configured router can take it.
 const IMPORTED_ROUTER_ID = "dari:imported";
 
@@ -266,21 +266,18 @@ export class ActivityStore {
   record(report: Row): boolean {
     const requestId = text(report.request_id);
     if (requestId === null) return false;
-    const zdr = report.zdr === true;
     const id = `rreq_${randomUUID().replaceAll("-", "")}`;
     const organizationId = text(report.organization_id) ?? "";
     const selector = record(report.selector);
     const call = record(report.provider_call);
     const selectorUsage = record(selector?.usage);
     const callUsage = record(call?.usage);
-    const bodies: Record<string, string | null> = zdr
-      ? { client_request: null, client_response: null, selector_prompt: null, selector_output: null }
-      : {
-          client_request: text(report.client_request_json),
-          client_response: text(report.client_response_json),
-          selector_prompt: text(selector?.prompt_json),
-          selector_output: text(selector?.output_text),
-        };
+    const bodies: Record<string, string | null> = {
+      client_request: text(report.client_request_json),
+      client_response: text(report.client_response_json),
+      selector_prompt: text(selector?.prompt_json),
+      selector_output: text(selector?.output_text),
+    };
     const keys = Object.fromEntries(
       Object.entries(bodies).map(([kind, body]) => [kind, body === null ? null : `routing/${organizationId}/${id}/${kind}.json`]),
     );
@@ -306,10 +303,9 @@ export class ActivityStore {
       prefix_warm_tokens: int(report.prefix_warm_tokens),
       prefix_hash: text(record(report.prefix_entry)?.prefix_hash),
       stream: report.stream === true ? 1 : 0,
-      zdr: zdr ? 1 : 0,
       status: text(report.status) ?? "completed",
       error_code: clip(report.error_code, ERROR_CODE_MAX_CHARS),
-      error_message: zdr ? null : clip(report.error_message, ERROR_MESSAGE_MAX_CHARS),
+      error_message: clip(report.error_message, ERROR_MESSAGE_MAX_CHARS),
       message_count: int(report.message_count) ?? 0,
       has_tools: report.has_tools === true ? 1 : 0,
       request_metadata: json(report.request_metadata),
@@ -334,7 +330,7 @@ export class ActivityStore {
           }))),
       selector_cost_estimates: selector === null ? null : json(selector.cost_estimates),
       selector_previous_model: selector === null ? null : clip(selector.previous_model, MODEL_NAME_MAX_CHARS),
-      selector_reason: selector === null || zdr ? null : clip(selector.reason, REASON_MAX_CHARS),
+      selector_reason: selector === null ? null : clip(selector.reason, REASON_MAX_CHARS),
       ...usageColumns("selector", selectorUsage),
       decision_details: json(report.decision_details),
       provider_stop_reason: text(call?.stop_reason),
@@ -367,7 +363,6 @@ export class ActivityStore {
       for (const [kind, body] of Object.entries(bodies)) {
         if (body !== null) this.db.query("insert into routing_request_blobs (object_key, body) values (?, ?)").run(keys[kind]!, body);
       }
-      if (zdr) return true;
       const searchText = stepSearchText(bodies.client_request!, text(report.client_request_format));
       if (searchText !== null) {
         this.db.query("insert into routing_request_texts (routing_request_id, organization_id, text) values (?, ?, ?)")

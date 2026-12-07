@@ -11,6 +11,7 @@ import { secretBoxFromEnv } from "./secret_box.js";
 import { SubscriptionStore } from "./subscriptions/index.js";
 import { tokens } from "./subscriptions/test_support.js";
 import { anthropicReply } from "./stub_gateway.js";
+import { writeRouterSpecs } from "./routers_test_support.js";
 
 // End to end through the gateway as its own process, so no other test file's
 // module mocks reach it: a Link request the relay forwards
@@ -59,10 +60,8 @@ async function startDevice() {
   const relay = fakeRelay();
   const dir = mkdtempSync(join(tmpdir(), "dari-device-"));
   const configPath = join(dir, "dari-gateway.yaml");
+  writeRouterSpecs(join(dir, "routers"), { default: { models: ["anthropic/claude-sonnet-5-5"] } });
   writeFileSync(configPath, `
-routers:
-  default:
-    models: [anthropic/claude-sonnet-5-5]
 providers:
   anthropic:
     baseUrl: http://127.0.0.1:${provider.port}

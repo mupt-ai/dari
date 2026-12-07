@@ -18,9 +18,13 @@ type fakeCLI struct {
 	calls []string
 	out   map[string]string
 	fail  map[string]string
+	hold  chan struct{} // when set, "link pair" waits for it to close
 }
 
 func (f *fakeCLI) run(_ context.Context, args ...string) ([]byte, error) {
+	if f.hold != nil && len(args) > 1 && args[1] == "pair" {
+		<-f.hold
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	line := strings.Join(args, " ")
@@ -252,6 +256,12 @@ func TestSignInPairsOnlyWithItsOwnState(t *testing.T) {
 	if !cli.ran("link pair K7Q-4XP --url https://routing.dari.dev") {
 		t.Fatalf("pair: %v", cli.calls)
 	}
+	// The page that paired it offers Open Dari, which sends the code again:
+	// it is spent, so there is nothing to ask and nothing to fail.
+	srv.receive(pairLink{code: "K7Q-4XP", url: "https://routing.dari.dev"})
+	if srv.pair != nil {
+		t.Fatal("the code just used asks to pair again")
+	}
 	// The state is used up.
 	srv.receive(pairLink{code: "AGAIN1", state: state})
 	if srv.pair == nil {
@@ -264,6 +274,29 @@ func TestSignInPairsOnlyWithItsOwnState(t *testing.T) {
 			t.Fatalf("confirm: %v", cli.calls)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestOpenDariWhilePairingDoesNotAskAgain(t *testing.T) {
+	cli := &fakeCLI{hold: make(chan struct{})}
+	srv, _, web := start(t, cli)
+	paired := make(chan struct{}, 1)
+	srv.onPaired = func() { paired <- struct{}{} }
+
+	call(t, srv, web, "POST", "/api/account/sign-in", `{}`)
+	srv.receive(pairLink{code: "K7Q-4XP", state: srv.state})
+	// Open Dari sends the same code while link pair is still running.
+	srv.receive(pairLink{code: "K7Q-4XP"})
+	close(cli.hold)
+	select {
+	case <-paired:
+	case <-time.After(2 * time.Second):
+		t.Fatal("not paired")
+	}
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if srv.pair != nil {
+		t.Fatal("the code being redeemed asks to pair again")
 	}
 }
 

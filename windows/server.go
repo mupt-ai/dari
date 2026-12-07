@@ -88,6 +88,8 @@ type server struct {
 	signIn  string // "", "waiting", or "working": signing in to Dari
 	state   string // what "Sign In" sent, which the pairing link must carry
 	pair    *pairLink
+	paired  string          // the code this run last paired with, which is spent
+	pairing string          // the code being redeemed now
 	tickets map[string]bool // window addresses handed out and not yet opened
 	authURL string          // the page the plan sign-in in progress opened
 	failure string          // why the last sign-in did not finish
@@ -375,7 +377,13 @@ func (s *server) receive(link pairLink) {
 		s.pairWith(link)
 		return
 	}
-	s.pair = &link
+	// The page that just paired this computer also offers Open Dari, which
+	// sends its code again: that code is spent, and there is nothing to ask.
+	if link.code == s.paired || link.code == s.pairing {
+		s.mu.Unlock()
+		return
+	}
+	s.pair, s.failure = &link, ""
 	s.mu.Unlock()
 }
 
@@ -393,7 +401,7 @@ func (s *server) confirmPair(*http.Request) (any, error) {
 
 func (s *server) dismissPair(*http.Request) (any, error) {
 	s.mu.Lock()
-	s.pair = nil
+	s.pair, s.failure = nil, ""
 	s.mu.Unlock()
 	return struct{}{}, nil
 }
@@ -401,7 +409,7 @@ func (s *server) dismissPair(*http.Request) (any, error) {
 // pairWith pairs this computer with Dari, then lets the window see it.
 func (s *server) pairWith(link pairLink) {
 	s.mu.Lock()
-	s.signIn = "working"
+	s.signIn, s.pairing = "working", link.code
 	s.mu.Unlock()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -415,9 +423,17 @@ func (s *server) pairWith(link pairLink) {
 		_, err := s.run(ctx, "link", "pair", link.code, "--url", base)
 		s.mu.Lock()
 		s.signIn = ""
+		if s.pairing == link.code {
+			s.pairing = "" // a later redeem keeps its own guard
+		}
 		s.failure = ""
 		if err != nil {
 			s.failure = err.Error()
+		} else {
+			s.paired = link.code
+			if s.pair != nil && s.pair.code == link.code {
+				s.pair = nil
+			}
 		}
 		s.mu.Unlock()
 		if err == nil {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // Compiles the self-hosted gateway into standalone binaries, one per platform,
 // packaged the way the Dari CLI installs them:
-//   release/dari-gateway_<version>_<macOS|linux>_<x86_64|arm64>.tar.gz
+//   release/dari-gateway_<version>_<macOS|linux|windows>_<x86_64|arm64>.tar.gz
 //   release/dari-gateway_<version>_checksums.txt
 // Usage: bun scripts/compile.ts [--current]   (--current builds only this machine's target)
 
@@ -18,6 +18,8 @@ const targets = [
   { bun: "bun-darwin-x64", os: "macOS", arch: "x86_64" },
   { bun: "bun-linux-arm64", os: "linux", arch: "arm64" },
   { bun: "bun-linux-x64", os: "linux", arch: "x86_64" },
+  { bun: "bun-windows-x64", os: "windows", arch: "x86_64" },
+  { bun: "bun-windows-arm64", os: "windows", arch: "arm64" },
 ];
 const current = `bun-${process.platform}-${process.arch}`;
 const selected = process.argv.includes("--current") ? targets.filter((t) => t.bun === current) : targets;
@@ -44,9 +46,11 @@ const checksums: string[] = [];
 for (const target of selected) {
   const dir = join(out, target.bun);
   mkdirSync(dir);
+  // Windows runs only files named .exe.
+  const binary = target.os === "windows" ? "dari-gateway.exe" : "dari-gateway";
   const result = await Bun.build({
     entrypoints: [entry],
-    compile: { target: target.bun as Bun.Build.Target, outfile: join(dir, "dari-gateway") },
+    compile: { target: target.bun as Bun.Build.Target, outfile: join(dir, binary) },
     naming: { asset: "prompts/[name].[ext]" },
     minify: true,
   });
@@ -55,7 +59,7 @@ for (const target of selected) {
     process.exit(1);
   }
   const archive = `dari-gateway_${version}_${target.os}_${target.arch}.tar.gz`;
-  const tar = Bun.spawnSync(["tar", "-czf", join(out, archive), "-C", dir, "dari-gateway"]);
+  const tar = Bun.spawnSync(["tar", "-czf", join(out, archive), "-C", dir, binary]);
   if (tar.exitCode !== 0) throw new Error(`tar ${archive}: ${tar.stderr.toString()}`);
   rmSync(dir, { recursive: true });
   const sum = createHash("sha256").update(await Bun.file(join(out, archive)).bytes()).digest("hex");

@@ -15,13 +15,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/mupt-ai/dari/internal/selfupdate"
 )
 
-const binaryName = "dari-gateway"
+// binaryName is the gateway's file: on Windows, which runs only .exe files,
+// dari-gateway.exe.
+var binaryName = "dari-gateway" + exeSuffix
 
 // maxLogBytes is how large the gateway's log grows before a start moves it
 // aside to gateway.log.1, replacing the one moved there before.
@@ -544,7 +545,7 @@ func Stop(ctx context.Context) (bool, error) {
 	}
 	// Ask it to stop, then force it; report success only once it has exited,
 	// so a restart never mistakes the old process for the new one.
-	for _, signal := range []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL} {
+	for _, signal := range stopSignals {
 		if err := process.Signal(signal); err != nil && gatewayRunning(pid, p.binary) {
 			return false, fmt.Errorf("stop the local gateway (pid %d): %w", pid, err)
 		}
@@ -557,49 +558,11 @@ func Stop(ctx context.Context) (bool, error) {
 	return false, fmt.Errorf("the local gateway (pid %d) did not exit", pid)
 }
 
-// gatewayRunning reports whether pid is a live process running binary. A
-// zombie counts as exited: it holds no port and serves nothing.
-func gatewayRunning(pid int, binary string) bool {
-	out, err := exec.Command("ps", "-o", "stat=,command=", "-p", strconv.Itoa(pid)).Output()
-	if err != nil {
-		return false
-	}
-	stat, command, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
-	return !strings.HasPrefix(stat, "Z") && runs(command, binary)
-}
-
 // runs reports whether a command line is the gateway's: it starts with the
 // binary. A program that only names the path (an editor, a shell) is not it.
 func runs(command, binary string) bool {
 	command = strings.TrimSpace(command)
 	return command == binary || strings.HasPrefix(command, binary+" ")
-}
-
-// alive reports whether pid is a process that has not exited, whatever it
-// runs: a gateway just started may not be the gateway binary yet.
-func alive(pid int) bool {
-	out, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
-	stat := strings.TrimSpace(string(out))
-	return err == nil && stat != "" && !strings.HasPrefix(stat, "Z")
-}
-
-// gatewayPid is the process running binary, 0 when there is none.
-func gatewayPid(binary string) int {
-	out, err := exec.Command("ps", "-axo", "pid=,stat=,command=").Output()
-	if err != nil {
-		return 0
-	}
-	for _, line := range strings.Split(string(out), "\n") {
-		id, rest, _ := strings.Cut(strings.TrimSpace(line), " ")
-		stat, command, _ := strings.Cut(strings.TrimSpace(rest), " ")
-		if strings.HasPrefix(stat, "Z") || !runs(command, binary) {
-			continue
-		}
-		if pid, err := strconv.Atoi(id); err == nil {
-			return pid
-		}
-	}
-	return 0
 }
 
 func waitForExit(ctx context.Context, pid int, binary string, timeout time.Duration) bool {

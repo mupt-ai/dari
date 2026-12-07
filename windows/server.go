@@ -1,0 +1,468 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"embed"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+)
+
+//go:embed ui
+var uiFiles embed.FS
+
+// defaultLinkURL is where "Sign In" goes: Dari Link, or `DARI_LINK_URL` for a
+// dev or local Dari.
+func defaultLinkURL() string {
+	if base := os.Getenv("DARI_LINK_URL"); base != "" {
+		return base
+	}
+	return "https://routing.dari.dev"
+}
+
+// runner runs `dari args…` and returns its standard output.
+type runner func(ctx context.Context, args ...string) ([]byte, error)
+
+// execRunner runs the dari CLI at path. Its last line of standard error is the
+// error, as Dari for Mac shows it.
+func execRunner(path string) runner {
+	return func(ctx context.Context, args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, path, args...)
+		hide(cmd)
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, errors.New(friendly(stderr.String(), err))
+		}
+		return out, nil
+	}
+}
+
+// friendly is the CLI's error as a sentence.
+func friendly(stderr string, fallback error) string {
+	lines := strings.Split(strings.TrimSpace(stderr), "\n")
+	text := strings.TrimSpace(strings.TrimPrefix(lines[len(lines)-1], "Error: "))
+	if text == "" {
+		text = "Dari stopped unexpectedly"
+		if fallback != nil {
+			text = fallback.Error()
+		}
+	}
+	text = strings.ToUpper(text[:1]) + text[1:]
+	if !strings.HasSuffix(text, ".") {
+		text += "."
+	}
+	return text
+}
+
+// server is what the Dari window talks to: a loopback web server that shows
+// the page and runs the CLI for it. Nothing but the window and the app itself
+// can use it: each request carries the token this run made up, from a Host
+// that is the server's own.
+type server struct {
+	run      runner
+	open     func(url string) error // opens a page in the user's browser
+	linkURL  string
+	token    string
+	host     string
+	onChange func() // something changed: the tray reads the status again
+	onShow   func() // show the Dari window
+	onPaired func() // this computer was paired: it should open at login
+
+	mu      sync.Mutex
+	signIn  string // "", "waiting", or "working": signing in to Dari
+	state   string // what "Sign In" sent, which the pairing link must carry
+	pair    *pairLink
+	tickets map[string]bool // window addresses handed out and not yet opened
+	authURL string          // the page the plan sign-in in progress opened
+	failure string          // why the last sign-in did not finish
+	started time.Time
+	atLogin bool // this computer is set to open at login
+}
+
+func newServer(run runner, open func(string) error) *server {
+	return &server{run: run, open: open, linkURL: defaultLinkURL(), token: randomText(),
+		onChange: func() {}, onShow: func() {}, onPaired: func() {}}
+}
+
+// listen serves on a loopback port of the system's choosing.
+func (s *server) listen() error {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	s.host = listener.Addr().String()
+	go func() { _ = http.Serve(listener, s.handler()) }()
+	return nil
+}
+
+// windowURL is what the Dari window opens. It carries a ticket that works
+// once: the first load trades it for the token in a cookie, so what is left
+// in the browser's command line and history opens nothing.
+func (s *server) windowURL() string {
+	ticket := randomText()
+	s.mu.Lock()
+	if s.tickets == nil {
+		s.tickets = map[string]bool{}
+	}
+	s.tickets[ticket] = true
+	s.mu.Unlock()
+	return "http://" + s.host + "/?t=" + ticket
+}
+
+// redeem uses a ticket up, and reports whether it was one.
+func (s *server) redeem(ticket string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ok := s.tickets[ticket]
+	delete(s.tickets, ticket)
+	return ok
+}
+
+func randomText() string {
+	var bytes [24]byte
+	_, _ = rand.Read(bytes[:])
+	return base64.RawURLEncoding.EncodeToString(bytes[:])
+}
+
+func (s *server) handler() http.Handler {
+	ui, _ := fs.Sub(uiFiles, "ui")
+	files := http.FileServer(http.FS(ui))
+	mux := http.NewServeMux()
+	mux.Handle("/", files)
+	post := func(path string, handle func(*http.Request) (any, error)) {
+		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
+			// A page on another site cannot send JSON without a preflight.
+			if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+				http.Error(w, "expected JSON", http.StatusUnsupportedMediaType)
+				return
+			}
+			reply(w, r, handle)
+		})
+	}
+	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) { reply(w, r, s.status) })
+	post("/api/plans/connect", s.connect)
+	post("/api/plans/finish", s.finish)
+	post("/api/plans/open", s.openPlanPage)
+	post("/api/plans/disconnect", s.disconnect)
+	post("/api/account/sign-in", s.startSignIn)
+	post("/api/account/cancel", s.cancelSignIn)
+	post("/api/account/sign-out", s.signOut)
+	post("/api/account/pair", s.confirmPair)
+	post("/api/account/dismiss", s.dismissPair)
+	// From another run of the app: the user opened it again, or a dari://pair link.
+	post("/api/show", func(*http.Request) (any, error) { s.onShow(); return struct{}{}, nil })
+	post("/api/pair-link", func(r *http.Request) (any, error) {
+		var body struct{ URL string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			return nil, err
+		}
+		link, ok := parsePairLink(body.URL)
+		if !ok {
+			return nil, errors.New("That is not a Dari pairing link.")
+		}
+		s.onShow()
+		s.receive(link)
+		return struct{}{}, nil
+	})
+	return s.guard(mux)
+}
+
+// guard lets in only requests that carry the token and name the server's own
+// address, which keeps other sites, and DNS names pointed here, out.
+func (s *server) guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != s.host {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if given := r.URL.Query().Get("t"); given != "" && r.Method == http.MethodGet && s.redeem(given) {
+			http.SetCookie(w, &http.Cookie{Name: "dari", Value: s.token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
+			http.Redirect(w, r, "/", http.StatusSeeOther)
+			return
+		}
+		given := r.Header.Get("X-Dari-Token")
+		if cookie, err := r.Cookie("dari"); err == nil && given == "" {
+			given = cookie.Value
+		}
+		if !s.valid(given) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *server) valid(given string) bool {
+	return subtle.ConstantTimeCompare([]byte(given), []byte(s.token)) == 1
+}
+
+func reply(w http.ResponseWriter, r *http.Request, handle func(*http.Request) (any, error)) {
+	out, err := handle(r)
+	w.Header().Set("Content-Type", "application/json")
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		out = map[string]string{"error": err.Error()}
+	}
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+// MARK: Status
+
+// status is what `dari link status --json` says, as is, with how far a
+// sign-in to Dari has got and a pairing link waiting for a click.
+func (s *server) status(r *http.Request) (any, error) {
+	out, err := s.run(r.Context(), "link", "status", "--json")
+	if err != nil {
+		return nil, err
+	}
+	fields := map[string]json.RawMessage{}
+	if err := json.Unmarshal(out, &fields); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fields["sign_in"], _ = json.Marshal(s.signIn)
+	if s.failure != "" {
+		fields["sign_in_error"], _ = json.Marshal(s.failure)
+	}
+	if s.pair != nil {
+		fields["pair"], _ = json.Marshal(map[string]string{"code": s.pair.code})
+	}
+	return fields, nil
+}
+
+// MARK: Plans
+
+// connect starts a plan's sign-in. Sign in with ChatGPT returns to this
+// computer, so its call lasts until the browser comes back, connected: when
+// the window abandons the request, the command stops.
+func (s *server) connect(r *http.Request) (any, error) {
+	var body struct{ Alias, Provider string }
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	args := []string{"accounts", "subscription", "connect", body.Alias, "--start"}
+	if body.Provider == "openai_codex" {
+		args = append(args, "--sign-in", "chatgpt")
+	}
+	out, err := s.run(r.Context(), args...)
+	if err != nil {
+		return nil, err
+	}
+	var started struct {
+		AuthorizationURL string `json:"authorization_url"`
+	}
+	if err := json.Unmarshal(out, &started); err != nil {
+		return nil, err
+	}
+	if page := webURL(started.AuthorizationURL); page != "" {
+		s.mu.Lock()
+		s.authURL = page
+		s.mu.Unlock()
+		_ = s.open(page)
+	}
+	return json.RawMessage(out), nil
+}
+
+// finish asks whether a started sign-in has finished, handing over what its
+// page gave.
+func (s *server) finish(r *http.Request) (any, error) {
+	var body struct{ Alias, Session, Code string }
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	args := []string{"accounts", "subscription", "connect", body.Alias, "--session", body.Session}
+	if body.Code != "" {
+		args = append(args, "--code", body.Code)
+	}
+	out, err := s.run(r.Context(), args...)
+	if err != nil {
+		return nil, err
+	}
+	s.onChange()
+	return json.RawMessage(out), nil
+}
+
+func (s *server) openPlanPage(*http.Request) (any, error) {
+	s.mu.Lock()
+	page := s.authURL
+	s.mu.Unlock()
+	if page == "" {
+		return struct{}{}, nil
+	}
+	return struct{}{}, s.open(page)
+}
+
+func (s *server) disconnect(r *http.Request) (any, error) {
+	var body struct{ Name string }
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	if body.Name == "" {
+		return nil, errors.New("Choose a plan to remove.")
+	}
+	if _, err := s.run(r.Context(), "accounts", "subscription", "disconnect", body.Name, "--on", "local"); err != nil {
+		return nil, err
+	}
+	s.onChange()
+	return struct{}{}, nil
+}
+
+// webURL is `page` if it is an https page the browser can open, else "".
+func webURL(page string) string {
+	parsed, err := url.Parse(page)
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+		return ""
+	}
+	return parsed.String()
+}
+
+// MARK: The Dari account
+
+// startSignIn sends the browser to Dari Link, which signs the user in and
+// hands this computer a pairing link with the state sent here.
+func (s *server) startSignIn(*http.Request) (any, error) {
+	s.mu.Lock()
+	if s.state == "" {
+		s.state = randomText()
+	}
+	s.signIn, s.failure = "waiting", ""
+	page := signInURL(s.linkURL, s.state)
+	s.mu.Unlock()
+	return struct{}{}, s.open(page)
+}
+
+func (s *server) cancelSignIn(*http.Request) (any, error) {
+	s.mu.Lock()
+	s.signIn, s.state = "", ""
+	s.mu.Unlock()
+	return struct{}{}, nil
+}
+
+func (s *server) signOut(r *http.Request) (any, error) {
+	if _, err := s.run(r.Context(), "link", "unpair"); err != nil {
+		return nil, err
+	}
+	s.onChange()
+	return struct{}{}, nil
+}
+
+// receive handles a dari://pair link. One carrying the state "Sign In" sent
+// pairs at once; any other, such as the Dari Link popup's, waits in the window
+// for a click, so no web page can pair this computer on its own.
+func (s *server) receive(link pairLink) {
+	s.mu.Lock()
+	if link.state != "" && link.state == s.state && s.signIn == "waiting" {
+		s.state = ""
+		s.mu.Unlock()
+		s.pairWith(link)
+		return
+	}
+	s.pair = &link
+	s.mu.Unlock()
+}
+
+func (s *server) confirmPair(*http.Request) (any, error) {
+	s.mu.Lock()
+	link := s.pair
+	s.pair = nil
+	s.mu.Unlock()
+	if link == nil {
+		return struct{}{}, nil
+	}
+	s.pairWith(*link)
+	return struct{}{}, nil
+}
+
+func (s *server) dismissPair(*http.Request) (any, error) {
+	s.mu.Lock()
+	s.pair = nil
+	s.mu.Unlock()
+	return struct{}{}, nil
+}
+
+// pairWith pairs this computer with Dari, then lets the window see it.
+func (s *server) pairWith(link pairLink) {
+	s.mu.Lock()
+	s.signIn = "working"
+	s.mu.Unlock()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		base := link.url
+		if base == "" {
+			base = s.linkURL
+		}
+		// Always named: the CLI would otherwise take DARI_ROUTING_URL from the
+		// environment, and redeem a code with a host that did not mint it.
+		_, err := s.run(ctx, "link", "pair", link.code, "--url", base)
+		s.mu.Lock()
+		s.signIn = ""
+		s.failure = ""
+		if err != nil {
+			s.failure = err.Error()
+		}
+		s.mu.Unlock()
+		if err == nil {
+			s.onPaired()
+		}
+		s.onChange()
+	}()
+}
+
+// MARK: Pairing links
+
+// pairLink is a `dari://pair?code=…&url=…&state=…` link from Dari Link.
+type pairLink struct{ code, url, state string }
+
+// parsePairLink reads a pairing link. Any page can open a dari:// link, so
+// the host to pair with must be one of Dari's own, over https.
+func parsePairLink(text string) (pairLink, bool) {
+	parsed, err := url.Parse(text)
+	if err != nil || parsed.Scheme != "dari" || parsed.Host != "pair" {
+		return pairLink{}, false
+	}
+	query := parsed.Query()
+	code := strings.TrimSpace(query.Get("code"))
+	if code == "" {
+		return pairLink{}, false
+	}
+	link := pairLink{code: code, state: query.Get("state")}
+	if base := query.Get("url"); isDari(base) {
+		link.url = base
+	}
+	return link, true
+}
+
+// isDari is whether base is one of Dari's own services, over https.
+func isDari(base string) bool {
+	parsed, err := url.Parse(base)
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" {
+		return false
+	}
+	host := parsed.Hostname()
+	return host == "dari.dev" || strings.HasSuffix(host, ".dari.dev")
+}
+
+// signInURL is where "Sign In" sends the browser: Dari Link on base, which
+// signs the user in and hands this computer a pairing code with state.
+func signInURL(base, state string) string {
+	return strings.TrimSuffix(base, "/") + "/v1/link/devices/connect?" + url.Values{"state": {state}}.Encode()
+}

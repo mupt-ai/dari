@@ -357,7 +357,7 @@ func startAgentTUISession(stdin io.Reader, stderr io.Writer) (*agentTUISession, 
 	// size can settle a moment after the signal, so it is read again briefly.
 	session.resized = make(chan os.Signal, 1)
 	session.resizeStop, session.resizeGone = make(chan struct{}), make(chan struct{})
-	signal.Notify(session.resized, syscall.SIGWINCH)
+	notifyResize(session.resized)
 	go func() {
 		defer close(session.resizeGone)
 		for {

@@ -1,8 +1,9 @@
 name: Release
 
 # One tag releases everything at one version: the dari CLI and the gateway
-# binaries (one GitHub release), then @mupt-ai/dari-router and
-# @mupt-ai/dari-gateway on npm, then the gateway container image.
+# binaries (one GitHub release) with Dari for Mac and Dari for Windows, then
+# @mupt-ai/dari-router and @mupt-ai/dari-gateway on npm, then the gateway
+# container image.
 
 on:
   push:
@@ -140,6 +141,32 @@ jobs:
           if [[ -f macos/dist/appcast.xml && -n "${MACOS_SIGN_IDENTITY:-}" ]]; then
             gh release upload "$GITHUB_REF_NAME" macos/dist/appcast.xml --clobber
           fi
+
+  # Dari for Windows: the tray app with the CLI beside it, attached to the
+  # release GoReleaser created. Cross-compiled; not signed.
+  windows-app:
+    needs: binaries
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Test
+        run: go test ./windows
+
+      - name: Build Dari for Windows
+        run: windows/build.sh "$GITHUB_REF_NAME"
+
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" windows/dist/*.zip --clobber
 
   npm:
     needs: binaries

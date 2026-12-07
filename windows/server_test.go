@@ -1,0 +1,400 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// A fake dari CLI: the commands it was run with, and what each prints.
+type fakeCLI struct {
+	mu    sync.Mutex
+	calls []string
+	out   map[string]string
+	fail  map[string]string
+}
+
+func (f *fakeCLI) run(_ context.Context, args ...string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	line := strings.Join(args, " ")
+	f.calls = append(f.calls, line)
+	for prefix, text := range f.fail {
+		if strings.HasPrefix(line, prefix) {
+			return nil, &cliError{text}
+		}
+	}
+	for prefix, out := range f.out {
+		if strings.HasPrefix(line, prefix) {
+			return []byte(out), nil
+		}
+	}
+	return []byte("{}"), nil
+}
+
+type cliError struct{ text string }
+
+func (e *cliError) Error() string { return e.text }
+
+func (f *fakeCLI) ran(prefix string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, call := range f.calls {
+		if strings.HasPrefix(call, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func start(t *testing.T, cli *fakeCLI) (*server, *[]string, *httptest.Server) {
+	t.Helper()
+	var opened []string
+	srv := newServer(cli.run, func(page string) error { opened = append(opened, page); return nil })
+	srv.linkURL = "https://routing.dari.dev"
+	web := httptest.NewServer(srv.handler())
+	t.Cleanup(web.Close)
+	srv.host = strings.TrimPrefix(web.URL, "http://")
+	return srv, &opened, web
+}
+
+func call(t *testing.T, srv *server, web *httptest.Server, method, path, body string) (int, string) {
+	t.Helper()
+	request, _ := http.NewRequest(method, web.URL+path, strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Dari-Token", srv.token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	text, _ := io.ReadAll(response.Body)
+	return response.StatusCode, string(text)
+}
+
+func TestOnlyTheWindowCanUseTheServer(t *testing.T) {
+	srv, _, web := start(t, &fakeCLI{})
+	get := func(host, header, cookie string) int {
+		request, _ := http.NewRequest("GET", web.URL+"/api/status", nil)
+		request.Host = host
+		if header != "" {
+			request.Header.Set("X-Dari-Token", header)
+		}
+		if cookie != "" {
+			request.AddCookie(&http.Cookie{Name: "dari", Value: cookie})
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		return response.StatusCode
+	}
+	if code := get(srv.host, "", ""); code != http.StatusForbidden {
+		t.Fatalf("no token: %d", code)
+	}
+	if code := get(srv.host, "wrong", ""); code != http.StatusForbidden {
+		t.Fatalf("wrong token: %d", code)
+	}
+	// A DNS name pointed at this server is another site, token or not.
+	if code := get("evil.example", srv.token, ""); code != http.StatusForbidden {
+		t.Fatalf("other host: %d", code)
+	}
+	if code := get(srv.host, srv.token, ""); code != http.StatusOK {
+		t.Fatalf("token: %d", code)
+	}
+	if code := get(srv.host, "", srv.token); code != http.StatusOK {
+		t.Fatalf("cookie: %d", code)
+	}
+	// A POST that is not JSON is a form from another site.
+	request, _ := http.NewRequest("POST", web.URL+"/api/account/sign-out", strings.NewReader("x=1"))
+	request.Header.Set("X-Dari-Token", srv.token)
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response, _ := http.DefaultClient.Do(request)
+	response.Body.Close()
+	if response.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("form post: %d", response.StatusCode)
+	}
+}
+
+func TestWindowURLWorksOnceAndSetsTheCookie(t *testing.T) {
+	srv, _, web := start(t, &fakeCLI{})
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	address := strings.Replace(srv.windowURL(), "http://"+srv.host, web.URL, 1)
+	if strings.Contains(address, srv.token) {
+		t.Fatal("the window address carries the token")
+	}
+	response, err := client.Get(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusSeeOther || response.Header.Get("Location") != "/" {
+		t.Fatalf("redirect: %d %q", response.StatusCode, response.Header.Get("Location"))
+	}
+	cookies := response.Cookies()
+	if len(cookies) != 1 || cookies[0].Value != srv.token || !cookies[0].HttpOnly {
+		t.Fatalf("cookie: %v", cookies)
+	}
+	// Read from the command line or history afterwards, the address opens nothing.
+	response, err = client.Get(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusForbidden {
+		t.Fatalf("second use: %d", response.StatusCode)
+	}
+	// Nor is the token itself an address.
+	response, _ = client.Get(web.URL + "/?t=" + srv.token)
+	response.Body.Close()
+	if response.StatusCode != http.StatusForbidden {
+		t.Fatalf("token as ticket: %d", response.StatusCode)
+	}
+}
+
+func TestStatusPassesPlansThroughWithSignInState(t *testing.T) {
+	cli := &fakeCLI{out: map[string]string{"link status": `{"paired":false,"gateway":"stopped","plans":[{"provider":"openai_codex","usage":[{"minutes":300,"utilization":0.4,"resets_at":"2026-12-07T00:00:00Z"}],"last_used_at":null}]}`}}
+	srv, _, web := start(t, cli)
+	srv.signIn = "waiting"
+	_, body := call(t, srv, web, "GET", "/api/status", "")
+	var status struct {
+		SignIn string `json:"sign_in"`
+		Plans  []struct {
+			Usage []struct{ Utilization float64 }
+		}
+	}
+	if err := json.Unmarshal([]byte(body), &status); err != nil {
+		t.Fatal(err)
+	}
+	if status.SignIn != "waiting" || len(status.Plans) != 1 || status.Plans[0].Usage[0].Utilization != 0.4 {
+		t.Fatalf("status: %s", body)
+	}
+}
+
+func TestPlanCommands(t *testing.T) {
+	cli := &fakeCLI{out: map[string]string{"accounts subscription connect claude-code --start": `{"status":"pending","session_token":"s1","authorization_url":"https://claude.ai/oauth","input":"code"}`}}
+	srv, opened, web := start(t, cli)
+
+	_, body := call(t, srv, web, "POST", "/api/plans/connect", `{"alias":"claude-code","provider":"anthropic_claude_code"}`)
+	if !strings.Contains(body, `"session_token":"s1"`) || len(*opened) != 1 || (*opened)[0] != "https://claude.ai/oauth" {
+		t.Fatalf("connect: %s %v", body, *opened)
+	}
+	call(t, srv, web, "POST", "/api/plans/connect", `{"alias":"codex","provider":"openai_codex"}`)
+	if !cli.ran("accounts subscription connect codex --start --sign-in chatgpt") {
+		t.Fatalf("codex: %v", cli.calls)
+	}
+	call(t, srv, web, "POST", "/api/plans/finish", `{"alias":"claude-code","session":"s1","code":"abc"}`)
+	if !cli.ran("accounts subscription connect claude-code --session s1 --code abc") {
+		t.Fatalf("finish: %v", cli.calls)
+	}
+	call(t, srv, web, "POST", "/api/plans/open", `{}`)
+	if len(*opened) != 2 {
+		t.Fatalf("open again: %v", *opened)
+	}
+	call(t, srv, web, "POST", "/api/plans/disconnect", `{"name":"OPENAI_CODEX_OAUTH_TOKEN"}`)
+	if !cli.ran("accounts subscription disconnect OPENAI_CODEX_OAUTH_TOKEN --on local") {
+		t.Fatalf("disconnect: %v", cli.calls)
+	}
+}
+
+func TestOnlyHTTPSPagesOpenInTheBrowser(t *testing.T) {
+	cli := &fakeCLI{out: map[string]string{"accounts subscription connect x --start": `{"authorization_url":"file:///C:/Windows/System32/calc.exe"}`}}
+	srv, opened, web := start(t, cli)
+	call(t, srv, web, "POST", "/api/plans/connect", `{"alias":"x"}`)
+	if len(*opened) != 0 {
+		t.Fatalf("opened %v", *opened)
+	}
+}
+
+func TestCLIErrorsReachTheWindow(t *testing.T) {
+	srv, _, web := start(t, &fakeCLI{fail: map[string]string{"accounts subscription disconnect": "Not connected."}})
+	code, body := call(t, srv, web, "POST", "/api/plans/disconnect", `{"name":"X"}`)
+	if code != http.StatusBadGateway || !strings.Contains(body, "Not connected.") {
+		t.Fatalf("%d %s", code, body)
+	}
+}
+
+func TestSignInPairsOnlyWithItsOwnState(t *testing.T) {
+	cli := &fakeCLI{}
+	srv, opened, web := start(t, cli)
+	paired := make(chan struct{}, 1)
+	srv.onPaired = func() { paired <- struct{}{} }
+
+	call(t, srv, web, "POST", "/api/account/sign-in", `{}`)
+	if len(*opened) != 1 || !strings.HasPrefix((*opened)[0], "https://routing.dari.dev/v1/link/devices/connect?state=") {
+		t.Fatalf("sign in opened %v", *opened)
+	}
+	state := srv.state
+
+	// A link with another state, or none, waits for a click.
+	srv.receive(pairLink{code: "K7Q-4XP", state: "other"})
+	if srv.pair == nil || cli.ran("link pair") {
+		t.Fatalf("a foreign link paired: %v", cli.calls)
+	}
+	call(t, srv, web, "POST", "/api/account/dismiss", `{}`)
+	if srv.pair != nil {
+		t.Fatal("dismiss kept the link")
+	}
+
+	srv.receive(pairLink{code: "K7Q-4XP", url: "https://routing.dari.dev", state: state})
+	select {
+	case <-paired:
+	case <-time.After(2 * time.Second):
+		t.Fatal("not paired")
+	}
+	if !cli.ran("link pair K7Q-4XP --url https://routing.dari.dev") {
+		t.Fatalf("pair: %v", cli.calls)
+	}
+	// The state is used up.
+	srv.receive(pairLink{code: "AGAIN1", state: state})
+	if srv.pair == nil {
+		t.Fatal("a used state paired again")
+	}
+	call(t, srv, web, "POST", "/api/account/pair", `{}`)
+	deadline := time.Now().Add(2 * time.Second)
+	for !cli.ran("link pair AGAIN1 --url https://routing.dari.dev") {
+		if time.Now().After(deadline) {
+			t.Fatalf("confirm: %v", cli.calls)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestPairingFailureIsShown(t *testing.T) {
+	cli := &fakeCLI{fail: map[string]string{"link pair": "That code is expired."}}
+	srv, _, web := start(t, cli)
+	srv.receive(pairLink{code: "OLD-111"})
+	call(t, srv, web, "POST", "/api/account/pair", `{}`)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		_, body := call(t, srv, web, "GET", "/api/status", "")
+		if strings.Contains(body, "That code is expired.") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("status: %s", body)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestPairingSuccessClearsTheOldFailure(t *testing.T) {
+	cli := &fakeCLI{fail: map[string]string{"link pair": "That code is expired."}}
+	srv, _, web := start(t, cli)
+	paired := make(chan struct{}, 1)
+	srv.onPaired = func() { paired <- struct{}{} }
+	srv.receive(pairLink{code: "OLD-111"})
+	call(t, srv, web, "POST", "/api/account/pair", `{}`)
+	for {
+		srv.mu.Lock()
+		failed := srv.failure != ""
+		srv.mu.Unlock()
+		if failed {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	delete(cli.fail, "link pair")
+	srv.receive(pairLink{code: "NEW-222"})
+	call(t, srv, web, "POST", "/api/account/pair", `{}`)
+	select {
+	case <-paired:
+	case <-time.After(2 * time.Second):
+		t.Fatal("not paired")
+	}
+	if _, body := call(t, srv, web, "GET", "/api/status", ""); strings.Contains(body, "sign_in_error") {
+		t.Fatalf("status kept the failure: %s", body)
+	}
+}
+
+func TestPairLinks(t *testing.T) {
+	link, ok := parsePairLink("dari://pair?code=K7Q-4XP&url=https%3A%2F%2Frouting.dari.dev&state=abc")
+	if !ok || link.code != "K7Q-4XP" || link.url != "https://routing.dari.dev" || link.state != "abc" {
+		t.Fatalf("%+v %v", link, ok)
+	}
+	// Only Dari's own hosts, over https: any page can open a dari:// link.
+	for _, base := range []string{"https://evil.example", "http://routing.dari.dev", "https://dari.dev.evil.example", "https://notdari.dev"} {
+		link, ok := parsePairLink("dari://pair?code=K7Q&url=" + base)
+		if !ok || link.url != "" {
+			t.Fatalf("%s: %+v", base, link)
+		}
+	}
+	for _, bad := range []string{"https://dari.dev/pair?code=1", "dari://other?code=1", "dari://pair", "dari://pair?code="} {
+		if _, ok := parsePairLink(bad); ok {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+}
+
+func TestTendStartsAStoppedGatewayOnce(t *testing.T) {
+	cli := &fakeCLI{out: map[string]string{"link status": `{"paired":true,"gateway":"stopped","relay":"off"}`}}
+	srv, _, _ := start(t, cli)
+	for range 3 {
+		if _, err := srv.tend(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := 0
+	for _, call := range cli.calls {
+		if call == "gateway start" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("gateway start ran %d times", count)
+	}
+	// Set up from the CLI or the app, it opens at login: asked once.
+	if !srv.atLogin {
+		t.Fatal("not set to open at login")
+	}
+	// Nothing to start on a computer that is not set up.
+	cli = &fakeCLI{out: map[string]string{"link status": `{"paired":false,"signed_in":false,"gateway":"stopped"}`}}
+	srv, _, _ = start(t, cli)
+	_, _ = srv.tend(context.Background())
+	if cli.ran("gateway start") {
+		t.Fatal("started the gateway of a computer that is not set up")
+	}
+}
+
+func TestStatusStates(t *testing.T) {
+	cases := []struct {
+		status linkStatus
+		state  linkState
+	}{
+		{linkStatus{Paused: true, Gateway: "running", Relay: "connected"}, statePaused},
+		{linkStatus{Gateway: "stopped", Relay: "connected"}, stateOff},
+		{linkStatus{Gateway: "running", Relay: "connected"}, stateOnline},
+		{linkStatus{Gateway: "running", Relay: "connecting"}, stateConnecting},
+		{linkStatus{Gateway: "running", Relay: "off"}, stateOff},
+	}
+	for _, c := range cases {
+		if got := c.status.state(); got != c.state {
+			t.Errorf("%+v: %v, want %v", c.status, got, c.state)
+		}
+	}
+	if !(linkStatus{Paired: true, Relay: "refused"}).needsSignIn() || (linkStatus{SignedIn: true}).needsSignIn() || !(linkStatus{}).needsSignIn() {
+		t.Error("needsSignIn")
+	}
+	if got := planTitle("openai_codex", "", "ada@example.com"); got != "ChatGPT · ada@example.com" {
+		t.Error(got)
+	}
+	if got := planTitle("future_kind", "", ""); got != "Future Kind" {
+		t.Error(got)
+	}
+}
+
+func TestFriendlyErrors(t *testing.T) {
+	if got := friendly("noise\nError: could not reach dari\n", nil); got != "Could not reach dari." {
+		t.Error(got)
+	}
+	if got := friendly("", io.EOF); got != "EOF." {
+		t.Error(got)
+	}
+}

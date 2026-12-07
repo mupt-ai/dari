@@ -59,6 +59,9 @@ jobs:
       - name: go build
         run: go build ./...
 
+      - name: go build for Windows
+        run: GOOS=windows go build ./cmd/dari ./windows
+
   packages:
     runs-on: ubuntu-latest
     steps:

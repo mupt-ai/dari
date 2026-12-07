@@ -1,0 +1,163 @@
+// Dari for Windows: Dari Link's tray app, as Dari for Mac is its menu bar app.
+// The tray shows whether this computer is serving Dari Link and the plans on
+// it, and the Dari window, a page this program serves on the loopback address
+// and Edge shows as an app window, signs plans in and out and shows their
+// usage. Everything it does it asks of the bundled dari CLI.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
+
+func main() {
+	args := os.Args[1:]
+	// Opened again, or by a dari://pair link: the running copy takes it. Two
+	// launches at once cannot both start, the first to ask owns the tray.
+	if !firstInstance() {
+		for range 10 {
+			if forward(args) {
+				return
+			}
+			time.Sleep(300 * time.Millisecond)
+		}
+		return
+	}
+	cli, err := dariPath()
+	if err != nil {
+		fail(err)
+	}
+	srv := newServer(execRunner(cli), openBrowser)
+	if err := srv.listen(); err != nil {
+		fail(err)
+	}
+	if err := remember(srv); err != nil {
+		fail(err)
+	}
+	defer forget()
+	platformMain(srv, args)
+}
+
+func fail(err error) {
+	message("Dari", err.Error())
+	os.Exit(1)
+}
+
+// dariPath is the dari CLI this app ships, in bin next to it, else one on the PATH.
+func dariPath() (string, error) {
+	if path := os.Getenv("DARI_CLI"); path != "" {
+		return path, nil
+	}
+	name := "dari"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if exe, err := os.Executable(); err == nil {
+		bundled := filepath.Join(filepath.Dir(exe), "bin", name)
+		if _, err := os.Stat(bundled); err == nil {
+			return bundled, nil
+		}
+	}
+	if path, err := exec.LookPath(name); err == nil {
+		return path, nil
+	}
+	return "", fmt.Errorf("Dari is missing from this app. Reinstall Dari.")
+}
+
+// A run of the app tells the next where it is, so a second launch, or a
+// dari://pair link, reaches the first instead of starting another tray icon.
+type instance struct{ Host, Token string }
+
+func instancePath() string {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		dir = os.TempDir()
+	}
+	return filepath.Join(dir, "Dari", "app.json")
+}
+
+func remember(srv *server) error {
+	path := instancePath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, _ := json.Marshal(instance{Host: srv.host, Token: srv.token})
+	return os.WriteFile(path, data, 0o600)
+}
+
+func forget() { _ = os.Remove(instancePath()) }
+
+// forward gives a run already serving what this launch is for, and reports
+// whether there was one: a stale file from a run that crashed is not one.
+func forward(args []string) bool {
+	data, err := os.ReadFile(instancePath())
+	if err != nil {
+		return false
+	}
+	var running instance
+	if json.Unmarshal(data, &running) != nil || running.Host == "" {
+		return false
+	}
+	path, body := "/api/show", []byte("{}")
+	if len(args) == 1 && strings.HasPrefix(args[0], "dari:") {
+		path = "/api/pair-link"
+		body, _ = json.Marshal(map[string]string{"url": args[0]})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+running.Host+path, bytes.NewReader(body))
+	if err != nil {
+		return false
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Dari-Token", running.Token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return false
+	}
+	defer response.Body.Close()
+	return response.StatusCode == http.StatusOK
+}
+
+// tend reads the status and, on a computer that is set up, starts the gateway
+// if it is not running: nothing else keeps it running here, so the app does,
+// from login. It tries again no sooner than a minute later.
+func (s *server) tend(ctx context.Context) (linkStatus, error) {
+	status, err := readStatus(ctx, s.run)
+	if err != nil || !status.setUp() {
+		return status, err
+	}
+	// Paired here or earlier with the CLI: either way it opens at login.
+	s.mu.Lock()
+	login := !s.atLogin
+	s.atLogin = true
+	s.mu.Unlock()
+	if login {
+		s.onPaired()
+	}
+	if status.Gateway == "running" {
+		return status, nil
+	}
+	s.mu.Lock()
+	due := time.Since(s.started) > time.Minute
+	if due {
+		s.started = time.Now()
+	}
+	s.mu.Unlock()
+	if !due {
+		return status, nil
+	}
+	if _, err := s.run(ctx, "gateway", "start"); err != nil {
+		return status, nil
+	}
+	return readStatus(ctx, s.run)
+}

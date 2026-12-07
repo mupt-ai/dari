@@ -283,7 +283,7 @@ func (r Release) AssetForPlatform(goos, goarch string) (Asset, error) {
 }
 
 // archiveFor selects project's archive, named
-// <project>_<version>_<macOS|linux>_<x86_64|arm64>.tar.gz, for a platform.
+// <project>_<version>_<macOS|linux|windows>_<x86_64|arm64>.tar.gz, for a platform.
 func (r Release) archiveFor(project, goos, goarch string) (Asset, error) {
 	osName, err := archiveOSName(goos)
 	if err != nil {
@@ -548,6 +548,8 @@ func archiveOSName(goos string) (string, error) {
 		return "macOS", nil
 	case "linux":
 		return "linux", nil
+	case "windows":
+		return "windows", nil
 	default:
 		return "", fmt.Errorf("Dari releases are not published for %s", goos)
 	}

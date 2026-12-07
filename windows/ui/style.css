@@ -1,0 +1,135 @@
+/* Dari Link's look (dari-frontend link-ui.tsx): charcoal page, hairline rules,
+   square panels, rounded controls, one mint accent. */
+@font-face { font-family: "Geist"; src: url("fonts/geist.woff2") format("woff2"); font-weight: 100 900; }
+@font-face { font-family: "Geist Mono"; src: url("fonts/geist-mono.woff2") format("woff2"); font-weight: 100 900; }
+
+:root {
+  --background: #141415;
+  --foreground: #ededed;
+  --muted: #b9b9bd;
+  --faint: #808087;
+  --border: #303031;
+  --input: #404041;
+  --brand: #8ee6bd;
+  --warning: #d6ad67;
+  --error: #e5484d;
+  --meter: rgba(237, 237, 237, 0.08);
+  --hover: rgba(237, 237, 237, 0.06);
+}
+
+* { box-sizing: border-box; }
+html { color-scheme: dark; }
+html, body { margin: 0; background: var(--background); color: var(--foreground); }
+body { font: 13px/1.5 "Geist", "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 1px solid var(--brand); outline-offset: 1px; }
+
+header { display: flex; height: 52px; align-items: center; justify-content: center; border-bottom: 1px solid var(--border); }
+main { padding: 24px 20px 24px; }
+
+/* A small faint label over a list. */
+.label { margin: 24px 0 8px; font-size: 12px; color: var(--faint); }
+.label:first-child { margin-top: 0; }
+
+/* A bordered list of rows, divided by rules. */
+.list { overflow: hidden; border: 1px solid var(--border); border-radius: 6px; }
+.list > * + * { border-top: 1px solid var(--border); }
+
+/* A row: its mark, its name over a faint detail, and what sits at its end. */
+.row { display: flex; min-height: 52px; align-items: center; gap: 10px; padding: 8px 8px 8px 12px; }
+.row.dim strong { color: var(--muted); }
+.row .text { min-width: 0; flex: 1; }
+.row strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 550; line-height: 1.35; }
+.row small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 1.35; color: var(--faint); }
+
+/* A plan kind's mark, in the text color. */
+.mark { display: inline-block; flex: none; width: 20px; height: 20px; background: var(--foreground); -webkit-mask: var(--mark) center / contain no-repeat; mask: var(--mark) center / contain no-repeat; }
+.dot { flex: none; width: 8px; height: 8px; border-radius: 50%; margin: 0 2px; background: var(--faint); }
+.dot.online { background: var(--brand); }
+.dot.connecting { background: var(--warning); }
+
+.badge { display: inline-block; margin-left: 4px; padding: 1px 5px; border: 1px solid rgba(214, 173, 103, 0.4); border-radius: 4px; background: rgba(214, 173, 103, 0.1); color: var(--warning); font-size: 11px; font-weight: 550; line-height: 1.35; vertical-align: 1px; }
+
+/* Usage: the window, a thin bar, and its percent. */
+.usage { display: flex; flex: none; align-items: center; gap: 8px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--faint); }
+.meter { position: relative; display: block; width: 80px; height: 4px; border-radius: 999px; background: var(--meter); }
+.meter i { display: block; height: 100%; border-radius: 999px; background: var(--brand); }
+.meter.full i { background: #d64548; }
+.percent { width: 32px; text-align: right; color: var(--muted); }
+.percent.full { color: var(--error); }
+.resets { flex: none; font-size: 12px; color: var(--faint); }
+
+/* A square icon button at a row's end. */
+.icon { display: inline-flex; width: 28px; height: 28px; flex: none; align-items: center; justify-content: center; border: 0; border-radius: 6px; background: none; color: var(--faint); transition: background .15s, color .15s; }
+.icon:hover { background: var(--hover); color: var(--foreground); }
+.icon svg { width: 16px; height: 16px; }
+
+/* A small outlined action. */
+.btn { display: inline-flex; height: 28px; flex: none; align-items: center; justify-content: center; gap: 6px; padding: 0 12px; border: 1px solid var(--input); border-radius: 6px; background: var(--background); font-size: 12px; font-weight: 550; transition: background .15s, border-color .15s; }
+.btn:hover { border-color: rgba(237, 237, 237, 0.3); background: var(--hover); }
+.btn.danger { color: var(--error); border-color: rgba(229, 72, 77, 0.5); }
+.btn.danger:hover { background: rgba(229, 72, 77, 0.1); border-color: var(--error); }
+.btn.filled { border-color: var(--foreground); background: var(--foreground); color: var(--background); }
+.btn.filled:hover { opacity: .85; }
+.btn:disabled { opacity: .5; cursor: default; }
+.btn.wide { width: 100%; height: 36px; font-size: 13px; }
+
+.note { margin: 10px 0 0; font-size: 12px; color: var(--faint); }
+
+/* One step of a sign-in: the mark, a heading, helper text, one action. */
+.step { display: flex; flex-direction: column; align-items: center; gap: 12px; padding-top: 8px; text-align: center; }
+.tile { display: inline-flex; width: 48px; height: 48px; align-items: center; justify-content: center; border: 1px solid var(--input); border-radius: 6px; background: var(--background); }
+.tile .mark { width: 24px; height: 24px; }
+.step h1 { margin: 4px 0 0; font-size: 20px; font-weight: 550; letter-spacing: -0.02em; line-height: 1.3; }
+.step p { margin: 0; align-self: stretch; color: var(--muted); }
+.step p.faint { font-size: 12px; color: var(--faint); }
+.step p.error { font-size: 12px; color: var(--error); }
+.code { font: 500 26px/1.2 "Geist Mono", ui-monospace, monospace; letter-spacing: 0.04em; user-select: all; }
+.field { align-self: stretch; height: 40px; padding: 0 12px; border: 1px solid var(--input); border-radius: 6px; background: var(--background); font: 14px "Geist Mono", ui-monospace, monospace; }
+.field:focus { outline: 1px solid var(--brand); border-color: var(--brand); }
+.field::placeholder { color: var(--faint); }
+.step .actions { display: flex; align-self: stretch; flex-direction: column; gap: 8px; margin-top: 10px; }
+.link { border: 0; background: none; padding: 4px; color: var(--faint); font-size: 13px; }
+.link:hover { color: var(--foreground); }
+.spin { width: 18px; height: 18px; border: 2px solid var(--meter); border-top-color: var(--muted); border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* A confirmation over the page. */
+.scrim { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(0, 0, 0, 0.6); }
+.dialog { width: 100%; border: 1px solid var(--border); border-radius: 6px; background: #202022; padding: 20px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5); }
+.dialog h2 { margin: 0 0 6px; font-size: 16px; font-weight: 550; }
+.dialog p { margin: 0 0 16px; color: var(--muted); }
+.dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; }
+
+.alert { margin-bottom: 16px; padding: 10px 12px; border: 1px solid rgba(214, 69, 72, 0.5); border-radius: 6px; background: rgba(214, 69, 72, 0.1); }
+
+h1 { margin: 0 0 20px; font-size: 20px; font-weight: 550; letter-spacing: -0.02em; line-height: 1.3; }
+.step h1 { margin: 4px 0 0; }
+
+/* A quiet action under a list: "+ Add A Plan". */
+.quiet { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; padding: 2px; border: 0; background: none; font-size: 13px; color: var(--faint); transition: color .15s; }
+.quiet:hover { color: var(--foreground); }
+.quiet svg { width: 13px; height: 13px; }
+
+/* A row that is one button: Add A Plan's kinds. */
+button.row { width: 100%; border: 0; background: none; text-align: left; transition: background .15s; }
+button.row:hover { background: var(--hover); }
+.pick { padding-right: 14px; }
+.chevron { display: inline-flex; color: var(--faint); }
+.chevron svg { width: 12px; height: 12px; }
+
+.glyph { display: inline-flex; width: 20px; height: 20px; flex: none; align-items: center; justify-content: center; color: var(--muted); }
+.glyph svg { width: 18px; height: 18px; }
+
+.badge.solid { margin: 0 6px 0 0; }
+.badge.solid.ok { border-color: rgba(142, 230, 189, 0.4); background: rgba(142, 230, 189, 0.1); color: var(--brand); }
+.badge.solid.neutral { border-color: var(--border); background: rgba(237, 237, 237, 0.04); color: var(--muted); font-weight: 400; }
+
+/* Who is signed in, and Sign Out. */
+.footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 24px; padding: 0 2px; font-size: 12px; }
+.footer .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); }
+.footer .quiet { margin: 0; flex: none; }
+.footer .link { padding: 0; }
+.list + .quiet { margin-top: 10px; }
+h1 + .quiet { margin-top: 0; }

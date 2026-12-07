@@ -9,7 +9,7 @@ under `dari/`. One tag releases everything at one version.
    pushes the tag to [dari-inference](https://github.com/mupt-ai/dari-inference),
    the engine `dari local pull` installs at the CLI's version, and then here.
 3. The tag runs [`release.yml`](.github/workflows/release.yml):
-   - **binaries** compiles the gateway for macOS and Linux (arm64, x86_64),
+   - **binaries** compiles the gateway for macOS, Linux, and Windows (arm64, x86_64),
      smoke-tests the Linux build, and runs GoReleaser, which publishes one
      GitHub release with the `dari` CLI archives, the `dari-gateway` archives,
      one checksum file covering both, and `install.sh`. (CLIs from before the
@@ -19,6 +19,9 @@ under `dari/`. One tag releases everything at one version.
      pinned to that exact router version. A version already on npm is
      skipped, so re-running a release is safe.
    - **image** pushes `ghcr.io/mupt-ai/dari-gateway:vX.Y.Z` and `:latest`.
+   - **macos-app** and **windows-app** attach Dari for Mac
+     (`Dari-macos.zip`) and Dari for Windows (`Dari-windows-<amd64|arm64>.zip`)
+     to the release.
 
 `scripts/set-version.ts` applies the tag's version to both packages at release
 time; the committed manifests stay at `0.0.0-dev` and depend on each other

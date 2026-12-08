@@ -1,5 +1,6 @@
 import { isRecord } from "@mupt-ai/dari-router/policy-engine";
 
+import { askLinkRelay } from "../link/relay_call.js";
 import { DEVICE_OFFLINE_COMMENT } from "../platform/routing_contract.js";
 
 export type CapturedProviderResponse = {
@@ -47,7 +48,10 @@ export function createProviderResponseCapture(
     streamedSubscriptionUsage: Promise.resolve(null),
     deviceOffline: undefined,
     fetch: async (input, init) => {
-      const response = await globalThis.fetch(input, init);
+      // A call to a plan on the user's computer goes through the Link relay.
+      const response = options.watchDeviceOffline === true && canSendAgain(input, init)
+        ? await askLinkRelay(() => globalThis.fetch(input, init))
+        : await globalThis.fetch(input, init);
       if (response.ok) {
         capture.succeeded = response.headers;
         if (
@@ -73,6 +77,13 @@ export function createProviderResponseCapture(
     },
   };
   return capture;
+}
+
+// A request whose body can be sent a second time: not a stream already read.
+function canSendAgain(input: string | URL | Request, init: RequestInit | undefined): boolean {
+  if (input instanceof Request) return false;
+  const body = init?.body;
+  return body == null || typeof body === "string" || body instanceof Uint8Array || body instanceof ArrayBuffer;
 }
 
 // The relay's 503 `link_device_offline`, with the computer's name when it

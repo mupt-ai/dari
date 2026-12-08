@@ -19,3 +19,8 @@ export const PRIVATE_HEADER = "x-dari-private";
 // string. Event-stream parsers skip comments; a gateway reads it to tell the
 // app the computer went offline, not that the provider failed.
 export const DEVICE_OFFLINE_COMMENT = ": dari-link-device-offline ";
+
+// Set on the Link relay's 503 `link_device_offline` when the revision that
+// answered no longer has the traffic and never handed the call to a computer.
+// Asking once more reaches the revision that has it, and nothing runs twice.
+export const RELAY_REPLACED_HEADER = "x-dari-relay-replaced";

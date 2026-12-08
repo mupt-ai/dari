@@ -45,6 +45,11 @@ const relayed: Record<string, () => Response> = {
     { error: { message: `${COMPUTER} disconnected before answering.`, type: "server_error", code: "link_device_offline", device: COMPUTER } },
     { status: 503 },
   ),
+  // A relay revision that has been replaced, asked for a computer that has left it.
+  gw_left: () => Response.json(
+    { error: { message: `${COMPUTER} is not connected to Dari right now.`, type: "server_error", code: "link_device_offline", device: COMPUTER } },
+    { status: 503, headers: { "x-dari-relay-replaced": "1" } },
+  ),
   // The computer's provider failed, and the computer said so.
   gw_failed: () => stream(responsesStarted + responsesSaidHi + sse([{
     type: "response.failed",
@@ -195,6 +200,20 @@ test("a computer that dropped before answering is not asked again, and Anthropic
   expect(calls).toEqual(["gw_refused"]);
   expect(status).toBe(424);
   expect(JSON.parse(body)).toMatchObject({ type: "error", error: { code: "link_device_offline", message: WORDS } });
+});
+
+test("a call a replaced relay refused is asked once more through Anthropic's and Chat Completions' clients too", async () => {
+  for (const ask_ of [
+    { gatewayId: "gw_left", path: "/v1/messages", model: ANTHROPIC, stream: true },
+    { gatewayId: "gw_left", path: "/v1/chat/completions", model: OPENAI, stream: false },
+  ]) {
+    calls.length = 0;
+    const { status } = await ask(ask_);
+
+    // Once more and no further; still refused, it is the computer being offline.
+    expect(calls).toEqual(["gw_left", "gw_left"]);
+    expect(status).toBe(424);
+  }
 });
 
 test("a provider failure the computer relayed stays provider_execution_failed", async () => {

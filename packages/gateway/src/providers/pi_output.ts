@@ -517,11 +517,14 @@ function interactionUsage(value: unknown, source: ProviderIdentity): Interaction
   const calculatedTotalTokens = input + output + cacheRead + cacheWrite;
   const calculatedTotalCost = inputCost + outputCost + cacheReadCost + cacheWriteCost;
 
+  const reasoning = finiteNumber(usage.reasoning);
+
   return {
     input,
     output,
     cacheRead,
     cacheWrite,
+    ...(reasoning === undefined ? {} : { reasoning }),
     totalTokens: inclusiveCacheTokens
       ? calculatedTotalTokens
       : finiteNumber(usage.totalTokens) ?? calculatedTotalTokens,

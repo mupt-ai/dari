@@ -100,6 +100,20 @@ test("recomputes total_tokens when cache tokens are folded into prompt_tokens", 
   });
 });
 
+test("reports reasoning tokens in completion_tokens_details", () => {
+  const make = (reasoning?: number) => chatCompletionResponse({
+    id: "req_reasoning",
+    model: "openai/gpt-6-luna",
+    routing,
+    output: interactionOutput({
+      usage: { ...zeroUsage(), input: 10, output: 1727, totalTokens: 1737, ...(reasoning === undefined ? {} : { reasoning }) },
+      items: [{ type: "message", role: "assistant", content: [{ type: "text", text: "hi" }], contentShape: "parts" }],
+    }),
+  });
+  expect(make(1400).usage).toMatchObject({ completion_tokens: 1727, completion_tokens_details: { reasoning_tokens: 1400 } });
+  expect(make().usage).not.toHaveProperty("completion_tokens_details");
+});
+
 test("maps hosted search output to a Chat-visible tool call", () => {
   const payload = {
     type: "web_search_call",

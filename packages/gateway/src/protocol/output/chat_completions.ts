@@ -341,11 +341,14 @@ function usagePayload(message: { usage?: unknown }, cost?: number | null): Recor
   const cacheWrite = numeric(usage.cacheWrite);
   const prompt = input + cacheRead + cacheWrite;
   const completion = numeric(usage.output);
+  const reasoning = typeof usage.reasoning === "number" && Number.isFinite(usage.reasoning) ? usage.reasoning : undefined;
   return {
     // Same field as OpenRouter. Null means unpriced, never a fabricated free request.
     cost: cost ?? null,
     prompt_tokens: prompt,
     completion_tokens: completion,
+    // Reasoning tokens are already counted inside completion_tokens.
+    ...(reasoning === undefined ? {} : { completion_tokens_details: { reasoning_tokens: reasoning } }),
     // OpenAI counts cached tokens inside prompt_tokens; once cache tokens are
     // folded in, recompute the total rather than trusting upstream totalTokens.
     total_tokens: cacheRead || cacheWrite

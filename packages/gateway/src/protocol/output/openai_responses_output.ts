@@ -38,7 +38,7 @@ export function openAIResponsesUsage(output: Pick<InteractionOutput, "usage">): 
       ? { cached_tokens: output.usage.cacheRead, cache_write_tokens: output.usage.cacheWrite }
       : null,
     output_tokens: output.usage.output,
-    output_tokens_details: null,
+    output_tokens_details: output.usage.reasoning === undefined ? null : { reasoning_tokens: output.usage.reasoning },
     total_tokens: output.usage.totalTokens || inputTokens + output.usage.output,
   };
 }

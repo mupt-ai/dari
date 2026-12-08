@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { decodeUntrustedProviderContinuationState } from "../../interaction/provider_continuation_state.js";
 import type { InteractionOutput, InteractionRequest, ProviderIdentity } from "../../interaction/types.js";
 import { openAIResponsesResponse } from "./openai_responses.js";
+import { openAIResponsesUsage } from "./openai_responses_output.js";
 
 const OPENAI: ProviderIdentity = { provider: "openai", api: "openai-responses", model: "gpt-5.5" };
 const REQUEST: InteractionRequest = {
@@ -236,6 +237,13 @@ test("serializes hosted search actions, sources, image results, and citations un
       content: [{ type: "output_text", text: "See the web docs.[1]", annotations: [citation] }],
     },
   ]);
+});
+
+test("reports reasoning tokens in output_tokens_details, or null when unreported", () => {
+  const base = interactionOutput({}).usage;
+  expect(openAIResponsesUsage({ usage: { ...base, output: 1727, reasoning: 1400 } }).output_tokens_details).toEqual({ reasoning_tokens: 1400 });
+  expect(openAIResponsesUsage({ usage: { ...base, output: 5, reasoning: 0 } }).output_tokens_details).toEqual({ reasoning_tokens: 0 });
+  expect(openAIResponsesUsage({ usage: base }).output_tokens_details).toBeNull();
 });
 
 function interactionOutput(overrides: Partial<InteractionOutput>): InteractionOutput {

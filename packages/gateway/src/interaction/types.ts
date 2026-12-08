@@ -314,6 +314,8 @@ export type InteractionUsage = {
   output: number;
   cacheRead: number;
   cacheWrite: number;
+  /** Reasoning/thinking tokens inside `output`, when the provider reports them. */
+  reasoning?: number;
   totalTokens: number;
   cost: {
     input: number;

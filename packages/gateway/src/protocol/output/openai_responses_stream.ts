@@ -22,6 +22,7 @@ import type {
 } from "../../interaction/types.js";
 import {
   isProviderFailureMessage,
+  providerFailureCode,
   providerFailureFromEvent,
   providerFailureMessage,
   type ProviderStreamOutcome,
@@ -648,7 +649,7 @@ function sendFailure(
       error: {
         message: providerFailureMessage(error),
         type: "server_error",
-        code: "provider_execution_failed",
+        code: providerFailureCode(error),
       },
     },
   });

@@ -5,6 +5,7 @@ import type { InteractionOutputItem, InteractionRequest, ProviderIdentity } from
 import {
   isProviderFailureMessage,
   providerFailureFromEvent,
+  providerFailureCode,
   providerFailureMessage,
   type ProviderStreamOutcome,
 } from "../../runtime/provider_stream_outcome.js";
@@ -44,7 +45,9 @@ export function geminiGenerateContentSseStream(args: {
         responseId: args.id,
       });
       const sendProviderError = (message: Record<string, unknown>) => {
-        send({ error: { code: 502, message: providerFailureMessage(message), status: "UNAVAILABLE" } });
+        const code = providerFailureCode(message);
+        // A Dari code beside Gemini's own, as on Dari's JSON errors.
+        send({ error: { code: 502, message: providerFailureMessage(message), status: "UNAVAILABLE", ...(code === "provider_execution_failed" ? {} : { dari_code: code }) } });
       };
       return {
         consume: async () => {

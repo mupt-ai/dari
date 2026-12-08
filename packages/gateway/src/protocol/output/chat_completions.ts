@@ -8,6 +8,7 @@ import type { InteractionOutput, InteractionRequest, ProviderContinuationState, 
 import {
   isProviderFailureMessage,
   providerFailureFromEvent,
+  providerFailureCode,
   providerFailureMessage,
   type ProviderStreamOutcome,
 } from "../../runtime/provider_stream_outcome.js";
@@ -73,7 +74,7 @@ export function chatCompletionsSseStream(args: {
         controller.enqueue(encoder.encode("data: [DONE]\n\n"));
       };
       const sendProviderError = (message: Record<string, unknown>) => {
-        send({ ...errorChunk({ completion, created, model: args.model, message: providerFailureMessage(message) }),
+        send({ ...errorChunk({ completion, created, model: args.model, message: providerFailureMessage(message), code: providerFailureCode(message) }),
           usage: usagePayload(message, args.modelCost?.(message, true)) });
       };
 
@@ -243,14 +244,14 @@ function chunk(args: {
   };
 }
 
-function errorChunk(args: { completion: string; created: number; model: string; message: string }): Record<string, unknown> {
+function errorChunk(args: { completion: string; created: number; model: string; message: string; code: string }): Record<string, unknown> {
   return {
     id: args.completion,
     object: "chat.completion.chunk",
     created: args.created,
     model: args.model,
     choices: [{ index: 0, delta: {}, finish_reason: "error" }],
-    error: { message: args.message, type: "server_error", code: "provider_execution_failed" },
+    error: { message: args.message, type: "server_error", code: args.code },
   };
 }
 

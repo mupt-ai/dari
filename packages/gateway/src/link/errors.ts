@@ -21,6 +21,9 @@
      `resets_at` (and Retry-After) says when it serves again.
    - `link_device_offline`: the plans that can serve the request live on the
      user's computers, and none of those is online; the user opens Dari there.
+     A request also ends with it when the computer serving it goes offline
+     before it finishes: as this error when nothing was sent yet, or as the
+     stream's error event mid-stream.
    - `model_not_granted`: no granted plan serves the model the request named,
      or any model the router lists. */
 
@@ -92,6 +95,14 @@ export function devicesOffline(computers: readonly string[]): LinkUnavailable {
   return {
     code: "link_device_offline",
     message: `${which} ${are} offline; open Dari on it to serve this Dari Link grant's plans.`,
+  };
+}
+
+/** The computer serving a request went offline before the request finished. */
+export function deviceWentOffline(computer: string | null): LinkUnavailable {
+  return {
+    code: "link_device_offline",
+    message: `${computer ?? "The computer serving this request"} went offline before the request finished; open Dari on it to serve this Dari Link grant's plans.`,
   };
 }
 

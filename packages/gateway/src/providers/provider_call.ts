@@ -53,6 +53,7 @@ import {
 import { promptTokenEstimateFor, type PromptTokenEstimate } from "./cancel_estimate.js";
 import { withSystemPromptSuffix } from "../interaction/system_prompt.js";
 import { HOSTED_DARI_PROVIDER } from "../platform/routing_contract.js";
+import { withDeviceOffline } from "./hosted_refusal.js";
 
 type ProviderCallConfig = {
   model: string;
@@ -243,6 +244,8 @@ function responseCaptureFor(execution: ProviderExecution): ProviderResponseCaptu
     ? undefined
     : createProviderResponseCapture({
       watchSubscriptionUsage: subscriptionOAuthProviderFor(execution.provider, execution.providerKeySource) === "meta_muse",
+      // A plan on the user's computer, reached through the Link relay.
+      watchDeviceOffline: execution.provider === HOSTED_DARI_PROVIDER,
     });
 }
 
@@ -277,7 +280,7 @@ export async function startProviderStream(args: {
     return {
       providerStream: {
         ...providerStream,
-        events: scrubProviderEvents(providerStream.events, args.execution.auth),
+        events: withDeviceOffline(scrubProviderEvents(providerStream.events, args.execution.auth), responseCapture),
       },
       providerStartedMs,
       customerAbort,

@@ -2,7 +2,7 @@ import { DEFAULT_RESET_MIN_HOURS } from "../models/sources.js";
 import type { RoutingDecision } from "@mupt-ai/dari-router/policy-engine";
 import { isContextOverflow, type AssistantMessage } from "@mupt-ai/pi-ai";
 import { HttpError } from "../http/errors.js";
-import { linkUnavailableError, plansExhausted } from "../link/errors.js";
+import { linkGrantError, linkUnavailableError, plansExhausted } from "../link/errors.js";
 import { piMessageToInteractionOutput } from "./pi_output.js";
 import type { InteractionRequest } from "../interaction/types.js";
 import { captureOperationalError } from "../observability/errors.js";
@@ -16,6 +16,7 @@ import {
   failureWithStatus,
   isProviderFailureMessage,
   providerFailureFromCaught,
+  providerFailureCode,
   providerFailureFromTerminal,
   providerFailureMessage,
   providerRefusal,
@@ -56,7 +57,7 @@ import {
 import type { NextSubscription } from "../platform/platform.js";
 import { providerResponseCaptureFromError, type ProviderResponseCapture } from "./response_capture.js";
 import { createStreamFinalizer } from "./stream_finalization.js";
-import { failureWithHostedRefusal, hostedErrorCode, hostedRefusalError } from "./hosted_refusal.js";
+import { failureWithDeviceOffline, failureWithHostedRefusal, hostedRefusalError } from "./hosted_refusal.js";
 import { readCodexModelLimitReset, readCodexUsage } from "./codex_usage.js";
 import {
   detectSubscriptionUsageLimit,
@@ -476,6 +477,10 @@ async function throwProviderFailure(args: {
     routerId: result.choice.execution.usageContext?.routerId,
     reportBarrier: args.reportBarrier,
   });
+  // The user's computer serving a Dari Link plan went offline before it answered.
+  if (providerFailureCode(result.failure) === "link_device_offline") {
+    throw linkGrantError("link_device_offline", providerFailureMessage(result.failure));
+  }
   const limit = subscriptionUsageLimitFromFailure(result.failure);
   if (limit?.switched === true) {
     // The client's retry is served by the user's next subscription.
@@ -806,6 +811,14 @@ async function providerFailedAttempt(
   execution: ProviderExecution,
   responseCapture: ProviderResponseCapture | undefined,
 ): Promise<ProviderAttemptFailure> {
+  // A plan on a user's computer that went offline: the model's next candidate
+  // serves, and the computer is not tried again.
+  const offline = execution.provider === HOSTED_DARI_PROVIDER
+    ? failureWithDeviceOffline(message, responseCapture)
+    : undefined;
+  if (offline !== undefined) {
+    return { kind: "provider_failed", message: offline, latencyMs, retryable: false, failover: true };
+  }
   const detected = detectSubscriptionUsageLimit({
     provider: execution.provider,
     keySource: execution.providerKeySource,
@@ -824,9 +837,6 @@ async function providerFailedAttempt(
     const planRefused = execution.providerKeySource === "subscription" && (status === 401 || status === 403);
     // The user's own key ran out (rate limit or quota): Dari's key may serve.
     const keyLimited = execution.providerKeySource === "user" && status === 429;
-    // A plan on a user's computer that is offline: the next candidate serves.
-    const deviceOffline = execution.provider === HOSTED_DARI_PROVIDER && status === 503
-      && hostedErrorCode(responseCapture?.last) === "link_device_offline";
     return {
       kind: "provider_failed",
       message: rejected
@@ -836,7 +846,7 @@ async function providerFailedAttempt(
           : failureWithStatus(message, status),
       latencyMs,
       retryable: !isPromptPolicyRejection(message),
-      ...(planRefused || rejected || keyLimited || deviceOffline ? { failover: true as const } : {}),
+      ...(planRefused || rejected || keyLimited ? { failover: true as const } : {}),
     };
   }
   const limit = servedByCodexBackend(execution) && detected.model === undefined

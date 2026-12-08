@@ -4,6 +4,7 @@ import type { InteractionOutput, InteractionRequest, ProviderIdentity } from "..
 import {
   isProviderFailureMessage,
   providerFailureFromEvent,
+  providerFailureCode,
   providerFailureMessage,
   type ProviderStreamOutcome,
 } from "../../runtime/provider_stream_outcome.js";
@@ -43,9 +44,11 @@ export function anthropicMessagesSseStream(args: {
         controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`));
       };
       const sendProviderError = (message: Record<string, unknown>) => {
+        const code = providerFailureCode(message);
         send("error", {
           type: "error",
-          error: { type: "api_error", message: providerFailureMessage(message) },
+          // A Dari code beside Anthropic's type, as on Dari's JSON errors.
+          error: { type: "api_error", message: providerFailureMessage(message), ...(code === "provider_execution_failed" ? {} : { code }) },
         });
       };
 

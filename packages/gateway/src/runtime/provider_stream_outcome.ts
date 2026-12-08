@@ -78,6 +78,22 @@ export function providerFailureMessage(message: Record<string, unknown>): string
   return detail ? scrubSecrets(detail) : "Provider request failed.";
 }
 
+const ERROR_CODE = "dari_error_code";
+
+/**
+ * A failure the client is told under its own code and in these words, rather
+ * than as `provider_execution_failed`: a Link computer that went offline.
+ */
+export function failureWithCode(failure: Record<string, unknown>, code: string, message: string): Record<string, unknown> {
+  return { ...failure, errorMessage: message, [ERROR_CODE]: code };
+}
+
+/** The code a client is told a provider failure under. */
+export function providerFailureCode(failure: Record<string, unknown>): string {
+  const code = failure[ERROR_CODE];
+  return typeof code === "string" ? code : "provider_execution_failed";
+}
+
 const PROVIDER_STATUS = "provider_status";
 
 /** Mark a failure with the HTTP status the provider answered, when known. */

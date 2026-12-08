@@ -1,3 +1,7 @@
+import { isRecord } from "@mupt-ai/dari-router/policy-engine";
+
+import { DEVICE_OFFLINE_COMMENT } from "../platform/routing_contract.js";
+
 export type CapturedProviderResponse = {
   status: number;
   headers: Headers;
@@ -16,6 +20,10 @@ export type ProviderResponseCapture = {
   // `response.subscription_usage` event, which Meta's Muse Code plans send
   // last instead of usage headers; null once a stream ends without one.
   streamedSubscriptionUsage: Promise<unknown>;
+  // Set when the Link relay said the user's computer serving the call went
+  // offline: refused before it answered, or its stream cut off mid-response.
+  // The computer's name, when the relay knew it.
+  deviceOffline: { device: string | null } | undefined;
 };
 
 const SUBSCRIPTION_USAGE_EVENT = "response.subscription_usage";
@@ -31,41 +39,72 @@ const CAPTURED_BODY_MAX_BYTES = 64 * 1024;
  * structured error body of a rejected call can still be read.
  */
 export function createProviderResponseCapture(
-  options: { watchSubscriptionUsage?: boolean } = {},
+  options: { watchSubscriptionUsage?: boolean; watchDeviceOffline?: boolean } = {},
 ): ProviderResponseCapture {
   const capture: ProviderResponseCapture = {
     last: undefined,
     succeeded: undefined,
     streamedSubscriptionUsage: Promise.resolve(null),
+    deviceOffline: undefined,
     fetch: async (input, init) => {
       const response = await globalThis.fetch(input, init);
       if (response.ok) {
         capture.succeeded = response.headers;
         if (
-          options.watchSubscriptionUsage !== true
+          (options.watchSubscriptionUsage !== true && options.watchDeviceOffline !== true)
           || response.body === null
           || !response.headers.get("content-type")?.includes("text/event-stream")
         ) {
           return response;
         }
-        const watched = watchSubscriptionUsage(response.body);
-        capture.streamedSubscriptionUsage = watched.usage;
+        const watched = watchEventStream(response.body, (device) => {
+          if (options.watchDeviceOffline === true) capture.deviceOffline = { device };
+        });
+        if (options.watchSubscriptionUsage === true) capture.streamedSubscriptionUsage = watched.usage;
         return new Response(watched.body, response);
       }
       const bodyText = await readBodyPrefix(response.clone());
       capture.last = { status: response.status, headers: response.headers, bodyText };
+      if (options.watchDeviceOffline === true) {
+        const device = refusedOffline(response.status, bodyText);
+        if (device !== undefined) capture.deviceOffline = { device };
+      }
       return response;
     },
   };
   return capture;
 }
 
+// The relay's 503 `link_device_offline`, with the computer's name when it
+// knew it; undefined for any other refusal.
+function refusedOffline(status: number, bodyText: string): string | null | undefined {
+  if (status !== 503) return undefined;
+  try {
+    const { error } = JSON.parse(bodyText) as { error?: unknown };
+    if (!isRecord(error) || error.code !== "link_device_offline") return undefined;
+    return typeof error.device === "string" && error.device ? error.device : null;
+  } catch {
+    return undefined;
+  }
+}
+
+// The computer's name on the relay's closing comment, or null when it named none.
+function offlineDevice(line: string): string | null {
+  try {
+    const name: unknown = JSON.parse(line.slice(DEVICE_OFFLINE_COMMENT.length));
+    return typeof name === "string" && name ? name : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Passes a server-sent event stream through unchanged while watching for its
- * subscription usage event. The usage resolves when the stream ends or is
+ * subscription usage event and for the Link relay's word that the computer
+ * serving it went offline. The usage resolves when the stream ends or is
  * cancelled.
  */
-function watchSubscriptionUsage(source: ReadableStream<Uint8Array>): {
+function watchEventStream(source: ReadableStream<Uint8Array>, onDeviceOffline: (device: string | null) => void): {
   body: ReadableStream<Uint8Array>;
   usage: Promise<unknown>;
 } {
@@ -79,6 +118,10 @@ function watchSubscriptionUsage(source: ReadableStream<Uint8Array>): {
   let line = "";
   let skipping = false;
   const take = (complete: string) => {
+    if (complete.startsWith(DEVICE_OFFLINE_COMMENT)) {
+      onDeviceOffline(offlineDevice(complete));
+      return;
+    }
     if (!complete.startsWith("data:") || !complete.includes(SUBSCRIPTION_USAGE_EVENT)) return;
     try {
       const event = JSON.parse(complete.slice(5)) as { type?: unknown; subscription?: unknown };

@@ -1,7 +1,9 @@
 import { isRecord } from "@mupt-ai/dari-router/policy-engine";
 
 import { HttpError } from "../http/errors.js";
-import type { CapturedProviderResponse } from "./response_capture.js";
+import { deviceWentOffline } from "../link/errors.js";
+import { failureWithCode, isProviderFailureMessage, providerFailureFromCaught, providerFailureFromEvent } from "../runtime/provider_stream_outcome.js";
+import type { CapturedProviderResponse, ProviderResponseCapture } from "./response_capture.js";
 
 const HOSTED_REFUSAL = "hosted_refusal";
 // What a client acts on beside the error body: when to retry, and Codex's
@@ -16,17 +18,6 @@ type HostedRefusal = {
   // The rest of hosted's error object, such as a plan's `resets_at`.
   fields: Record<string, unknown>;
 };
-
-/** The `error.code` of hosted Dari's error response, if it has one. */
-export function hostedErrorCode(captured: CapturedProviderResponse | undefined): string | undefined {
-  if (captured === undefined) return undefined;
-  try {
-    const { error } = JSON.parse(captured.bodyText) as { error?: unknown };
-    return isRecord(error) && typeof error.code === "string" ? error.code : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 /**
  * Keep hosted Dari's own refusal on a failure, so a gateway connected to it
@@ -70,4 +61,46 @@ export function hostedRefusalError(failure: Record<string, unknown>): HttpError 
   if (!isRecord(refusal)) return null;
   const { status, message, code, headers, fields } = refusal as HostedRefusal;
   return new HttpError(status, message, code ?? "provider_execution_failed", undefined, headers, fields);
+}
+
+/**
+ * The failure of a call to a plan on the user's computer, once the Link relay
+ * said that computer went offline: `link_device_offline`, naming the computer,
+ * rather than whatever the cut-off stream looked like to the provider client.
+ * Undefined when the relay said no such thing: the computer's own failure
+ * stays the provider's.
+ */
+export function failureWithDeviceOffline(
+  failure: Record<string, unknown>,
+  capture: ProviderResponseCapture | undefined,
+): Record<string, unknown> | undefined {
+  const offline = capture?.deviceOffline;
+  if (offline === undefined) return undefined;
+  const { code, message } = deviceWentOffline(offline.device);
+  return failureWithCode(failure, code, message);
+}
+
+/** A stream from a computer whose failure, if the computer went offline, says so. */
+export async function* withDeviceOffline(
+  events: AsyncIterable<Record<string, unknown>>,
+  capture: ProviderResponseCapture | undefined,
+): AsyncIterable<Record<string, unknown>> {
+  try {
+    for await (const event of events) {
+      if (event.type === "error") {
+        const failure = failureWithDeviceOffline(providerFailureFromEvent(event), capture);
+        yield failure === undefined ? event : { ...event, error: failure };
+      } else if (event.type === "done" && isRecord(event.message) && isProviderFailureMessage(event.message)) {
+        const failure = failureWithDeviceOffline(event.message, capture);
+        yield failure === undefined ? event : { ...event, message: failure };
+      } else {
+        yield event;
+      }
+    }
+  } catch (error) {
+    // The cut-off stream broke the provider client's parser (a half-sent event).
+    const failure = failureWithDeviceOffline(providerFailureFromCaught(error), capture);
+    if (failure === undefined) throw error;
+    yield { type: "error", error: failure };
+  }
 }

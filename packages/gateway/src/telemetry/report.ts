@@ -67,7 +67,7 @@ import {
   reportPrefixState,
 } from "./prefix_state.js";
 import { subscriptionUsageLimitFromFailure } from "../providers/subscription_limits.js";
-import { credentialRejectionFromFailure } from "../runtime/provider_stream_outcome.js";
+import { credentialRejectionFromFailure, providerFailureCode } from "../runtime/provider_stream_outcome.js";
 import { scrubSecrets } from "./scrub.js";
 import { encodeRetainedInteractionRequest } from "./requests/retained_interaction_request.js";
 import { toolResultObservations, toolSkillEvents } from "./tools/observations.js";
@@ -757,7 +757,7 @@ function reportOutcome(args: ReportableProviderOutcome): ReportOutcome {
         ? "subscription_usage_limit"
         : credentialRejectionFromFailure(args.message) !== null
           ? "provider_credential_rejected"
-          : "provider_execution_failed",
+          : providerFailureCode(args.message),
       errorMessage:
         typeof args.message.errorMessage === "string"
           ? args.message.errorMessage

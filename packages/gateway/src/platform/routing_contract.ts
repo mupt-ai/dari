@@ -13,3 +13,9 @@ export const HOSTED_DARI_PROVIDER = "dari";
 // platform keeps only what billing needs. A gateway in private mode sets it on
 // every request, and on each it hands hosted Dari.
 export const PRIVATE_HEADER = "x-dari-private";
+
+// The comment line the Link relay ends a computer's event stream with when the
+// computer disconnected mid-response, followed by the computer's name as a JSON
+// string. Event-stream parsers skip comments; a gateway reads it to tell the
+// app the computer went offline, not that the provider failed.
+export const DEVICE_OFFLINE_COMMENT = ": dari-link-device-offline ";

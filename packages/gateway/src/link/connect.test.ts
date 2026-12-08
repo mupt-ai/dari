@@ -141,7 +141,7 @@ test("each key says whether it serves the app now, and a request's usage reads b
   expect(gateway.messages).toHaveLength(1);
   const listed = (await (await fetch(`${gateway.controlUrl}/messages`)).json()) as { messages: unknown[] };
   expect(listed.messages).toHaveLength(1);
-  expect((await grantOf(gateway, tokens.accessToken)).plans[0]).toMatchObject({ state: "ready", available_at: null });
+  expect((await grantOf(gateway, tokens.accessToken)).plans[0]).toMatchObject({ state: "ready", reason: null, available_at: null });
 
   // The request's own usage is readable by its X-Request-Id once recorded.
   const served = await chat(gateway, tokens.accessToken);
@@ -158,7 +158,8 @@ test("each key says whether it serves the app now, and a request's usage reads b
   expect(await recorded.json()).toMatchObject({ requests: 1, input_tokens: 14, by_model: [{ requests: 1 }] });
   expect((await one("not-a-request")).status).toBe(404);
 
-  // Past the user's token budget: the grant is at budget_limit until it rolls on.
+  // Past the user's token budget: the grant is unavailable until it rolls on,
+  // with the code a request gets; its plan itself still serves.
   const put = await fetch(`${gateway.baseUrl}/v1/link/grants/${tokens.grantId}/budget`, {
     method: "PUT",
     headers: { authorization: "Bearer k", "content-type": "application/json" },
@@ -166,7 +167,7 @@ test("each key says whether it serves the app now, and a request's usage reads b
   });
   expect(put.status).toBe(200);
   const limited = await grantOf(gateway, tokens.accessToken);
-  expect(limited).toMatchObject({ state: "budget_limit", plans: [{ state: "ready" }] });
+  expect(limited).toMatchObject({ state: "unavailable", reason: "grant_budget_exhausted", plans: [{ state: "ready", reason: null }] });
   expect(Date.parse(limited.available_at!)).toBeGreaterThan(Date.now());
   const capped = await chat(gateway, tokens.accessToken);
   expect(capped.status).toBe(424);
@@ -178,7 +179,7 @@ test("each key says whether it serves the app now, and a request's usage reads b
     headers: { authorization: "Bearer k", "content-type": "application/json" },
     body: JSON.stringify({ budget: [] }),
   });
-  expect((await grantOf(gateway, tokens.accessToken))).toMatchObject({ state: "ready", plans: [{ state: "ready", available_at: null }] });
+  expect((await grantOf(gateway, tokens.accessToken))).toMatchObject({ state: "ready", reason: null, available_at: null, plans: [{ state: "ready", available_at: null }] });
   expect((await chat(gateway, tokens.accessToken)).status).toBe(200);
 });
 

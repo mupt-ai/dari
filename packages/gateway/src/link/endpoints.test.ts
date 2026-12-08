@@ -257,3 +257,183 @@ test("a grant routes only when the user's plan allows Autorouting", async () => 
   const one = ["zai-org/GLM-5.3"];
   expect(await routes({ link_models: one, enabled_models: one, model_thinking_levels: { [one[0]!]: ["high"] }, autorouting_enabled: false })).toBe(true);
 });
+
+// A plan and the grant say whether a request sent now would be served, and
+// when not, the code that request gets: a plan on an offline computer is
+// unavailable, and a grant whose every plan is unavailable is too.
+test("a plan on an offline computer is unavailable, and so is a grant with nothing ready", async () => {
+  const later = new Date(Date.now() + 3_600_000).toISOString();
+  const soon = new Date(Date.now() + 600_000).toISOString();
+  const subscription = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    provider: "openai_codex",
+    name: "ChatGPT",
+    label: null,
+    accountEmail: null,
+    unavailableUntil: null,
+    usage: [],
+    ...extra,
+  });
+  const offline = { device: { id: "dev_1", name: "Work Mac", online: false } };
+  const grantOf = async (subscriptions: unknown[], extra: Record<string, unknown> = {}) => {
+    const link = {
+      grant: async () => ({
+        id: "lgr_1",
+        clientId: "lnk_1",
+        appName: "Notes",
+        endpoint: false,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        budget: [],
+        spend: [],
+        subscriptions,
+        ...extra,
+      }),
+    } as unknown as LinkPlatform;
+    const platform = { link, resolveRouter: async () => ({ link_models: [], enabled_models: [] }) } as unknown as GatewayPlatform;
+    const response = await handleLinkRequest(
+      new Request("http://gateway.test/v1/link/grant", { headers: { authorization: "Bearer dlk_at_test" } }),
+      platform,
+    );
+    expect(response.status).toBe(200);
+    return (await response.json()) as {
+      state: string;
+      reason: string | null;
+      available_at: string | null;
+      plans: Array<{ id: string; state: string; reason: string | null; available_at: string | null }>;
+    };
+  };
+  const ready = { state: "ready", reason: null, available_at: null };
+
+  // Every plan on an offline computer: the request gets link_device_offline.
+  const away = await grantOf([subscription("sub_a", offline), subscription("sub_b", offline)]);
+  expect(away.plans).toMatchObject([
+    { id: "sub_a", state: "unavailable", reason: "link_device_offline", available_at: null },
+    { id: "sub_b", state: "unavailable", reason: "link_device_offline", available_at: null },
+  ]);
+  expect(away).toMatchObject({ state: "unavailable", reason: "link_device_offline", available_at: null });
+
+  // One plan ready is enough for the grant.
+  const one = await grantOf([subscription("sub_a", offline), subscription("sub_b", { device: { id: "dev_2", name: "Home", online: true } })]);
+  expect(one).toMatchObject(ready);
+  expect(one.plans[1]).toMatchObject(ready);
+
+  // A plan at its own limit, and one at the user's limit: the grant takes the
+  // code a request gets first, back when the first plan is.
+  const limited = await grantOf(
+    [subscription("sub_a", { unavailableUntil: later }), subscription("sub_b")],
+    { spend: [{ credentialId: "sub_b", spentUsd: 1, requests: 1, tokens: 1, monthlyUsd: 0, maxPercent: null, usedPercent: null, reached: true, resetsAt: soon }] },
+  );
+  expect(limited.plans).toMatchObject([
+    { state: "unavailable", reason: "subscription_exhausted", available_at: later },
+    { state: "unavailable", reason: "grant_budget_exhausted", available_at: soon },
+  ]);
+  expect(limited).toMatchObject({ state: "unavailable", reason: "subscription_exhausted", available_at: soon });
+
+  // At its own limit on an offline computer: a request is told the computer
+  // is offline, as nothing asks it about the limit until it is back.
+  expect((await grantOf([subscription("sub_a", { ...offline, unavailableUntil: later })])).plans[0])
+    .toMatchObject({ state: "unavailable", reason: "link_device_offline", available_at: null });
+  // At the user's limit on an offline computer: the user's limit, which is
+  // checked before any computer is.
+  expect((await grantOf([subscription("sub_a", offline)], {
+    spend: [{ credentialId: "sub_a", spentUsd: 1, requests: 1, tokens: 1, monthlyUsd: 0, maxPercent: null, usedPercent: null, reached: true, resetsAt: soon }],
+  })).plans[0]).toMatchObject({ state: "unavailable", reason: "grant_budget_exhausted", available_at: soon });
+
+  // The budget used up holds the grant whatever its plans say.
+  const spent = await grantOf([subscription("sub_a")], {
+    budget: [{ windowMinutes: 300, maxTokens: 10, usedTokens: 12, resetsAt: later }],
+  });
+  expect(spent).toMatchObject({ state: "unavailable", reason: "grant_budget_exhausted", available_at: later });
+  expect(spent.plans[0]).toMatchObject(ready);
+
+  // No plan at all serves nothing.
+  expect(await grantOf([])).toMatchObject({ state: "unavailable", reason: "model_not_granted", available_at: null });
+});
+
+// A Claude plan serves only Claude Code. The grant lists its models under
+// the plan, marked as Claude Code's alone, and a child token can be minted for them: its
+// requests are then served only from Claude Code, as the access token's are.
+test("a Claude plan's models are listed as Claude Code's, and a child token can be minted for them", async () => {
+  const SONNET = "anthropic/claude-sonnet-5-5";
+  const GLM = "zai-org/GLM-5.3";
+  const subscription = (id: string, provider: string) => ({
+    id,
+    provider,
+    name: provider,
+    label: null,
+    accountEmail: null,
+    unavailableUntil: null,
+    usage: [],
+    device: { id: "dev_1", name: "Work Mac", online: true },
+  });
+  const minted: unknown[] = [];
+  const link = {
+    grant: async () => ({
+      id: "lgr_1",
+      clientId: "lnk_1",
+      appName: "Agents",
+      endpoint: false,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      budget: [],
+      spend: [],
+      subscriptions: [subscription("sub_claude", "anthropic_claude_code"), subscription("sub_pass", "vercel_token_pass")],
+    }),
+    exchangeToken: async (request: unknown) => {
+      minted.push(request);
+      return { accessToken: "dlk_ct_test", expiresIn: 3600, grantId: "lgr_1" };
+    },
+  } as unknown as LinkPlatform;
+  // The Claude plan serves Sonnet only to Claude Code; GLM serves any app.
+  const asked: Array<string | undefined> = [];
+  const platform = {
+    link,
+    resolveRouter: async ({ clientHarness }: { clientHarness?: string }) => {
+      asked.push(clientHarness);
+      const models = clientHarness === "claude_code" ? [GLM, SONNET] : [GLM];
+      return { link_models: models, enabled_models: models };
+    },
+  } as unknown as GatewayPlatform;
+
+  const response = await handleLinkRequest(
+    new Request("http://gateway.test/v1/link/grant", { headers: { authorization: "Bearer dlk_at_test" } }),
+    platform,
+  );
+  expect(response.status).toBe(200);
+  expect(asked.sort()).toEqual(["claude_code", undefined].sort());
+  const body = (await response.json()) as {
+    state: string;
+    plans: Array<{ id: string; client: string | null; models: Array<{ id: string; client: string | null }> }>;
+    models: Array<{ id: string; name: string; client: string | null }>;
+  };
+  const plan = (id: string) => body.plans.find((entry) => entry.id === id)!;
+  expect(plan("sub_claude")).toMatchObject({ client: "claude_code", models: [{ id: `dari/model/${SONNET}`, client: "claude_code" }] });
+  expect(plan("sub_pass")).toMatchObject({ client: null, models: [{ id: `dari/model/${GLM}`, client: null }] });
+  // The top level is what any app can name: Sonnet only under its plan.
+  expect(body.models).toEqual([{ id: `dari/model/${GLM}`, name: expect.any(String), client: null }]);
+
+  const mint = async (...models: string[]) => await handleLinkRequest(
+    new Request("http://gateway.test/v1/link/token", {
+      method: "POST",
+      body: new URLSearchParams([
+        ["grant_type", "urn:ietf:params:oauth:grant-type:token-exchange"],
+        ["client_id", "lnk_1"],
+        ["subject_token", "dlk_at_test"],
+        ["subject_token_type", "urn:ietf:params:oauth:token-type:access_token"],
+        ...models.map((model) => ["model", model] as [string, string]),
+      ]),
+    }),
+    platform,
+  );
+  const child = await mint(`dari/model/${SONNET}`, GLM);
+  expect(child.status).toBe(200);
+  expect(await child.json()).toMatchObject({
+    access_token: "dlk_ct_test",
+    models: [{ model: `dari/model/${SONNET}`, thinking: null }, { model: `dari/model/${GLM}`, thinking: null }],
+  });
+  expect(minted).toEqual([expect.objectContaining({ models: [{ model: SONNET }, { model: GLM }] })]);
+  // A model no client is served still refuses the mint.
+  const refused = await mint("openai/gpt-6.2-astra");
+  expect(refused.status).toBe(400);
+  expect(await refused.json()).toMatchObject({ error: "invalid_target", error_code: "model_not_granted" });
+  expect(minted).toHaveLength(1);
+});

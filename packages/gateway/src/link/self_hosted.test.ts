@@ -170,8 +170,8 @@ test("an OpenAI key serves a plain chat/completions app on its grant", async () 
   });
   // Every catalog model the key serves, apart from any router, each by the
   // name a request uses, with the catalog's display name.
-  const named = tokens.models as unknown as Array<{ id: string; name: string }>;
-  expect(named).toContainEqual({ id: GLM, name: "GPT-6.2 Astra" });
+  const named = tokens.models as unknown as Array<{ id: string; name: string; client: string | null }>;
+  expect(named).toContainEqual({ id: GLM, name: "GPT-6.2 Astra", client: null });
   const models = named.map((model) => model.id);
   expect(models).toContain("dari/model/openai/gpt-6.1-sol");
   expect(models.every((model) => model.startsWith("dari/model/openai/"))).toBe(true);
@@ -594,6 +594,7 @@ test("an app reads back its grant's usage by tag, in one shape for every protoco
     scope: "route",
     budget: [],
     state: "ready",
+    reason: null,
     availableAt: null,
     plans: [],
     models: [],
@@ -627,6 +628,7 @@ test("a grant stops at the token budget the user set until the user lifts it", a
 
   type Grant = {
     state: string;
+    reason: string | null;
     available_at: string | null;
     budget: Array<{ window_minutes: number; max_tokens: number; used_tokens: number; resets_at: string | null }>;
   };
@@ -641,12 +643,12 @@ test("a grant stops at the token budget the user set until the user lifts it", a
   const before = Date.now();
   for (const used of [16, 32]) {
     expect((await chat(gateway, access)).status).toBe(200);
-    expect(await settle(used)).toMatchObject({ state: "ready", budget: [{ used_tokens: used, resets_at: null }] });
+    expect(await settle(used)).toMatchObject({ state: "ready", reason: null, budget: [{ used_tokens: used, resets_at: null }] });
   }
   // A request in flight may go over; the next one is refused.
   expect((await chat(gateway, access)).status).toBe(200);
   const capped = await settle(48);
-  expect(capped).toMatchObject({ state: "budget_limit", budget: [{ max_tokens: 40, used_tokens: 48 }] });
+  expect(capped).toMatchObject({ state: "unavailable", reason: "grant_budget_exhausted", budget: [{ max_tokens: 40, used_tokens: 48 }] });
   // Back once the first request rolls off the week: 32 is under the cap.
   const back = Date.parse(capped.budget[0]!.resets_at!);
   expect(back).toBeGreaterThanOrEqual(before + 7 * 86_400_000);
@@ -1270,7 +1272,7 @@ test("every protocol reports the request's cost in usage, streamed or not", asyn
   expect(message.usage).toEqual(expect.objectContaining({ input_tokens: expect.any(Number), output_tokens: expect.any(Number) }));
 });
 
-test("a key at the limit the user set for the app reads user_limit until it resets", async () => {
+test("a key at the limit the user set for the app is unavailable until it resets", async () => {
   const gateway = await startStubGateway({ keys: ["openai", "anthropic"] });
   stop = gateway.stop;
   const [openaiId, anthropicId] = [gateway.keyIds[0]!, gateway.keyIds[1]!];
@@ -1278,8 +1280,8 @@ test("a key at the limit the user set for the app reads user_limit until it rese
   const ask = () => chat(gateway, tokens.access_token!, GLM);
   const states = async () => {
     const response = await fetch(`${gateway.baseUrl}/v1/link/grant`, { headers: { authorization: `Bearer ${tokens.access_token!}` } });
-    const { plans } = (await response.json()) as { plans: Array<{ id: string; state: string; available_at: string | null }> };
-    return Object.fromEntries(plans.map((plan) => [plan.id, [plan.state, plan.available_at]]));
+    const { plans } = (await response.json()) as { plans: Array<{ id: string; state: string; reason: string | null; available_at: string | null }> };
+    return Object.fromEntries(plans.map((plan) => [plan.id, [plan.state, plan.reason, plan.available_at]]));
   };
   const dollarLimits = async () => {
     const response = await fetch(`${gateway.baseUrl}/v1/link/grant`, { headers: { authorization: `Bearer ${tokens.access_token!}` } });
@@ -1293,29 +1295,29 @@ test("a key at the limit the user set for the app reads user_limit until it rese
   });
 
   expect((await ask()).status).toBe(200);
-  expect(await states()).toEqual({ [openaiId]: ["ready", null], [anthropicId]: ["ready", null] });
+  expect(await states()).toEqual({ [openaiId]: ["ready", null, null], [anthropicId]: ["ready", null, null] });
 
   // $0 on the OpenAI key: it no longer serves the app; the other key does.
   expect((await limit([{ credential_id: openaiId, monthly_usd: 0 }])).status).toBe(200);
   const capped = await states();
-  expect(capped[openaiId]).toEqual(["user_limit", expect.any(String)]);
-  expect(capped[anthropicId]).toEqual(["ready", null]);
+  expect(capped[openaiId]).toEqual(["unavailable", "grant_budget_exhausted", expect.any(String)]);
+  expect(capped[anthropicId]).toEqual(["ready", null, null]);
   // The grant reports the limit, the key's spend, and the next month's start,
   // when the key serves again.
   const dollars = await dollarLimits();
-  expect(dollars[openaiId]).toEqual([expect.any(Number), 0, capped[openaiId]![1]]);
+  expect(dollars[openaiId]).toEqual([expect.any(Number), 0, capped[openaiId]![2]]);
   expect(dollars[anthropicId]).toEqual([0, null, null]);
   const now = new Date();
-  expect(capped[openaiId]![1]).toBe(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString());
+  expect(capped[openaiId]![2]).toBe(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString());
   const refused = await ask();
   expect(refused.status).toBe(424);
   const error = await errorOf(refused);
   expect(error.code).toBe("grant_budget_exhausted");
-  expect(error.resets_at).toBe(capped[openaiId]![1] as string);
+  expect(error.resets_at).toBe(capped[openaiId]![2] as string);
 
   // Raised above what is spent, it serves again.
   expect((await limit([{ credential_id: openaiId, monthly_usd: 5 }])).status).toBe(200);
-  expect(await states()).toEqual({ [openaiId]: ["ready", null], [anthropicId]: ["ready", null] });
+  expect(await states()).toEqual({ [openaiId]: ["ready", null, null], [anthropicId]: ["ready", null, null] });
   expect((await ask()).status).toBe(200);
 });
 

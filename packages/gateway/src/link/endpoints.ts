@@ -82,8 +82,8 @@ import { isReasoningEffort, providerForModel } from "@mupt-ai/dari-router/policy
 
 import { bearerToken } from "../http/auth.js";
 import { errorResponse, HttpError } from "../http/errors.js";
-import { linkUnavailableError, modelNotGranted, noSuchModel, SUBSCRIPTION_PLAN_LABELS } from "./errors.js";
-import { DEVICE_PLAN_KINDS, modelSubscriptions } from "../models/subscriptions.js";
+import { linkUnavailableError, modelNotGranted, mostTelling, noSuchModel, SUBSCRIPTION_PLAN_LABELS, type LinkGrantErrorCode } from "./errors.js";
+import { DEVICE_PLAN_KINDS, modelSubscriptions, subscriptionClient } from "../models/subscriptions.js";
 import type {
   GatewayPlatform,
   LinkApp,
@@ -120,7 +120,7 @@ import { catalogModelFor } from "./grant_access.js";
 import { registeredRedirect } from "./grants.js";
 import { planProperties } from "./service.js";
 import { requestTags } from "../runtime/request_tags.js";
-import type { ResolvedRouter, SubscriptionKind } from "../types.js";
+import type { ClientHarness, ResolvedRouter, SubscriptionKind } from "../types.js";
 import { parseJsonRequest } from "../ingress/json.js";
 import { DARI_MARK, ICONS, linkLogo } from "./assets.js";
 import { GEIST_WOFF2 } from "./font.js";
@@ -896,10 +896,14 @@ async function childToken(
     if (error.code === "grant_revoked" || error.code === "link_token_expired") return refusedWith("invalid_grant", error);
     return oauthError("invalid_grant", "subject_token must be a live access token of this client's grant.");
   }
-  // The model must be one the grant serves now, by the names a request may
-  // use (a catalog id, its bare form, or a dated snapshot), at a level it offers.
-  const resolved = await servedRouterOrRefusal(platform, subjectToken);
-  const served = resolved instanceof HttpError ? [] : [resolved];
+  // The model must be one the grant serves some client now, by the names a
+  // request may use (a catalog id, its bare form, or a dated snapshot), at a
+  // level it offers. A model only Claude Code is served (a Claude plan's) can
+  // be minted; the child token's requests are then served only from Claude Code.
+  const resolved = await Promise.all(
+    [undefined, ...grantClients(detail)].map(async (client) => await servedRouterOrRefusal(platform, subjectToken, client)),
+  );
+  const served = resolved.filter((router): router is ResolvedRouter => !(router instanceof HttpError));
   // Why a name the grant does not serve now is not served: no such model, the
   // plans or keys serving it are at a limit, or the grant holds none.
   const whyNot = (name: string): HttpError => {
@@ -907,10 +911,14 @@ async function childToken(
     const known = catalogModelFor(name, CANONICAL_MODELS.map((entry) => entry.id))
       ?? (isGatewayModel(name) ? name : null);
     if (known === null) return noSuchModel(name);
-    // Why as a request would say it, and a grant that serves nothing says why.
-    if (resolved instanceof HttpError) return resolved;
-    const cause = resolved.link_unavailable?.[known] ?? resolved.link_unavailable?.[providerForModel(known)];
-    return cause === undefined ? modelNotGranted(known) : linkUnavailableError(cause);
+    // Each client's reason, as a request would say it, and a grant that
+    // serves no client anything says why: the most telling of them.
+    const causes = served.flatMap((router) => {
+      const cause = router.link_unavailable?.[known] ?? router.link_unavailable?.[providerForModel(known)];
+      return cause === undefined ? [] : [linkUnavailableError(cause)];
+    });
+    if (served.length === 0) causes.push(...resolved.filter((router): router is HttpError => router instanceof HttpError));
+    return mostTelling(causes) ?? modelNotGranted(known);
   };
   const servable = [...new Set(served.flatMap((router) => router?.link_models ?? []))];
   // A gateway the grant holds a key for serves any model of its own, by full id.
@@ -1056,12 +1064,55 @@ async function tokenResponse(platform: GatewayPlatform, link: LinkPlatform, requ
 /**
  * What a grant lets its app do: each granted plan, its quota, and the models
  * it serves now, by the names a request uses, and `routes` whether
- * `dari/routing` serves it.
+ * `dari/routing` serves it. A Claude Code or Muse Code plan serves only that
+ * client: it and its models carry `client`, which is null for what serves any.
  */
 async function grantBody(platform: GatewayPlatform, request: Request, accessToken: string, detail: LinkGrantDetail) {
   const now = Date.now();
   const served = await servedRouter(platform, accessToken);
   const servedModels = served?.link_models ?? served?.enabled_models ?? [];
+  // What each client the grant's own-client plans serve is served now.
+  const clients = grantClients(detail);
+  const clientModels = new Map<ClientHarness, string[]>();
+  for (const client of clients) {
+    const router = await servedRouter(platform, accessToken, client);
+    clientModels.set(client, router?.link_models ?? router?.enabled_models ?? []);
+  }
+  const plans = detail.subscriptions.map((subscription) => {
+    // An API key serves its provider's models to any app.
+    const keyFor = subscription.apiKeyProvider;
+    const kind = subscription.provider as SubscriptionKind;
+    const client = keyFor === undefined ? subscriptionClient(kind) ?? null : null;
+    const spend = detail.spend.find((entry) => entry.credentialId === subscription.id);
+    const monthlyUsd = spend?.monthlyUsd ?? null;
+    return {
+      ...planState(subscription, spend, now),
+      id: subscription.id,
+      kind: keyFor === undefined ? kind : API_KEY,
+      // What to call it on screen: "Vercel Token Pass", "OpenRouter".
+      title: keyFor === undefined ? KINDS[kind]?.name ?? kind : subscription.name,
+      ...(keyFor === undefined ? {} : { provider: keyFor }),
+      // A gateway key serves any model named with this prefix; `models` lists none.
+      ...(keyFor !== undefined && gatewayFor(keyFor) !== undefined ? { model_prefix: `${keyFor}/` } : {}),
+      plan: keyFor === undefined ? SUBSCRIPTION_PLAN_LABELS[kind] ?? kind : `${subscription.name} API Key`,
+      label: planLabel(subscription),
+      account_email: subscription.accountEmail,
+      // The one client it serves, such as `claude_code`; null for any app.
+      client,
+      ...deviceBody(subscription),
+      ...usageBody(subscription),
+      // The grant's spend on it this calendar month (UTC), and the monthly
+      // dollar limit the user set on it, which renews at the next month.
+      spent_usd: spend?.spentUsd ?? 0,
+      monthly_limit_usd: monthlyUsd,
+      limit_resets_at: monthlyUsd === null ? null : nextMonthStart(new Date(now)).toISOString(),
+      // A key's provider's models; a plan's are the ones it has an offering
+      // of, whoever makes them (every Vercel Token Pass model is another maker's).
+      models: (client === null ? servedModels : clientModels.get(client) ?? [])
+        .filter((model) => keyFor === undefined ? modelSubscriptions(model).includes(kind) : providerForModel(model) === keyFor)
+        .map((model) => namedModel(model, client)),
+    };
+  });
   return {
     grant_id: detail.id,
     client_id: detail.clientId,
@@ -1075,43 +1126,14 @@ async function grantBody(platform: GatewayPlatform, request: Request, accessToke
       used_tokens: standing.usedTokens,
       resets_at: standing.resetsAt,
     })),
-    // `budget_limit` while a window is at its cap, until `available_at`.
-    ...grantState(detail.budget),
+    // `ready`, or `unavailable` with the code a request gets now, until `available_at`.
+    ...grantState(detail.budget, plans),
     // Where the user manages this grant: the connections page, in the browser they approved it in.
     manage_url: `${publicOrigin(request)}${CONNECTIONS_PATH}#${encodeURIComponent(detail.id)}`,
-    plans: detail.subscriptions.map((subscription) => {
-      // An API key serves its provider's models to any app.
-      const keyFor = subscription.apiKeyProvider;
-      const kind = subscription.provider as SubscriptionKind;
-      const spend = detail.spend.find((entry) => entry.credentialId === subscription.id);
-      const monthlyUsd = spend?.monthlyUsd ?? null;
-      return {
-        ...planState(subscription, spend, now),
-        id: subscription.id,
-        kind: keyFor === undefined ? kind : API_KEY,
-        // What to call it on screen: "Vercel Token Pass", "OpenRouter".
-        title: keyFor === undefined ? KINDS[kind]?.name ?? kind : subscription.name,
-        ...(keyFor === undefined ? {} : { provider: keyFor }),
-        // A gateway key serves any model named with this prefix; `models` lists none.
-        ...(keyFor !== undefined && gatewayFor(keyFor) !== undefined ? { model_prefix: `${keyFor}/` } : {}),
-        plan: keyFor === undefined ? SUBSCRIPTION_PLAN_LABELS[kind] ?? kind : `${subscription.name} API Key`,
-        label: planLabel(subscription),
-        account_email: subscription.accountEmail,
-        ...deviceBody(subscription),
-        ...usageBody(subscription),
-        // The grant's spend on it this calendar month (UTC), and the monthly
-        // dollar limit the user set on it, which renews at the next month.
-        spent_usd: spend?.spentUsd ?? 0,
-        monthly_limit_usd: monthlyUsd,
-        limit_resets_at: monthlyUsd === null ? null : nextMonthStart(new Date(now)).toISOString(),
-        // A key's provider's models; a plan's are the ones it has an offering
-        // of, whoever makes them (every Vercel Token Pass model is another maker's).
-        models: servedModels
-          .filter((model) => keyFor === undefined ? modelSubscriptions(model).includes(kind) : providerForModel(model) === keyFor)
-          .map(namedModel),
-      };
-    }),
-    models: servedModels.map(namedModel),
+    plans,
+    // What any app can name now. A model only one client is served (a Claude
+    // plan's) is listed under its plan, so an app's model picker never offers it.
+    models: servedModels.map((model) => namedModel(model, null)),
     // False too when the user's plan refuses `dari/routing` (the 402).
     routes: served !== null && linkRoutes(served),
   };
@@ -1123,36 +1145,68 @@ function latest(times: readonly string[]): string | null {
 }
 
 /**
- * Whether a granted plan or key serves the app now. `plan_limit`: the plan is
- * at its own usage limit. `user_limit`: it is at the limit the user set for
- * this app. Either way it is available again at `available_at` (null when
- * ready or not known).
+ * Whether a granted plan or key serves the app now: `ready`, or `unavailable`
+ * with `reason`, the code a request it would serve gets now (null when
+ * ready). `subscription_exhausted`: the plan is at its own usage limit.
+ * `grant_budget_exhausted`: it is at the limit the user set for this app.
+ * `link_device_offline`: it lives on a computer that is offline. Of several,
+ * the one a request gets: a plan at the user's limit is left out before its
+ * computer is asked, and an offline computer's plan is never asked about its
+ * own limit. `available_at` is when it serves again: null when ready, or when
+ * not known (an offline computer).
  */
-function planState(subscription: LinkSubscription, spend: LinkSpend | undefined, now: number): {
-  state: "ready" | "plan_limit" | "user_limit";
-  available_at: string | null;
-} {
+function planState(subscription: LinkSubscription, spend: LinkSpend | undefined, now: number): LinkState {
   const planTimes = [
     ...(subscription.unavailableUntil !== null && Date.parse(subscription.unavailableUntil) > now ? [subscription.unavailableUntil] : []),
     ...subscription.usage.filter((window) => window.modelFamily === undefined && window.utilization >= 1 && Date.parse(window.resetsAt) > now).map((window) => window.resetsAt),
   ];
-  if (planTimes.length > 0) return { state: "plan_limit", available_at: latest(planTimes) };
-  if (spend?.reached) return { state: "user_limit", available_at: spend.resetsAt };
-  return { state: "ready", available_at: null };
+  if (spend?.reached) return unavailable("grant_budget_exhausted", spend.resetsAt);
+  if (subscription.device !== undefined && !subscription.device.online) return unavailable("link_device_offline", null);
+  if (planTimes.length > 0) return unavailable("subscription_exhausted", latest(planTimes));
+  return READY;
 }
 
-/** Whether the grant is within its budget: `budget_limit` until every window at its cap rolls on. */
-function grantState(budget: readonly LinkBudgetStanding[]): {
-  state: "ready" | "budget_limit";
-  available_at: string | null;
-} {
+/**
+ * Whether the grant serves the app now: `ready` while at least one of its
+ * plans and keys is ready and its token budget is not used up. Otherwise
+ * `unavailable`, with the code a request gets now: `grant_budget_exhausted`
+ * until every budget window at its cap rolls on; else, the plans' most
+ * telling reason, back when the first plan is; `model_not_granted` with none.
+ */
+function grantState(budget: readonly LinkBudgetStanding[], plans: readonly LinkState[]): LinkState {
   const times = budget.flatMap((standing) => standing.resetsAt === null ? [] : [standing.resetsAt]);
-  return times.length > 0 ? { state: "budget_limit", available_at: latest(times) } : { state: "ready", available_at: null };
+  if (times.length > 0) return unavailable("grant_budget_exhausted", latest(times));
+  if (plans.some((plan) => plan.state === "ready")) return READY;
+  const reason = mostTelling(plans.flatMap((plan) => plan.reason === null ? [] : [{ code: plan.reason }]))?.code ?? "model_not_granted";
+  return unavailable(reason, earliest(plans.flatMap((plan) => plan.available_at === null ? [] : [plan.available_at])));
 }
 
-// A model as a request names it, with its catalog display name.
-function namedModel(model: string): { id: string; name: string } {
-  return { id: explicitModelSlug(model), name: canonicalModelName(model) };
+type LinkState = { state: "ready" | "unavailable"; reason: LinkGrantErrorCode | null; available_at: string | null };
+
+const READY: LinkState = { state: "ready", reason: null, available_at: null };
+
+function unavailable(reason: LinkGrantErrorCode, availableAt: string | null): LinkState {
+  return { state: "unavailable", reason, available_at: availableAt };
+}
+
+/** The earliest of some times, or null for none. */
+function earliest(times: readonly string[]): string | null {
+  return times.reduce<string | null>((first, time) => first === null || Date.parse(time) < Date.parse(first) ? time : first, null);
+}
+
+// A model as a request names it, with its catalog display name, and the one
+// client it is served to (null for any app).
+function namedModel(model: string, client: ClientHarness | null): { id: string; name: string; client: ClientHarness | null } {
+  return { id: explicitModelSlug(model), name: canonicalModelName(model), client };
+}
+
+// The clients the grant's plans are limited to: Claude Code for a Claude
+// plan, Muse Code for a Meta Muse plan.
+function grantClients(detail: LinkGrantDetail): ClientHarness[] {
+  return [...new Set(detail.subscriptions.flatMap((subscription) => {
+    const client = subscription.apiKeyProvider === undefined ? subscriptionClient(subscription.provider as SubscriptionKind) : undefined;
+    return client === undefined ? [] : [client];
+  }))];
 }
 
 // A person's name for a plan: their label, else the account, else the plan.
@@ -1162,16 +1216,26 @@ function planLabel(subscription: LinkSubscription): string {
   return subscription.label ?? subscription.accountEmail ?? SUBSCRIPTION_PLAN_LABELS[kind] ?? kind;
 }
 
-// What the default router serves this token right now.
-async function servedRouter(platform: GatewayPlatform, accessToken: string): Promise<ResolvedRouter | null> {
-  const served = await servedRouterOrRefusal(platform, accessToken);
+// What the default router serves this token right now, for any app or for
+// one client.
+async function servedRouter(platform: GatewayPlatform, accessToken: string, clientHarness?: ClientHarness): Promise<ResolvedRouter | null> {
+  const served = await servedRouterOrRefusal(platform, accessToken, clientHarness);
   return served instanceof HttpError ? null : served;
 }
 
 // The same, or the 424 that says why the grant serves nothing now.
-async function servedRouterOrRefusal(platform: GatewayPlatform, accessToken: string): Promise<ResolvedRouter | HttpError> {
+async function servedRouterOrRefusal(
+  platform: GatewayPlatform,
+  accessToken: string,
+  clientHarness?: ClientHarness,
+): Promise<ResolvedRouter | HttpError> {
   try {
-    return await platform.resolveRouter({ routerId: DEFAULT_ROUTER_ALIAS, apiKey: accessToken, provisional: true });
+    return await platform.resolveRouter({
+      routerId: DEFAULT_ROUTER_ALIAS,
+      apiKey: accessToken,
+      provisional: true,
+      ...(clientHarness === undefined ? {} : { clientHarness }),
+    });
   } catch (error) {
     if (error instanceof HttpError && error.status === 424) return error;
     throw error;

@@ -34,7 +34,7 @@
  *
  * A grant's token budget, once its replies' tokens reach it, leads to 424
  * `grant_budget_exhausted`, and a key's monthly limit the user set to
- * `plans[].state` `user_limit`.
+ * `plans[].state` `unavailable` with `reason` `grant_budget_exhausted`.
  *
  * API keys: `keys: ["anthropic", "openai", "openrouter"]` gives the approval
  * page's user an API key for each (`stub-key-<provider>`, ids in

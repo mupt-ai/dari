@@ -55,9 +55,12 @@ export type LinkPlan = {
   id: string;
   // "api_key", for an API key the user added; otherwise the kind of plan:
   // "anthropic_claude_code", "openai_codex", "xai_grok", "meta_muse",
-  // "opencode_go", or "vercel_token_pass". A Claude plan serves only Claude
-  // Code and a Meta Muse plan only Muse Code; every other plan and key serves any app.
+  // "opencode_go", or "vercel_token_pass".
   kind: string;
+  // The one client it serves: "claude_code" for a Claude plan, "muse_code"
+  // for a Meta Muse plan, recognized by that client's own requests. null for
+  // every other plan and key, which serve any app.
+  client: string | null;
   // What to call it on screen: "OpenRouter".
   title: string;
   // For an API key: the model provider or gateway it is a key for, such as "openrouter".
@@ -75,8 +78,13 @@ export type LinkPlan = {
   unavailable_until: string | null;
   // Quota windows the plan last reported, shortest first; empty when unknown.
   usage: Array<{ window_minutes: number; utilization: number; resets_at: string; model_family?: "fable" }>;
-  // Why the plan does or does not serve the app now, and when it will again.
-  state: "ready" | "plan_limit" | "user_limit";
+  // Whether a request it serves would be served now. When `unavailable`,
+  // `reason` is the error code such a request gets: `subscription_exhausted`
+  // (at its own usage limit), `grant_budget_exhausted` (at the limit the user
+  // set for this app), or `link_device_offline` (its computer is offline).
+  // `available_at` is when it serves again, null when ready or unknown.
+  state: LinkState;
+  reason: LinkUnavailableReason | null;
   available_at: string | null;
   // What this app spent on it this calendar month (UTC): for a plan, at API prices.
   spent_usd: number;
@@ -88,7 +96,18 @@ export type LinkPlan = {
   models: LinkModel[];
 };
 
-export type LinkModel = { id: string; name: string };
+// `client`: the one client this model is served to ("claude_code"), when
+// only a plan limited to that client serves it; null when any app can name it.
+export type LinkModel = { id: string; name: string; client: string | null };
+
+export type LinkState = "ready" | "unavailable";
+
+// The error code a request gets while a plan, or the connection, is unavailable.
+export type LinkUnavailableReason =
+  | "subscription_exhausted"
+  | "grant_budget_exhausted"
+  | "link_device_offline"
+  | "model_not_granted";
 
 export type LinkBudgetWindow = { window_minutes: number; max_tokens: number; used_tokens: number; resets_at: string | null };
 
@@ -100,11 +119,16 @@ export type LinkGrant = {
   // week), across all its plans and API keys, and what it used in each
   // window; `resets_at` is set only at the cap. Empty for no limit.
   budget: LinkBudgetWindow[];
-  // `budget_limit` while a budget window is at its cap, until `availableAt`.
-  state: "ready" | "budget_limit";
+  // `ready` while a request would be served now: at least one plan or key
+  // is ready and the budget is not used up. Otherwise `unavailable`, with
+  // `reason` the error code a request gets now (null when ready), until
+  // `availableAt` (null when unknown).
+  state: LinkState;
+  reason: LinkUnavailableReason | null;
   availableAt: string | null;
   plans: LinkPlan[];
-  // The models a request can name now.
+  // The models any app can name now (`client` null). A model only one client
+  // is served, such as a Claude plan's for Claude Code, is listed under its plan.
   models: LinkModel[];
   // The connections page, where the user manages this connection.
   manageUrl: string;
@@ -890,7 +914,8 @@ function grantOf(payload: Record<string, unknown>): LinkGrant {
     grantId: String(payload.grant_id),
     scope: typeof payload.scope === "string" ? payload.scope : "route",
     budget: Array.isArray(payload.budget) ? payload.budget as LinkBudgetWindow[] : [],
-    state: payload.state === "budget_limit" ? "budget_limit" : "ready",
+    state: payload.state === "unavailable" ? "unavailable" : "ready",
+    reason: typeof payload.reason === "string" ? payload.reason as LinkUnavailableReason : null,
     availableAt: typeof payload.available_at === "string" ? payload.available_at : null,
     plans: Array.isArray(payload.plans) ? payload.plans as LinkPlan[] : [],
     models: Array.isArray(payload.models) ? payload.models as LinkModel[] : [],

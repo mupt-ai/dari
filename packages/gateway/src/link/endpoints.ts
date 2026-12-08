@@ -1831,7 +1831,8 @@ async function connectDevice(approval: LinkApprovalPage, request: Request, param
   const href = JSON.stringify(appUrl.toString()).replaceAll("<", "\\u003c");
   return page(
     "Back To Dari",
-    `<div class="body center"><span class="who">${ICONS.laptop}</span><h1>Back To Dari</h1><p>Dari finishes setting up this ${onWindows(request) ? "computer" : "Mac"}. You can close this tab.</p></div>
+    `<div class="body center"><span class="who">${ICONS.laptop}</span><h1>Back To Dari</h1><p>Dari finishes setting up this ${onWindows(request) ? "computer" : "Mac"}. You can close this tab.</p>
+<p>If Dari does not open, enter this code in Dari:</p><p class="code">${escapeHtml(pairing.code)}</p></div>
 <div class="foot"><a class="btn primary" href="${escapeHtml(appUrl.toString())}">Open Dari</a></div>
 <script nonce="${nonce}">window.location.replace(${href});</script>`,
     { scriptNonce: nonce },

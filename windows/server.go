@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -8,12 +9,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -76,7 +79,8 @@ func friendly(stderr string, fallback error) string {
 // that is the server's own.
 type server struct {
 	run      runner
-	open     func(url string) error // opens a page in the user's browser
+	open     func(url string) error                              // opens a page in the user's browser
+	account  func(ctx context.Context, base, code string) string // whose account a pairing code is
 	linkURL  string
 	token    string
 	host     string
@@ -95,13 +99,20 @@ type server struct {
 	failure  string          // why the last sign-in did not finish
 	started  time.Time       // when the last try at starting the gateway ended
 	starting bool            // a try is running
-	stopped  string          // why the last try did not start it
-	checked  bool            // a try has worked since the app opened
-	atLogin  bool            // this computer is set to open at login
+	quitting bool            // Quit was chosen: the gateway is not started again
+	work     context.Context // ends at Quit: what starts the gateway runs under it
+	stopWork context.CancelFunc
+	stopped  string // why the last try did not start it
+	checked  bool   // a try has worked since the app opened
+	atLogin  bool   // this computer is set to open at login
+
+	newer     string    // a release newer than this app, such as "1.0.412"; "" when there is none
+	newerRead time.Time // when it was last looked up
 }
 
 func newServer(run runner, open func(string) error) *server {
-	return &server{run: run, open: open, linkURL: defaultLinkURL(), token: randomText(),
+	work, stopWork := context.WithCancel(context.Background())
+	return &server{run: run, open: open, account: pairingAccount, work: work, stopWork: stopWork, linkURL: defaultLinkURL(), token: randomText(),
 		onChange: func() {}, onShow: func() {}, onPaired: func() {}}
 }
 
@@ -170,6 +181,15 @@ func (s *server) handler() http.Handler {
 	post("/api/account/sign-out", s.signOut)
 	post("/api/account/pair", s.confirmPair)
 	post("/api/account/dismiss", s.dismissPair)
+	post("/api/account/pair-code", s.pairTyped)
+	// The window's banner was closed: what it said is not said again.
+	post("/api/error/dismiss", func(*http.Request) (any, error) {
+		s.mu.Lock()
+		s.failure, s.stopped = "", ""
+		s.mu.Unlock()
+		return struct{}{}, nil
+	})
+	post("/api/update/open", func(*http.Request) (any, error) { return struct{}{}, s.open(downloadURL) })
 	// From another run of the app: the user opened it again, or a dari://pair link.
 	post("/api/show", func(*http.Request) (any, error) { s.onShow(); return struct{}{}, nil })
 	post("/api/pair-link", func(r *http.Request) (any, error) {
@@ -243,6 +263,10 @@ func (s *server) status(r *http.Request) (any, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.lookForNewer()
+	if s.newer != "" {
+		fields["update"], _ = json.Marshal(s.newer)
+	}
 	fields["sign_in"], _ = json.Marshal(s.signIn)
 	if s.starting || s.signIn == "working" {
 		fields["gateway_starting"] = json.RawMessage("true")
@@ -253,7 +277,7 @@ func (s *server) status(r *http.Request) (any, error) {
 		fields["sign_in_error"], _ = json.Marshal(s.failure)
 	}
 	if s.pair != nil {
-		fields["pair"], _ = json.Marshal(map[string]string{"code": s.pair.code})
+		fields["pair"], _ = json.Marshal(map[string]string{"code": s.pair.code, "account": s.pair.account})
 	}
 	return fields, nil
 }
@@ -344,6 +368,58 @@ func webURL(page string) string {
 	return parsed.String()
 }
 
+// MARK: A newer Dari
+
+// Dari for Windows does not update itself: the window says when a newer one
+// is out, and its Download fetches the zip.
+const (
+	downloadURL = "https://dari.dev/download/windows"
+	updateEvery = 6 * time.Hour
+)
+
+// lookForNewer asks, once in a while, whether a newer Dari is out. The window
+// and the tray both ask, so the tray knows with the window closed. Call it
+// holding mu.
+func (s *server) lookForNewer() {
+	if time.Since(s.newerRead) > updateEvery {
+		s.newerRead = time.Now()
+		go s.readNewer()
+	}
+}
+
+// newerVersion is the release newer than this app, "" when there is none known.
+func (s *server) newerVersion() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.newer
+}
+
+// readNewer asks the CLI, which is this app's version, whether a newer
+// release is out. A failed look is no news, and the next one is hours away.
+func (s *server) readNewer() {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	out, err := s.run(ctx, "update", "--check")
+	var check struct {
+		Latest    string `json:"latest_version"`
+		Available bool   `json:"update_available"`
+	}
+	if err != nil || json.Unmarshal(out, &check) != nil {
+		return
+	}
+	newer := ""
+	if check.Available {
+		newer = strings.TrimPrefix(check.Latest, "v")
+	}
+	s.mu.Lock()
+	changed := s.newer != newer
+	s.newer = newer
+	s.mu.Unlock()
+	if changed {
+		s.onChange()
+	}
+}
+
 // MARK: The Dari account
 
 // startSignIn sends the browser to Dari Link, which signs the user in and
@@ -397,6 +473,58 @@ func (s *server) receive(link pairLink) {
 	}
 	s.pair, s.failure = &link, ""
 	s.mu.Unlock()
+	go s.nameAccount(link)
+}
+
+// nameAccount asks Dari whose account a waiting code is, so the window can
+// say who would get to use this computer: any page can open a pairing link,
+// with a code from an account of its own. A Dari that does not answer leaves
+// the window asking without the name.
+func (s *server) nameAccount(link pairLink) {
+	base := link.url
+	if base == "" {
+		base = s.linkURL
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	account := s.account(ctx, base, link.code)
+	if account == "" {
+		return
+	}
+	s.mu.Lock()
+	known := s.pair != nil && s.pair.code == link.code
+	if known {
+		s.pair.account = account
+	}
+	s.mu.Unlock()
+	if known {
+		s.onChange()
+	}
+}
+
+// pairingAccount asks the Dari at base whose account code is: "" when it
+// does not say.
+func pairingAccount(ctx context.Context, base, code string) string {
+	body, _ := json.Marshal(map[string]string{"code": code})
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(base, "/")+"/v1/link/devices/pair/account", bytes.NewReader(body))
+	if err != nil {
+		return ""
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return ""
+	}
+	defer response.Body.Close()
+	var named struct {
+		User struct {
+			Email string `json:"email"`
+		} `json:"user"`
+	}
+	if response.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&named) != nil {
+		return ""
+	}
+	return named.User.Email
 }
 
 func (s *server) confirmPair(*http.Request) (any, error) {
@@ -410,6 +538,27 @@ func (s *server) confirmPair(*http.Request) (any, error) {
 	return struct{}{}, s.pairWith(*link)
 }
 
+// pairTyped pairs with a code the user typed, the one the Dari Link page
+// shows: for when the browser did not hand its link over. Typing it is the
+// user's own doing, so there is nothing to ask.
+func (s *server) pairTyped(r *http.Request) (any, error) {
+	var body struct{ Code string }
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	code := strings.ToUpper(strings.TrimSpace(body.Code))
+	if !pairCode.MatchString(code) {
+		return nil, errors.New("That is not a pairing code. Enter the code the Dari page shows, like K7Q-4XP.")
+	}
+	if err := s.pairWith(pairLink{code: code}); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.state = ""
+	s.mu.Unlock()
+	return struct{}{}, nil
+}
+
 func (s *server) dismissPair(*http.Request) (any, error) {
 	s.mu.Lock()
 	s.pair, s.failure = nil, ""
@@ -420,6 +569,10 @@ func (s *server) dismissPair(*http.Request) (any, error) {
 // pairWith pairs this computer with Dari, then lets the window see it.
 func (s *server) pairWith(link pairLink) error {
 	s.mu.Lock()
+	if s.quitting {
+		s.mu.Unlock()
+		return errors.New("Dari is quitting.")
+	}
 	if s.starting || s.signIn == "working" {
 		// A start or another pairing is installing the same gateway file, and
 		// a code left waiting behind it could expire: keep it to try again.
@@ -430,7 +583,7 @@ func (s *server) pairWith(link pairLink) error {
 	s.signIn, s.pairing = "working", link.code
 	s.mu.Unlock()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), gatewayStartTime)
+		ctx, cancel := context.WithTimeout(s.work, gatewayStartTime)
 		defer cancel()
 		base := link.url
 		if base == "" {
@@ -438,7 +591,7 @@ func (s *server) pairWith(link pairLink) error {
 		}
 		// Always named: the CLI would otherwise take DARI_ROUTING_URL from the
 		// environment, and redeem a code with a host that did not mint it.
-		_, err := s.run(ctx, "link", "pair", link.code, "--url", base)
+		_, err := s.run(ctx, "link", "pair", "--url", base, "--", link.code)
 		s.mu.Lock()
 		s.signIn = ""
 		if s.pairing == link.code {
@@ -467,7 +620,14 @@ var errBusy = errors.New("Dari is still setting up this computer. Try again in a
 // MARK: Pairing links
 
 // pairLink is a `dari://pair?code=…&url=…&state=…` link from Dari Link.
-type pairLink struct{ code, url, state string }
+type pairLink struct {
+	code, url, state string
+	account          string // whose Dari account the code is, once Dari has said
+}
+
+// A pairing code as Dari makes them, such as K7Q-4XP: nothing the CLI could
+// take for an option.
+var pairCode = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{2,31}$`)
 
 // parsePairLink reads a pairing link. Any page can open a dari:// link, so
 // the host to pair with must be one of Dari's own, over https.
@@ -478,9 +638,11 @@ func parsePairLink(text string) (pairLink, bool) {
 	}
 	query := parsed.Query()
 	code := strings.TrimSpace(query.Get("code"))
-	if code == "" {
+	if !pairCode.MatchString(code) {
 		return pairLink{}, false
 	}
+	// One spelling, so a code typed and the same code in a link are known as one.
+	code = strings.ToUpper(code)
 	link := pairLink{code: code, state: query.Get("state")}
 	if base := query.Get("url"); isDari(base) {
 		link.url = base

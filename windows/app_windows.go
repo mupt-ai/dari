@@ -64,6 +64,8 @@ func ready(srv *server, args []string, changed <-chan struct{}) {
 	who.Hide()
 	signIn := systray.AddMenuItem("Sign In To Dari…", "")
 	signIn.Hide()
+	update := systray.AddMenuItem("", "")
+	update.Hide()
 	systray.AddSeparator()
 	header := systray.AddMenuItem("Plans On This Computer", "")
 	header.Disable()
@@ -88,6 +90,12 @@ func ready(srv *server, args []string, changed <-chan struct{}) {
 			headline.SetTitle(err.Error())
 			systray.SetIcon(trayOff)
 			return
+		}
+		if newer := srv.newerVersion(); newer != "" {
+			update.SetTitle("Dari " + newer + " Is Available…")
+			update.Show()
+		} else {
+			update.Hide()
 		}
 		state := status.state()
 		if state == stateOnline {
@@ -145,7 +153,16 @@ func ready(srv *server, args []string, changed <-chan struct{}) {
 					show()
 				case <-manage.ClickedCh:
 					show()
+				case <-update.ClickedCh:
+					_ = srv.open(downloadURL)
 				case <-quit.ClickedCh:
+					// Quitting stops serving: the gateway would otherwise go on
+					// answering apps with nothing on screen to say so. Opening
+					// Dari again starts it.
+					srv.quit()
+					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					_, _ = srv.run(ctx, "gateway", "stop")
+					cancel()
 					systray.Quit()
 					return
 				}

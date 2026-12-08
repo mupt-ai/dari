@@ -103,7 +103,7 @@ func serveCallback(lis net.Listener, redirectURL, title string) *callbackServer 
 		status := http.StatusOK
 		page := callbackPage{
 			title:   title,
-			message: "You can close this tab and return to your terminal.",
+			message: "You can close this tab and go back to Dari.",
 		}
 		if res.Error != "" {
 			status = http.StatusBadRequest

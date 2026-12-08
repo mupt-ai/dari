@@ -21,9 +21,13 @@ type fakeCLI struct {
 	hold  chan struct{} // when set, "link pair" waits for it to close
 }
 
-func (f *fakeCLI) run(_ context.Context, args ...string) ([]byte, error) {
+func (f *fakeCLI) run(ctx context.Context, args ...string) ([]byte, error) {
 	if f.hold != nil && len(args) > 1 && args[1] == "pair" {
-		<-f.hold
+		select {
+		case <-f.hold:
+		case <-ctx.Done(): // as the real one: ended with its context
+			return nil, ctx.Err()
+		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -62,6 +66,7 @@ func start(t *testing.T, cli *fakeCLI) (*server, *[]string, *httptest.Server) {
 	var opened []string
 	srv := newServer(cli.run, func(page string) error { opened = append(opened, page); return nil })
 	srv.linkURL = "https://routing.dari.dev"
+	srv.account = func(context.Context, string, string) string { return "" }
 	web := httptest.NewServer(srv.handler())
 	t.Cleanup(web.Close)
 	srv.host = strings.TrimPrefix(web.URL, "http://")
@@ -182,6 +187,47 @@ func TestStatusPassesPlansThroughWithSignInState(t *testing.T) {
 	}
 }
 
+// The app does not update itself: the status says when a newer Dari is out,
+// asked of the CLI once in a while and not on every read, and Download opens
+// the page that has it.
+func TestStatusSaysWhenANewerDariIsOut(t *testing.T) {
+	cli := &fakeCLI{out: map[string]string{
+		"link status":    `{"paired":true}`,
+		"update --check": `{"current_version":"1.0.410","latest_version":"v1.0.411","update_available":true}`,
+	}}
+	var opened []string
+	srv := newServer(cli.run, func(url string) error { opened = append(opened, url); return nil })
+	changed := make(chan struct{}, 1)
+	srv.onChange = func() { changed <- struct{}{} }
+
+	if _, err := srv.status(httptest.NewRequest(http.MethodGet, "/api/status", nil)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the newer release was never read")
+	}
+	out, err := srv.status(httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(out.(map[string]json.RawMessage)["update"]); got != `"1.0.411"` {
+		t.Fatalf("update = %s", got)
+	}
+	checks := 0
+	cli.mu.Lock()
+	for _, call := range cli.calls {
+		if call == "update --check" {
+			checks++
+		}
+	}
+	cli.mu.Unlock()
+	if checks != 1 {
+		t.Fatalf("asked the CLI %d times", checks)
+	}
+}
+
 func TestPlanCommands(t *testing.T) {
 	cli := &fakeCLI{out: map[string]string{"accounts subscription connect claude-code --start": `{"status":"pending","session_token":"s1","authorization_url":"https://claude.ai/oauth","input":"code"}`}}
 	srv, opened, web := start(t, cli)
@@ -253,7 +299,7 @@ func TestSignInPairsOnlyWithItsOwnState(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("not paired")
 	}
-	if !cli.ran("link pair K7Q-4XP --url https://routing.dari.dev") {
+	if !cli.ran("link pair --url https://routing.dari.dev -- K7Q-4XP") {
 		t.Fatalf("pair: %v", cli.calls)
 	}
 	// The page that paired it offers Open Dari, which sends the code again:
@@ -269,7 +315,7 @@ func TestSignInPairsOnlyWithItsOwnState(t *testing.T) {
 	}
 	call(t, srv, web, "POST", "/api/account/pair", `{}`)
 	deadline := time.Now().Add(2 * time.Second)
-	for !cli.ran("link pair AGAIN1 --url https://routing.dari.dev") {
+	for !cli.ran("link pair --url https://routing.dari.dev -- AGAIN1") {
 		if time.Now().After(deadline) {
 			t.Fatalf("confirm: %v", cli.calls)
 		}
@@ -347,6 +393,82 @@ func TestPairingSuccessClearsTheOldFailure(t *testing.T) {
 	}
 }
 
+// A link this app did not ask for waits for a click, and the window says
+// whose account it would pair with: any page can open one with its own code.
+func TestAWaitingPairLinkNamesItsAccount(t *testing.T) {
+	cli := &fakeCLI{out: map[string]string{"link status": `{"paired":false}`}}
+	srv, _, _ := start(t, cli)
+	asked := make(chan string, 1)
+	srv.account = func(_ context.Context, base, code string) string {
+		asked <- base + " " + code
+		return "someone@example.com"
+	}
+	named := make(chan struct{}, 1)
+	srv.onChange = func() { named <- struct{}{} }
+	srv.receive(pairLink{code: "K7Q-4XP"})
+	select {
+	case <-named:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the account was never named")
+	}
+	if got := <-asked; got != "https://routing.dari.dev K7Q-4XP" {
+		t.Fatalf("asked %q", got)
+	}
+	out, err := srv.status(httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(out.(map[string]json.RawMessage)["pair"]); got != `{"account":"someone@example.com","code":"K7Q-4XP"}` {
+		t.Fatalf("pair = %s", got)
+	}
+	if cli.ran("link pair") {
+		t.Fatal("paired without a click")
+	}
+}
+
+// The browser did not hand its link over: the user types the code the page shows.
+func TestATypedCodePairs(t *testing.T) {
+	cli := &fakeCLI{out: map[string]string{"link status": `{"paired":false}`}}
+	srv, _, web := start(t, cli)
+	if status, _ := call(t, srv, web, http.MethodPost, "/api/account/pair-code", `{"code":"--help"}`); status == http.StatusOK {
+		t.Fatal("took an option for a code")
+	}
+	if status, body := call(t, srv, web, http.MethodPost, "/api/account/pair-code", `{"code":" k7q-4xp "}`); status != http.StatusOK {
+		t.Fatalf("%d %s", status, body)
+	}
+	for deadline := time.Now().Add(2 * time.Second); !cli.ran("link pair --url https://routing.dari.dev -- K7Q-4XP"); {
+		if time.Now().After(deadline) {
+			t.Fatal("never paired")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// Quit ends a pairing under way, which would start the gateway after the
+// stop that Quit runs, and takes no new one.
+func TestQuitEndsAPairingUnderWay(t *testing.T) {
+	cli := &fakeCLI{out: map[string]string{"link status": `{"paired":false}`}, hold: make(chan struct{})}
+	srv, _, _ := start(t, cli)
+	if err := srv.pairWith(pairLink{code: "K7Q-4XP"}); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	srv.quit()
+	srv.mu.Lock()
+	working := srv.signIn
+	srv.mu.Unlock()
+	if working != "" || time.Since(began) > 3*time.Second {
+		t.Fatalf("pairing still %q after %s", working, time.Since(began))
+	}
+	if err := srv.pairWith(pairLink{code: "AGAIN1"}); err == nil {
+		t.Fatal("paired while quitting")
+	}
+	// A typed code and a link's are one code, however either is spelled.
+	if link, ok := parsePairLink("dari://pair?code=k7q-4xp"); !ok || link.code != "K7Q-4XP" {
+		t.Fatalf("%+v", link)
+	}
+}
+
 func TestPairLinks(t *testing.T) {
 	link, ok := parsePairLink("dari://pair?code=K7Q-4XP&url=https%3A%2F%2Frouting.dari.dev&state=abc")
 	if !ok || link.code != "K7Q-4XP" || link.url != "https://routing.dari.dev" || link.state != "abc" {
@@ -359,7 +481,8 @@ func TestPairLinks(t *testing.T) {
 			t.Fatalf("%s: %+v", base, link)
 		}
 	}
-	for _, bad := range []string{"https://dari.dev/pair?code=1", "dari://other?code=1", "dari://pair", "dari://pair?code="} {
+	// A code is letters, digits and dashes: never something the CLI reads as an option.
+	for _, bad := range []string{"https://dari.dev/pair?code=K7Q", "dari://other?code=K7Q", "dari://pair", "dari://pair?code=", "dari://pair?code=--help", "dari://pair?code=K7Q%20--url"} {
 		if _, ok := parsePairLink(bad); ok {
 			t.Fatalf("accepted %s", bad)
 		}
@@ -524,5 +647,18 @@ func TestPairingWaitsOutAGatewayStart(t *testing.T) {
 	defer srv.mu.Unlock()
 	if err == nil || cli.ran("link pair") || srv.pair == nil || srv.failure != "" || srv.signIn != "" {
 		t.Fatalf("pairing ran beside a start: pair=%v failure=%q calls=%v", srv.pair, srv.failure, cli.calls)
+	}
+}
+
+func TestQuitStopsTendingTheGateway(t *testing.T) {
+	cli := &fakeCLI{out: map[string]string{"link status": `{"paired":true,"gateway":"stopped","relay":"off"}`}}
+	srv, _, _ := start(t, cli)
+	srv.mu.Lock()
+	srv.quitting = true
+	srv.mu.Unlock()
+	_, _ = srv.tend(context.Background())
+	time.Sleep(50 * time.Millisecond)
+	if cli.ran("gateway start") {
+		t.Fatalf("the gateway was started after Quit: %v", cli.calls)
 	}
 }

@@ -131,6 +131,24 @@ func forward(args []string) bool {
 	return response.StatusCode == http.StatusOK
 }
 
+// quit ends what would start the gateway, a start or a pairing under way
+// included, and waits a moment for it to be gone: the stop that follows is
+// then the last word.
+func (s *server) quit() {
+	s.mu.Lock()
+	s.quitting = true
+	s.mu.Unlock()
+	s.stopWork()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		s.mu.Lock()
+		busy := s.starting || s.signIn == "working"
+		s.mu.Unlock()
+		if !busy {
+			return
+		}
+	}
+}
+
 // settingUp is whether the gateway is being started, or installed, now.
 func (s *server) settingUp() bool {
 	s.mu.Lock()
@@ -148,6 +166,14 @@ const gatewayStartTime = 10 * time.Minute
 // one at a time: pairing starts the gateway too. It tries again no sooner than
 // a minute after a try ended.
 func (s *server) tend(ctx context.Context) (linkStatus, error) {
+	s.mu.Lock()
+	s.lookForNewer()
+	quitting := s.quitting
+	s.mu.Unlock()
+	if quitting {
+		// Quit stops serving: nothing starts it again from here.
+		return readStatus(ctx, s.run)
+	}
 	status, err := readStatus(ctx, s.run)
 	if err != nil || !status.setUp() {
 		if err == nil {
@@ -173,12 +199,12 @@ func (s *server) tend(ctx context.Context) (linkStatus, error) {
 		s.stopped = ""
 		return status, nil
 	}
-	if s.starting || s.signIn == "working" || time.Since(s.started) < time.Minute {
+	if s.quitting || s.starting || s.signIn == "working" || time.Since(s.started) < time.Minute {
 		return status, nil
 	}
 	s.starting = true
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), gatewayStartTime)
+		ctx, cancel := context.WithTimeout(s.work, gatewayStartTime)
 		defer cancel()
 		_, err := s.run(ctx, "gateway", "start")
 		s.mu.Lock()

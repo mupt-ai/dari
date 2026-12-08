@@ -23,6 +23,8 @@ const root = document.getElementById("root");
 let status = null;
 let error = null;
 let statusError = null; // the error the last failed read set
+let dismissed = 0; // banners closed so far
+let dismissing = 0; // closes the app has not answered yet
 let connect = null; // { kind, step, signIn, message }
 let work = null; // the sign-in's AbortController
 let dialog = null;
@@ -150,6 +152,8 @@ function svg(markup) {
 
 const COMPUTER =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20M9 16v4M15 16v4"/></svg>';
+const DOWNLOAD =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5"/></svg>';
 const SIGN_OUT =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>';
 const PLUS =
@@ -170,18 +174,34 @@ const BADGES = {
   off: ["Offline", ""],
 };
 
+/** A newer Dari is out: this app does not update itself, so it says how. */
+function updateRow(version) {
+  return h("div", { class: "row" }, h("span", { class: "glyph" }, ...svg(DOWNLOAD)),
+    h("span", { class: "text" },
+      h("strong", {}, `Dari ${version} Is Available`),
+      h("small", {}, "Quit Dari, then extract it over this folder.")),
+    h("button", { class: "btn", type: "button", on: { click: () => act(() => call("/api/update/open", {})) } }, "Download"));
+}
+
+let typedCode = ""; // kept across redraws, which happen while the user types
+
+/** Signing in waits on the browser: a way on when it did not open Dari. */
+function waitingHelp() {
+  const pair = () => { const code = typedCode.trim(); if (code) { typedCode = ""; act(() => call("/api/account/pair-code", { code })); } };
+  return h("div", { class: "help" },
+    h("p", { class: "note" }, "Nothing happened? Open the page again, or enter the code it shows."),
+    h("div", { class: "entry" },
+      h("input", { class: "field", id: "pair-code", type: "text", value: typedCode, autocomplete: "off", spellcheck: false, placeholder: "Code", "aria-label": "Pairing code",
+        on: { input: (event) => { typedCode = event.target.value; }, keydown: (event) => { if (event.key === "Enter") pair(); } } }),
+      h("button", { class: "btn", type: "button", on: { click: pair } }, "Pair"),
+      h("button", { class: "btn", type: "button", on: { click: () => act(() => call("/api/account/sign-in", {})) } }, "Open Page Again")));
+}
+
 /** This computer: whether apps reach it, and what it is serving. */
 function computerRow(s) {
   const icon = h("span", { class: "glyph" }, ...svg(COMPUTER));
   const name = s.device?.name || "This Computer";
   const signedIn = (s.paired || s.signed_in) && s.relay !== "refused";
-  // A dari://pair link from Dari Link's popup waits here for one click.
-  if (s.pair) {
-    return h("div", { class: "row" }, icon,
-      h("span", { class: "text" }, h("strong", {}, name), h("small", {}, `Pair if this is the code Dari Link shows: ${s.pair.code.toUpperCase()}`)),
-      h("button", { class: "btn", type: "button", on: { click: () => act(() => call("/api/account/dismiss", {})) } }, "Cancel"),
-      h("button", { class: "btn filled", type: "button", on: { click: () => act(() => call("/api/account/pair", {})) } }, "Pair"));
-  }
   if (!signedIn) {
     const working = s.sign_in === "working";
     const waiting = s.sign_in === "waiting";
@@ -218,7 +238,11 @@ function render() {
 
 const alertBox = () => {
   const message = error ?? status?.sign_in_error ?? status?.gateway_error;
-  return message ? [h("div", { class: "alert", role: "alert" }, message)] : [];
+  if (!message) return [];
+  // Closing it forgets what it said, here and in the app.
+  const close = () => { error = statusError = null; if (status) { delete status.sign_in_error; delete status.gateway_error; } render(); dismissed++; dismissing++; call("/api/error/dismiss", {}).catch(() => {}).finally(() => { dismissing--; }); };
+  return [h("div", { class: "alert", role: "alert" }, h("span", {}, message),
+    h("button", { class: "close", type: "button", "aria-label": "Dismiss", on: { click: close } }, "×"))];
 };
 
 function listPane() {
@@ -231,7 +255,8 @@ function listPane() {
     plans.length ? h("div", { class: "list" }, plans.map(planRow)) : null,
     h("button", { class: "quiet", type: "button", on: { click: () => { picking = true; render(); } } }, ...svg(PLUS), "Add A Plan"),
     h("p", { class: "label" }, "This Computer"),
-    h("div", { class: "list" }, computerRow(status)),
+    h("div", { class: "list" }, computerRow(status), status.update ? updateRow(status.update) : null),
+    status.sign_in === "waiting" && !signedIn ? waitingHelp() : null,
     signedIn && status.user_email
       ? h("div", { class: "footer" },
           h("span", { class: "who" }, status.user_email),
@@ -267,7 +292,31 @@ async function act(run) {
 
 // MARK: Removing and signing out
 
+/**
+ * A dari://pair link this app did not ask for, from Dari Link's popup or any
+ * other page, waits for a click. It says whose account would get to use this
+ * computer: a page can open such a link with a code from an account of its own.
+ */
+function pairPane(pair) {
+  const code = pair.code.toUpperCase();
+  const who = pair.account
+    ? `${pair.account} will be able to use the plans on this computer in apps that account approves.`
+    : "The Dari account that made this code will be able to use the plans on this computer in apps it approves.";
+  const check = pair.account
+    ? `Pair only if that is your Dari account and Dari Link shows the code ${code}.`
+    : `Pair only if you are signing in to Dari now and Dari Link shows the code ${code}.`;
+  return [h("div", { class: "scrim", role: "presentation" },
+    h("div", { class: "dialog", role: "alertdialog", "aria-labelledby": "dialog-title" },
+      h("h2", { id: "dialog-title" }, "Pair This Computer?"),
+      h("p", {}, who),
+      h("p", {}, check),
+      h("div", { class: "buttons" },
+        h("button", { class: "btn", type: "button", on: { click: () => act(() => call("/api/account/dismiss", {})) } }, "Cancel"),
+        h("button", { class: "btn filled", type: "button", on: { click: () => act(() => call("/api/account/pair", {})) } }, "Pair"))))];
+}
+
 function dialogPane() {
+  if (!dialog && status?.pair) return pairPane(status.pair);
   if (!dialog) return [];
   return [h("div", { class: "scrim", role: "presentation" },
     h("div", { class: "dialog", role: "alertdialog", "aria-labelledby": "dialog-title" },
@@ -405,7 +454,11 @@ function finished() {
 
 async function refresh() {
   try {
+    const seen = dismissed;
     status = await call("/api/status");
+    // A read that began before a close, or while one is unanswered, may still
+    // carry what the banner said.
+    if (seen !== dismissed || dismissing) { delete status.sign_in_error; delete status.gateway_error; }
     if (error === statusError) error = null;
     statusError = null;
   } catch (failure) {

@@ -20,7 +20,9 @@ type Model struct {
 	Revision   string
 	DownloadGB float64 `json:"download_gb"`
 	// Input is what the model reads: "text", and "image" when it sees images.
-	Input    []string  `json:"input"`
+	Input []string `json:"input"`
+	// Weights are the formats the engine serves this model in.
+	Weights  []string  `json:"weights"`
 	Settings []Setting `json:"settings"`
 }
 

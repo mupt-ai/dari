@@ -8,9 +8,13 @@ import (
 	"github.com/mupt-ai/dari/internal/inference"
 )
 
-// defaultLocalModel is what a bare --local launches: the first model the engine
-// ships by name. Another is named after --local.
+// defaultLocalModel is what a bare --local launches: the model chosen in
+// `dari local`, or the first the engine ships by name. Another is named after
+// --local.
 func defaultLocalModel() string {
+	if saved := savedDefaultLocal(); isLocalModel(saved) {
+		return saved
+	}
 	names, err := inference.ModelNames()
 	if err != nil || len(names) == 0 {
 		return ""
@@ -61,7 +65,7 @@ func prepareLocal(ctx context.Context, l *agentLaunch, in io.Reader, stderr io.W
 		return err
 	}
 	l.localWindow, l.localWeights = plan.setting.ContextWindow, plan.setting.Weights
-	if err := saveLocal(model.Name, savedLocal{l.localWindow, l.localWeights}); err != nil {
+	if err := saveLocal(model.Name, l.localWindow, l.localWeights); err != nil {
 		return err
 	}
 	return pullLocalModel(ctx, in, stderr, model, plan)

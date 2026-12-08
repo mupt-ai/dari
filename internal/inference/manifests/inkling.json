@@ -5,6 +5,7 @@
     "revision": "c9d028302cd0f035fdf8e7e91f089a4ce94d2195",
     "download_gb": 19.5,
     "input": ["text", "image"],
+    "weights": ["4bit", "official"],
     "settings": [
       {"memory_gb": 24, "context_window": 16384, "weights": "4bit", "warning": "Inkling-2-Mini fills about 20 GB of this Mac's memory. Close other apps to keep it fast; 32 GB or more is recommended."},
       {"memory_gb": 32, "context_window": 32768, "weights": "4bit"},

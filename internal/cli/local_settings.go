@@ -9,10 +9,7 @@ import (
 	"github.com/mupt-ai/dari/internal/inference"
 )
 
-var (
-	localWindows = []int{16384, 32768, 65536, 131072}
-	localWeights = []string{"4bit", "official"}
-)
+var localWindows = []int{16384, 32768, 65536, 131072}
 
 func windowName(tokens int) string { return fmt.Sprintf("%dK Tokens", tokens/1024) }
 
@@ -34,6 +31,7 @@ func chooseLocalSettings(in io.Reader, stderr io.Writer, model inference.Model, 
 	}
 	defer session.Close()
 	window := indexOf(localWindows, plan.setting.ContextWindow)
+	localWeights := model.Weights
 	weights := indexOf(localWeights, plan.setting.Weights)
 	row := 0
 	buf := make([]byte, 256)
@@ -45,7 +43,8 @@ func chooseLocalSettings(in io.Reader, stderr io.Writer, model inference.Model, 
 			case "up", "k":
 				row = 0
 			case "down", "j":
-				row = 1
+				// A model served in one format has no weights row.
+				row = min(1, len(localWeights)-1)
 			case "left", "h", "right", "l":
 				step := 1
 				if key == "left" || key == "h" {
@@ -108,11 +107,11 @@ func localSettingsLines(model inference.Model, plan localPlan, suggested inferen
 	if localWindows[window] < suggested.ContextWindow {
 		windowNote = ""
 	}
-	weightsNote := note(localWeights[weights] == suggested.Weights, "Uses about 3 GB more memory")
-	lines = append(lines,
-		cursor(row == 0)+fmt.Sprintf("%-12s", "Context")+value(windowName(localWindows[window]), windowNote),
-		cursor(row == 1)+fmt.Sprintf("%-12s", "Weights")+value(weightsLabel(localWeights[weights]), weightsNote),
-	)
+	lines = append(lines, cursor(row == 0)+fmt.Sprintf("%-12s", "Context")+value(windowName(localWindows[window]), windowNote))
+	if localWeights := model.Weights; len(localWeights) > 1 {
+		weightsNote := note(localWeights[weights] == suggested.Weights, "Uses about 3 GB more memory")
+		lines = append(lines, cursor(row == 1)+fmt.Sprintf("%-12s", "Weights")+value(weightsLabel(localWeights[weights]), weightsNote))
+	}
 	return lines
 }
 

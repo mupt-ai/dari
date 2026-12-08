@@ -10,7 +10,7 @@ func TestSavedLocalSettingsRoundTrip(t *testing.T) {
 	if _, ok := loadSavedLocal("inkling-2-mini"); ok {
 		t.Fatal("nothing saved yet")
 	}
-	if err := saveLocal("inkling-2-mini", savedLocal{32768, "official"}); err != nil {
+	if err := saveLocal("inkling-2-mini", 32768, "official"); err != nil {
 		t.Fatal(err)
 	}
 	if got, ok := loadSavedLocal("inkling-2-mini"); !ok || got.ContextWindow != 32768 || got.Weights != "official" {
@@ -34,5 +34,48 @@ func TestStatusPageShowsWhatIsMissingAndWhoChoseTheSetting(t *testing.T) {
 	}
 	if h := stripAgentANSI(localStatusHint(localStatus{plan: plan, weights: true, engine: true})); strings.Contains(h, "download") {
 		t.Fatalf("nothing to download: %s", h)
+	}
+}
+
+func TestChosenModelIsWhatABareLocalLaunches(t *testing.T) {
+	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
+	if got := defaultLocalModel(); got != "inkling-2-mini" {
+		t.Fatalf("nothing chosen: %s", got)
+	}
+	if err := saveLocal("qwen4-35b-a3b", 16384, "4bit"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"qwen4-35b-a3b", "inkling-2-mini", "qwen4-35b-a3b"} {
+		if err := saveDefaultLocal(name); err != nil {
+			t.Fatal(err)
+		}
+		if launch, _ := parseAgentLaunch([]string{"claude", "--local"}); launch.localModel != name {
+			t.Fatalf("chose %s, launches %s", name, launch.localModel)
+		}
+	}
+	// Choosing a model keeps its settings, and naming one still wins.
+	if got, ok := loadSavedLocal("qwen4-35b-a3b"); !ok || got.ContextWindow != 16384 {
+		t.Fatalf("settings lost: %+v %v", got, ok)
+	}
+	if launch, _ := parseAgentLaunch([]string{"claude", "--local", "inkling-2-mini"}); launch.localModel != "inkling-2-mini" {
+		t.Fatalf("named model ignored: %s", launch.localModel)
+	}
+}
+
+func TestStatusPageOffersTheOtherModelsAndSettingsOnlyOfferServedFormats(t *testing.T) {
+	model, plan := testLocalModel(t)
+	st := localStatus{model: model, plan: plan, suggested: plan.setting, others: true}
+	if h := stripAgentANSI(localStatusHint(st)); !strings.Contains(h, "←→ model") {
+		t.Fatalf("no way to switch: %s", h)
+	}
+	qwen, err := localModel("qwen4-35b-a3b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := stripAgentANSI(strings.Join(localSettingsLines(qwen, plan, plan.setting, 0, 0, 0), "\n")); strings.Contains(p, "Weights") {
+		t.Fatalf("Qwen4 ships one format:\n%s", p)
+	}
+	if p := stripAgentANSI(strings.Join(localSettingsLines(model, plan, plan.setting, 0, 0, 0), "\n")); !strings.Contains(p, "Weights") {
+		t.Fatalf("Inkling serves two:\n%s", p)
 	}
 }

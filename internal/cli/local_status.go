@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -20,17 +21,28 @@ func init() {
 			Args:    cobra.NoArgs,
 			GroupID: localInferenceGroup,
 			RunE: func(cmd *cobra.Command, _ []string) error {
-				names, err := inference.ModelNames()
+				models, err := inference.Models()
 				if err != nil {
 					return err
 				}
-				model, err := localModel(names[0])
-				if err != nil {
-					return err
-				}
-				return runLocalStatus(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), model)
+				return runLocalStatus(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), models)
 			},
 		}
+		local.AddCommand(&cobra.Command{
+			Use:   "use <model>",
+			Short: "Choose the model a bare --local launches.",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				if _, err := localModel(args[0]); err != nil {
+					return err
+				}
+				if err := saveDefaultLocal(args[0]); err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "--local now launches %s.\n", args[0])
+				return nil
+			},
+		})
 		addLocalSubcommands(local)
 		root.AddCommand(local)
 	})
@@ -39,6 +51,7 @@ func init() {
 // localStatus is everything the status page shows about one local model.
 type localStatus struct {
 	model     inference.Model
+	others    bool // there are other models to switch to
 	plan      localPlan
 	planErr   error
 	suggested inference.Setting
@@ -71,13 +84,16 @@ func localPort() string {
 }
 
 func localStatusLines(st localStatus) []string {
-	name := strings.TrimPrefix(st.model.Repository, "thinkingmachines/")
+	name := path.Base(st.model.Repository)
+	if st.others {
+		name = ansiGray + "‹ " + ansiReset + name + ansiGray + " ›" + ansiReset
+	}
 	lines := []string{agentPromptLine("Local Inference"), ""}
 	spec := func(label, value string) string {
 		return ansiGray + fmt.Sprintf("%-12s", label) + ansiReset + value
 	}
 	if st.planErr != nil {
-		return append(lines, agentDetailLines([]string{st.planErr.Error()})...)
+		return append(append(lines, agentBox([]string{spec("Model", name)}, 0, ansiGray)...), "", "  "+ansiCoral+st.planErr.Error()+ansiReset)
 	}
 	ready := ansiBold + "Ready" + ansiReset
 	switch {
@@ -112,25 +128,43 @@ func localStatusLines(st localStatus) []string {
 }
 
 func localStatusHint(st localStatus) string {
-	hints := []string{"s settings"}
-	if st.planErr == nil && (!st.weights || !st.engine) {
-		hints = append([]string{"enter download"}, hints...)
+	var hints []string
+	if st.planErr == nil {
+		hints = []string{"s settings"}
+		if !st.weights || !st.engine {
+			hints = append([]string{"enter download"}, hints...)
+		}
+	}
+	if st.others {
+		hints = append([]string{"←→ model"}, hints...)
 	}
 	return agentHintLine(append(hints, "esc close")...)
 }
 
-// runLocalStatus shows the status page and lets the user change the setup or
-// finish the download, as often as they like. Without a terminal it prints
-// the page once.
-func runLocalStatus(ctx context.Context, in io.Reader, out, stderr io.Writer, model inference.Model) error {
+// runLocalStatus shows the status page of the model a bare --local launches
+// and lets the user pick another, change its setup or finish the download, as
+// often as they like. Without a terminal it prints the page once.
+func runLocalStatus(ctx context.Context, in io.Reader, out, stderr io.Writer, models []inference.Model) error {
+	at := 0
+	for i, m := range models {
+		if m.Name == defaultLocalModel() {
+			at = i
+		}
+	}
+	gather := func() localStatus {
+		st := gatherLocalStatus(ctx, models[at])
+		st.others = len(models) > 1
+		return st
+	}
 	if !agentInputIsTerminal(in) || !agentInputIsTerminal(stderr) {
-		for _, l := range localStatusLines(gatherLocalStatus(ctx, model)) {
+		for _, l := range localStatusLines(gather()) {
 			fmt.Fprintln(out, stripAgentANSI(l))
 		}
 		return nil
 	}
 	for {
-		st := gatherLocalStatus(ctx, model)
+		st := gather()
+		model := st.model
 		session, err := startAgentTUISession(in, stderr)
 		if err != nil {
 			return err
@@ -141,7 +175,13 @@ func runLocalStatus(ctx context.Context, in io.Reader, out, stderr io.Writer, mo
 		for key == "" {
 			n, err := session.file.Read(buf)
 			for _, k := range parseAgentPickerKeys(buf[:n]) {
-				if k == "s" || k == "enter" || k == "esc" || k == "quit" {
+				switch k {
+				case "h":
+					k = "left"
+				case "l":
+					k = "right"
+				}
+				if k == "s" || k == "enter" || k == "left" || k == "right" || k == "esc" || k == "quit" {
 					key = k
 					break
 				}
@@ -152,11 +192,20 @@ func runLocalStatus(ctx context.Context, in io.Reader, out, stderr io.Writer, mo
 			}
 		}
 		session.Close()
-		if st.planErr != nil {
-			return nil
-		}
 		switch key {
+		case "left", "right":
+			step := 1
+			if key == "left" {
+				step = len(models) - 1
+			}
+			at = (at + step) % len(models)
+			if err := saveDefaultLocal(models[at].Name); err != nil {
+				return err
+			}
 		case "s":
+			if st.planErr != nil {
+				continue
+			}
 			plan, err := chooseLocalSettings(in, stderr, model, st.plan, st.suggested)
 			if err == errAgentChoiceCanceled {
 				continue
@@ -164,11 +213,11 @@ func runLocalStatus(ctx context.Context, in io.Reader, out, stderr io.Writer, mo
 			if err != nil {
 				return err
 			}
-			if err := saveLocal(model.Name, savedLocal{plan.setting.ContextWindow, plan.setting.Weights}); err != nil {
+			if err := saveLocal(model.Name, plan.setting.ContextWindow, plan.setting.Weights); err != nil {
 				return err
 			}
 		case "enter":
-			if st.weights && st.engine {
+			if st.planErr != nil || (st.weights && st.engine) {
 				continue
 			}
 			if err := pullLocalModel(ctx, in, stderr, model, st.plan); err != nil && err != errAgentChoiceCanceled {

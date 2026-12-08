@@ -29,12 +29,12 @@ func TestSetupRoundTrip(t *testing.T) {
 		t.Fatalf("first setup: %v", err)
 	}
 	config, _ := readJSON(filepath.Join(dir, "opencode.json"))
-	provider := config["provider"].(map[string]any)["dari"].(map[string]any)
+	provider := config["providers"].(map[string]any)["dari"].(map[string]any)
 	if config["model"] != "dari/model/a/one" || config["theme"] != "dark" {
 		t.Fatalf("config = %v", config)
 	}
 	// `opencode` run directly has no launcher environment: the key is saved.
-	if provider["options"].(map[string]any)["apiKey"] != "dak_1" || provider["env"] != nil {
+	if provider["settings"].(map[string]any)["apiKey"] != "dak_1" || provider["env"] != nil {
 		t.Fatalf("provider = %v", provider)
 	}
 	if err := Setup(dir, "http://127.0.0.1:7340", "dgw", models); err != nil {
@@ -46,7 +46,7 @@ func TestSetupRoundTrip(t *testing.T) {
 		t.Fatalf("remove = %v, %v", removed, err)
 	}
 	config, _ = readJSON(filepath.Join(dir, "opencode.json"))
-	if config["model"] != "anthropic/claude-sonnet" || config["theme"] != "dark" || config["provider"] != nil || config["enabled_providers"] != nil {
+	if config["model"] != "anthropic/claude-sonnet" || config["theme"] != "dark" || config["providers"] != nil || config["enabled_providers"] != nil {
 		t.Fatalf("config after remove = %v", config)
 	}
 }
@@ -110,11 +110,12 @@ func TestSavedModelReadsRecentModels(t *testing.T) {
 }
 
 // Setup adds Dari to the user's providers, plugins, and agents; removal takes
-// out only Dari's entries, keeping ones the user added in between.
+// out only Dari's entries, keeping ones the user added in between. Dari as an
+// earlier setup wrote it, in OpenCode's legacy provider section, goes.
 func TestSetupAddsToTheUsersOwnEntries(t *testing.T) {
 	cacheHome(t)
 	dir := t.TempDir()
-	original := `{"plugins":["my-plugin"],"provider":{"local":{"name":"Local"}},"agent":{"general":{"temperature":0.2,"model":"local/x"},"build":{"prompt":"mine"}}}`
+	original := `{"plugins":["my-plugin"],"provider":{"local":{"name":"Local"},"dari":{"name":"Dari"}},"agent":{"general":{"temperature":0.2,"model":"local/x"},"build":{"prompt":"mine"}}}`
 	if err := os.WriteFile(filepath.Join(dir, "opencode.json"), []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -123,9 +124,10 @@ func TestSetupAddsToTheUsersOwnEntries(t *testing.T) {
 	}
 	config, _ := readJSON(filepath.Join(dir, "opencode.json"))
 	plugins := config["plugins"].([]any)
-	providers := config["provider"].(map[string]any)
+	legacy := config["provider"].(map[string]any)
+	providers := config["providers"].(map[string]any)
 	general := config["agent"].(map[string]any)["general"].(map[string]any)
-	if len(plugins) != 2 || plugins[0] != "my-plugin" || providers["local"] == nil || providers["dari"] == nil ||
+	if len(plugins) != 2 || plugins[0] != "my-plugin" || legacy["local"] == nil || legacy["dari"] != nil || providers["dari"] == nil ||
 		general["temperature"] != json.Number("0.2") || general["model"] != "dari/routing" {
 		t.Fatalf("config = %v", config)
 	}
@@ -151,8 +153,8 @@ func TestSetupAddsToTheUsersOwnEntries(t *testing.T) {
 	if got := config["plugins"].([]any); len(got) != 2 || got[0] != "my-plugin" || got[1] != "later-plugin" {
 		t.Fatalf("plugins after remove = %v", got)
 	}
-	if providers := config["provider"].(map[string]any); providers["dari"] != nil || providers["local"] == nil {
-		t.Fatalf("providers after remove = %v", providers)
+	if legacy := config["provider"].(map[string]any); legacy["dari"] != nil || legacy["local"] == nil || config["providers"] != nil {
+		t.Fatalf("providers after remove = %v, %v", legacy, config["providers"])
 	}
 	if agentsConfig["general"].(map[string]any)["model"] != "local/x" || agentsConfig["build"] == nil || agentsConfig["explore"] != nil {
 		t.Fatalf("agents after remove = %v", agentsConfig)

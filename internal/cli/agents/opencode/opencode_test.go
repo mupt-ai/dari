@@ -24,16 +24,16 @@ func TestModelsListTheRoutersContextWindows(t *testing.T) {
 		t.Fatal(err)
 	}
 	var config struct {
-		Provider map[string]struct {
+		Providers map[string]struct {
 			Models map[string]struct {
 				Limit map[string]int `json:"limit"`
 			} `json:"models"`
-		} `json:"provider"`
+		} `json:"providers"`
 	}
 	if err := json.Unmarshal([]byte(raw), &config); err != nil {
 		t.Fatal(err)
 	}
-	models := config.Provider["dari"].Models
+	models := config.Providers["dari"].Models
 	if got := models["model/openai/gpt-6.2-sol"].Limit["context"]; got != 272_000 {
 		t.Errorf("gpt-6.2-sol context = %d, want the router's 272000", got)
 	}
@@ -48,28 +48,78 @@ func TestDirectModelsOfferThinkingVariants(t *testing.T) {
 		t.Fatal(err)
 	}
 	var config struct {
-		Provider map[string]struct {
+		Providers map[string]struct {
 			Models map[string]struct {
-				Reasoning bool                         `json:"reasoning"`
-				Variants  map[string]map[string]string `json:"variants"`
+				Capabilities struct {
+					Reasoning *struct {
+						Supported bool `json:"supported"`
+					} `json:"reasoning"`
+				} `json:"capabilities"`
+				Variants []struct {
+					ID       string            `json:"id"`
+					Settings map[string]string `json:"settings"`
+				} `json:"variants"`
 			} `json:"models"`
-		} `json:"provider"`
+		} `json:"providers"`
 	}
 	if err := json.Unmarshal([]byte(raw), &config); err != nil {
 		t.Fatal(err)
 	}
-	models := config.Provider["dari"].Models
-	if models["routing"].Reasoning || len(models["routing"].Variants) != 0 {
+	models := config.Providers["dari"].Models
+	// OpenCode would otherwise offer its own default variants.
+	routing := models["routing"]
+	if len(routing.Variants) != 0 || routing.Capabilities.Reasoning == nil || routing.Capabilities.Reasoning.Supported {
 		t.Fatal("router must choose its own thinking level")
 	}
-	direct := models["model/openai/gpt-5.5"]
-	if !direct.Reasoning {
-		t.Fatal("direct model does not support thinking selection")
+	variants := models["model/openai/gpt-5.5"].Variants
+	if len(variants) != 3 {
+		t.Fatalf("variants = %+v", variants)
 	}
-	for _, effort := range []string{"low", "medium", "high"} {
-		if direct.Variants[effort]["reasoningEffort"] != effort {
-			t.Fatalf("missing %s thinking variant", effort)
+	for i, effort := range []string{"low", "medium", "high"} {
+		if variants[i].ID != effort || variants[i].Settings["reasoningEffort"] != effort {
+			t.Fatalf("variant %d = %+v, want %s", i, variants[i], effort)
 		}
+	}
+}
+
+// OpenCode's picker lists a provider's models newest first, then by name; the
+// dates it is given keep the menu's order.
+func TestModelsKeepTheMenuOrderInOpenCodesPicker(t *testing.T) {
+	models := agents.Models{Routing: true, Enabled: []string{"openai/gpt-6.1-sol", "anthropic/claude-opus-5-5", "anthropic/claude-fable-5-2"}}
+	raw, err := openCodeConfig("http://localhost", "plugin", models)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		Providers map[string]struct {
+			Models map[string]struct {
+				ModelID     string `json:"modelID"`
+				Name        string `json:"name"`
+				ReleaseDate string `json:"releaseDate"`
+			} `json:"models"`
+		} `json:"providers"`
+	}
+	if err := json.Unmarshal([]byte(raw), &config); err != nil {
+		t.Fatal(err)
+	}
+	type row struct{ id, name, released string }
+	var rows []row
+	for _, model := range config.Providers["dari"].Models {
+		rows = append(rows, row{model.ModelID, model.Name, model.ReleaseDate})
+	}
+	// OpenCode's own order: newest first, then name.
+	slices.SortFunc(rows, func(a, b row) int {
+		if c := strings.Compare(b.released, a.released); c != 0 {
+			return c
+		}
+		return strings.Compare(a.name, b.name)
+	})
+	var picker []string
+	for _, r := range rows {
+		picker = append(picker, r.id)
+	}
+	if !slices.Equal(picker, models.Menu()) {
+		t.Fatalf("picker = %q, want the menu %q", picker, models.Menu())
 	}
 }
 
@@ -99,15 +149,15 @@ func TestBuildOpenCodeCommandInjectsSessionConfig(t *testing.T) {
 		EnabledProviders []string                     `json:"enabled_providers"`
 		Agent            map[string]map[string]string `json:"agent"`
 		Plugins          []string                     `json:"plugins"`
-		Provider         map[string]struct {
-			Options map[string]string `json:"options"`
-			Models  map[string]struct {
-				ID         string              `json:"id"`
-				Attachment bool                `json:"attachment"`
-				Limit      map[string]int      `json:"limit"`
-				Modalities map[string][]string `json:"modalities"`
+		Providers        map[string]struct {
+			Settings map[string]string `json:"settings"`
+			Models   map[string]struct {
+				ModelID      string `json:"modelID"`
+				Capabilities struct {
+					Input []string `json:"input"`
+				} `json:"capabilities"`
 			} `json:"models"`
-		} `json:"provider"`
+		} `json:"providers"`
 	}
 	if err := json.Unmarshal([]byte(raw), &config); err != nil {
 		t.Fatal(err)
@@ -129,18 +179,18 @@ func TestBuildOpenCodeCommandInjectsSessionConfig(t *testing.T) {
 			t.Errorf("agent %s is pinned", name)
 		}
 	}
-	dari := config.Provider["dari"]
-	if dari.Options["baseURL"] != "https://routing.dari.dev/router_1/v1" {
-		t.Errorf("baseURL = %q", dari.Options["baseURL"])
+	dari := config.Providers["dari"]
+	if dari.Settings["baseURL"] != "https://routing.dari.dev/router_1/v1" {
+		t.Errorf("baseURL = %q", dari.Settings["baseURL"])
 	}
-	if dari.Options["apiKey"] != "{env:DARI_ROUTING_API_KEY}" {
-		t.Errorf("apiKey = %q", dari.Options["apiKey"])
+	if dari.Settings["apiKey"] != "{env:DARI_ROUTING_API_KEY}" {
+		t.Errorf("apiKey = %q", dari.Settings["apiKey"])
 	}
 	model := dari.Models["routing"]
-	if model.ID != agents.RoutingModel {
-		t.Errorf("model id = %q", model.ID)
+	if model.ModelID != agents.RoutingModel {
+		t.Errorf("model id = %q", model.ModelID)
 	}
-	if !model.Attachment || !slices.Contains(model.Modalities["input"], "image") {
+	if !slices.Contains(model.Capabilities.Input, "image") {
 		t.Errorf("model does not accept images: %+v", model)
 	}
 

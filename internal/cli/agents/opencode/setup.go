@@ -114,8 +114,10 @@ func Setup(configDir, baseURL, key string, models agents.Models) error {
 		config[name] = settings[name]
 	}
 
-	providers := object(config, "provider")
-	providers["dari"] = settings["provider"].(map[string]any)["dari"]
+	providers := object(config, "providers")
+	providers["dari"] = settings["providers"].(map[string]any)["dari"]
+	// An earlier setup wrote Dari in OpenCode's legacy provider section.
+	removeDari(config, "provider")
 
 	plugins, _ := config["plugins"].([]any)
 	if !containsString(plugins, pluginDirectory) {
@@ -162,10 +164,8 @@ func RemoveSetup(configDir string) (bool, error) {
 	for name, recorded := range section(record, "settings") {
 		restore(config, name, recorded)
 	}
-	if providers, ok := config["provider"].(map[string]any); ok {
-		delete(providers, "dari")
-		dropIfEmpty(config, "provider")
-	}
+	removeDari(config, "providers")
+	removeDari(config, "provider")
 	if plugins, ok := config["plugins"].([]any); ok {
 		plugin, _ := record["plugin"].(string)
 		kept := []any{}
@@ -198,6 +198,15 @@ func RemoveSetup(configDir string) (bool, error) {
 		return false, fmt.Errorf("remove %s: %w", setupPath, err)
 	}
 	return true, nil
+}
+
+// removeDari takes Dari out of a providers section, and the section with it
+// when nothing else is left.
+func removeDari(config map[string]any, section string) {
+	if providers, ok := config[section].(map[string]any); ok {
+		delete(providers, "dari")
+		dropIfEmpty(config, section)
+	}
 }
 
 // previous records a value setup replaces: {"value": v}, or {} when absent.

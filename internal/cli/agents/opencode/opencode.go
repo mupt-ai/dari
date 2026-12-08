@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/mupt-ai/dari/internal/cli/agents"
 )
@@ -178,33 +179,35 @@ func openCodeSettings(baseURL, pluginDirectory, apiKey string, models agents.Mod
 	// Keys follow the provider name, so OpenCode's "dari/<key>" reference is
 	// the same id the router accepts.
 	offeredModels := map[string]any{}
-	for _, model := range models.Menu() {
+	for index, model := range models.Menu() {
 		name := strings.TrimPrefix(model, agents.ExplicitModelPrefix)
 		if model == agents.RoutingModel {
 			name = "Dari Router"
 		}
+		capabilities := map[string]any{"tools": true, "input": []string{"text", "image"}, "output": []string{"text"}}
 		entry := map[string]any{
-			"id":         model,
-			"name":       name,
-			"attachment": true,
-			"reasoning":  model != agents.RoutingModel,
-			"tool_call":  true,
-			"limit":      map[string]int{"context": models.ContextWindow(model), "output": 128_000},
-			"modalities": map[string][]string{"input": {"text", "image"}, "output": {"text"}},
+			"modelID":      model,
+			"name":         name,
+			"releaseDate":  menuReleaseDate(index),
+			"capabilities": capabilities,
+			"limit":        map[string]int{"context": models.ContextWindow(model), "output": 128_000},
 		}
-		if model != agents.RoutingModel {
-			variants := map[string]any{}
+		if model == agents.RoutingModel {
+			// The router chooses the thinking level: no variants to pick from.
+			capabilities["reasoning"] = map[string]bool{"supported": false}
+		} else {
+			variants := []map[string]any{}
 			for _, effort := range []string{"low", "medium", "high"} {
-				variants[effort] = map[string]string{"reasoningEffort": effort}
+				variants = append(variants, map[string]any{"id": effort, "settings": map[string]string{"reasoningEffort": effort}})
 			}
 			entry["variants"] = variants
 		}
 		offeredModels[strings.TrimPrefix(model, "dari/")] = entry
 	}
 	provider := map[string]any{
-		"npm":  "@ai-sdk/openai-compatible",
-		"name": "Dari",
-		"options": map[string]string{
+		"package": "@ai-sdk/openai-compatible",
+		"name":    "Dari",
+		"settings": map[string]string{
 			"baseURL": baseURL + "/v1",
 			"apiKey":  apiKey,
 		},
@@ -221,8 +224,18 @@ func openCodeSettings(baseURL, pluginDirectory, apiKey string, models agents.Mod
 		"plugins":     []string{pluginDirectory},
 		// /models lists only the router's models, not other configured providers.
 		"enabled_providers": []string{"dari"},
-		"provider":          map[string]any{"dari": provider},
+		"providers":         map[string]any{"dari": provider},
 	}
+}
+
+// menuReleaseDate is the release date OpenCode is told for the model at index
+// in the menu. OpenCode's picker sorts a provider's models newest first, then
+// by name, so dates one day apart keep the menu's order: routing first, then
+// the router's. OpenCode 2's picker hides no model for its age (only
+// deprecated ones), so a fixed date in the past lists every model; a date
+// relative to now would drift in a config setup saved.
+func menuReleaseDate(index int) string {
+	return time.Date(2000, time.December, 31, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -index).Format(time.DateOnly)
 }
 
 // writeOpenCodeStatusPlugin writes the status plugin into Dari's cache and

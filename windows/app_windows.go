@@ -101,6 +101,9 @@ func ready(srv *server, args []string, changed <-chan struct{}) {
 			signIn.Show()
 		} else {
 			headline.SetTitle(state.title())
+			if srv.settingUp() && state == stateOff {
+				headline.SetTitle("Setting Up…")
+			}
 			signIn.Hide()
 			if status.UserEmail != "" {
 				who.SetTitle("Signed In As " + status.UserEmail)
@@ -133,6 +136,21 @@ func ready(srv *server, args []string, changed <-chan struct{}) {
 				show()
 			}
 		}
+		// The menu is listened to on its own: a click made while nothing is
+		// listening is lost, and a refresh runs the CLI.
+		go func() {
+			for {
+				select {
+				case <-signIn.ClickedCh:
+					show()
+				case <-manage.ClickedCh:
+					show()
+				case <-quit.ClickedCh:
+					systray.Quit()
+					return
+				}
+			}
+		}()
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
 		refresh()
@@ -143,15 +161,6 @@ func ready(srv *server, args []string, changed <-chan struct{}) {
 			select {
 			case <-ticker.C:
 			case <-changed:
-			case <-signIn.ClickedCh:
-				show()
-				continue
-			case <-manage.ClickedCh:
-				show()
-				continue
-			case <-quit.ClickedCh:
-				systray.Quit()
-				return
 			}
 			refresh()
 		}

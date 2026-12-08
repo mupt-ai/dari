@@ -84,17 +84,20 @@ type server struct {
 	onShow   func() // show the Dari window
 	onPaired func() // this computer was paired: it should open at login
 
-	mu      sync.Mutex
-	signIn  string // "", "waiting", or "working": signing in to Dari
-	state   string // what "Sign In" sent, which the pairing link must carry
-	pair    *pairLink
-	paired  string          // the code this run last paired with, which is spent
-	pairing string          // the code being redeemed now
-	tickets map[string]bool // window addresses handed out and not yet opened
-	authURL string          // the page the plan sign-in in progress opened
-	failure string          // why the last sign-in did not finish
-	started time.Time
-	atLogin bool // this computer is set to open at login
+	mu       sync.Mutex
+	signIn   string // "", "waiting", or "working": signing in to Dari
+	state    string // what "Sign In" sent, which the pairing link must carry
+	pair     *pairLink
+	paired   string          // the code this run last paired with, which is spent
+	pairing  string          // the code being redeemed now
+	tickets  map[string]bool // window addresses handed out and not yet opened
+	authURL  string          // the page the plan sign-in in progress opened
+	failure  string          // why the last sign-in did not finish
+	started  time.Time       // when the last try at starting the gateway ended
+	starting bool            // a try is running
+	stopped  string          // why the last try did not start it
+	checked  bool            // a try has worked since the app opened
+	atLogin  bool            // this computer is set to open at login
 }
 
 func newServer(run runner, open func(string) error) *server {
@@ -241,6 +244,11 @@ func (s *server) status(r *http.Request) (any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	fields["sign_in"], _ = json.Marshal(s.signIn)
+	if s.starting || s.signIn == "working" {
+		fields["gateway_starting"] = json.RawMessage("true")
+	} else if s.stopped != "" {
+		fields["gateway_error"], _ = json.Marshal(s.stopped)
+	}
 	if s.failure != "" {
 		fields["sign_in_error"], _ = json.Marshal(s.failure)
 	}
@@ -374,7 +382,11 @@ func (s *server) receive(link pairLink) {
 	if link.state != "" && link.state == s.state && s.signIn == "waiting" {
 		s.state = ""
 		s.mu.Unlock()
-		s.pairWith(link)
+		if err := s.pairWith(link); err != nil {
+			s.mu.Lock()
+			s.failure = err.Error()
+			s.mu.Unlock()
+		}
 		return
 	}
 	// The page that just paired this computer also offers Open Dari, which
@@ -395,8 +407,7 @@ func (s *server) confirmPair(*http.Request) (any, error) {
 	if link == nil {
 		return struct{}{}, nil
 	}
-	s.pairWith(*link)
-	return struct{}{}, nil
+	return struct{}{}, s.pairWith(*link)
 }
 
 func (s *server) dismissPair(*http.Request) (any, error) {
@@ -407,12 +418,19 @@ func (s *server) dismissPair(*http.Request) (any, error) {
 }
 
 // pairWith pairs this computer with Dari, then lets the window see it.
-func (s *server) pairWith(link pairLink) {
+func (s *server) pairWith(link pairLink) error {
 	s.mu.Lock()
+	if s.starting || s.signIn == "working" {
+		// A start or another pairing is installing the same gateway file, and
+		// a code left waiting behind it could expire: keep it to try again.
+		s.pair = &link
+		s.mu.Unlock()
+		return errBusy
+	}
 	s.signIn, s.pairing = "working", link.code
 	s.mu.Unlock()
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), gatewayStartTime)
 		defer cancel()
 		base := link.url
 		if base == "" {
@@ -441,7 +459,10 @@ func (s *server) pairWith(link pairLink) {
 		}
 		s.onChange()
 	}()
+	return nil
 }
+
+var errBusy = errors.New("Dari is still setting up this computer. Try again in a few minutes.")
 
 // MARK: Pairing links
 

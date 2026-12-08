@@ -195,7 +195,9 @@ function computerRow(s) {
   }
   const serving = s.serving ?? {};
   const plans = (s.plans ?? []).length;
-  const detail = serving.active > 0
+  const detail = s.gateway_starting && s.gateway !== "running"
+    ? "Setting up this computer."
+    : serving.active > 0
     ? `Serving ${serving.active} ${serving.active === 1 ? "request" : "requests"}`
     : serving.last_at
       ? `Last served ${since(serving.last_at)}`
@@ -215,7 +217,7 @@ function render() {
 }
 
 const alertBox = () => {
-  const message = error ?? status?.sign_in_error;
+  const message = error ?? status?.sign_in_error ?? status?.gateway_error;
   return message ? [h("div", { class: "alert", role: "alert" }, message)] : [];
 };
 

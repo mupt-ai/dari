@@ -131,12 +131,30 @@ func forward(args []string) bool {
 	return response.StatusCode == http.StatusOK
 }
 
+// settingUp is whether the gateway is being started, or installed, now.
+func (s *server) settingUp() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.starting || s.signIn == "working"
+}
+
+// gatewayStartTime is how long starting the gateway may take. The first start
+// downloads it, about 40 MB.
+const gatewayStartTime = 10 * time.Minute
+
 // tend reads the status and, on a computer that is set up, starts the gateway
 // if it is not running: nothing else keeps it running here, so the app does,
-// from login. It tries again no sooner than a minute later.
+// from login. The start runs on its own, since a first one is a download, and
+// one at a time: pairing starts the gateway too. It tries again no sooner than
+// a minute after a try ended.
 func (s *server) tend(ctx context.Context) (linkStatus, error) {
 	status, err := readStatus(ctx, s.run)
 	if err != nil || !status.setUp() {
+		if err == nil {
+			s.mu.Lock()
+			s.stopped = "" // signed out: a start that failed no longer applies
+			s.mu.Unlock()
+		}
 		return status, err
 	}
 	// Paired here or earlier with the CLI: either way it opens at login.
@@ -147,20 +165,32 @@ func (s *server) tend(ctx context.Context) (linkStatus, error) {
 	if login {
 		s.onPaired()
 	}
-	if status.Gateway == "running" {
-		return status, nil
-	}
 	s.mu.Lock()
-	due := time.Since(s.started) > time.Minute
-	if due {
-		s.started = time.Now()
-	}
-	s.mu.Unlock()
-	if !due {
+	defer s.mu.Unlock()
+	// A running gateway is still started once each time the app opens: that
+	// is what replaces the one an older Dari left running after an update.
+	if status.Gateway == "running" && s.checked {
+		s.stopped = ""
 		return status, nil
 	}
-	if _, err := s.run(ctx, "gateway", "start"); err != nil {
+	if s.starting || s.signIn == "working" || time.Since(s.started) < time.Minute {
 		return status, nil
 	}
-	return readStatus(ctx, s.run)
+	s.starting = true
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), gatewayStartTime)
+		defer cancel()
+		_, err := s.run(ctx, "gateway", "start")
+		s.mu.Lock()
+		s.starting, s.started, s.stopped = false, time.Now(), ""
+		if err != nil {
+			// Not checked yet: it is tried again, and the reason stays shown.
+			s.stopped = "Dari could not start on this computer: " + err.Error()
+		} else {
+			s.checked = true
+		}
+		s.mu.Unlock()
+		s.onChange()
+	}()
+	return status, nil
 }

@@ -368,20 +368,48 @@ func TestPairLinks(t *testing.T) {
 
 func TestTendStartsAStoppedGatewayOnce(t *testing.T) {
 	cli := &fakeCLI{out: map[string]string{"link status": `{"paired":true,"gateway":"stopped","relay":"off"}`}}
+	cli.fail = map[string]string{"gateway start": "no room on the disk"}
 	srv, _, _ := start(t, cli)
+	done := make(chan struct{}, 1)
+	srv.onChange = func() { done <- struct{}{} }
+	// Pairing starts the gateway itself: tend leaves it alone meanwhile.
+	srv.signIn = "working"
+	_, _ = srv.tend(context.Background())
+	if cli.ran("gateway start") {
+		t.Fatal("started the gateway while pairing was")
+	}
+	srv.signIn = ""
+	if _, err := srv.tend(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the gateway was never started")
+	}
 	for range 3 {
 		if _, err := srv.tend(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 	}
 	count := 0
+	cli.mu.Lock()
 	for _, call := range cli.calls {
 		if call == "gateway start" {
 			count++
 		}
 	}
+	cli.mu.Unlock()
 	if count != 1 {
 		t.Fatalf("gateway start ran %d times", count)
+	}
+	// Why it did not start reaches the window.
+	out, err := srv.status(httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(out.(map[string]json.RawMessage)["gateway_error"]); !strings.Contains(got, "no room on the disk") {
+		t.Fatalf("gateway_error = %s", got)
 	}
 	// Set up from the CLI or the app, it opens at login: asked once.
 	if !srv.atLogin {
@@ -393,6 +421,58 @@ func TestTendStartsAStoppedGatewayOnce(t *testing.T) {
 	_, _ = srv.tend(context.Background())
 	if cli.ran("gateway start") {
 		t.Fatal("started the gateway of a computer that is not set up")
+	}
+}
+
+// A gateway an older Dari left running is started once when the app opens,
+// which is what updates it, and then left alone.
+func TestTendStartsARunningGatewayOnceEachRun(t *testing.T) {
+	cli := &fakeCLI{out: map[string]string{"link status": `{"paired":true,"gateway":"running","relay":"connected"}`}}
+	srv, _, _ := start(t, cli)
+	done := make(chan struct{}, 1)
+	srv.onChange = func() { done <- struct{}{} }
+	_, _ = srv.tend(context.Background())
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the running gateway was never started")
+	}
+	for range 3 {
+		_, _ = srv.tend(context.Background())
+	}
+	time.Sleep(50 * time.Millisecond)
+	count := 0
+	cli.mu.Lock()
+	for _, call := range cli.calls {
+		if call == "gateway start" {
+			count++
+		}
+	}
+	cli.mu.Unlock()
+	if count != 1 {
+		t.Fatalf("gateway start ran %d times", count)
+	}
+}
+
+func TestFailedUpdateOfARunningGatewayKeepsItsError(t *testing.T) {
+	cli := &fakeCLI{
+		out:  map[string]string{"link status": `{"paired":true,"gateway":"running","relay":"connected"}`},
+		fail: map[string]string{"gateway start": "download failed"},
+	}
+	srv, _, _ := start(t, cli)
+	done := make(chan struct{}, 1)
+	srv.onChange = func() { done <- struct{}{} }
+	_, _ = srv.tend(context.Background())
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the running gateway was never started")
+	}
+	_, _ = srv.tend(context.Background())
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if srv.checked || srv.stopped == "" {
+		t.Fatalf("a failed update was forgotten: checked=%v stopped=%q", srv.checked, srv.stopped)
 	}
 }
 
@@ -429,5 +509,20 @@ func TestFriendlyErrors(t *testing.T) {
 	}
 	if got := friendly("", io.EOF); got != "EOF." {
 		t.Error(got)
+	}
+}
+
+func TestPairingWaitsOutAGatewayStart(t *testing.T) {
+	cli := &fakeCLI{}
+	srv, _, _ := start(t, cli)
+	srv.mu.Lock()
+	srv.starting = true
+	srv.mu.Unlock()
+
+	err := srv.pairWith(pairLink{code: "K7Q-4XP"})
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if err == nil || cli.ran("link pair") || srv.pair == nil || srv.failure != "" || srv.signIn != "" {
+		t.Fatalf("pairing ran beside a start: pair=%v failure=%q calls=%v", srv.pair, srv.failure, cli.calls)
 	}
 }

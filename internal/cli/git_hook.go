@@ -305,6 +305,12 @@ var startComputerGateway = func(ctx context.Context) error {
 	if selfHosted, err := selfHostedGateway(); err != nil || selfHosted {
 		return err
 	}
+	// A first start downloads the gateway, about 40 MB: that gets the time
+	// the caller has, not the start's own, which a slow connection outlasts
+	// every time.
+	if err := gateway.EnsureInstalled(ctx, cliVersion, func(string) {}); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	_, err := computerGateway(ctx, strings.NewReader(""), io.Discard)

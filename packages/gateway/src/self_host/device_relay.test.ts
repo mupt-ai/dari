@@ -16,8 +16,7 @@ afterEach(() => {
 
 // A computer on a fake relay, with its owner's plan and a plan another user
 // connected, of which only the first is the computer's to offer.
-function computer(overrides: Partial<DeviceRelayOptions> = {}) {
-  const relay = fakeRelay();
+function computer(overrides: Partial<DeviceRelayOptions> = {}, relay = fakeRelay()) {
   const subscriptions = new SubscriptionStore(new Database(":memory:"));
   const plan = subscriptions.connect(tokens({ accountEmail: "ada@example.com" }), null)!;
   subscriptions.connect(tokens({ provider: "anthropic_claude_code", accessToken: "other", accountEmail: "pat@example.com" }), null, new Date(), "lu_pat");
@@ -647,4 +646,108 @@ describe("a sign-in over the relay", () => {
     }
     expect(store.list("anthropic_claude_code")).toHaveLength(1);
   });
+});
+
+// Separate addresses let the test delay or refuse the destination while the
+// source is still serving, without relying on which handshake happened last.
+function movingComputer(serve: DeviceRelayOptions["serve"]) {
+  const a = fakeRelay(), b = fakeRelay(), c = fakeRelay();
+  let address = a.url;
+  const { device } = computer({ relay: { url: async () => address, credential: "test" }, serve }, a);
+  stops.push(() => b.stop(), () => c.stop());
+  const move = (from: typeof a, to: typeof a) => {
+    address = to.url;
+    from.send({ type: "move" });
+  };
+  const call = (relay: typeof a, id: string) => relay.send(relay.request(id, "POST", "/v1/messages", { "x-dari-device-plan": "plan" }));
+  return { a, b, c, device, move, call };
+}
+
+test("a moving computer serves both sockets, promotes only on pong, and remembers the next move", async () => {
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  let calls = 0;
+  const { a, b, c, move, call, device } = movingComputer(async () => ++calls === 1
+    ? new Response(new ReadableStream({ start(controller) { stream = controller; controller.enqueue(Buffer.from("one")); } }))
+    : new Response("new"));
+  await a.until(() => a.plans());
+  expect(a.handshakes[0]?.get("x-dari-gateway-accepts")).toBe("move");
+  call(a, "old");
+  await a.until(() => a.frames.some(f => f.type === "data"));
+  move(a, b);
+  await b.until(() => b.frames.some(f => f.type === "ping"));
+  b.close(1012);
+  await b.until(() => b.handshakes.length === 2 && b.connected());
+  expect(device.status().relay).toBe("connected");
+  expect(a.frames.some(f => f.type === "moved")).toBe(false);
+  call(a, "tail");
+  expect((await a.answer("tail")).body).toBe("new");
+  call(b, "early");
+  expect((await b.answer("early")).body).toBe("new");
+  move(b, c);
+  b.send({ type: "pong" });
+  await a.until(() => a.frames.some(f => f.type === "moved"));
+  await c.until(() => c.frames.some(f => f.type === "ping"));
+  c.send({ type: "pong" });
+  await b.until(() => b.frames.some(f => f.type === "moved"));
+  call(c, "current");
+  expect((await c.answer("current")).body).toBe("new");
+  stream.enqueue(Buffer.from("two"));
+  stream.close();
+  expect((await a.answer("old")).body).toBe("onetwo");
+  expect([...b.frames, ...c.frames].some(f => f.id === "old")).toBe(false);
+  expect(a.frames.some(f => f.id === "early" || f.id === "current")).toBe(false);
+});
+
+for (const code of [4001, 4002]) test(`retiring socket close ${code} aborts only the intended calls`, async () => {
+  const signals: AbortSignal[] = [];
+  const { a, b, move, call, device } = movingComputer(async request => {
+    signals.push(request.signal);
+    return new Response(new ReadableStream({ start(controller) { request.signal.addEventListener("abort", () => controller.close()); } }));
+  });
+  await a.until(() => a.plans());
+  call(a, "old");
+  move(a, b);
+  await b.until(() => b.frames.some(f => f.type === "ping"));
+  b.send({ type: "pong" });
+  await a.until(() => a.frames.some(f => f.type === "moved"));
+  call(b, "new");
+  await b.until(() => device.status().serving.active === 2);
+  a.close(code);
+  await b.until(() => signals[0]?.aborted);
+  expect(signals[1]?.aborted).toBe(code === 4001);
+  expect(device.status().relay).toBe(code === 4001 ? "refused" : "connected");
+  await Bun.sleep(FAST.backoffMaxMs * 2);
+  expect(b.handshakes).toHaveLength(1);
+});
+
+test("a candidate finishes reconnecting if the primary closes before the pong", async () => {
+  const { a, b, move, call, device } = movingComputer(async () => new Response("ok"));
+  await a.until(() => a.plans());
+  move(a, b);
+  await b.until(() => b.frames.some(frame => frame.type === "ping"));
+  a.close(1012);
+  await b.until(() => device.status().relay === "connecting");
+  b.send({ type: "pong" });
+  await b.until(() => b.plans());
+  call(b, "current");
+  expect((await b.answer("current")).body).toBe("ok");
+  await Bun.sleep(FAST.backoffMaxMs * 2);
+  expect(b.handshakes).toHaveLength(1);
+});
+
+test("a move whose new socket never opens is given up, so the computer still reconnects when the old one closes", async () => {
+  const a = fakeRelay(), b = fakeRelay();
+  // Accepts the connection and never answers the WebSocket handshake.
+  const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {}, open() {}, close() {}, error() {} } });
+  stops.push(() => b.stop(), () => silent.stop(true));
+  let address = a.url;
+  const { device } = computer({ relay: { url: async () => address, credential: "test" }, timing: { ...FAST, deadMs: 200 } }, a);
+  await a.until(() => a.plans());
+  address = `ws://127.0.0.1:${silent.port}`;
+  a.send({ type: "move" });
+  await Bun.sleep(50);
+  address = b.url;
+  a.close(1012);
+  await b.until(() => b.plans());
+  expect(device.status().relay).toBe("connected");
 });

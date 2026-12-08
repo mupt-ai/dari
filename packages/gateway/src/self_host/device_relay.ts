@@ -1,4 +1,4 @@
-/* This computer's connection to the Dari Link relay. The gateway keeps one
+/* This computer's connection to the Dari Link relay. The gateway keeps a
    WebSocket open to the relay, tells it which plans live here, and serves the
    Link requests the relay forwards for them with its own tokens: a plan's
    tokens never leave this computer. The relay protocol is JSON text frames:
@@ -7,7 +7,9 @@
    request's `response` (status, headers), `data` (base64 chunks), `end`
    (with `error` when the stream broke).
    relay to device: `request` (id, method, path, headers, base64 body),
-   `cancel` (id), `pong`. */
+   `cancel` (id), `pong`, `move`. On a move the computer opens another
+   socket and waits for its pong before sending `moved` on the first. Each
+   socket finishes the requests it received. */
 
 import { Buffer } from "node:buffer";
 
@@ -93,19 +95,27 @@ type RequestFrame = {
   body?: string | null;
 };
 
+type Connection = {
+  socket: WebSocket;
+  lastFrameAt: number;
+  moveAgain: boolean;
+  active: Map<string, AbortController>;
+};
+
 export class DeviceRelay {
   private readonly timing: DeviceRelayTiming;
   private readonly manage: DeviceRelayOptions["manage"];
-  private socket: WebSocket | null = null;
+  private primary: Connection | null = null;
+  private candidate: Connection | null = null;
+  private readonly connections = new Set<Connection>();
+  // Includes looking up the address and waiting to retry a failed dial.
+  private dialing = false;
   private state: DeviceStatus["relay"];
   private stopped = false;
   private backoffMs: number;
   private reconnect: ReturnType<typeof setTimeout> | null = null;
   private timers: Array<ReturnType<typeof setInterval>> = [];
-  private lastFrameAt = 0;
   private reportedPlans = "";
-  // The requests being served, by the relay's id for each.
-  private readonly active = new Map<string, AbortController>();
   private lastServedAt: Date | null = null;
 
   constructor(private readonly options: DeviceRelayOptions) {
@@ -132,8 +142,11 @@ export class DeviceRelay {
     this.stopped = true;
     for (const timer of this.timers) clearInterval(timer);
     if (this.reconnect !== null) clearTimeout(this.reconnect);
-    this.socket?.close();
-    for (const controller of this.active.values()) controller.abort();
+    this.state = "off";
+    for (const connection of this.connections) {
+      connection.socket.close();
+      for (const controller of connection.active.values()) controller.abort();
+    }
   }
 
   status(): DeviceStatus {
@@ -144,7 +157,7 @@ export class DeviceRelay {
       device: { id, name },
       plans: this.plans(),
       serving: {
-        active: this.active.size,
+        active: [...this.connections].reduce((count, c) => count + c.active.size, 0),
         ...(this.lastServedAt === null ? {} : { last_at: this.lastServedAt.toISOString() }),
       },
       apps: [],
@@ -161,20 +174,25 @@ export class DeviceRelay {
 
   /** Tell the relay the plans here, when they differ from what it was last told. */
   private reportPlans(force = false): void {
-    if (this.state !== "connected") return;
+    const primary = this.primary;
+    // A socket that is closing drops a frame without a word, so the plans
+    // count as told only when it is open.
+    if (this.state !== "connected" || primary === null || primary.socket.readyState !== WebSocket.OPEN) return;
     const frame = JSON.stringify({ type: "plans", plans: this.plans() });
     if (!force && frame === this.reportedPlans) return;
     this.reportedPlans = frame;
-    this.socket?.send(frame);
+    primary.socket.send(frame);
   }
 
   private retry(): void {
-    this.state = "connecting";
+    if (!this.primary) this.state = "connecting";
     this.reconnect = setTimeout(() => void this.connect(), this.backoffMs);
     this.backoffMs = Math.min(this.backoffMs * 2, this.timing.backoffMaxMs);
   }
 
   private async connect(): Promise<void> {
+    this.dialing = true;
+    const moving = this.primary !== null;
     const { url: address, credential } = this.options.relay!;
     let url: string;
     try {
@@ -191,6 +209,7 @@ export class DeviceRelay {
       socket = new WebSocket(`${url.replace(/^http/, "ws").replace(/\/+$/, "")}/v1/device/connect`, {
         headers: {
           authorization: `Bearer ${credential}`,
+          "x-dari-gateway-accepts": "move",
           ...(id === null ? {} : { "x-dari-gateway-id": id }),
           // Percent-encoded: a header holds only ASCII, and a computer's name, such as
           // "Ada’s MacBook", may not.
@@ -204,29 +223,54 @@ export class DeviceRelay {
       if (!this.stopped) this.retry();
       return;
     }
-    this.socket = socket;
-    socket.onopen = () => {
+    const connection: Connection = { socket, active: new Map(), lastFrameAt: Date.now(), moveAgain: false };
+    this.connections.add(connection);
+    this.candidate = connection;
+    // A refused upgrade can still open and then immediately close. A pong
+    // means the relay finished its connect write and checked the pairing.
+    const promote = () => {
+      const previous = this.primary;
+      this.primary = connection;
+      this.candidate = null;
+      this.dialing = false;
       this.state = "connected";
       this.backoffMs = this.timing.backoffMinMs;
-      this.lastFrameAt = Date.now();
       this.reportPlans(true);
+      if (previous) this.send(previous, { type: "moved" });
+      if (connection.moveAgain) void this.connect();
+    };
+    socket.onopen = () => {
+      if (this.stopped) return;
+      connection.lastFrameAt = Date.now();
+      if (moving) this.send(connection, { type: "ping" });
+      else promote();
     };
     socket.onmessage = (event) => {
-      this.lastFrameAt = Date.now();
-      if (typeof event.data === "string") this.receive(event.data);
+      if (this.stopped || typeof event.data !== "string") return;
+      connection.lastFrameAt = Date.now();
+      const type = this.receive(connection, event.data);
+      if (type === "pong" && this.candidate === connection) promote();
+      if (type === "move") {
+        if (connection === this.candidate) connection.moveAgain = true;
+        else if (connection === this.primary && !this.dialing) void this.connect();
+      }
     };
     socket.onclose = (event) => {
-      if (this.socket !== socket) return;
-      this.socket = null;
-      for (const controller of this.active.values()) controller.abort();
-      // The relay closes with 4001 when this computer's credential was revoked.
-      if (this.stopped || event.code === 4001) {
-        this.state = this.stopped ? "off" : "refused";
+      this.connections.delete(connection);
+      for (const controller of connection.active.values()) controller.abort();
+      if (this.stopped) return;
+      if (event.code === 4001) {
+        this.stop();
+        this.state = "refused";
         return;
       }
-      // 4002: another connection took this computer, such as a second gateway
-      // with its id. Waiting the longest before reconnecting keeps the two
-      // from trading it back and forth.
+      if (connection === this.primary) {
+        this.primary = null;
+        this.state = "connecting";
+        if (this.dialing) return;
+      } else if (connection === this.candidate) this.candidate = null;
+      else return;
+      this.dialing = true;
       if (event.code === 4002) this.backoffMs = this.timing.backoffMaxMs;
       this.retry();
     };
@@ -235,32 +279,34 @@ export class DeviceRelay {
   }
 
   private heartbeat(): void {
-    if (this.state !== "connected" || this.socket === null) return;
-    if (Date.now() - this.lastFrameAt > this.timing.deadMs) {
-      this.socket.close();
-      return;
+    for (const c of this.connections) {
+      // One that has not opened in that time is as dead as one gone quiet.
+      // Closing it retries the dial, which a move would otherwise wait on
+      // for as long as the handshake hangs.
+      if (Date.now() - c.lastFrameAt > this.timing.deadMs) c.socket.close();
+      else this.send(c, { type: "ping" });
     }
-    this.socket.send(JSON.stringify({ type: "ping" }));
   }
 
-  private receive(text: string): void {
+  private receive(connection: Connection, text: string): string | undefined {
     let frame: { type?: string; id?: string };
     try {
       frame = JSON.parse(text);
     } catch {
       return;
     }
-    if (frame.type === "request") void this.serveRequest(frame as RequestFrame);
-    else if (frame.type === "cancel" && frame.id !== undefined) this.active.get(frame.id)?.abort();
+    if (frame.type === "request") void this.serveRequest(connection, frame as RequestFrame);
+    else if (frame.type === "cancel" && frame.id !== undefined) connection.active.get(frame.id)?.abort();
+    return frame.type;
   }
 
-  private send(frame: Record<string, unknown>): void {
-    if (this.state === "connected") this.socket?.send(JSON.stringify(frame));
+  private send(connection: Connection, frame: Record<string, unknown>): void {
+    if (connection.socket.readyState === WebSocket.OPEN) connection.socket.send(JSON.stringify(frame));
   }
 
-  private async serveRequest(frame: RequestFrame): Promise<void> {
+  private async serveRequest(connection: Connection, frame: RequestFrame): Promise<void> {
     const controller = new AbortController();
-    this.active.set(frame.id, controller);
+    connection.active.set(frame.id, controller);
     this.lastServedAt = new Date();
     try {
       let response: Response;
@@ -272,17 +318,17 @@ export class DeviceRelay {
       }
       // The plans a sign-in or a call just changed go first.
       this.reportPlans();
-      this.send({ type: "response", id: frame.id, status: response.status, headers: Object.fromEntries(response.headers) });
-      await this.stream(frame.id, response, controller.signal);
+      this.send(connection, { type: "response", id: frame.id, status: response.status, headers: Object.fromEntries(response.headers) });
+      await this.stream(connection, frame.id, response, controller.signal);
     } finally {
-      this.active.delete(frame.id);
+      connection.active.delete(frame.id);
       this.reportPlans();
     }
   }
 
-  private async stream(id: string, response: Response, signal: AbortSignal): Promise<void> {
+  private async stream(connection: Connection, id: string, response: Response, signal: AbortSignal): Promise<void> {
     if (response.body === null) {
-      this.send({ type: "end", id });
+      this.send(connection, { type: "end", id });
       return;
     }
     const reader = response.body.getReader();
@@ -294,11 +340,11 @@ export class DeviceRelay {
           return;
         }
         if (done) break;
-        this.send({ type: "data", id, data: Buffer.from(value).toString("base64") });
+        this.send(connection, { type: "data", id, data: Buffer.from(value).toString("base64") });
       }
-      this.send({ type: "end", id });
+      this.send(connection, { type: "end", id });
     } catch (error) {
-      this.send({ type: "end", id, error: error instanceof Error ? error.message : String(error) });
+      this.send(connection, { type: "end", id, error: error instanceof Error ? error.message : String(error) });
     }
   }
 

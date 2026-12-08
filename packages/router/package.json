@@ -36,6 +36,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./primitives": {
+      "types": "./dist/primitives.d.ts",
+      "default": "./dist/primitives.js"
+    },
     "./policy-engine": {
       "types": "./dist/policy-engine.d.ts",
       "default": "./dist/policy-engine.js"

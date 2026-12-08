@@ -2,8 +2,6 @@ import { afterAll, expect, test } from "bun:test";
 
 import { fileURLToPath } from "node:url";
 
-import { DEVICE_OFFLINE_COMMENT } from "../platform/routing_contract.js";
-
 // Hosted Dari serves a Dari Link plan on the user's computer as the `dari`
 // provider, through the relay. When the computer disconnects mid-request the
 // relay ends the computer's event stream with its offline comment (or answers
@@ -14,7 +12,7 @@ import { DEVICE_OFFLINE_COMMENT } from "../platform/routing_contract.js";
 const OPENAI = "openai/gpt-5.5";
 const ANTHROPIC = "anthropic/claude-sonnet-5-5";
 const COMPUTER = "Desktop-byh";
-const OFFLINE = `${DEVICE_OFFLINE_COMMENT}${JSON.stringify(COMPUTER)}\n\n`;
+const OFFLINE = `: dari-link-device-offline ${JSON.stringify(COMPUTER)}\n\n`;
 const WORDS = `${COMPUTER} went offline before the request finished; open Dari on it to serve this Dari Link grant's plans.`;
 
 const sse = (events: Array<Record<string, unknown>>) =>

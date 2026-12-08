@@ -276,14 +276,14 @@ export async function resolveSelfHostedRouter(
     };
     // A self-hosted gateway has no managed keys.
     let managedCandidate = async (): Promise<Candidate | null> => null;
-    // On a gateway connected to hosted Dari, Dari serves what no plan on this
-    // computer does: its own plans after this computer's, the router's key,
-    // and managed credits.
+    // On a gateway connected to hosted Dari, Dari serves the router's key and
+    // managed credits. It holds no plans, so a model only plans serve is left
+    // out once this computer's are all at their limit, and the router routes
+    // to its other models.
     const hosted = deps.devicePlan === undefined && !localIds.has(model.id) ? deps.hosted : undefined;
     if (hosted !== undefined) {
       // A ZDR router's request is private, so hosted Dari keeps only what billing needs.
       const dari = async () => hostedCandidate(hosted, { ...request, private: request.private === true || router?.zdr === true }, model.id);
-      plans.push({ servesClient: true, candidate: dari });
       keyCandidate = dari;
       managedCandidate = dari;
     }

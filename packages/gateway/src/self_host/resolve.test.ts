@@ -229,6 +229,26 @@ describe("resolveSelfHostedRouter", () => {
     expect(exhausted.message).toContain("Every connected Claude Code subscription is at its usage limit for the models");
   });
 
+  test("on a connected gateway a plan-only model held here leaves routing, not falls to hosted Dari", async () => {
+    const resolver = {
+      ...deps({
+        routers: { default: { models: [
+          { id: "anthropic/claude-opus-5-5", sources: ["plan"] },
+          { id: "anthropic/claude-fable-5", sources: ["plan"] },
+          { id: "anthropic/claude-sonnet-5-5", sources: ["plan", "key"] },
+        ] } },
+      }),
+      hosted: { url: "https://routing.example", apiKey: "dari-key", gatewayId: "g", gatewayName: "g" },
+    };
+    const plan = resolver.subscriptions.connect(tokens({ expiresAt: FUTURE }), null)!;
+    resolver.subscriptions.holdModel(plan.id, "anthropic/claude-fable-5", FUTURE, "seven day fable");
+    resolver.subscriptions.holdModel(plan.id, "anthropic/claude-sonnet-5-5", FUTURE, "seven day sonnet");
+    const resolved = await resolveSelfHostedRouter(resolver, request({ clientHarness: "claude_code" }));
+    // Hosted Dari holds no plans; it serves only a model whose sources reach its key or credits.
+    expect(resolved.enabled_models).toEqual(["anthropic/claude-opus-5-5", "anthropic/claude-sonnet-5-5"]);
+    expect(resolved.model_configs!["anthropic/claude-sonnet-5-5"]!.provider).toBe("dari");
+  });
+
   test("a model's sources set the order of its plans and key, skipping managed", async () => {
     const resolver = deps({
       apiKeys: { anthropic: "sk-ant" },

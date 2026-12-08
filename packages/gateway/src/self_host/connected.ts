@@ -25,9 +25,10 @@ import { gatewayKeyIndex, resolveSelfHostedRouter } from "./resolve.js";
  *   the default router at `/v1/...`), read from hosted Dari: every model, each
  *   with its sources (models/sources.ts), chosen by the hosted Auto Router API.
  * - A model's plans on this computer serve it first. Whatever comes next that
- *   only Dari can serve (its own plans, the router's key, managed credits) is
- *   one candidate: hosted Dari, called for `dari/model/<id>` with the user's
- *   Dari key (resolve.ts).
+ *   only Dari can serve (the router's key, managed credits) is one candidate:
+ *   hosted Dari, called for `dari/model/<id>` with the user's Dari key
+ *   (resolve.ts). Dari holds no plans, so a model with only plans is not sent
+ *   there.
  * - Every other path the gateway does not manage itself, such as commit
  *   reports, goes to hosted with the user's Dari key.
  * - The requests served here sync to hosted Activity (hosted_sync.ts), each

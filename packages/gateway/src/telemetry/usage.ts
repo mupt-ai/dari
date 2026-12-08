@@ -22,13 +22,32 @@ export type RoutingUsageContext = {
  * model and thinking level, which never invoke the selector.
  */
 export function assertAutoroutingAllowed(credentials: ResolvedRouter, selects: boolean): void {
-  if (selects && credentials.autorouting_enabled === false) {
+  if (selects && autoroutingRefused(credentials)) {
     throw new HttpError(
       402,
       "Autorouting requires the Autorouting plan. Subscribe at https://app.dari.dev/usage, or keep one model and thinking level on this router.",
       "autorouting_plan_required",
     );
   }
+}
+
+/**
+ * Whether `dari/routing` is refused for want of the Autorouting plan: the
+ * router's owner is not on it and the router would select between models.
+ * The one condition behind the 402, a Link grant's `routes` and whether a
+ * Link token's model list offers `dari/routing`.
+ */
+export function autoroutingRefused(credentials: ResolvedRouter): boolean {
+  return credentials.autorouting_enabled === false && routerSelectsModels(credentials);
+}
+
+/**
+ * Whether a Link grant or token serves `dari/routing`: the router has models,
+ * the token is not pinned to some (a child token never routes), and the plan
+ * does not refuse it.
+ */
+export function linkRoutes(credentials: ResolvedRouter): boolean {
+  return credentials.enabled_models.length > 0 && !credentials.link_pins && !autoroutingRefused(credentials);
 }
 
 /**

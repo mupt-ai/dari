@@ -20,6 +20,7 @@ import { OWN_PLAN_HARNESSES } from "../harnesses/index.js";
 import { namedClientHarness } from "./client_harness.js";
 import { codexModelsEtag, codexModelsResponse } from "./codex_models.js";
 import { CANONICAL_ROUTER_MODEL, explicitModelSlug, LINK_CHILD_TOKEN_PREFIX } from "../protocol/input/router_model.js";
+import { linkRoutes } from "../telemetry/usage.js";
 
 export async function handleModels(request: Request, routerId: string): Promise<Response> {
   // Anthropic SDK clients always send anthropic-version, and API-key probes
@@ -72,9 +73,9 @@ export async function handleModels(request: Request, routerId: string): Promise<
     }
     // Apps on a Dari Link grant read the OpenAI list of the models it serves.
     if (router.link_grant_id) {
-      // A child token serves only its models and never routes.
-      const routes = router.enabled_models.length > 0 && !router.link_pins;
-      return linkModelsResponse(router.link_models ?? router.enabled_models, routes);
+      // A child token serves only its models and never routes, nor does a
+      // user without the Autorouting plan.
+      return linkModelsResponse(router.link_models ?? router.enabled_models, linkRoutes(router));
     }
     const metadataLookup = modelMetadataLookup(router.model_configs);
     const imageInputFor = (model: string) => modelSupportsImageInput(metadataLookup(model));

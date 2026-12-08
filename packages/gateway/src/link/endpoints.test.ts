@@ -225,3 +225,35 @@ test("a plan lists the models it runs for other makers, and the computer it is o
   expect(models("key_fw")).toEqual([]);
   expect(body.models.map((model) => model.id)).toEqual(any.map((model) => `dari/model/${model}`));
 });
+
+// `dari/routing` needs the user's Autorouting plan once it would choose
+// between models: without it the grant says it does not route, as the 402 does.
+test("a grant routes only when the user's plan allows Autorouting", async () => {
+  const link = {
+    grant: async () => ({
+      id: "lgr_1",
+      clientId: "lnk_1",
+      appName: "Notes",
+      endpoint: false,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      budget: [],
+      spend: [],
+      subscriptions: [],
+    }),
+  } as unknown as LinkPlatform;
+  const routes = async (router: Record<string, unknown>) => {
+    const platform = { link, resolveRouter: async () => router } as unknown as GatewayPlatform;
+    const response = await handleLinkRequest(
+      new Request("http://gateway.test/v1/link/grant", { headers: { authorization: "Bearer dlk_at_test" } }),
+      platform,
+    );
+    expect(response.status).toBe(200);
+    return ((await response.json()) as { routes: boolean }).routes;
+  };
+  const two = ["zai-org/GLM-5.3", "moonshotai/Kimi-K3"];
+  expect(await routes({ link_models: two, enabled_models: two, autorouting_enabled: true })).toBe(true);
+  expect(await routes({ link_models: two, enabled_models: two, autorouting_enabled: false })).toBe(false);
+  // One model at one thinking level never selects, so it routes without the plan.
+  const one = ["zai-org/GLM-5.3"];
+  expect(await routes({ link_models: one, enabled_models: one, model_thinking_levels: { [one[0]!]: ["high"] }, autorouting_enabled: false })).toBe(true);
+});

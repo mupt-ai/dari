@@ -124,6 +124,7 @@ import type { ResolvedRouter, SubscriptionKind } from "../types.js";
 import { parseJsonRequest } from "../ingress/json.js";
 import { DARI_MARK, ICONS, linkLogo } from "./assets.js";
 import { GEIST_WOFF2 } from "./font.js";
+import { linkRoutes } from "../telemetry/usage.js";
 
 const VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
 // The base64url SHA-256 of a verifier.
@@ -1111,7 +1112,8 @@ async function grantBody(platform: GatewayPlatform, request: Request, accessToke
       };
     }),
     models: servedModels.map(namedModel),
-    routes: (served?.enabled_models.length ?? 0) > 0,
+    // False too when the user's plan refuses `dari/routing` (the 402).
+    routes: served !== null && linkRoutes(served),
   };
 }
 

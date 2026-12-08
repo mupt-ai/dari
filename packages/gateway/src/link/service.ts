@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 
 import { HttpError } from "../http/errors.js";
 import type {
+  ChatGPTSignIn,
   LinkBudget,
   LinkBudgetStanding,
   LinkConnect,
@@ -162,8 +163,11 @@ export type LinkUsers = {
   plansWithIds(ids: readonly string[]): Promise<LinkSubscription[]>;
   /** See `LinkApprovalPage.addKey`; the provider is one of `keyProviders`. */
   addKey(subject: string | null, provider: string, apiKey: string): Promise<LinkPlanAdded>;
-  /** See `LinkApprovalPage.startConnect`; absent on a platform that connects no plans. */
-  startConnect?(kind: SubscriptionKind, subject: string | null): Promise<LinkConnect>;
+  /**
+   * See `LinkApprovalPage.startConnect`, with how a ChatGPT plan signs in;
+   * absent on a platform that connects no plans.
+   */
+  startConnect?(kind: SubscriptionKind, subject: string | null, chatgptSignIn: ChatGPTSignIn): Promise<LinkConnect>;
   /** See `LinkApprovalPage.connectable`: the platform's kill switch per kind. */
   connectable: readonly SubscriptionKind[];
   /**
@@ -356,9 +360,10 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
         }
         return await users.addKey(subject, provider, apiKey);
       },
-      startConnect: async (kind, subject) => {
+      startConnect: async (kind, subject, clientId) => {
         if (users.startConnect === undefined || !users.connectable.includes(kind)) throw noPlansHere();
-        return await users.startConnect(kind, subject);
+        const app = clientId === null ? null : await store.appRecord(clientId);
+        return await users.startConnect(kind, subject, app?.chatgptSignIn ?? "chatgpt");
       },
       ...(users.devices === undefined ? {} : { devices: users.devices }),
       ...(users.pairDevice === undefined ? {} : { pairDevice: users.pairDevice }),

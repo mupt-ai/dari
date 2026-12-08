@@ -106,6 +106,9 @@ export function selfHostedLink(deps: LinkDeps): LinkPlatform {
     // The plans this gateway keeps for its users, which its operator chose.
     connectable: planKinds,
     stored: planKinds,
+    // A ChatGPT plan signs in with Codex's sign-in whatever the app chose:
+    // Sign in with ChatGPT returns to the user's own computer, not to a
+    // gateway elsewhere.
     async startConnect(kind, subject) {
       requireEncryption();
       let authorization;

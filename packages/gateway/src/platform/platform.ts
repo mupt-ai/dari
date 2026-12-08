@@ -309,9 +309,11 @@ export type LinkApprovalPage = {
    * Start the provider's sign-in for a plan of this kind. For a kind that
    * lives on the user's computer it runs on one of `subject`'s online
    * computers; throws HttpError(409, `link_device_offline`) with none online
-   * and `link_device_required` with none paired.
+   * and `link_device_required` with none paired. `clientId` is the app the
+   * plan is connected for, whose `chatgptSignIn` a ChatGPT plan follows;
+   * null for a plan the user adds for no app.
    */
-  startConnect(kind: SubscriptionKind, subject: string | null): Promise<LinkConnect>;
+  startConnect(kind: SubscriptionKind, subject: string | null, clientId: string | null): Promise<LinkConnect>;
   /** The user's paired computers; absent on a platform with none. */
   devices?(subject: string): Promise<LinkDevice[]>;
   /** Start pairing a computer to this user; absent on a platform with none. */
@@ -494,7 +496,18 @@ export type LinkApp = {
   redirectUris: string[];
   // A confidential client holds a secret; a public one relies on PKCE alone.
   confidential: boolean;
+  // How a ChatGPT plan connected for this app signs in; Sign in with ChatGPT
+  // when unset. The developer picks it on hosted Dari (see `ChatGPTSignIn`).
+  chatgptSignIn?: ChatGPTSignIn;
 };
+
+/**
+ * How a ChatGPT plan signs in on the user's computer. `chatgpt`: Sign in with
+ * ChatGPT, OpenAI's route for local apps, which serves part of the Responses
+ * API and reports no usage. `codex`: Codex's own sign-in, which serves the
+ * whole Codex backend and reports usage, but is OpenAI's client for Codex.
+ */
+export type ChatGPTSignIn = "chatgpt" | "codex";
 
 /** One quota window of a plan: its length, share used (0 to 1), and reset. */
 export type LinkUsageWindow = {

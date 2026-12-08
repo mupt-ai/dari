@@ -87,6 +87,7 @@ function gateway(
     return response.status === 303 ? await open() : response;
   };
   return {
+    clientId: app.clientId,
     subscriptions,
     links,
     cookies,
@@ -589,6 +590,8 @@ function computerPlatform() {
     pairings: 0,
     completions: [] as string[],
     removed: [] as string[],
+    // The app each sign-in was started for.
+    startedFor: [] as (string | null)[],
   };
   const approval = {
     connectable: ["openai_codex", "anthropic_claude_code"] as const,
@@ -606,7 +609,8 @@ function computerPlatform() {
         command: `curl -fsSL https://dari.test/install.sh | bash -s -- --pair ${code}`,
       };
     },
-    startConnect: async (kind: string): Promise<LinkConnect> => {
+    startConnect: async (kind: string, _subject: string | null, clientId: string | null): Promise<LinkConnect> => {
+      state.startedFor.push(clientId);
       if (state.down) throw new HttpError(503, "The relay is down.", "link_relay_unavailable");
       const device = state.computers.find((computer) => computer.online);
       if (device === undefined) {
@@ -687,6 +691,8 @@ test("a plan on the user's computer waits for Dari there, then signs in on it", 
   expect(wait).toContain("Finish Signing In On Ada&#39;s MacBook");
   expect(wait).toContain('href="https://provider.test/sign-in/openai_codex"');
   expect(wait).not.toContain("authorization_response");
+  // Every sign-in is started for the app asking, whose choices it follows.
+  expect(new Set(state.startedFor)).toEqual(new Set([browser.clientId]));
   expect(waiting.headers.get("x-dari-link-page")).not.toBe(mark);
   expect(waiting.headers.get("x-dari-link-page")).not.toBeNull();
 

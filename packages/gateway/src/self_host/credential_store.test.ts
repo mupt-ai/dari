@@ -63,7 +63,7 @@ test("what Link users connect lives in the operator's store, sealed, and a gatew
   const operator = operatorStore();
   const keys = [key()];
   const first = await startGateway({ keys, store: operator.store, responses: [jsonResponse({ data: [] })] });
-  const { session } = await first.approval.startConnect("vercel_token_pass", null);
+  const { session } = await first.approval.startConnect("vercel_token_pass", null, null);
   const plan = (await first.approval.completeConnect(null, session, "vck-ada-secret"))!;
   const added = await first.approval.addKey(plan.subject, "openai", "sk-ada-secret");
 
@@ -94,7 +94,7 @@ test("a plan's refreshed tokens are written to the store, and a store that is do
   const claude = (suffix: string) =>
     jsonResponse({ access_token: `sk-ant-oat01-${suffix}`, refresh_token: `sk-ant-ort01-${suffix}`, expires_in: 60 });
   const gateway = await startGateway({ keys, store: operator.store, responses: [claude("first"), claude("second"), claude("third")] });
-  const { session } = await gateway.approval.startConnect("anthropic_claude_code", null);
+  const { session } = await gateway.approval.startConnect("anthropic_claude_code", null, null);
   const plan = (await gateway.approval.completeConnect(null, session, "pasted-code"))!;
 
   // The token expires within the refresh margin, so the next use refreshes it.
@@ -124,7 +124,7 @@ test("a plan or key the store did not take is not connected", async () => {
   const added = await gateway.approval.addKey(null, "openai", "sk-ada-first");
 
   operator.failing = true;
-  const { session } = await gateway.approval.startConnect("vercel_token_pass", added.subject);
+  const { session } = await gateway.approval.startConnect("vercel_token_pass", added.subject, null);
   await expect(gateway.approval.completeConnect(added.subject, session, "vck-ada-secret")).rejects.toThrow("database is down");
   // Replacing a key the store has leaves the one it has.
   await expect(gateway.approval.addKey(added.subject, "openai", "sk-ada-second")).rejects.toThrow("database is down");
@@ -155,7 +155,7 @@ test("a start gives the store the newer tokens a plan has in the database file",
   const claude = (suffix: string) =>
     jsonResponse({ access_token: `sk-ant-oat01-${suffix}`, refresh_token: `sk-ant-ort01-${suffix}`, expires_in: 60 });
   const gateway = await startGateway({ keys, store: operator.store, responses: [claude("first"), claude("second")] });
-  const { session } = await gateway.approval.startConnect("anthropic_claude_code", null);
+  const { session } = await gateway.approval.startConnect("anthropic_claude_code", null, null);
   const plan = (await gateway.approval.completeConnect(null, session, "pasted-code"))!;
   operator.failing = true;
   const reported = spyOn(console, "error").mockImplementation(() => {});

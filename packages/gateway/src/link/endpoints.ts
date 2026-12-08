@@ -1675,11 +1675,12 @@ type DeviceWaiting = { pairing: LinkDevicePairing; device: null } | { pairing: n
 
 async function beginConnect(
   approval: LinkApprovalPage,
+  flow: Flow,
   subject: string | null,
   wait: DeviceWait,
 ): Promise<LinkConnect | DeviceWaiting> {
   try {
-    return await approval.startConnect(wait.kind, subject);
+    return await approval.startConnect(wait.kind, subject, flow.clientId);
   } catch (error) {
     if (!(error instanceof HttpError) || subject === null) throw error;
     // A code the user is pairing with stays until it runs out.
@@ -1709,7 +1710,7 @@ async function connectKind(
   const { kind } = wait;
   let begun: LinkConnect | DeviceWaiting;
   try {
-    begun = await beginConnect(approval, steps.subject, wait);
+    begun = await beginConnect(approval, flow, steps.subject, wait);
   } catch (error) {
     // A page that waits keeps waiting through a failure that may pass.
     if (!(error instanceof HttpError) || (!clicked && error.status >= 500)) throw error;
@@ -1923,6 +1924,7 @@ async function addPlan(approval: LinkApprovalPage, request: Request, form: URLSe
   const flow: Flow = {
     action: ADD_PATH,
     fields: `<input type="hidden" name="csrf" value="${session.csrf}">`,
+    clientId: null,
     appName: "An app",
     title: "Add A Plan",
     adding: true,
@@ -1957,6 +1959,7 @@ async function grantFlow(approval: LinkApprovalPage, session: Session, grantId: 
     action: CONNECTIONS_PATH,
     fields: `<input type="hidden" name="csrf" value="${session.csrf}">
 <input type="hidden" name="grant_id" value="${escapeHtml(grant.id)}">`,
+    clientId: grant.clientId,
     appName: name,
     title: `Add To ${name}`,
     adding: true,
@@ -2906,6 +2909,8 @@ type Flow = {
   action: string;
   // The hidden fields every step's form carries.
   fields: string;
+  // The app a plan connected here is for; null when it is for none.
+  clientId: string | null;
   appName: string;
   title: string;
   adding: boolean;
@@ -2920,6 +2925,7 @@ function approvalFlow(approval: LinkApprovalPage, authorize: AuthorizeRequest): 
   return {
     action: AUTHORIZE_PATH,
     fields: hiddenFields(authorize),
+    clientId: authorize.app.clientId,
     appName: authorize.app.name,
     title: `Connect ${authorize.app.name}`,
     adding: false,

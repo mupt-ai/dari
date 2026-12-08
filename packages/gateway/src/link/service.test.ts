@@ -274,3 +274,33 @@ test("a plan its computer stopped reporting leaves its grants until the computer
     limits: [{ credentialId: "key_openai", monthlyUsd: 5 }, { credentialId: "ldp_chatgpt", maxPercent: 50 }],
   });
 });
+
+test("a ChatGPT plan signs in the way the app it is connected for chose", async () => {
+  const store = new SqliteLinkStore(new Database(":memory:"));
+  const apps: Record<string, "chatgpt" | "codex" | undefined> = { app_codex: "codex", app_default: undefined };
+  const repo = Object.assign(Object.create(store) as SqliteLinkStore, {
+    appRecord: (clientId: string) => {
+      if (!(clientId in apps)) return null;
+      const chatgptSignIn = apps[clientId];
+      return {
+        clientId, name: clientId, redirectUris: [], confidential: false, clientSecretHash: null,
+        ...(chatgptSignIn === undefined ? {} : { chatgptSignIn }),
+      };
+    },
+  });
+  const started: string[] = [];
+  const users = {
+    connectable: ["openai_codex"],
+    async startConnect(_kind: string, _subject: string | null, chatgptSignIn: string) {
+      started.push(chatgptSignIn);
+      return { session: "s", authorizationUrl: "https://auth.test", userCode: null };
+    },
+  } as unknown as LinkUsers;
+  const { approval } = linkPlatform(repo, users);
+  await approval.startConnect("openai_codex", USER, "app_codex");
+  await approval.startConnect("openai_codex", USER, "app_default");
+  // A plan added for no app, or for an app that is gone, takes the default.
+  await approval.startConnect("openai_codex", USER, null);
+  await approval.startConnect("openai_codex", USER, "app_gone");
+  expect(started).toEqual(["codex", "chatgpt", "chatgpt", "chatgpt"]);
+});

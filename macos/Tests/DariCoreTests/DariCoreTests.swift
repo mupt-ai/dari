@@ -116,3 +116,38 @@ import Testing
     let bare = try JSONDecoder().decode(LinkStatus.Plan.self, from: Data(#"{"id":"p","provider":"xai_grok","name":null,"label":null}"#.utf8))
     #expect(bare.currentWindow() == nil && bare.heldUntil() == nil && bare.lastUsed == nil && bare.staleUsageReadAt() == nil)
 }
+
+// A `dari` installed outside the app follows the app's version up, never
+// down, and a package manager's link is its own to update.
+@Test func installedCLIFollowsTheAppUp() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("clisync-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    func dari(_ name: String, _ version: String) throws -> String {
+        let path = dir.appendingPathComponent(name).path
+        try "#!/bin/sh\necho dari \(version)\n".write(toFile: path, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+        return path
+    }
+    let bundled = try dari("bundled", "1.0.420")
+    let older = try dari("older", "1.0.415")
+    let newer = try dari("newer", "1.0.421")
+    let linked = dir.appendingPathComponent("linked").path
+    try FileManager.default.createSymbolicLink(atPath: linked, withDestinationPath: try dari("cellar", "1.0.400"))
+
+    let paths = [older, newer, linked, dir.appendingPathComponent("missing").path]
+    #expect(CLISync.update(bundled: URL(fileURLWithPath: bundled), version: "1.0.420", paths: paths) == [older])
+    #expect(try String(contentsOfFile: older, encoding: .utf8).contains("dari 1.0.420"))
+    #expect(try String(contentsOfFile: newer, encoding: .utf8).contains("dari 1.0.421"))
+    #expect(try String(contentsOfFile: linked, encoding: .utf8).contains("dari 1.0.400"))
+    #expect(CLISync.update(bundled: URL(fileURLWithPath: bundled), version: "0.0.0-dev", paths: [newer]).isEmpty)
+}
+
+@Test func cliVersionsCompareAsReleases() {
+    #expect(CLISync.isOlder("1.0.415", than: "1.0.420"))
+    #expect(CLISync.isOlder("1.0.99", than: "1.1.0"))
+    #expect(!CLISync.isOlder("1.0.420", than: "1.0.420"))
+    #expect(!CLISync.isOlder("dev", than: "1.0.420"))
+    #expect(CLISync.version(fromOutput: "dari 1.0.420\n") == "1.0.420")
+    #expect(CLISync.version(fromOutput: "something else") == nil)
+}

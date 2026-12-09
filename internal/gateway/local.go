@@ -142,9 +142,10 @@ func EnsureInstalled(ctx context.Context, cliVersion string, progress func(strin
 }
 
 // ensureInstalled installs the gateway when it is missing, and replaces it
-// when a released CLI finds it on another version, so `dari update` updates
-// both. It reports whether it replaced an installed gateway. A failed update
-// keeps the installed gateway rather than failing the launch.
+// when a released CLI finds it on an older version, so `dari update` updates
+// both. A newer gateway is never replaced: the CLI updates itself to it.
+// It reports whether it replaced an installed gateway. A failed update keeps
+// the installed gateway rather than failing the launch.
 func ensureInstalled(ctx context.Context, cliVersion string, progress func(string)) (bool, error) {
 	p, err := paths()
 	if err != nil {
@@ -161,7 +162,14 @@ func ensureInstalled(ctx context.Context, cliVersion string, progress func(strin
 	} else if err != nil {
 		return false, err
 	}
-	if !selfupdate.IsReleaseVersion(cliVersion) || InstalledVersion() == bareVersion(cliVersion) {
+	installed := InstalledVersion()
+	if !selfupdate.IsReleaseVersion(cliVersion) || installed == bareVersion(cliVersion) {
+		return false, nil
+	}
+	// Dari.app, or another dari, put a newer gateway here: it stays, and this
+	// CLI catches up to it, so the two never swap the gateway back and forth.
+	if selfupdate.IsReleaseVersion(installed) && selfupdate.IsNewerVersion(installed, cliVersion) {
+		catchUpToGateway(ctx, cliVersion, installed, progress)
 		return false, nil
 	}
 	progress("Updating Dari Gateway to v" + bareVersion(cliVersion))
@@ -176,6 +184,32 @@ func ensureInstalled(ctx context.Context, cliVersion string, progress func(strin
 	}
 	progress("Dari Gateway " + version + " installed")
 	return true, nil
+}
+
+// cliPath is the running dari's own file.
+var cliPath = func() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(exe)
+}
+
+// catchUpToGateway updates this dari to the installed gateway's newer
+// version; this command goes on as it is, and the next one runs the update.
+// The copy inside Dari.app updates only with the app. A failed update leaves
+// both as they are.
+func catchUpToGateway(ctx context.Context, cliVersion, gatewayVersion string, progress func(string)) {
+	target, err := cliPath()
+	if err != nil || strings.Contains(target, ".app/Contents/") {
+		return
+	}
+	progress("Updating dari to v" + gatewayVersion + " to match Dari Gateway")
+	if _, err := selfupdate.Install(ctx, cliVersion, gatewayReleaseURL(gatewayVersion), "dari", target); err != nil {
+		progress("Could not update dari (" + err.Error() + "); run `dari update`")
+		return
+	}
+	progress("dari v" + gatewayVersion + " installed")
 }
 
 // HasDatabase reports whether this computer's gateway has stored anything,

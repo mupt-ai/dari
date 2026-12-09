@@ -52,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         manageWindow.onSignOut = { [weak self] in self?.unpair() }
         rebuildMenu()
         updates.start()
+        syncInstalledCLI()
         Task { @MainActor in
             await load()
             await keepGatewayHere()
@@ -164,6 +165,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard (try? await DariCLI.run(["link", "keep"])) != nil else { return }
         UserDefaults.standard.set(version, forKey: Self.keptVersionKey)
         await load()
+    }
+
+    /// Brings a `dari` installed outside the app up to the app's version, so
+    /// the two never install their own gateways over each other's. Only an
+    /// installed release copy: a translocated or downloaded one is temporary.
+    private func syncInstalledCLI() {
+        guard Updates.supported, let cli = Bundle.main.url(forResource: "dari", withExtension: nil) else { return }
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        Task.detached(priority: .utility) {
+            CLISync.update(bundled: cli, version: version, paths: DariCLI.installedPaths)
+        }
     }
 
     func menuWillOpen(_: NSMenu) { refresh() }

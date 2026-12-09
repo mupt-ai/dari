@@ -215,14 +215,18 @@ public enum DariCLI {
         public var errorDescription: String? { message }
     }
 
+    /// Where a `dari` installed on this Mac outside the app may be.
+    public static var installedPaths: [String] {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return ["/usr/local/bin/dari", "/opt/homebrew/bin/dari", home + "/.local/bin/dari"]
+    }
+
     /// The bundled binary, else one installed on this Mac (for `swift run`).
     static var executable: URL? {
         if let bundled = Bundle.main.url(forResource: "dari", withExtension: nil) {
             return bundled
         }
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        for path in ["/usr/local/bin/dari", "/opt/homebrew/bin/dari", home + "/.local/bin/dari"]
-        where FileManager.default.isExecutableFile(atPath: path) {
+        for path in installedPaths where FileManager.default.isExecutableFile(atPath: path) {
             return URL(fileURLWithPath: path)
         }
         return nil

@@ -66,6 +66,7 @@ describe("a computer on the relay", () => {
       account_email: "ada@example.com",
       unavailable_until: null,
       usage: [],
+      usage_observed_at: null,
       last_used_at: null,
     }]);
   });
@@ -90,6 +91,21 @@ describe("a computer on the relay", () => {
     await relay.until(() => relay.plans()?.[0]?.last_used_at !== null);
 
     expect(relay.plans()?.[0]?.last_used_at).toBe("2026-12-05T18:42:00.000Z");
+  });
+
+  test("reports a plan's usage with when it was read", async () => {
+    const { relay, subscriptions, plan } = computer();
+    await relay.until(() => relay.plans());
+
+    const observedAt = new Date();
+    const resetsAt = new Date(observedAt.getTime() + 3_600_000);
+    subscriptions.recordUsage(plan.id, { utilization: 0.4, resetsAt, windows: [{ minutes: 300, utilization: 0.4, resetsAt }] }, observedAt);
+    await relay.until(() => relay.plans()?.[0]?.usage_observed_at !== null);
+
+    expect(relay.plans()?.[0]).toMatchObject({
+      usage: [{ minutes: 300, utilization: 0.4, resets_at: resetsAt.toISOString() }],
+      usage_observed_at: observedAt.toISOString(),
+    });
   });
 
   test("reconnects with the same credential after the relay drops it, and stops when it is revoked", async () => {
@@ -144,6 +160,7 @@ describe("a computer on the relay", () => {
         account_email: "ada@example.com",
         unavailable_until: null,
         usage: [],
+        usage_observed_at: null,
         last_used_at: null,
       }],
       serving: { active: 0 },

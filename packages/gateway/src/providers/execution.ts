@@ -31,10 +31,12 @@ import type { RoutedProtocol } from "../runtime/routed_protocol.js";
 import { trackBackgroundTelemetry } from "../telemetry/background.js";
 import { gatewayPlatform, type SubscriptionHold } from "../platform/platform.js";
 import { HOSTED_DARI_PROVIDER } from "../platform/routing_contract.js";
+import { scrubSecretValues } from "../telemetry/scrub.js";
 import { reportRoutingUsage } from "../telemetry/usage.js";
 import {
   prepareProviderExecution,
   primeProviderStream,
+  providerSecrets,
   scrubProviderMessage,
   startProviderCompletion,
   startProviderStream,
@@ -58,7 +60,7 @@ import type { NextSubscription } from "../platform/platform.js";
 import { providerResponseCaptureFromError, type ProviderResponseCapture } from "./response_capture.js";
 import { createStreamFinalizer } from "./stream_finalization.js";
 import { failureWithDeviceOffline, failureWithHostedRefusal, hostedRefusalError } from "./hosted_refusal.js";
-import { readCodexModelLimitReset, readCodexUsage } from "./codex_usage.js";
+import { type CodexPlanReading, readCodexModelLimitReset, readCodexPlanAfterFailure, readCodexUsage } from "./codex_usage.js";
 import {
   detectSubscriptionUsageLimit,
   codexUsageLimitError,
@@ -70,6 +72,7 @@ import {
   subscriptionUsageLimitFromFailure,
   subscriptionSwitchedMessage,
   subscriptionUsageLimitMessage,
+  type SubscriptionUsage,
   type SubscriptionUsageLimit,
 } from "./subscription_limits.js";
 
@@ -826,9 +829,20 @@ async function providerFailedAttempt(
     captured: responseCapture?.last,
     failure: message,
   });
-  if (detected === null) {
-    const status = responseCapture?.last?.status;
-    if (execution.providerKeySource === "subscription") logUnclassifiedRefusal(execution, responseCapture);
+  const status = responseCapture?.last?.status;
+  // A ChatGPT plan's failure no rule recognized: its usage report says
+  // whether ChatGPT refuses the plan's sign-in or the plan is spent, and
+  // refreshes the usage shown for it either way.
+  const reading = detected === null ? await codexPlanAfterFailure(execution) : null;
+  if (reading?.signInRefused === true) {
+    return await signInRefusedAttempt(message, latencyMs, execution, status ?? reading.status);
+  }
+  const spent: SubscriptionUsageLimit | null = reading?.signInRefused === false && reading.spentUntil !== null
+    ? { oauthProvider: "openai_codex", resetsAt: reading.spentUntil, reason: "ChatGPT usage limit reached." }
+    : null;
+  const found = detected ?? spent;
+  if (found === null) {
+    if (execution.providerKeySource === "subscription") logUnclassifiedFailure(execution, message, responseCapture);
     // The customer's own key was refused: theirs to fix, not a gateway fault.
     const rejected = execution.providerKeySource === "user" && (status === 401 || status === 403);
     // A plan or saved key that is refused cannot serve; the model's next
@@ -849,10 +863,10 @@ async function providerFailedAttempt(
       ...(planRefused || rejected || keyLimited ? { failover: true as const } : {}),
     };
   }
-  const limit = servedByCodexBackend(execution) && detected.model === undefined
+  const limit = detected !== null && servedByCodexBackend(execution) && detected.model === undefined
       && execution.subscriptionUserId !== undefined
     ? await withCodexModelLimit(detected, execution)
-    : detected;
+    : found;
   // Retrying an exhausted plan cannot succeed. The platform learns about it
   // before this request returns so the next resolve already serves the
   // user's next subscription, or the model's API credential when the router
@@ -955,27 +969,86 @@ async function withCodexModelLimit(
   }
 }
 
-// A subscription refusal no rule recognizes may be a usage limit in a shape
-// not seen yet (a new per-model cap). Log what identifies one, never content.
-function logUnclassifiedRefusal(
+// A subscription failure no rule recognizes may be a usage limit in a shape
+// not seen yet (a new per-model cap), or a plan that stopped serving for
+// another reason. Log what identifies it, never content or tokens.
+function logUnclassifiedFailure(
   execution: ProviderExecution,
+  message: Record<string, unknown>,
   responseCapture: ProviderResponseCapture | undefined,
 ): void {
   const captured = responseCapture?.last;
-  if (captured === undefined || (captured.status !== 403 && captured.status !== 429)) return;
   // Claude Code's per-minute limit, a known transient refusal.
-  if (captured.headers.get("anthropic-ratelimit-unified-status")?.startsWith("allowed")) return;
+  if (captured?.headers.get("anthropic-ratelimit-unified-status")?.startsWith("allowed")) return;
   const headers: Record<string, string> = {};
-  captured.headers.forEach((value, name) => {
+  captured?.headers.forEach((value, name) => {
     if (/ratelimit|rate-limit|used-percent|reset|retry-after|limit-name/i.test(name)) headers[name] = value;
   });
-  console.warn("unclassified subscription refusal", JSON.stringify({
+  console.warn("unclassified subscription failure", JSON.stringify({
     provider: execution.provider,
     model: execution.model,
-    status: captured.status,
+    credential_id: execution.subscriptionCredentialId ?? null,
+    status: captured?.status ?? null,
     headers,
-    body: captured.bodyText.slice(0, 500),
+    // Scrubbed whole first, so no cut leaves part of a credential behind.
+    body: String(scrubSecretValues(captured?.bodyText ?? providerFailureMessage(message), providerSecrets(execution.auth))).slice(0, 500),
   }));
+}
+
+// How long a plan whose sign-in ChatGPT refused sits out before it is tried
+// again; signing in again lets it serve at its next try.
+const SIGN_IN_REFUSED_HOLD_MS = 10 * 60_000;
+
+// A ChatGPT plan's usage report after a call on it failed for a reason no
+// rule recognized; null for any other plan, or when not read.
+async function codexPlanAfterFailure(execution: ProviderExecution): Promise<CodexPlanReading | null> {
+  const credentialId = execution.subscriptionCredentialId;
+  if (!servedByCodexBackend(execution) || credentialId === undefined) return null;
+  const reading = await readCodexPlanAfterFailure({
+    credentialId,
+    accessToken: execution.apiKey,
+    baseUrl: execution.endpoint?.baseUrl ?? execution.config?.base_url ?? undefined,
+  });
+  if (reading?.signInRefused === false && reading.usage !== null) recordUsage(execution, Promise.resolve(reading.usage));
+  return reading;
+}
+
+// ChatGPT refused the plan's sign-in: it is held a while, so the user's next
+// plan of this kind serves this request and the ones after it, and logged so
+// the owner learns to sign in again.
+async function signInRefusedAttempt(
+  message: Record<string, unknown>,
+  latencyMs: number,
+  execution: ProviderExecution,
+  status: number,
+): Promise<ProviderAttemptFailure> {
+  console.warn("subscription sign-in refused", JSON.stringify({
+    provider: execution.provider,
+    model: execution.model,
+    credential_id: execution.subscriptionCredentialId ?? null,
+    status,
+  }));
+  const switched = execution.subscriptionUserId !== undefined
+    && await holdSubscription({
+      userId: execution.subscriptionUserId,
+      credentialId: execution.subscriptionCredentialId,
+      limit: {
+        oauthProvider: "openai_codex",
+        resetsAt: new Date(Date.now() + SIGN_IN_REFUSED_HOLD_MS),
+        reason: "ChatGPT refused this plan's sign-in. Sign in to it again.",
+      },
+      sources: execution.subscriptionSources ?? [],
+      resetMinHours: execution.subscriptionResetMinHours ?? DEFAULT_RESET_MIN_HOURS,
+      ...(execution.subscriptionLinkGrantId ? { linkGrantId: execution.subscriptionLinkGrantId } : {}),
+    });
+  const nextSubscription = switched ? await nextSubscriptionFor(execution) : undefined;
+  return {
+    kind: "provider_failed",
+    message: failureWithStatus(message, status),
+    latencyMs,
+    retryable: false,
+    ...(nextSubscription === undefined ? { failover: true as const } : { nextSubscription }),
+  };
 }
 
 function isPromptPolicyRejection(message: Record<string, unknown>): boolean {
@@ -1026,13 +1099,13 @@ function noteSubscriptionUsage(
   execution: ProviderExecution,
   responseCapture: ProviderResponseCapture | undefined,
 ): void {
-  const platform = gatewayPlatform();
-  const userId = execution.subscriptionUserId;
   const credentialId = execution.subscriptionCredentialId;
-  if (platform.recordSubscriptionUsage === undefined || userId === undefined || credentialId === undefined) {
+  if (
+    gatewayPlatform().recordSubscriptionUsage === undefined
+    || execution.subscriptionUserId === undefined || credentialId === undefined
+  ) {
     return;
   }
-  const record = platform.recordSubscriptionUsage.bind(platform);
   const headers = responseCapture?.succeeded;
   const fromHeaders = headers === undefined
     ? null
@@ -1051,12 +1124,18 @@ function noteSubscriptionUsage(
       : oauthProvider === "meta_muse" && responseCapture !== undefined
         ? responseCapture.streamedSubscriptionUsage.then((snapshot) => museSubscriptionUsage(snapshot, new Date()))
         : Promise.resolve(null);
+  recordUsage(execution, usage);
+}
+
+// Record a plan's reported usage without waiting; never fails the request.
+function recordUsage(execution: ProviderExecution, usage: Promise<SubscriptionUsage | null>): void {
+  const platform = gatewayPlatform();
+  const userId = execution.subscriptionUserId;
+  const credentialId = execution.subscriptionCredentialId;
+  if (platform.recordSubscriptionUsage === undefined || userId === undefined || credentialId === undefined) return;
+  const record = platform.recordSubscriptionUsage.bind(platform);
   usage
-    .then((reported) => reported === null ? undefined : record({
-      userId,
-      credentialId,
-      usage: reported,
-    }))
+    .then((reported) => reported === null ? undefined : record({ userId, credentialId, usage: reported }))
     .catch((error: unknown) => {
       console.error("subscription usage record failed", error);
       captureOperationalError(error, { code: "subscription_usage_record_failed" });

@@ -492,6 +492,21 @@ func TestSubscriptionDetailsShowEachWindowAsTheAPINamesIt(t *testing.T) {
 	}
 }
 
+func TestSubscriptionDetailsSayWhenAStaleReadingWasRead(t *testing.T) {
+	week := time.Now().Add(96 * time.Hour)
+	windows := []subscriptionUsageWindow{{Label: "Weekly", Minutes: 10080, Utilization: 0.92, ResetsAt: week.Format(time.RFC3339)}}
+	observed := time.Now().Add(-2 * time.Hour)
+	stale := observed.Format(time.RFC3339Nano)
+	got := subscriptionDetails(subscriptionCredential{Usage: &subscriptionUsage{Windows: windows, ObservedAt: &stale}})
+	if want := []string{"Weekly · 92% used · Resets " + usageResetTime(week), "Usage as of " + usageResetTime(observed)}; !slices.Equal(got, want) {
+		t.Fatalf("stale details = %q, want %q", got, want)
+	}
+	fresh := time.Now().Add(-time.Minute).Format(time.RFC3339Nano)
+	if got := subscriptionDetails(subscriptionCredential{Usage: &subscriptionUsage{Windows: windows, ObservedAt: &fresh}}); len(got) != 1 {
+		t.Fatalf("fresh details = %q, want only the window", got)
+	}
+}
+
 // With no one to press Enter, as when an agent runs the command, connecting
 // waits for the approval by itself.
 func TestDeviceCodeSubscriptionWaitsForApprovalWithoutATerminal(t *testing.T) {

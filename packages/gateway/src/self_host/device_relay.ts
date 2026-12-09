@@ -82,6 +82,8 @@ type DevicePlan = {
   account_email: string | null;
   unavailable_until: string | null;
   usage: Array<{ model_family?: string; minutes: number; utilization: number; resets_at: string }>;
+  // When `usage` was read; null when it is empty.
+  usage_observed_at: string | null;
   // To the minute, so serving does not change the frame on every request.
   last_used_at: string | null;
 };
@@ -420,6 +422,7 @@ function devicePlan(credential: SubscriptionCredential): DevicePlan {
       utilization: window.utilization,
       resets_at: window.resetsAt.toISOString(),
     })),
+    usage_observed_at: windows.length === 0 ? null : credential.usage?.observedAt.toISOString() ?? null,
     last_used_at: credential.lastUsedAt === null
       ? null
       : new Date(Math.floor(credential.lastUsedAt.getTime() / 60_000) * 60_000).toISOString(),

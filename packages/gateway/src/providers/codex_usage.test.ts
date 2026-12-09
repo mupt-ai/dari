@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { codexModelLimitResetFromReport, codexUsageFromReport, readCodexUsage } from "./codex_usage.js";
+import { codexModelLimitResetFromReport, codexUsageFromReport, readCodexPlanAfterFailure, readCodexUsage } from "./codex_usage.js";
 
 const NOW = new Date("2026-11-10T12:00:00Z");
 const NOW_SECONDS = NOW.getTime() / 1000;
@@ -65,4 +65,37 @@ test("a spent additional limit with room on the plan is a per-model limit until 
   // Nothing spent anywhere cannot say which model.
   expect(codexModelLimitResetFromReport({ rate_limit: plan, additional_rate_limits: [] }, NOW)).toBeNull();
   expect(codexModelLimitResetFromReport({}, NOW)).toBeNull();
+});
+
+test("after a failure, the usage report tells a refused sign-in, a spent plan, and a plan with room apart", async () => {
+  const answer = (response: Response) => (async () => response) as unknown as typeof globalThis.fetch;
+  const read = (credentialId: string, response: Response) =>
+    readCodexPlanAfterFailure({ credentialId, accessToken: "token", now: NOW.getTime(), fetch: answer(response) });
+
+  expect(await read("cred_after_401", new Response("", { status: 401 }))).toEqual({ signInRefused: true, status: 401 });
+  expect(await read("cred_after_403", new Response("", { status: 403 }))).toEqual({ signInRefused: true, status: 403 });
+  // Any other failed read says nothing.
+  expect(await read("cred_after_500", new Response("", { status: 500 }))).toBeNull();
+  expect(await read("cred_after_spent", Response.json({
+    rate_limit: {
+      allowed: false,
+      limit_reached: true,
+      primary_window: { used_percent: 40, reset_at: NOW_SECONDS + 3600 },
+      secondary_window: { used_percent: 100, reset_at: NOW_SECONDS + 86_400 },
+    },
+  }))).toMatchObject({ signInRefused: false, spentUntil: new Date((NOW_SECONDS + 86_400) * 1000) });
+  expect(await read("cred_after_room", Response.json({
+    rate_limit: { primary_window: { used_percent: 40, reset_at: NOW_SECONDS + 3600, limit_window_seconds: 18_000 } },
+  }))).toEqual({
+    signInRefused: false,
+    spentUntil: null,
+    usage: {
+      utilization: 0.4,
+      resetsAt: new Date((NOW_SECONDS + 3600) * 1000),
+      windows: [{ minutes: 300, utilization: 0.4, resetsAt: new Date((NOW_SECONDS + 3600) * 1000) }],
+    },
+  });
+  // At most once a minute per subscription, shared with the read after a served call.
+  expect(await read("cred_after_room", new Response("", { status: 401 }))).toBeNull();
+  expect(await readCodexUsage({ credentialId: "cred_after_room", accessToken: "token", now: NOW.getTime() + 1000, fetch: answer(Response.json({})) })).toBeNull();
 });

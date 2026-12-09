@@ -300,7 +300,7 @@ describe("managing", () => {
     ]);
   });
 
-  test("usage names every window and shows a held plan's window full", async () => {
+  test("usage names every window, when it was read, and shows a held plan's window full", async () => {
     const g = gateway([claudeToken("one@example.com")]);
     await connectClaude(g);
     const id = g.store.list()[0]!.id;
@@ -318,6 +318,8 @@ describe("managing", () => {
     const windows = async () => (await g.call("GET", ""))!.body.credentials[0].usage.windows
       .map((window: any) => [window.label, window.utilization]);
     expect(await windows()).toEqual([["5 Hour", 0.4], ["Weekly", 0.01], ["Claude Fable Weekly", 0.02]]);
+    // And says when it was read, so a stale reading shows as one.
+    expect((await g.call("GET", ""))!.body.credentials[0].usage.observed_at).toBe(now.toISOString());
 
     // The plan's hold fills its weekly window, never the Fable one.
     g.store.markUnavailable(id, week, "usage_limit", now);

@@ -214,8 +214,9 @@ export function subscriptionOAuthProviderFor(
  * xAI, Kimi, and Vercel Token Pass document no usage-limit signature for their
  * plans, so any 429 on one holds it until the reset it gives, if any. OpenCode
  * Go names its refusal
- * `GoUsageLimitError`. The Codex WebSocket
- * transport bypasses fetch, so its usage-limit error only survives as message
+ * `GoUsageLimitError`. Over Codex's WebSocket the backend refuses with an
+ * error event carrying the status and headers, captured as a response
+ * (response_capture.ts); a refusal without them survives only as message
  * text and is matched there without a reset time.
  */
 export function detectSubscriptionUsageLimit(args: {

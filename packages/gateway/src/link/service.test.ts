@@ -21,6 +21,7 @@ const plan = (id: string, provider: string, apiKeyProvider?: string): LinkSubscr
   accountEmail: null,
   unavailableUntil: null,
   usage: [],
+  usageObservedAt: null,
   lastUsedAt: null,
 });
 

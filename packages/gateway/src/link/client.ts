@@ -78,6 +78,9 @@ export type LinkPlan = {
   unavailable_until: string | null;
   // Quota windows the plan last reported, shortest first; empty when unknown.
   usage: Array<{ window_minutes: number; utilization: number; resets_at: string; model_family?: "fable" }>;
+  // When `usage` was read; null when it is empty. A plan that stops serving
+  // can keep an old reading.
+  usage_observed_at: string | null;
   // Whether a request it serves would be served now. When `unavailable`,
   // `reason` is the error code such a request gets: `subscription_exhausted`
   // (at its own usage limit), `grant_budget_exhausted` (at the limit the user

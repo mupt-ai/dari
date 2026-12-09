@@ -822,6 +822,10 @@ func subscriptionName(subscription subscriptionCredential) string {
 
 const usageLimitReached = "Limit reached"
 
+// usageStaleAfter is how old a usage reading is before it says when it was
+// read, as Dari Link's pages and the menu bar app show it.
+const usageStaleAfter = 15 * time.Minute
+
 // subscriptionDetails is one line each for how much of each quota window is
 // used, as the API names and shows it, each model at its own limit, and the
 // plan's renewal, when the provider reports them. A window at its limit says
@@ -839,6 +843,11 @@ func subscriptionDetails(subscription subscriptionCredential) []string {
 				usage = usageLimitReached
 			}
 			details = append(details, window.Label+" · "+usage+" · Resets "+usageResetTime(resets))
+		}
+		if at := subscription.Usage.ObservedAt; at != nil && len(details) > 0 {
+			if observed, err := time.Parse(time.RFC3339Nano, *at); err == nil && time.Since(observed) > usageStaleAfter {
+				details = append(details, "Usage as of "+usageResetTime(observed))
+			}
 		}
 	}
 	for _, hold := range activeModelHolds(subscription, time.Now()) {

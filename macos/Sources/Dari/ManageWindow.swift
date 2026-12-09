@@ -208,12 +208,14 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         fit()
     }
 
-    /// A plan as Link lists it: its mark and kind, its account and when it
-    /// last served, its most-used quota window now, and Remove.
+    /// A plan as Link lists it: its mark and kind, its account, when it last
+    /// served, and when a stale usage reading was read, its most-used quota
+    /// window now, and Remove.
     private func planRow(_ plan: LinkStatus.Plan, now: Date) -> NSView {
         let logo = PlanLogo.image(plan.provider, size: 20)
         let held = plan.heldUntil(now: now)
         let used = plan.lastUsed.map { "Used " + Self.since($0, now: now) }
+        let read = plan.staleUsageReadAt(now: now).map { "Usage as of " + Self.time($0, now: now) }
         var trailing: [NSView] = []
         if let window = plan.currentWindow(now: now) {
             let label = Text.label(window.label, size: 12, weight: .regular, color: Theme.faint)
@@ -239,7 +241,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
             icon: rowIcon(logo: logo, label: plan.providerName),
             title: plan.providerName,
             badges: held == nil ? [] : [Badge("At Limit", .warning)],
-            detail: [plan.detail, used].compactMap { $0 }.joined(separator: " · "),
+            detail: [plan.detail, used, read].compactMap { $0 }.joined(separator: " · "),
             trailing: trailing
         )
     }

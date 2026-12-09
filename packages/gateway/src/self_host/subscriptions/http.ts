@@ -292,6 +292,8 @@ function usageBody(credential: SubscriptionCredential, now: Date) {
   return {
     utilization: usage?.utilization ?? 1,
     resets_at: (usage?.resetsAt ?? windows[0]!.resetsAt).toISOString(),
+    // When the plan's usage was last read; null for a hold with no reading.
+    observed_at: usage === null ? null : credential.usage?.observedAt.toISOString() ?? null,
     windows: windows.map((window) => ({
       label: usageWindowLabel(window),
       ...(window.modelFamily === undefined ? {} : { model_family: window.modelFamily }),

@@ -294,6 +294,8 @@ type subscriptionUsage struct {
 	Utilization float64                   `json:"utilization"`
 	ResetsAt    string                    `json:"resets_at"`
 	Windows     []subscriptionUsageWindow `json:"windows"`
+	// ObservedAt is when the usage was read; nil when the server does not say.
+	ObservedAt *string `json:"observed_at"`
 }
 
 // subscriptionReset is a banked limit reset of a ChatGPT or Claude Code plan.

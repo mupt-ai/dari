@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 
-import type { ProviderCredentialRequest, RequestRecord, SubscriptionHold } from "../platform/platform.js";
+import type { ProviderCredentialRequest, RequestRecord, SubscriptionHold, SubscriptionUsageReport } from "../platform/platform.js";
 import { createPrioritySelectorBackend } from "../strategies/priority_selector.js";
 import { testPlatform } from "../test_support/platform.js";
 import type { ProviderCredential, ResolvedRouter } from "../types.js";
@@ -15,10 +15,25 @@ const calls: ProviderCall[] = [];
 const upstream: Array<{ headers: Headers; body: Record<string, unknown> }> = [];
 const records: RequestRecord[] = [];
 const holds: SubscriptionHold[] = [];
+const usageReports: SubscriptionUsageReport[] = [];
 const credentialRequests: ProviderCredentialRequest[] = [];
 const resolvedRouterIds: string[] = [];
 const resolvedHarnesses: unknown[] = [];
 const realFetch = globalThis.fetch;
+const realWebSocket = globalThis.WebSocket;
+
+// Pi tries Codex's WebSocket first and falls back to the HTTP stream these
+// tests stub. A socket that refuses at once keeps them off the network, where
+// a slow handshake timed tests out.
+class RefusingWebSocket extends EventTarget {
+  readyState = 3;
+  constructor() {
+    super();
+    setTimeout(() => this.dispatchEvent(Object.assign(new Event("error"), { message: "WebSocket refused in tests" })), 0);
+  }
+  close() {}
+  send() {}
+}
 let supplied: Record<string, ProviderCredential> = {};
 let handler: (request: Request) => Promise<Response>;
 let router: ResolvedRouter;
@@ -34,6 +49,7 @@ const CODEX_TOKEN = [
 ].join(".");
 
 beforeAll(() => {
+  globalThis.WebSocket = RefusingWebSocket as unknown as typeof WebSocket;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
     const body = await jsonBody(request);
@@ -67,6 +83,9 @@ beforeAll(() => {
         holds.push(hold);
         return false;
       },
+      async recordSubscriptionUsage(report) {
+        usageReports.push(report);
+      },
       recordRequest: (record) => {
         records.push(record);
       },
@@ -77,6 +96,7 @@ beforeAll(() => {
 
 afterAll(() => {
   globalThis.fetch = realFetch;
+  globalThis.WebSocket = realWebSocket;
 });
 
 beforeEach(() => {
@@ -84,6 +104,7 @@ beforeEach(() => {
   upstream.length = 0;
   records.length = 0;
   holds.length = 0;
+  usageReports.length = 0;
   credentialRequests.length = 0;
   resolvedRouterIds.length = 0;
   resolvedHarnesses.length = 0;
@@ -367,6 +388,83 @@ test("a held plan carries its model's sources and the router's reset threshold",
     // A model with no list never spends a reset.
     ["plan_1", [], 24],
   ]);
+});
+
+// A ChatGPT plan whose call fails as `failed` answers, with its usage report
+// (the Codex CLI's /status) answering `report`; the warnings logged.
+async function failingChatGPTPlan(credentialId: string, failed: Response, report: Response) {
+  supplied = { [GPT]: { apiKey: CODEX_TOKEN, subscription: "openai_codex", credentialId } };
+  router = strictRouter({ attributed_user_id: "user_1" });
+  const recording = globalThis.fetch;
+  const realWarn = console.warn;
+  const warnings: string[] = [];
+  console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(" ")); };
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input instanceof Request ? input.url : input);
+    calls.push({ url, authorization: null, apiKey: null, model: null });
+    return (url.endsWith("/wham/usage") ? report : failed).clone();
+  }) as typeof fetch;
+  try {
+    const response = await chat(GPT);
+    expect(response.status).toBeGreaterThanOrEqual(400);
+    await response.text();
+  } finally {
+    globalThis.fetch = recording;
+    console.warn = realWarn;
+  }
+  return { warnings, usageReads: calls.filter((call) => call.url.endsWith("/wham/usage")).length };
+}
+
+const SECONDS = () => Math.floor(Date.now() / 1000);
+
+test("a ChatGPT plan whose sign-in ChatGPT refuses is held a while and logged, not left serving", async () => {
+  const before = Date.now();
+  const { warnings } = await failingChatGPTPlan(
+    "plan_refused",
+    Response.json({ error: { code: "token_invalidated", message: "Your authentication token has been invalidated." } }, { status: 401 }),
+    new Response("", { status: 401 }),
+  );
+  expect(holds).toHaveLength(1);
+  expect(holds[0]!.credentialId).toBe("plan_refused");
+  expect(holds[0]!.limit.reason).toBe("ChatGPT refused this plan's sign-in. Sign in to it again.");
+  expect(holds[0]!.limit.resetsAt.getTime() - before).toBeGreaterThan(5 * 60_000);
+  expect(holds[0]!.limit.resetsAt.getTime() - before).toBeLessThanOrEqual(11 * 60_000);
+  const logged = warnings.find((line) => line.startsWith("subscription sign-in refused"));
+  expect(logged).toContain('"credential_id":"plan_refused"');
+  expect(logged).toContain('"status":401');
+  expect(logged).not.toContain(CODEX_TOKEN);
+});
+
+test("a ChatGPT plan failing for a reason no rule knows is held until its reset when its report says it is spent", async () => {
+  const reset = SECONDS() + 86_400;
+  await failingChatGPTPlan(
+    "plan_spent",
+    Response.json({ error: { message: "Something went wrong." } }, { status: 500 }),
+    Response.json({ rate_limit: { allowed: false, limit_reached: true, secondary_window: { used_percent: 100, reset_at: reset } } }),
+  );
+  expect(holds.map((hold) => [hold.credentialId, hold.limit.reason, hold.limit.resetsAt.getTime()])).toEqual([
+    ["plan_spent", "ChatGPT usage limit reached.", reset * 1000],
+  ]);
+});
+
+test("a ChatGPT plan failing for a reason no rule knows records its fresh usage and logs the failure", async () => {
+  const reset = SECONDS() + 3600;
+  const { warnings, usageReads } = await failingChatGPTPlan(
+    "plan_room",
+    // A provider that echoes the token back: the log never carries it.
+    Response.json({ error: { message: `Something went wrong for ${CODEX_TOKEN}.` } }, { status: 500 }),
+    Response.json({ rate_limit: { primary_window: { used_percent: 40, reset_at: reset, limit_window_seconds: 18_000 } } }),
+  );
+  expect(holds).toEqual([]);
+  // Read once, though the call was tried twice: at most once a minute.
+  expect(usageReads).toBe(1);
+  await waitFor(() => usageReports.length === 1);
+  expect(usageReports[0]).toMatchObject({ userId: "user_1", credentialId: "plan_room", usage: { utilization: 0.4 } });
+  const logged = warnings.find((line) => line.startsWith("unclassified subscription failure"));
+  expect(logged).toContain('"provider":"openai-codex"');
+  expect(logged).toContain('"status":500');
+  expect(logged).toContain("Something went wrong for");
+  expect(logged).not.toContain(CODEX_TOKEN);
 });
 
 // The OpenAI config a fallback serves GPT with.

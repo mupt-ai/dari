@@ -533,6 +533,9 @@ export type LinkSubscription = {
   unavailableUntil: string | null;
   // Quota windows the plan last reported, shortest first; empty when unknown.
   usage: LinkUsageWindow[];
+  // When those windows were read, so a stale reading shows as one; null when
+  // there are none.
+  usageObservedAt: string | null;
   // When it last served a request, to the minute; null when it never has.
   lastUsedAt: string | null;
   // Set for a plan that lives on one of the user's computers: served only

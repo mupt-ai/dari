@@ -153,6 +153,7 @@ export async function completeInteractionModel(args: {
   timeoutMs?: number;
   signal?: AbortSignal;
   fetch?: ProviderFetch;
+  onProviderEvent?: (event: unknown) => void;
 }): Promise<ProviderCompletion> {
   const model = modelAtEndpoint(buildModel(pi, args.model, args.pricing, args.config), args.endpoint);
   const source = providerIdentityFromModel(model);
@@ -179,6 +180,8 @@ export async function completeInteractionModel(args: {
     args.signal,
     searchCount?.fetch ?? webSearch?.fetch ?? safeguards?.fetch ?? costTap?.fetch ?? args.fetch,
   );
+  // Only Codex refuses over a WebSocket, outside fetch.
+  if (args.onProviderEvent !== undefined && model.api === "openai-codex-responses") options.onProviderStreamEvent = args.onProviderEvent;
   const usageContext = subscriptionUsageContext(args.model, model, source);
   const message = options.emitProviderEvents === true
     ? await completeProviderEventStream(pi.streamSimple(model, context, options))
@@ -257,6 +260,7 @@ export async function streamInteractionModel(args: {
   selectedReasoningEffort?: ReasoningEffort;
   signal?: AbortSignal;
   fetch?: ProviderFetch;
+  onProviderEvent?: (event: unknown) => void;
 }): Promise<ProviderEventStream> {
   const model = modelAtEndpoint(buildModel(pi, args.model, args.pricing, args.config), args.endpoint);
   const source = providerIdentityFromModel(model);
@@ -270,22 +274,21 @@ export async function streamInteractionModel(args: {
   const searchCount = chargesWebSearch(args.request)
     ? webSearchCountTap(webSearch?.fetch ?? safeguards?.fetch ?? costTap?.fetch ?? args.fetch)
     : undefined;
-  const events = pi.streamSimple(
+  const options = buildOptions(
+    args.request,
+    args.auth ?? args.apiKey,
+    args.model,
     model,
-    buildContext(args.request, source),
-    buildOptions(
-      args.request,
-      args.auth ?? args.apiKey,
-      args.model,
-      model,
-      pi,
-      args.sessionId,
-      args.selectedReasoningEffort,
-      undefined,
-      args.signal,
-      searchCount?.fetch ?? webSearch?.fetch ?? safeguards?.fetch ?? costTap?.fetch ?? args.fetch,
-    )
+    pi,
+    args.sessionId,
+    args.selectedReasoningEffort,
+    undefined,
+    args.signal,
+    searchCount?.fetch ?? webSearch?.fetch ?? safeguards?.fetch ?? costTap?.fetch ?? args.fetch,
   );
+  // Only Codex refuses over a WebSocket, outside fetch.
+  if (args.onProviderEvent !== undefined && model.api === "openai-codex-responses") options.onProviderStreamEvent = args.onProviderEvent;
+  const events = pi.streamSimple(model, buildContext(args.request, source), options);
   const withSafeguardResults = safeguards ? eventsWithSafeguardResults(events, safeguards) : events;
   const withWebSearchResults = webSearch
     ? eventsWithWebSearchResults(withSafeguardResults, webSearch)

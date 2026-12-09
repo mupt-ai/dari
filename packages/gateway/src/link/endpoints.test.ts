@@ -43,7 +43,7 @@ test("a gateway without Dari Link answers 404", async () => {
 
 // The plans listing says where each plan lives and how much of it is used, for
 // a page that shows the user's plans across their computers.
-test("the plans listing gives each plan's computer and quota windows", async () => {
+test("the plans listing gives each plan's computer, quota windows, and when they were read", async () => {
   const link = {
     plans: async () => [{
       id: "cred_1",
@@ -53,6 +53,7 @@ test("the plans listing gives each plan's computer and quota windows", async () 
       accountEmail: "me@example.test",
       unavailableUntil: null,
       usage: [{ minutes: 300, utilization: 0.58, resetsAt: "2026-12-05T00:00:00.000Z" }],
+      usageObservedAt: "2026-12-04T21:00:00.000Z",
       lastUsedAt: "2026-12-04T23:10:00.000Z",
       device: { id: "dev_1", name: "Work Mac", online: true },
     }],
@@ -69,6 +70,8 @@ test("the plans listing gives each plan's computer and quota windows", async () 
     device: { id: "dev_1", name: "Work Mac", online: true },
     unavailable_until: null,
     usage: [{ window_minutes: 300, utilization: 0.58, resets_at: "2026-12-05T00:00:00.000Z" }],
+    // When the windows were read, so an app can show a stale reading as one.
+    usage_observed_at: "2026-12-04T21:00:00.000Z",
     last_used_at: "2026-12-04T23:10:00.000Z",
   });
   expect(key_providers).toEqual([{ id: "openrouter", name: "OpenRouter" }]);

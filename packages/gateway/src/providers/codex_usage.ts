@@ -16,6 +16,15 @@ const ACCOUNT_CLAIM = "https://api.openai.com/auth";
 
 const readAt = new Map<string, number>();
 
+// Whether the subscription's report may be read now; a read is then due again
+// only a minute later.
+function readDue(credentialId: string, now: number): boolean {
+  const last = readAt.get(credentialId);
+  if (last !== undefined && now - last < CODEX_USAGE_INTERVAL_MS) return false;
+  readAt.set(credentialId, now);
+  return true;
+}
+
 export async function readCodexUsage(args: {
   credentialId: string;
   accessToken: string;
@@ -24,10 +33,54 @@ export async function readCodexUsage(args: {
   fetch?: typeof fetch;
 }): Promise<SubscriptionUsage | null> {
   const now = args.now ?? Date.now();
-  const last = readAt.get(args.credentialId);
-  if (last !== undefined && now - last < CODEX_USAGE_INTERVAL_MS) return null;
-  readAt.set(args.credentialId, now);
+  if (!readDue(args.credentialId, now)) return null;
   return codexUsageFromReport(await fetchCodexUsageReport(args), new Date(now));
+}
+
+/** What a ChatGPT plan's usage report says after a call on it failed. */
+export type CodexPlanReading =
+  // ChatGPT refused the plan's sign-in (401 or 403): it serves nothing until
+  // signed in again.
+  | { signInRefused: true; status: number }
+  // Its windows, and when the plan's own limit is spent, when it resets.
+  | { signInRefused: false; usage: SubscriptionUsage | null; spentUntil: Date | null };
+
+/**
+ * After a call on a ChatGPT plan failed for a reason no rule recognized, the
+ * plan's usage report says whether its sign-in is refused or the plan is
+ * spent. Read at most once a minute per subscription, shared with
+ * `readCodexUsage`; null within that minute or when the report cannot be read.
+ */
+export async function readCodexPlanAfterFailure(args: {
+  credentialId: string;
+  accessToken: string;
+  baseUrl?: string;
+  now?: number;
+  fetch?: typeof fetch;
+}): Promise<CodexPlanReading | null> {
+  const now = args.now ?? Date.now();
+  if (!readDue(args.credentialId, now)) return null;
+  let report: unknown;
+  try {
+    report = await fetchCodexUsageReport(args);
+  } catch (error) {
+    if (error instanceof CodexUsageReportError && (error.status === 401 || error.status === 403)) {
+      return { signInRefused: true, status: error.status };
+    }
+    console.error("codex usage report after a failure failed", error instanceof Error ? error.message : error);
+    return null;
+  }
+  return {
+    signInRefused: false,
+    usage: codexUsageFromReport(report, new Date(now)),
+    spentUntil: codexPlanLimitResetFromReport(report, new Date(now)),
+  };
+}
+
+/** When the plan's own limit (`rate_limit`) is spent, its latest spent window's reset; else null. */
+export function codexPlanLimitResetFromReport(report: unknown, now: Date): Date | null {
+  if (!isRecord(report) || !limitSpent(report.rate_limit)) return null;
+  return spentReset([report.rate_limit], now);
 }
 
 /**
@@ -51,7 +104,13 @@ export function codexModelLimitResetFromReport(report: unknown, now: Date): Date
     .map((limit) => isRecord(limit) ? limit.rate_limit : undefined)
     .filter(limitSpent);
   if (spent.length === 0) return null;
-  const resets = spent.flatMap((limit) => limitWindows(limit))
+  return spentReset(spent, now);
+}
+
+// The latest future reset among the spent limits' full windows; the default
+// hold when none names one.
+function spentReset(limits: unknown[], now: Date): Date {
+  const resets = limits.flatMap((limit) => limitWindows(limit))
     .filter((window) => window.used >= 100 && window.resetAt !== null && window.resetAt > now)
     .map((window) => window.resetAt!.getTime());
   return new Date(resets.length > 0 ? Math.max(...resets) : now.getTime() + DEFAULT_USAGE_LIMIT_WINDOW_MS);
@@ -93,8 +152,14 @@ export async function fetchCodexUsageReport(args: {
       signal: AbortSignal.timeout(CODEX_USAGE_TIMEOUT_MS),
     },
   );
-  if (!response.ok) throw new Error(`Codex usage report failed with status ${response.status}.`);
+  if (!response.ok) throw new CodexUsageReportError(response.status);
   return await response.json();
+}
+
+export class CodexUsageReportError extends Error {
+  constructor(readonly status: number) {
+    super(`Codex usage report failed with status ${status}.`);
+  }
 }
 
 /** Every Codex window with a future reset, or null when the report has none. */

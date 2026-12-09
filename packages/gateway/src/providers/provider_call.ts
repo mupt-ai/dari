@@ -227,6 +227,7 @@ export function startProviderCompletion(args: {
         execution: args.execution,
         signal: customerAbort.signal,
         fetch: responseCapture?.fetch,
+        onProviderEvent: responseCapture?.providerEvent,
       });
   void promise.then(
     () => customerAbort.dispose(),
@@ -276,6 +277,7 @@ export async function startProviderStream(args: {
       endpoint: args.execution.endpoint,
       signal: customerAbort.signal,
       fetch: responseCapture?.fetch,
+      onProviderEvent: responseCapture?.providerEvent,
     });
     return {
       providerStream: {
@@ -357,6 +359,7 @@ async function completeProvider(args: {
   execution: ProviderCallConfig;
   signal?: AbortSignal;
   fetch?: ProviderFetch;
+  onProviderEvent?: (event: unknown) => void;
 }): Promise<CompletedProviderCall> {
   const providerStartedAt = new Date();
   const completion = await completeInteractionModel({
@@ -371,6 +374,7 @@ async function completeProvider(args: {
     endpoint: args.execution.endpoint,
     signal: args.signal,
     fetch: args.fetch,
+    onProviderEvent: args.onProviderEvent,
   });
   return {
     ...completion,
@@ -453,7 +457,7 @@ async function closeAsyncIterator(
   }
 }
 
-function providerSecrets(auth: ProviderAuth): string[] {
+export function providerSecrets(auth: ProviderAuth): string[] {
   if (auth.type === "bearer") return [auth.apiKey];
   if (auth.type === "aws_assume_role") return awsRoleCredentials.secrets(auth);
   return [

@@ -13,6 +13,8 @@ export type ProviderFetch = (input: string | URL | Request, init?: RequestInit) 
 
 export type ProviderResponseCapture = {
   fetch: ProviderFetch;
+  // Sees each raw provider stream event, for refusals sent as an event.
+  providerEvent: (event: unknown) => void;
   last: CapturedProviderResponse | undefined;
   // Headers of the last successful provider response, which carry a
   // subscription's remaining usage.
@@ -47,6 +49,12 @@ export function createProviderResponseCapture(
     succeeded: undefined,
     streamedSubscriptionUsage: Promise.resolve(null),
     deviceOffline: undefined,
+    // A refused HTTP response, with its headers, is the better record.
+    providerEvent: (event) => {
+      if (capture.last !== undefined) return;
+      const refusal = refusalEvent(event);
+      if (refusal !== undefined) capture.last = refusal;
+    },
     fetch: async (input, init) => {
       // A call to a plan on the user's computer goes through the Link relay.
       const response = options.watchDeviceOffline === true && canSendAgain(input, init)
@@ -77,6 +85,27 @@ export function createProviderResponseCapture(
     },
   };
   return capture;
+}
+
+/**
+ * Codex calls run over a WebSocket, outside fetch. There the ChatGPT backend
+ * refuses a call with an `error` event carrying the HTTP status (`status`, or
+ * `status_code`) and headers it would have answered with, read here as that
+ * response; any other event is undefined.
+ */
+function refusalEvent(event: unknown): CapturedProviderResponse | undefined {
+  if (!isRecord(event) || event.type !== "error") return undefined;
+  const status = typeof event.status === "number" ? event.status : event.status_code;
+  if (typeof status !== "number" || !Number.isInteger(status) || status < 400) return undefined;
+  const headers = new Headers();
+  if (isRecord(event.headers)) {
+    for (const [name, value] of Object.entries(event.headers)) {
+      if (typeof value === "string" || typeof value === "number") headers.set(name, String(value));
+    }
+  }
+  // The headers are kept as headers, not repeated in the body.
+  const { headers: _headers, ...body } = event;
+  return { status, headers, bodyText: JSON.stringify(body).slice(0, CAPTURED_BODY_MAX_BYTES) };
 }
 
 // A request whose body can be sent a second time: not a stream already read.

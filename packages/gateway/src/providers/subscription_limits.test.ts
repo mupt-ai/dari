@@ -528,6 +528,38 @@ test("the response capture remembers rejected responses and leaves the body read
   }
 });
 
+test("a ChatGPT refusal sent as a WebSocket error event is read as the response it stands for", () => {
+  const capture = createProviderResponseCapture();
+  // Events that are not a refusal with a status leave nothing.
+  capture.providerEvent({ type: "response.created" });
+  capture.providerEvent({ type: "error", error: { code: "server_error" } });
+  expect(capture.last).toBeUndefined();
+  capture.providerEvent({
+    type: "error",
+    status_code: 429,
+    error: { type: "usage_limit_reached", code: "usage_limit_reached", resets_at: RESET_SECONDS, plan_type: "plus" },
+    headers: { "x-codex-primary-used-percent": 100, "retry-after": "60" },
+  });
+  expect(capture.last?.status).toBe(429);
+  expect(capture.last?.headers.get("x-codex-primary-used-percent")).toBe("100");
+  expect(detectSubscriptionUsageLimit({
+    provider: "openai-codex",
+    keySource: "subscription",
+    model: "openai/gpt-5.5",
+    captured: capture.last,
+    failure: { stopReason: "error", errorMessage: "Codex error: You've hit your usage limit." },
+    now: NOW,
+  })).toEqual({
+    oauthProvider: "openai_codex",
+    resetsAt: new Date(RESET_SECONDS * 1000),
+    reason: "ChatGPT usage limit reached (plus plan).",
+  });
+  // The first refusal stands: a later event never replaces a captured response.
+  capture.providerEvent({ type: "error", status: 401, error: { code: "token_invalidated" } });
+  expect(capture.last?.status).toBe(429);
+  expect(capture.last?.bodyText).not.toContain("x-codex-primary-used-percent");
+});
+
 test("an exhausted ChatGPT plan answers in the shape Codex shows, with how to add another", () => {
   const limit = { oauthProvider: "openai_codex" as const, resetsAt: new Date(RESET_SECONDS * 1000), reason: "ChatGPT usage limit reached." };
   expect(codexUsageLimitError(limit, "https://app.dari.dev/credentials")).toEqual({

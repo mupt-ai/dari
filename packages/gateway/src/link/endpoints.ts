@@ -354,11 +354,12 @@ function planBody(plan: LinkSubscription) {
   };
 }
 
-// When a plan's hold at its usage limit ends, and the quota windows it last
-// reported.
+// When a plan's hold at its usage limit ends, the quota windows it last
+// reported, and when they were read.
 function usageBody(plan: LinkSubscription) {
   return {
     unavailable_until: plan.unavailableUntil,
+    usage_observed_at: plan.usage.length === 0 ? null : plan.usageObservedAt,
     usage: plan.usage.map((window) => ({
       ...(window.modelFamily === undefined ? {} : { model_family: window.modelFamily }),
       window_minutes: window.minutes,

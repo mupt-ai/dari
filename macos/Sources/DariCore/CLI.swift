@@ -18,6 +18,8 @@ public struct LinkStatus: Decodable, Equatable {
         /// The quota windows the plan last reported; nil from a gateway that
         /// does not report them.
         public let usage: [UsageWindow]?
+        /// When `usage` was read; nil from a gateway that does not say.
+        public let usageObservedAt: String?
         /// When it last served a request, to the minute.
         public let lastUsedAt: String?
 
@@ -25,7 +27,18 @@ public struct LinkStatus: Decodable, Equatable {
             case id, provider, name, label, usage
             case accountEmail = "account_email"
             case unavailableUntil = "unavailable_until"
+            case usageObservedAt = "usage_observed_at"
             case lastUsedAt = "last_used_at"
+        }
+
+        /// How old a usage reading is before it says when it was read, as
+        /// `dari accounts` and Dari Link's pages show it.
+        public static let usageStaleAfter: TimeInterval = 15 * 60
+
+        /// When its usage was read, while that reading is stale at `now`.
+        public func staleUsageReadAt(now: Date = Date()) -> Date? {
+            guard !windows(now: now).isEmpty, let read = parseDate(usageObservedAt) else { return nil }
+            return now.timeIntervalSince(read) > Self.usageStaleAfter ? read : nil
         }
 
         /// Its most-used quota window that has not reset by `now`, as Link shows it.

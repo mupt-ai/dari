@@ -96,7 +96,7 @@ import Testing
      "usage":[{"minutes":300,"utilization":0.42,"resets_at":"2026-12-07T10:00:00.000Z"},
               {"minutes":10080,"utilization":0.81,"resets_at":"2026-12-10T09:00:00.000Z"},
               {"model_family":"fable","minutes":10080,"utilization":1,"resets_at":"2026-12-06T09:00:00Z"}],
-     "last_used_at":"2026-12-07T08:12:00.000Z"}
+     "usage_observed_at":"2026-12-07T08:00:00.000Z","last_used_at":"2026-12-07T08:12:00.000Z"}
     """
     let plan = try JSONDecoder().decode(LinkStatus.Plan.self, from: Data(json.utf8))
     let now = try #require(ISO8601DateFormatter().date(from: "2026-12-07T08:30:00Z"))
@@ -108,8 +108,11 @@ import Testing
     #expect(plan.heldUntil(now: now) != nil)
     #expect(plan.heldUntil(now: now.addingTimeInterval(86400)) == nil)
     #expect(plan.lastUsed == ISO8601DateFormatter().date(from: "2026-12-07T08:12:00Z"))
+    // A reading half an hour old says when it was read; one ten minutes old does not.
+    #expect(plan.staleUsageReadAt(now: now) == ISO8601DateFormatter().date(from: "2026-12-07T08:00:00Z"))
+    #expect(plan.staleUsageReadAt(now: now.addingTimeInterval(-20 * 60)) == nil)
 
     // An older gateway reports none of it.
     let bare = try JSONDecoder().decode(LinkStatus.Plan.self, from: Data(#"{"id":"p","provider":"xai_grok","name":null,"label":null}"#.utf8))
-    #expect(bare.currentWindow() == nil && bare.heldUntil() == nil && bare.lastUsed == nil)
+    #expect(bare.currentWindow() == nil && bare.heldUntil() == nil && bare.lastUsed == nil && bare.staleUsageReadAt() == nil)
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -204,6 +205,20 @@ func Healthy(ctx context.Context) bool {
 	return true
 }
 
+// listening reports whether something accepts connections on the local
+// gateway's port, answering or not.
+func listening(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "tcp", "127.0.0.1:"+localPort)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
 // EnsureRunning starts the local gateway in the background unless one is
 // already answering, installing it first when it is missing. progress
 // receives one line per step taken.
@@ -222,11 +237,11 @@ func EnsureRunning(ctx context.Context, settings Settings, cliVersion string, pr
 	if runtime.GOOS == "windows" {
 		_ = os.Remove(selfupdate.MovedAside(p.binary))
 	}
-	// A gateway that missed one probe is still serving, and one still
-	// starting soon will be. Starting another beside it would fail on the
-	// port and leave the pid file naming a process that is gone.
+	// A gateway still starting soon holds the port. Starting another beside
+	// it would fail on the port and leave the pid file naming a process that
+	// is gone.
 	if !Healthy(ctx) && gatewayPid(p.binary) != 0 {
-		for deadline := time.Now().Add(startTimeout); !Healthy(ctx) && time.Now().Before(deadline); {
+		for deadline := time.Now().Add(startTimeout); !listening(ctx) && time.Now().Before(deadline); {
 			select {
 			case <-ctx.Done():
 			case <-time.After(200 * time.Millisecond):
@@ -257,8 +272,17 @@ func EnsureRunning(ctx context.Context, settings Settings, cliVersion string, pr
 			progress("A gateway this CLI did not start is answering at " + LocalURL() + "; restart it to use Dari Gateway v" + installed)
 			return nil
 		}
+	} else if gatewayPid(p.binary) != 0 && listening(ctx) {
+		// One that holds the port but is slow to answer is busy, as on a
+		// computer out of memory, not broken: stopping it would cut every
+		// response it is streaming.
+		progress("The local gateway at " + LocalURL() + " is slow to answer; leaving it running")
+		return nil
+	} else if err := ctx.Err(); err != nil {
+		// Out of time mid-probe, nothing is known: none is stopped.
+		return err
 	} else if _, err := Stop(ctx); err != nil {
-		// One that never answers is replaced.
+		// One that never takes the port is replaced.
 		return err
 	}
 	if err := Start(settings); err != nil {

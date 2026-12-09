@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -154,6 +155,29 @@ func TestStopKillsGatewayThatDoesNotAnswer(t *testing.T) {
 	}
 	if _, err := os.Stat(p.pid); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("pid file left behind: %v", err)
+	}
+}
+
+// A gateway that holds the port but does not answer in time is busy, as on a
+// computer out of memory: EnsureRunning, which the login item runs every few
+// seconds, leaves it serving rather than cutting what it streams.
+func TestEnsureRunningLeavesBusyGatewayRunning(t *testing.T) {
+	process := fakeGateway(t)
+	p, _ := paths()
+	port, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = port.Close() })
+	previous := localPort
+	_, localPort, _ = net.SplitHostPort(port.Addr().String())
+	t.Cleanup(func() { localPort = previous })
+
+	if err := EnsureRunning(context.Background(), Settings{}, "dev", func(string) {}); err != nil {
+		t.Fatalf("EnsureRunning = %v", err)
+	}
+	if !gatewayRunning(process.Pid, p.binary) {
+		t.Fatal("EnsureRunning stopped a gateway that holds the port")
 	}
 }
 

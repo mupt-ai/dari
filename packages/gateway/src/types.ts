@@ -146,6 +146,11 @@ export type ModelFallback = {
   subscription?: SubscriptionKind | null;
   // Served by Dari's managed key for config.provider (managed_keys).
   managed?: true;
+  // The same plan's account on another of the user's computers, supplied up
+  // front. It serves only when the relay never handed the call to the
+  // computer before it (nothing reached a provider); for any other failure
+  // that call may have run, or it has that computer's quota and token.
+  device?: ProviderCredential;
 };
 
 /** Why a Dari Link grant cannot serve one provider's models now. */

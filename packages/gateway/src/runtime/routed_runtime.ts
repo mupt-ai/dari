@@ -57,6 +57,7 @@ import {
   type RoutedRuntimeReporter,
 } from "./runtime_reporter.js";
 import { HttpError } from "../http/errors.js";
+import { deviceCallUndelivered } from "../providers/hosted_refusal.js";
 
 type SpeculativeExecution = {
   decision: RoutingDecision;
@@ -406,7 +407,7 @@ async function prepareRuntimeExecution(args: {
     primaryRetries: configuredPrimaryRetries(
       prepared.credentials.primary_retries,
     ),
-    nextChoice: (choice) => nextProviderChoice(prepared, choice),
+    nextChoice: (choice, failure) => nextProviderChoice(prepared, choice, failure),
     reportBarrier: selectionPromise,
     startedCompletion:
       speculative.transport === "completion" ? speculative.started : undefined,
@@ -428,7 +429,7 @@ function selectedExecutionPlan(
     primaryRetries: configuredPrimaryRetries(
       prepared.credentials.primary_retries,
     ),
-    nextChoice: (choice) => nextProviderChoice(prepared, choice),
+    nextChoice: (choice, failure) => nextProviderChoice(prepared, choice, failure),
   };
 }
 
@@ -616,14 +617,17 @@ function providerChoice(
 }
 
 /**
- * The same decision served by the model's next fallback after `choice`: a plan
- * the platform still has a token for, or the router's API credential while
- * the organization has credits. A fallback that cannot be prepared is
- * skipped. Undefined when none is left.
+ * The same decision served by the model's next fallback after `choice` failed
+ * with `failure`: a plan the platform still has a token for, the same account
+ * on another of the user's computers when the relay never handed the call to
+ * the one before, or the
+ * router's API credential while the organization has credits. A fallback that
+ * cannot be prepared is skipped. Undefined when none is left.
  */
 async function nextProviderChoice(
   prepared: PreparedRoutedCompletion,
   choice: ProviderChoice,
+  failure: Record<string, unknown>,
 ): Promise<ProviderChoice | undefined> {
   const { credentials } = prepared;
   const model = choice.decision.selectedModel;
@@ -632,7 +636,10 @@ async function nextProviderChoice(
     const fallback = fallbacks[index]!;
     if (!fallback.subscription && credentials.credit_exhausted === true) continue;
     let plan: ProviderCredential | undefined;
-    if (fallback.subscription) {
+    if (fallback.device) {
+      if (!deviceCallUndelivered(failure)) continue;
+      plan = fallback.device;
+    } else if (fallback.subscription) {
       plan = await fallbackPlan(credentials, fallback, model, prepared.routing.conversationId);
       if (plan === undefined) continue;
     }

@@ -236,6 +236,7 @@ function linkSubscription(credential: SubscriptionCredential): LinkSubscription 
     name: credential.name,
     label: credential.label,
     accountEmail: credential.accountEmail,
+    ...(credential.accountId === null ? {} : { accountId: credential.accountId }),
     unavailableUntil: credential.unavailableUntil !== null && credential.unavailableUntil > now
       ? credential.unavailableUntil.toISOString()
       : null,

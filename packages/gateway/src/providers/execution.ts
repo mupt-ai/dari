@@ -85,7 +85,7 @@ export type ProviderChoice = {
 };
 
 // The same model served by its next candidate; see ResolvedRouter.model_fallbacks.
-export type NextProviderChoice = (choice: ProviderChoice) => Promise<ProviderChoice | undefined>;
+export type NextProviderChoice = (choice: ProviderChoice, failure: Record<string, unknown>) => Promise<ProviderChoice | undefined>;
 
 export type PreparedStreamExecution = {
   choice: ProviderChoice;

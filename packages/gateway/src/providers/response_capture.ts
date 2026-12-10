@@ -1,7 +1,7 @@
 import { isRecord } from "@mupt-ai/dari-router/policy-engine";
 
 import { askLinkRelay } from "../link/relay_call.js";
-import { DEVICE_OFFLINE_COMMENT } from "../platform/routing_contract.js";
+import { DEVICE_OFFLINE_COMMENT, RELAY_UNDELIVERED_HEADER } from "../platform/routing_contract.js";
 
 export type CapturedProviderResponse = {
   status: number;
@@ -25,8 +25,9 @@ export type ProviderResponseCapture = {
   streamedSubscriptionUsage: Promise<unknown>;
   // Set when the Link relay said the user's computer serving the call went
   // offline: refused before it answered, or its stream cut off mid-response.
-  // The computer's name, when the relay knew it.
-  deviceOffline: { device: string | null } | undefined;
+  // The computer's name, when the relay knew it, and whether the relay said
+  // no computer was handed the call (see RELAY_UNDELIVERED_HEADER).
+  deviceOffline: { device: string | null; undelivered: boolean } | undefined;
 };
 
 const SUBSCRIPTION_USAGE_EVENT = "response.subscription_usage";
@@ -70,7 +71,7 @@ export function createProviderResponseCapture(
           return response;
         }
         const watched = watchEventStream(response.body, (device) => {
-          if (options.watchDeviceOffline === true) capture.deviceOffline = { device };
+          if (options.watchDeviceOffline === true) capture.deviceOffline = { device, undelivered: false };
         });
         if (options.watchSubscriptionUsage === true) capture.streamedSubscriptionUsage = watched.usage;
         return new Response(watched.body, response);
@@ -79,7 +80,7 @@ export function createProviderResponseCapture(
       capture.last = { status: response.status, headers: response.headers, bodyText };
       if (options.watchDeviceOffline === true) {
         const device = refusedOffline(response.status, bodyText);
-        if (device !== undefined) capture.deviceOffline = { device };
+        if (device !== undefined) capture.deviceOffline = { device, undelivered: response.headers.get(RELAY_UNDELIVERED_HEADER) === "1" };
       }
       return response;
     },

@@ -80,6 +80,9 @@ type DevicePlan = {
   name: string;
   label: string | null;
   account_email: string | null;
+  // The provider's id for the account, when its sign-in carries one (a
+  // ChatGPT account id): the same id on two computers is one account.
+  account_id: string | null;
   unavailable_until: string | null;
   usage: Array<{ model_family?: string; minutes: number; utilization: number; resets_at: string }>;
   // When `usage` was read; null when it is empty.
@@ -413,6 +416,7 @@ function devicePlan(credential: SubscriptionCredential): DevicePlan {
     name: credential.name,
     label: credential.label,
     account_email: credential.accountEmail,
+    account_id: credential.accountId,
     unavailable_until: credential.unavailableUntil !== null && credential.unavailableUntil > now
       ? credential.unavailableUntil.toISOString()
       : null,

@@ -24,3 +24,8 @@ export const DEVICE_OFFLINE_COMMENT = ": dari-link-device-offline ";
 // answered no longer has the traffic and never handed the call to a computer.
 // Asking once more reaches the revision that has it, and nothing runs twice.
 export const RELAY_REPLACED_HEADER = "x-dari-relay-replaced";
+
+// Set on the Link relay's 503 `link_device_offline` when no computer was
+// handed the call, so nothing of it reached a provider and another computer
+// may serve it. Without it the computer may have sent it on before it dropped.
+export const RELAY_UNDELIVERED_HEADER = "x-dari-relay-undelivered";

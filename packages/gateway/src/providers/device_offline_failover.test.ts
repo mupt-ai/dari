@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 
 import { fileURLToPath } from "node:url";
 
+import { DEVICE_OFFLINE_COMMENT, RELAY_UNDELIVERED_HEADER } from "../platform/routing_contract.js";
 import { codexReply } from "../self_host/stub_gateway.js";
 
 // Hosted Dari reaches a plan on a user's computer as the `dari` provider,
@@ -33,6 +34,20 @@ const relay = Bun.serve({
     if (pathname.startsWith("/internal/devices/gw_offline/")) {
       return Response.json({ error: { message: "That computer is offline.", code: "link_device_offline" } }, { status: 503 });
     }
+    // No computer was handed the call.
+    if (pathname.startsWith("/internal/devices/gw_undelivered/")) {
+      return Response.json(
+        { error: { message: "That computer is not connected to Dari right now.", code: "link_device_offline" } },
+        { status: 503, headers: { [RELAY_UNDELIVERED_HEADER]: "1" } },
+      );
+    }
+    // The computer took the call and dropped before its first token.
+    if (pathname.startsWith("/internal/devices/gw_dropped/")) {
+      return new Response(`${DEVICE_OFFLINE_COMMENT}"Ada's MacBook"\n\n`, { headers: { "content-type": "text/event-stream" } });
+    }
+    if (pathname.startsWith("/internal/devices/gw_refused/")) {
+      return Response.json({ error: { message: "Your sign-in was refused.", code: "invalid_token" } }, { status: 401 });
+    }
     if (pathname.startsWith("/internal/devices/gw_busy/")) {
       return Response.json({ error: { message: "Try again.", code: "overloaded" } }, { status: 503 });
     }
@@ -50,7 +65,11 @@ const modules = Object.fromEntries(Object.entries({
   platform: "../test_support/platform.ts",
 }).map(([name, path]) => [name, fileURLToPath(new URL(path, import.meta.url))]));
 
-async function ask(first: string, next: string): Promise<{ status: number; body: string }> {
+// `sameAccount`: the next candidate is the same plan's account on another of
+// the user's computers, with its own credential, and the first is served on
+// that plan too.
+async function ask(first: string, next: string, sameAccount = false): Promise<{ status: number; body: string }> {
+  const plan = (credentialId: string) => ({ apiKey: "relay-secret", subscription: "openai_codex", credentialId });
   const child = `
     const { createRequestHandler } = await import(${JSON.stringify(modules.handler)});
     const { HOSTED_DARI_PROVIDER } = await import(${JSON.stringify(modules.contract)});
@@ -69,7 +88,8 @@ async function ask(first: string, next: string): Promise<{ status: number; body:
       provider_keys: { [HOSTED_DARI_PROVIDER]: "relay-secret" },
       provider_key_sources: { [HOSTED_DARI_PROVIDER]: "user" },
       model_configs: { "${MODEL}": device(${JSON.stringify(first)}) },
-      model_fallbacks: { "${MODEL}": [{ config: device(${JSON.stringify(next)}) }] },
+      model_fallbacks: { "${MODEL}": [{ config: device(${JSON.stringify(next)})${sameAccount ? `, subscription: "openai_codex", device: ${JSON.stringify(plan("ldp_next"))}` : ""} }] },
+      ${sameAccount ? `provider_credentials: { "${MODEL}": ${JSON.stringify(plan("ldp_first"))} },` : ""}
       primary_retries: 2, routing_strategy: "dari", custom_config: null, evals: [],
     };
     const serve = createRequestHandler({
@@ -128,4 +148,25 @@ test("refused that way twice, the request moves to the next candidate", async ()
     "/internal/devices/gw_left/v1/responses",
     "/internal/devices/gw_online/v1/responses",
   ]);
+});
+
+// The same account on another computer stands in only for a call the relay
+// never handed to the first computer. A computer that took the call and then
+// dropped, even before its first token, may have sent it on to the provider,
+// so the call is not served again; nor after any other failure, where the
+// other computer has the same quota and the same sign-in.
+test("the same account's other computer serves a call no computer was handed, and only then", async () => {
+  calls.length = 0;
+  const served = await ask("gw_undelivered", "gw_online", true);
+  expect(served.status).toBe(200);
+  expect(served.body).toContain("response.completed");
+  expect(calls).toEqual(["/internal/devices/gw_undelivered/v1/responses", "/internal/devices/gw_online/v1/responses"]);
+
+  for (const first of ["gw_offline", "gw_dropped", "gw_refused"]) {
+    calls.length = 0;
+    const response = await ask(first, "gw_online", true);
+    expect(response.body).not.toContain("response.completed");
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.every((path) => path.startsWith(`/internal/devices/${first}/`))).toBe(true);
+  }
 });

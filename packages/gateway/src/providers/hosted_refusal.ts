@@ -77,7 +77,20 @@ export function failureWithDeviceOffline(
   const offline = capture?.deviceOffline;
   if (offline === undefined) return undefined;
   const { code, message } = deviceWentOffline(offline.device);
-  return failureWithCode(failure, code, message);
+  const marked = failureWithCode(failure, code, message);
+  return offline.undelivered ? { ...marked, [UNDELIVERED]: true } : marked;
+}
+
+const UNDELIVERED = "link_device_undelivered";
+
+/**
+ * Whether the failure is a computer the relay never handed the call to: then
+ * nothing reached a provider, and the same account on another computer may
+ * serve it. A computer that dropped after it was handed the call may have
+ * sent it on, so that call is not served again.
+ */
+export function deviceCallUndelivered(failure: Record<string, unknown>): boolean {
+  return failure[UNDELIVERED] === true;
 }
 
 /** A stream from a computer whose failure, if the computer went offline, says so. */

@@ -529,6 +529,10 @@ export type LinkSubscription = {
   label: string | null;
   // The account the plan belongs to, when the provider reported it.
   accountEmail: string | null;
+  // The provider's own id for that account, when its sign-in carries one (a
+  // ChatGPT account id). Plans with the same one are one account, and one
+  // quota, on different computers; an email alone never says so.
+  accountId?: string;
   // When the plan is held at its usage limit, the time the hold ends.
   unavailableUntil: string | null;
   // Quota windows the plan last reported, shortest first; empty when unknown.

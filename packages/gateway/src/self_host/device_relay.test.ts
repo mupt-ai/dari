@@ -64,6 +64,7 @@ describe("a computer on the relay", () => {
       name: plan.name,
       label: null,
       account_email: "ada@example.com",
+      account_id: null,
       unavailable_until: null,
       usage: [],
       usage_observed_at: null,
@@ -158,6 +159,7 @@ describe("a computer on the relay", () => {
         name: plan.name,
         label: null,
         account_email: "ada@example.com",
+        account_id: null,
         unavailable_until: null,
         usage: [],
         usage_observed_at: null,
@@ -363,6 +365,8 @@ describe("a sign-in over the relay", () => {
 
     // The relay hears of the new plan before it asks again, and the answer is the plan.
     await relay.until(() => relay.plans()?.some((plan) => plan.provider === "openai_codex"));
+    // With the account's own id, so hosted Dari knows it on the user's other computers.
+    expect(relay.plans()?.find((plan) => plan.provider === "openai_codex")).toMatchObject({ account_id: "acct_1" });
     expect(JSON.parse((await complete("done")).body)).toMatchObject({ id: "cred_1" });
 
     // The tab refreshed, and the popup asking again: still connected, and the

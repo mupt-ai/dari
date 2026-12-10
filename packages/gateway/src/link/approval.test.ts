@@ -12,7 +12,7 @@ import { SessionPinStore } from "../self_host/session_pin_store.js";
 import { SubscriptionStore } from "../self_host/subscriptions/index.js";
 import { fakeFetch, jsonResponse } from "../self_host/subscriptions/test_support.js";
 import { addTestApp, approveTestGrant } from "./test_support.js";
-import type { LinkApprovalPage, LinkConnect, LinkDevice, LinkEvent, LinkPlanAdded, LinkSignIn, LinkSubscription } from "../platform/platform.js";
+import type { LinkApproval, LinkApprovalPage, LinkConnect, LinkDevice, LinkEvent, LinkGrant, LinkLimit, LinkPlanAdded, LinkSignIn, LinkSubscription } from "../platform/platform.js";
 import { HttpError } from "../http/errors.js";
 import { ActivityStore } from "../self_host/activity_store.js";
 import { testRouters } from "../self_host/routers_test_support.js";
@@ -723,7 +723,8 @@ test("a plan on the user's computer waits for Dari there, then signs in on it", 
   expect(state.completions).toEqual(["", ""]);
   expect(choose).toContain("Share With Notes App");
   expect(choose).toContain('name="credential_id" value="ldp_chatgpt" checked');
-  expect(choose).toContain("ada@example.com &middot; On Ada&#39;s MacBook");
+  expect(choose).toContain("<span>ada@example.com</span>");
+  expect(choose).toContain('<span title="Ada&#39;s MacBook">Ada&#39;s MacBook</span>');
   expect(browser.events.filter((event) => event.name.startsWith("link.plan_connect")).map((event) => event.name))
     .toEqual(["link.plan_connect_started", "link.plan_connected"]);
 });
@@ -804,8 +805,7 @@ test("the pages name each plan's computer, mark an offline one, and remove a com
   state.computers = [off];
   state.plans = [claudeOnMacbook(off)];
   const choose = await browser.page();
-  expect(choose).toContain('<strong>Claude <span class="badge">Offline</span></strong>');
-  expect(choose).toContain("ada@example.com &middot; On Ada&#39;s MacBook");
+  expect(choose).toContain('<span title="Ada&#39;s MacBook">Ada&#39;s MacBook</span></label><span class="st"><i aria-hidden="true"></i>Offline</span>');
   expect(choose).toContain('name="credential_id" value="ldp_claude" checked');
 
   const connections = await browser.connections();
@@ -827,6 +827,126 @@ test("the pages name each plan's computer, mark an offline one, and remove a com
   const removed = await browser.manage({ decision: "remove_device_confirmed", device_id: "gw_mac", csrf });
   expect(removed.headers.get("location")).toBe("/v1/link/connections#plans-and-keys");
   expect(state.removed).toEqual(["gw_mac"]);
+});
+
+// ChatGPT on two computers, as one user has it: their personal account on
+// both, a work account with the same email on one, and a plan from an older
+// computer that names no account id. `grant` puts the page in update mode.
+function accountsPlatform(grant?: { credentialIds: string[]; limits?: LinkLimit[] }) {
+  const mini: LinkDevice = { id: "gw_mini", name: "Ada's Mac mini", online: true };
+  const macbook: LinkDevice = { id: "gw_mac", name: "Ada's MacBook Pro", online: false };
+  const chatgpt = (id: string, device: LinkDevice, accountId?: string): LinkSubscription => ({
+    id, provider: "openai_codex", name: "ChatGPT", label: null, accountEmail: "ada@example.com",
+    ...(accountId === undefined ? {} : { accountId }),
+    unavailableUntil: null, usage: [], usageObservedAt: null, lastUsedAt: null, device,
+  });
+  const state = {
+    approved: [] as LinkApproval[],
+    plans: [
+      chatgpt("ldp_mini_personal", mini, "acct_personal"),
+      chatgpt("ldp_mac_personal", macbook, "acct_personal"),
+      chatgpt("ldp_mac_work", macbook, "acct_work"),
+      chatgpt("ldp_old", mini),
+    ],
+  };
+  const browser = gateway([], undefined, grant === undefined ? {} : { grant_id: "lgr_1" }, {
+    connectable: ["openai_codex"],
+    subscriptions: async () => state.plans,
+    devices: async () => [mini, macbook],
+    grant: async (_subject: string, id: string) =>
+      ({ id, clientId: browser.clientId, credentialIds: grant!.credentialIds, budget: [], limits: grant!.limits ?? [] }) as unknown as LinkGrant,
+    approve: async (request: LinkApproval) => {
+      state.approved.push(request);
+      return { code: "dlk_code_test" };
+    },
+  });
+  browser.signInAs("usr_ada");
+  const csrf = (page: string) => /name="csrf" value="([^"]+)"/.exec(page)![1]!;
+  const ticked = (page: string) => [...page.matchAll(/name="credential_id" value="([^"]+)" checked/g)].map((match) => match[1]);
+  return { browser, state, csrf, ticked };
+}
+
+// One ChatGPT row: a pill per account, each account's computers under it with
+// whether they are online. Plans join one account only by the provider's own
+// account id: one email with two ids is two accounts, and a plan without one
+// is its own. The app gets one account, on every computer it is on, with one limit.
+test("one account on two computers is one pill, its computers ticked together under one limit", async () => {
+  const { browser, state, csrf, ticked } = accountsPlatform();
+  const page = await browser.page();
+  expect(page.match(/class="kind"/g)).toHaveLength(1);
+  expect(page).toContain('aria-label="ChatGPT Accounts"');
+  // Three accounts, told apart by number since they share an email.
+  expect(page).toContain("<span>ada@example.com (1)</span>");
+  expect(page).toContain("<span>ada@example.com (2)</span>");
+  expect(page).toContain("<span>ada@example.com (3)</span>");
+  expect(page.match(/data-account="ldp_mini_personal"/g)).toHaveLength(2);
+  expect(page).toContain("2 computers, one quota");
+  expect(page).toContain('Ada&#39;s Mac mini</span></label><span class="st on"><i aria-hidden="true"></i>Online</span>');
+  expect(page).toContain('Ada&#39;s MacBook Pro</span></label><span class="st"><i aria-hidden="true"></i>Offline</span>');
+  // Without pooling, a new connection shares the first account, on both computers.
+  expect(ticked(page)).toEqual(["ldp_mini_personal", "ldp_mac_personal"]);
+
+  const form = (ids: string[], extra: Array<[string, string]> = []): Array<[string, string]> =>
+    [["decision", "approve"], ["csrf", csrf(page)], ...ids.map((id): [string, string] => ["credential_id", id]), ...extra];
+  const allowed = await browser.submit(form(["ldp_mini_personal", "ldp_mac_personal"], [["pct_ldp_mini_personal", ""], ["pct_ldp_mini_personal", "50"]]));
+  expect(allowed.status).toBe(303);
+  expect(state.approved[0]!.credentialIds).toEqual(["ldp_mini_personal", "ldp_mac_personal"]);
+  expect(state.approved[0]!.limits).toEqual([
+    { credentialId: "ldp_mini_personal", maxPercent: 50 },
+    { credentialId: "ldp_mac_personal", maxPercent: 50 },
+  ]);
+
+  // Another account is more quota: refused, whether it shares the email or names no id.
+  for (const other of ["ldp_mac_work", "ldp_old"]) {
+    const refused = await (await browser.submit(form(["ldp_mini_personal", other]))).text();
+    expect(refused).toContain("Notes App uses one account per provider: choose one ChatGPT account.");
+  }
+  expect(state.approved).toHaveLength(1);
+});
+
+// Managing an app keeps the computers it uses: one the account is new on is
+// offered unticked, never shared until the user ticks it, and the account's
+// limit shows as set.
+test("managing an app offers a computer its account is new on unticked", async () => {
+  const { browser, state, csrf, ticked } = accountsPlatform({ credentialIds: ["ldp_mini_personal"], limits: [{ credentialId: "ldp_mini_personal", maxPercent: 75 }] });
+  const page = await browser.page();
+  expect(page).toContain("Manage Notes App");
+  expect(ticked(page)).toEqual(["ldp_mini_personal"]);
+  expect(page).toContain('<input type="radio" name="pct_ldp_mini_personal" value="75" checked>');
+  // Its pill shows it shared; the others do not.
+  expect(page).toContain('<label class="pill in" data-pill="ldp_mini_personal">');
+  expect(page).toContain('<label class="pill" data-pill="ldp_mac_work">');
+
+  expect((await browser.submit([["decision", "approve"], ["csrf", csrf(page)], ["credential_id", "ldp_mini_personal"], ["pct_ldp_mini_personal", "75"]])).status).toBe(303);
+  expect(state.approved[0]).toMatchObject({ grantId: "lgr_1", credentialIds: ["ldp_mini_personal"], limits: [{ credentialId: "ldp_mini_personal", maxPercent: 75 }] });
+});
+
+// Saving an account's one limit never loosens a computer's: the page shows
+// the tightest share among them. A plan still limited in dollars keeps its
+// dollars unless its account is given a share.
+test("an account's limit is its computers' tightest share, and a dollar limit is kept", async () => {
+  {
+    const { browser, state, csrf } = accountsPlatform({
+      credentialIds: ["ldp_mini_personal", "ldp_mac_personal"],
+      limits: [{ credentialId: "ldp_mini_personal", maxPercent: 75 }, { credentialId: "ldp_mac_personal", maxPercent: 50 }],
+    });
+    const page = await browser.page();
+    expect(page).toContain('<input type="radio" name="pct_ldp_mini_personal" value="50" checked>');
+    await browser.submit([["decision", "approve"], ["csrf", csrf(page)], ["credential_id", "ldp_mini_personal"], ["credential_id", "ldp_mac_personal"], ["pct_ldp_mini_personal", "50"]]);
+    expect(state.approved[0]!.limits).toEqual([
+      { credentialId: "ldp_mini_personal", maxPercent: 50 },
+      { credentialId: "ldp_mac_personal", maxPercent: 50 },
+    ]);
+  }
+  const { browser, state, csrf } = accountsPlatform({ credentialIds: ["ldp_mini_personal"], limits: [{ credentialId: "ldp_mini_personal", monthlyUsd: 20 }] });
+  const page = await browser.page();
+  // Never shown as a share.
+  expect(page).not.toContain('value="20" checked');
+  const save = (share: string) => browser.submit([["decision", "approve"], ["csrf", csrf(page)], ["credential_id", "ldp_mini_personal"], ["pct_ldp_mini_personal", share]]);
+  await save("");
+  expect(state.approved[0]!.limits).toEqual([{ credentialId: "ldp_mini_personal", monthlyUsd: 20 }]);
+  await save("60");
+  expect(state.approved[1]!.limits).toEqual([{ credentialId: "ldp_mini_personal", maxPercent: 60 }]);
 });
 
 // Dari on the user's computer opens this page to add a plan there, for no app

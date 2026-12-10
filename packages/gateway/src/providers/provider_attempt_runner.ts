@@ -54,9 +54,9 @@ type RunProviderAttemptPlanArgs<TChoice, TValue, TInitial> = {
   // The choice served by another of the user's plans; without it a failure
   // naming one is not retried on it.
   onSubscription?: (choice: TChoice, next: NextSubscription) => TChoice;
-  // The same model served by its next candidate, or undefined when none is
-  // left; without it a failure asking for failover stands.
-  nextChoice?: (choice: TChoice) => Promise<TChoice | undefined>;
+  // The same model served by its next candidate after `failure`, or undefined
+  // when none is left; without it a failure asking for failover stands.
+  nextChoice?: (choice: TChoice, failure: Record<string, unknown>) => Promise<TChoice | undefined>;
 };
 
 type ChoiceResult<TChoice, TValue> = ProviderAttemptPlanResult<TChoice, TValue>;
@@ -137,7 +137,7 @@ async function runChoice<TChoice, TValue, TInitial>(
       continue;
     }
     if (result.kind === "provider_failed" && result.failover === true && args.nextChoice) {
-      const next = await args.nextChoice(choice);
+      const next = await args.nextChoice(choice, result.message);
       if (next !== undefined) {
         // The next candidate gets the router's full retry budget.
         choice = next;

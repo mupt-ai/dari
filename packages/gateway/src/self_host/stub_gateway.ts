@@ -62,20 +62,37 @@
  */
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { zstdDecompressSync } from "node:zlib";
+import { builtinModels } from "@mupt-ai/pi-ai/providers/all";
 
-import { authorizeUrl, LinkError } from "../link/client.js";
+import { bearerToken } from "../http/auth.js";
+import { errorResponse, HttpError } from "../http/errors.js";
+import { createRequestHandler } from "../http/handler.js";
+import { installShutdownHandlers, startServer } from "../http/serve.js";
+import { authorizeUrl, createLinkToken, LinkError, type LinkKeep, type LinkKeepOption } from "../link/client.js";
 import { linkUserCookie } from "../link/endpoints.js";
-import type { SubscriptionKind } from "../types.js";
+import { devicesOffline } from "../link/errors.js";
 import { SqliteLinkStore } from "../link/sqlite_store.js";
 import { CANONICAL_MODELS } from "../models/canonical.js";
-import { secretBoxFromEnv } from "./secret_box.js";
-import { SubscriptionStore } from "./subscriptions/index.js";
+import type { LinkKeeps, LinkPlatform, LinkSubscription } from "../platform/platform.js";
 import { subscriptionUsageFromWindows } from "../providers/subscription_limits.js";
+import { createPrioritySelectorBackend } from "../strategies/priority_selector.js";
+import type { SubscriptionKind } from "../types.js";
+import { ActivityStore } from "./activity_store.js";
+import { DEFAULT_CONFIG_PATH, loadGatewayConfig } from "./config.js";
+import { createSelfHostedPlatform } from "./platform.js";
+import { PrefixStore } from "./prefix_store.js";
+import { gatewayKeyIndex, SELF_HOSTED_ORGANIZATION_ID } from "./resolve.js";
+import { handleRouterModelsRequest, migrateSavedModelLists, ROUTER_MODELS_ROUTE } from "./router_models.js";
+import { handleRouterSpecsRequest, loadRouterSpecDirectory, ROUTERS_ROUTE, RouterSpecStore } from "./router_specs.js";
+import { secretBoxFromEnv } from "./secret_box.js";
+import { SessionPinStore } from "./session_pin_store.js";
+import { handleSubscriptionRequest, SubscriptionStore } from "./subscriptions/index.js";
+import { providerBaseUrls } from "./subscriptions/resets.js";
 
 /** One provider call the gateway made, as the stand-in provider received it. */
 export type StubUpstreamCall = {
@@ -105,6 +122,10 @@ export type StubGatewayOptions = {
   // One plan of the gateway owner's per entry, in order, serving the gateway
   // key. Default: none.
   plans?: Array<"vercel_token_pass" | "anthropic_claude_code" | "openai_codex">;
+  // Plans the approval page's user can connect and share with Link apps
+  // (`link.plans`), available in all three keep modes (`"device"`, `"app"`,
+  // `"dari"`). Default: none (Link offers only API keys).
+  linkPlans?: Array<"vercel_token_pass" | "anthropic_claude_code" | "openai_codex">;
   // An API key of the approval page's user for each of these providers.
   // Default: an OpenAI key, which serves `dari/routing` on the OpenAI models.
   keys?: Array<"anthropic" | "openai" | "openrouter">;
@@ -120,6 +141,10 @@ export type StubGatewayOptions = {
   allowHttpRedirectHosts?: string[];
   // The redirect URI `app` is registered with. Default: `https://app.test/dari/callback`.
   redirectUri?: string;
+  // Lifetime in seconds for OAuth tokens issued by the stub's stand-in
+  // provider on initial sign-in (for example `30` to trigger `401
+  // credentials_expired` on the first `app`-kept call). Default: `3600`.
+  oauthTokenTtlSeconds?: number;
 };
 
 /** A server app on the stub gateway: the settings an app's Dari Link calls take. */
@@ -133,11 +158,12 @@ export type StubConnectOptions = {
   deny?: boolean;
   // In update mode: the user disconnects the app instead of saving.
   disconnect?: boolean;
-  // As `DariLink.open` takes them.
+  // As `DariLink.open` / `createLinkToken` take them.
   plans?: string[];
   keyProviders?: string[];
   allowPooling?: boolean;
   grantId?: string;
+  keep?: LinkKeepOption;
 };
 
 /** What the approval page handed the app: a `web_message` post, or a redirect's query. */
@@ -150,6 +176,11 @@ export type StubState = {
   // Plan usage each default reply reports, 0 to 1.
   five_hour?: number;
   weekly?: number;
+  // Whether the stub's virtual paired computer (for `keep: "device"` plans) is offline.
+  deviceOffline?: boolean;
+  // Override the lifetime in seconds for OAuth tokens issued by the stub's
+  // stand-in provider (including refreshes). Unset restores defaults.
+  oauthTokenTtlSeconds?: number;
 };
 
 export type StubGateway = {
@@ -157,6 +188,10 @@ export type StubGateway = {
   gatewayKey: string;
   // The gateway owner's plans' ids, in the order of `plans`.
   planIds: string[];
+  // The ids of the user's `dari`-kept Link plans, in the order of `linkPlans`.
+  linkPlanIds: string[];
+  // The ids of the user's `device`-kept Link plans, in the order of `linkPlans`.
+  devicePlanIds: string[];
   // The ids of the user's API keys, in the order of `keys`.
   keyIds: string[];
   // The `Cookie` header that makes a request to the approval page the keys' user's.
@@ -186,6 +221,7 @@ const STUB_USER = "stub-user";
 
 export async function startStubGateway(options: StubGatewayOptions = {}): Promise<StubGateway> {
   const kinds = options.plans ?? [];
+  const linkKinds = options.linkPlans ?? [];
   const models = (options.models ?? ["moonshotai/Kimi-K3", "anthropic/claude-sonnet-5-5", "openai/gpt-6.2-astra"]).map((model) => model.replace(/^dari\/model\//, ""));
   const unknown = models.filter((model) => !CANONICAL_MODELS.some((entry) => entry.id === model));
   if (unknown.length > 0) {
@@ -199,10 +235,13 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
   const calls: StubUpstreamCall[] = [];
   const messages: StubLinkMessage[] = [];
   let state: StubState = {};
+  let oauthSeq = 0;
+  const defaultOauthTtl = options.oauthTokenTtlSeconds ?? 3600;
   // While `limited`: when the forced limit resets.
   let limitedUntil: Date | null = null;
-  // Set once the plans are stored.
+  // Set once the plans and temp dir exist.
   let holdPlans: (until: Date | null) => void = () => {};
+  let setDeviceOffline: (offline: boolean) => void = () => {};
   // Vercel Token Pass reports no usage on its replies; each reply records the
   // state's usage on the plan, as the gateway's usage read would.
   let reportPlanUsage: (token: string) => void = () => {};
@@ -212,6 +251,7 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
     state = next;
     limitedUntil = next.limited ? new Date(Date.now() + 3_600_000) : null;
     holdPlans(limitedUntil);
+    setDeviceOffline(next.deviceOffline === true);
   };
   let approve: StubGateway["approve"] = async () => {
     throw new Error("The gateway is not up yet.");
@@ -230,6 +270,37 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
         setState((await request.json()) as StubState);
         return Response.json({ state });
       }
+      // Stand-in provider OAuth endpoints so in-popup sign-ins and
+      // `/v1/link/credentials/refresh` run with no external network calls.
+      if (pathname === "/oauth/codex/usercode" && request.method === "POST") {
+        return Response.json({ device_auth_id: "stub_codex_dev", user_code: "STUB-CODE" });
+      }
+      if (pathname === "/oauth/codex/device-token" && request.method === "POST") {
+        return Response.json({ authorization_code: "stub_codex_auth_code", code_verifier: "stub_codex_verifier" });
+      }
+      if (pathname === "/oauth/codex/token" && request.method === "POST") {
+        const raw = await request.text();
+        const isRefresh = raw.includes("refresh_token");
+        oauthSeq += 1;
+        const expiresIn = state.oauthTokenTtlSeconds ?? (isRefresh ? 3600 : defaultOauthTtl);
+        return Response.json({
+          access_token: codexToken(`acct_stub_${oauthSeq}`),
+          refresh_token: `stub-codex-refresh-${oauthSeq}`,
+          expires_in: expiresIn,
+        });
+      }
+      if (pathname === "/oauth/claude/token" && request.method === "POST") {
+        const raw = await request.text();
+        const isRefresh = raw.includes("refresh_token");
+        oauthSeq += 1;
+        const expiresIn = state.oauthTokenTtlSeconds ?? (isRefresh ? 3600 : defaultOauthTtl);
+        return Response.json({
+          access_token: `sk-ant-oat01-stub-${oauthSeq}`,
+          refresh_token: `stub-claude-refresh-${oauthSeq}`,
+          expires_in: expiresIn,
+          account: { email_address: `stub-${oauthSeq}@example.com` },
+        });
+      }
       if (pathname === "/connect" && request.method === "POST") {
         // No body is the user sharing everything the app can use.
         const body = ((await request.json().catch(() => null)) ?? {}) as {
@@ -240,6 +311,7 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
           key_providers?: string[];
           allow_pooling?: boolean;
           grant_id?: string;
+          keep?: LinkKeepOption;
         };
         try {
           const result = await connect({
@@ -250,6 +322,7 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
             ...(body.key_providers ? { keyProviders: body.key_providers } : {}),
             ...(body.allow_pooling ? { allowPooling: true } : {}),
             ...(body.grant_id ? { grantId: body.grant_id } : {}),
+            ...(body.keep !== undefined ? { keep: body.keep } : {}),
           });
           return Response.json({ code: result.code, code_verifier: result.codeVerifier, state: result.state });
         } catch (error) {
@@ -269,8 +342,9 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
           return Response.json({ error: errorMessage(error) }, { status: 400 });
         }
       }
-      // A provider key check (list models): the operator's stand-in keys are good.
+      // A provider key check (list models) or Codex usage read: stand-ins are healthy.
       if (pathname.endsWith("/models") && request.method === "GET") return Response.json({ data: [] });
+      if (pathname.endsWith("/wham/usage") && request.method === "GET") return Response.json({ rate_limit: {} });
       // Only streamed HTTP calls: a WebSocket attempt falls back to them.
       if (request.method !== "POST") return new Response(null, { status: 404 });
       const bearer = (request.headers.get("authorization") ?? "").replace(/^Bearer /, "");
@@ -329,6 +403,11 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
   });
   const dir = mkdtempSync(join(tmpdir(), "dari-stub-gateway-"));
   const dbPath = join(dir, "gateway.db");
+  const offlineFlagPath = join(dir, "device-offline");
+  setDeviceOffline = (offline) => {
+    if (offline) writeFileSync(offlineFlagPath, "1");
+    else rmSync(offlineFlagPath, { force: true });
+  };
   const encryptionKey = randomBytes(32).toString("base64");
   const secrets = secretBoxFromEnv(encryptionKey);
   const store = new SubscriptionStore(new Database(dbPath), secrets);
@@ -350,8 +429,24 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
       accountEmail: `${letter}@example.com`,
     }, null, new Date(), null)!.id;
   });
+  const seedLinkPlan = (kind: "vercel_token_pass" | "anthropic_claude_code" | "openai_codex", suffix: string) => {
+    const accessToken = kind === "openai_codex"
+      ? codexToken(`acct_link_${suffix}`)
+      : kind === "vercel_token_pass" ? `vtp-link-${suffix}` : `sk-ant-oat01-link-${suffix}`;
+    return store.connect({
+      provider: kind,
+      accessToken,
+      refreshToken: kind === "vercel_token_pass" ? accessToken : `refresh-link-${suffix}`,
+      expiresAt,
+      accountId: kind === "openai_codex" ? `acct_link_${suffix}` : null,
+      accountEmail: `link-${suffix}@example.com`,
+    }, null, new Date(), STUB_USER)!.id;
+  };
+  const linkPlanIds = linkKinds.map((kind, index) => seedLinkPlan(kind, `dari-${index}`));
+  const devicePlanIds = linkKinds.map((kind, index) => seedLinkPlan(kind, `dev-${index}`));
+  const allSeededPlanIds = [...planIds, ...linkPlanIds, ...devicePlanIds];
   holdPlans = (until) => {
-    for (const id of planIds) {
+    for (const id of allSeededPlanIds) {
       if (until === null) store.markAvailable(store.get(id)!.name, new Date(), null);
       else store.markUnavailable(id, until, "The stub gateway's forced usage limit.");
     }
@@ -362,7 +457,7 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
       { minutes: 300, used: state.five_hour ?? NaN, resetsAt: new Date(now.getTime() + 300 * 60_000) },
       { minutes: 10080, used: state.weekly ?? NaN, resetsAt: new Date(now.getTime() + 10080 * 60_000) },
     ], now);
-    const plan = planIds.map((id) => store.get(id)!).find((credential) => credential.accessToken === token);
+    const plan = allSeededPlanIds.map((id) => store.get(id)!).find((credential) => credential.accessToken === token);
     if (usage !== null && plan !== undefined) store.recordUsage(plan.id, usage, now);
   };
   const keys = options.keys ?? ["openai"];
@@ -372,6 +467,14 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
   const configPath = join(dir, "dari-gateway.yaml");
   mkdirSync(join(dir, "routers"));
   writeFileSync(join(dir, "routers", "default.yaml"), `name: Default\nmodels: [${models.join(", ")}]\n`);
+  const linkSection = [
+    ...(options.allowHttpRedirectHosts?.length
+      ? [`  allowHttpRedirectHosts: [${options.allowHttpRedirectHosts.map((host) => JSON.stringify(host)).join(", ")}]`]
+      : []),
+    ...(linkKinds.length > 0
+      ? [`  plans: [${[...new Set(linkKinds)].map((kind) => JSON.stringify(kind)).join(", ")}]`]
+      : []),
+  ];
   writeFileSync(configPath, `
 providers:
   vercel-token-pass:
@@ -385,16 +488,18 @@ providers:
     apiKeyEnv: STUB_OPENAI_API_KEY
   chatgpt:
     baseUrl: ${stubUrl}/chatgpt
-${keys.filter((key) => key === "openrouter").map((key) => `  ${key}:\n    baseUrl: ${stubUrl}/${key}\n    apiKeyEnv: STUB_${key.toUpperCase().replaceAll("-", "_")}_API_KEY\n`).join("")}${options.allowHttpRedirectHosts?.length ? `link:\n  allowHttpRedirectHosts: [${options.allowHttpRedirectHosts.map((host) => JSON.stringify(host)).join(", ")}]\n` : ""}`);
+  openai-codex:
+    baseUrl: ${stubUrl}/chatgpt
+${keys.filter((key) => key === "openrouter").map((key) => `  ${key}:\n    baseUrl: ${stubUrl}/${key}\n    apiKeyEnv: STUB_${key.toUpperCase().replaceAll("-", "_")}_API_KEY\n`).join("")}${linkSection.length > 0 ? `link:\n${linkSection.join("\n")}\n` : ""}`);
   // 0, like none, is a free one.
   const port = options.port || await freePort();
   const sessionSecret = randomBytes(32).toString("base64url");
-  // The gateway's own entrypoint, beside this file as source or as built.
-  const entrypoint = fileURLToPath(new URL(import.meta.url.endsWith(".ts") ? "./main.ts" : "./main.js", import.meta.url));
+  // The stub gateway's own runner, beside this file as source or as built.
+  const stubEntrypoint = fileURLToPath(import.meta.url);
   // The gateway exits once its stdin closes: when this process dies, however
   // it dies, the gateway goes with it.
   const child = `process.stdin.on("end", () => process.exit(0)).resume(); `
-    + `await (await import(${JSON.stringify(entrypoint)})).runSelfHostedGateway();`;
+    + `await (await import(${JSON.stringify(stubEntrypoint)})).runStubGatewayProcess();`;
   const gateway = Bun.spawn([process.execPath, "-e", child], {
     env: {
       PATH: process.env.PATH ?? "",
@@ -403,6 +508,8 @@ ${keys.filter((key) => key === "openrouter").map((key) => `  ${key}:\n    baseUr
       DARI_GATEWAY_DB: dbPath,
       DARI_LINK_SESSION_SECRET: sessionSecret,
       DARI_GATEWAY_ENCRYPTION_KEY: encryptionKey,
+      DARI_STUB_CONTROL_URL: stubUrl,
+      ...(devicePlanIds.length > 0 ? { DARI_STUB_DEVICE_PLANS: JSON.stringify(devicePlanIds), DARI_STUB_OFFLINE_FLAG: offlineFlagPath } : {}),
       // The operator's own keys for the stand-in providers.
       ...Object.fromEntries(["anthropic", "openai", ...keys].map((key) => [`STUB_${key.toUpperCase().replaceAll("-", "_")}_API_KEY`, "stub-operator-key"])),
       PORT: String(port),
@@ -424,7 +531,7 @@ ${keys.filter((key) => key === "openrouter").map((key) => `  ${key}:\n    baseUr
   const baseUrl = `http://127.0.0.1:${port}`;
   const userCookie = linkUserCookie(sessionSecret, STUB_USER);
   approve = async (authorizeUrl, approveOptions = {}) => {
-    const result = await driveApproval(baseUrl, userCookie, authorizeUrl, approveOptions);
+    const result = await driveApproval(baseUrl, userCookie, authorizeUrl, { ...approveOptions, stubKeys: keys, stubLinkPlans: linkKinds });
     messages.push(result);
     return result;
   };
@@ -445,9 +552,23 @@ ${keys.filter((key) => key === "openrouter").map((key) => `  ${key}:\n    baseUr
     clientSecret,
     redirectUri: options.redirectUri ?? "https://app.test/dari/callback",
   };
-  connect = async ({ credentialIds, deny, disconnect, ...request } = {}) => {
+  connect = async ({ credentialIds, deny, disconnect, keep, ...request } = {}) => {
+    const approveOpts = {
+      ...(credentialIds ? { credentialIds } : {}),
+      ...(deny ? { deny } : {}),
+      ...(disconnect ? { disconnect } : {}),
+    };
+    if (keep !== undefined) {
+      const { linkToken } = await createLinkToken({ ...app, ...request, keep });
+      const url = `${baseUrl}/v1/link/authorize?link_token=${encodeURIComponent(linkToken)}&response_mode=web_message`;
+      const { message } = await approve(url, approveOpts);
+      if (message.code === undefined) {
+        throw new LinkError(message.error ?? "invalid_request", message.error_description ?? "Dari Link was not approved.", 0);
+      }
+      return { code: message.code, codeVerifier: "", state: linkToken };
+    }
     const { url, codeVerifier, state } = await authorizeUrl({ ...app, ...request, responseMode: "web_message" });
-    const { message } = await approve(url, { ...(credentialIds ? { credentialIds } : {}), ...(deny ? { deny } : {}), ...(disconnect ? { disconnect } : {}) });
+    const { message } = await approve(url, approveOpts);
     if (message.code === undefined) {
       throw new LinkError(message.error ?? "invalid_request", message.error_description ?? "Dari Link was not approved.", 0);
     }
@@ -457,6 +578,8 @@ ${keys.filter((key) => key === "openrouter").map((key) => `  ${key}:\n    baseUr
     baseUrl,
     gatewayKey,
     planIds,
+    linkPlanIds,
+    devicePlanIds,
     keyIds,
     userCookie,
     encryptionKey,
@@ -478,30 +601,251 @@ ${keys.filter((key) => key === "openrouter").map((key) => `  ${key}:\n    baseUr
   };
 }
 
+// Rewrites provider OAuth URLs to the stub's local stand-in server so tests
+// never make external network calls.
+function mapStubOAuthUrl(url: string, controlUrl: string): string | null {
+  if (url === "https://auth.openai.com/api/accounts/deviceauth/usercode") return `${controlUrl}/oauth/codex/usercode`;
+  if (url === "https://auth.openai.com/api/accounts/deviceauth/token") return `${controlUrl}/oauth/codex/device-token`;
+  if (url === "https://auth.openai.com/oauth/token") return `${controlUrl}/oauth/codex/token`;
+  if (url === "https://platform.claude.com/v1/oauth/token") return `${controlUrl}/oauth/claude/token`;
+  return null;
+}
+
+/**
+ * Entrypoint for the stub gateway child process. Wraps `fetch` so provider
+ * OAuth sign-in and refresh calls hit the stub's local control server, and when
+ * `DARI_STUB_DEVICE_PLANS` is set, also exposes a virtual paired computer for
+ * `keep: "device"` alongside `"app"` and `"dari"`.
+ */
+export async function runStubGatewayProcess(): Promise<void> {
+  const controlUrl = process.env.DARI_STUB_CONTROL_URL;
+  const realFetch = globalThis.fetch;
+  const stubFetch: typeof fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const mapped = controlUrl ? mapStubOAuthUrl(url, controlUrl) : null;
+    if (mapped !== null) return await realFetch(mapped, init);
+    return await realFetch(input, init);
+  }) as typeof fetch;
+  globalThis.fetch = stubFetch;
+
+  const devicePlanIds = new Set<string>(JSON.parse(process.env.DARI_STUB_DEVICE_PLANS ?? "[]") as string[]);
+  if (devicePlanIds.size === 0) {
+    const main = await import("./main.js");
+    await main.runSelfHostedGateway();
+    return;
+  }
+
+  const env = process.env as Record<string, string>;
+  const offlineFlagPath = env.DARI_STUB_OFFLINE_FLAG ?? "";
+  const isDeviceOffline = () => offlineFlagPath !== "" && existsSync(offlineFlagPath);
+  const gatewayKeys = (env.DARI_GATEWAY_KEYS ?? "").split(",").map((key) => key.trim()).filter(Boolean);
+  const secrets = secretBoxFromEnv(env.DARI_GATEWAY_ENCRYPTION_KEY);
+  const configPath = env.DARI_GATEWAY_CONFIG?.trim() || undefined;
+  const config = await loadGatewayConfig(configPath);
+  const routersDir = join(dirname(configPath ?? DEFAULT_CONFIG_PATH), "routers");
+  const specFiles = existsSync(routersDir) ? await loadRouterSpecDirectory(routersDir) : undefined;
+  const dbPath = env.DARI_GATEWAY_DB ?? "dari-gateway.db";
+  const created = dbPath !== ":memory:" && !existsSync(dbPath);
+  const db = new Database(dbPath, { create: true });
+  if (created) chmodSync(dbPath, 0o600);
+  db.exec("PRAGMA journal_mode = WAL");
+  const subscriptions = new SubscriptionStore(db, secrets);
+  const prefixes = new PrefixStore(db);
+  const sessionPins = new SessionPinStore(db);
+  const routerSpecs = new RouterSpecStore(db, specFiles);
+  migrateSavedModelLists(db, routerSpecs);
+  const links = new SqliteLinkStore(db, secrets);
+  const activity = new ActivityStore(db);
+  activity.syncDirectory(
+    SELF_HOSTED_ORGANIZATION_ID,
+    routerSpecs.ids().map((id) => ({ id, zdr: routerSpecs.router(id)!.zdr })),
+    gatewayKeys.length,
+  );
+  const piModels = builtinModels({
+    authContext: { env: async (name) => env[name], fileExists: async () => false },
+  });
+  const providerApiKey = async (provider: string) => (await piModels.getAuth(provider))?.auth.apiKey;
+  const basePlatform = createSelfHostedPlatform({
+    activity,
+    config,
+    routers: routerSpecs,
+    gatewayKeys,
+    subscriptions,
+    links,
+    prefixes,
+    sessionPins,
+    providerApiKey,
+    autoRouting: false,
+    env,
+    fetch: stubFetch,
+  });
+
+  const tagDevice = (plan: LinkSubscription): LinkSubscription =>
+    devicePlanIds.has(plan.id)
+      ? { ...plan, keptBy: "device", device: { id: "gw_stub_device", name: "Stub MacBook", online: !isDeviceOffline() } }
+      : plan;
+  const baseLink = basePlatform.link!;
+  const keepsWithDevice: LinkKeeps = { ...baseLink.keeps };
+  for (const kind of config.link?.plans ?? []) {
+    const existing = keepsWithDevice[kind] ?? [];
+    keepsWithDevice[kind] = existing.includes("device") ? existing : (["device", ...existing] as readonly LinkKeep[]);
+  }
+  const wrappedLink: LinkPlatform = {
+    ...baseLink,
+    keeps: keepsWithDevice,
+    approval: {
+      ...baseLink.approval,
+      keeps: keepsWithDevice,
+      subscriptions: async (subject) => (await baseLink.approval.subscriptions(subject)).map(tagDevice),
+      devices: async () => [{ id: "gw_stub_device", name: "Stub MacBook", online: !isDeviceOffline() }],
+      connections: async (subject) => (await baseLink.approval.connections(subject)).map((conn) => ({
+        ...conn,
+        subscriptions: conn.subscriptions.map(tagDevice),
+      })),
+    },
+    grant: async (accessToken) => {
+      const detail = await baseLink.grant(accessToken);
+      return { ...detail, subscriptions: detail.subscriptions.map(tagDevice) };
+    },
+    grantForRefreshToken: async (request) => {
+      const detail = await baseLink.grantForRefreshToken(request);
+      return { ...detail, subscriptions: detail.subscriptions.map(tagDevice) };
+    },
+    plans: async (apiKey) => (await baseLink.plans(apiKey)).map(tagDevice),
+    devices: async () => [{ id: "gw_stub_device", name: "Stub MacBook", online: !isDeviceOffline() }],
+  };
+  const platform = {
+    ...basePlatform,
+    link: wrappedLink,
+    resolveRouter: async (request: Parameters<typeof basePlatform.resolveRouter>[0]) => {
+      const resolved = await basePlatform.resolveRouter(request);
+      if (isDeviceOffline()) {
+        const creds = resolved.provider_credentials ?? {};
+        const offlineModels = new Set<string>();
+        const offlineProviders = new Set<string>();
+        for (const [model, cred] of Object.entries(creds)) {
+          if (cred.credentialId !== undefined && devicePlanIds.has(cred.credentialId)) {
+            offlineModels.add(model);
+            delete creds[model];
+            const provider = model.split("/")[0];
+            if (provider) offlineProviders.add(provider);
+          }
+        }
+        if (offlineModels.size > 0) {
+          resolved.enabled_models = resolved.enabled_models.filter((model) => !offlineModels.has(model));
+          if (resolved.link_models) resolved.link_models = resolved.link_models.filter((model) => !offlineModels.has(model));
+          resolved.link_unavailable = { ...(resolved.link_unavailable ?? {}) };
+          for (const provider of offlineProviders) {
+            resolved.link_unavailable[provider] = devicesOffline(["Stub MacBook"]);
+          }
+        }
+      }
+      return resolved;
+    },
+  };
+
+  const routed = createRequestHandler({ platform, selectorBackend: createPrioritySelectorBackend() });
+  const baseUrls = providerBaseUrls(config.providers);
+  const subscriptionApi = (request: Request) => handleSubscriptionRequest(request, { store: subscriptions, fetch: stubFetch, baseUrls });
+  const handler = async (request: Request): Promise<Response> => {
+    const { pathname } = new URL(request.url);
+    const manages = pathname === "/v1/organizations/current/credentials"
+      || pathname.startsWith("/v1/organizations/current/credentials/")
+      || pathname === "/v1/canonical-models"
+      || ROUTER_MODELS_ROUTE.test(pathname)
+      || ROUTERS_ROUTE.test(pathname);
+    if (!manages) return await routed(request);
+    try {
+      if (gatewayKeyIndex(gatewayKeys, bearerToken(request.headers)) === null) {
+        throw new HttpError(401, "Missing or invalid gateway key.", "authentication_error");
+      }
+    } catch (error) {
+      return errorResponse(error);
+    }
+    if (pathname === "/v1/canonical-models" && request.method === "GET") {
+      return Response.json({ data: CANONICAL_MODELS }, { headers: { "Cache-Control": "no-store" } });
+    }
+    return (await subscriptionApi(request))
+      ?? (await handleRouterModelsRequest(request, { routerSpecs, changed: () => {} }))
+      ?? (await handleRouterSpecsRequest(request, { routerSpecs, changed: () => {} }))
+      ?? errorResponse(new HttpError(404, "Not found", "not_found"));
+  };
+  const port = Number(env.PORT ?? "8080");
+  const server = startServer(port, handler, { hostname: "127.0.0.1" });
+  console.info("dari-gateway listening", JSON.stringify({ hostname: "127.0.0.1", port: server.port }));
+  installShutdownHandlers(server, async () => db.close());
+}
+
+// Hidden form inputs from an approval page, as a browser posts them.
+function hiddenFields(html: string): Array<[string, string]> {
+  const unescape = (value: string) =>
+    value.replaceAll("&quot;", '"').replaceAll("&#39;", "'").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+  return [...html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map((match) => [match[1]!, unescape(match[2]!)]);
+}
+
+// Merge Set-Cookie headers onto the stub user's Cookie header.
+function withCookies(baseCookie: string, response: Response): string {
+  const setCookies = response.headers.getSetCookie?.() ?? [];
+  if (setCookies.length === 0) return baseCookie;
+  const pairs = new Map<string, string>();
+  for (const part of baseCookie.split(";")) {
+    const trimmed = part.trim();
+    const eq = trimmed.indexOf("=");
+    if (eq > 0) pairs.set(trimmed.slice(0, eq), trimmed.slice(eq + 1));
+  }
+  for (const raw of setCookies) {
+    const first = raw.split(";")[0] ?? "";
+    const eq = first.indexOf("=");
+    if (eq > 0) pairs.set(first.slice(0, eq), first.slice(eq + 1));
+  }
+  return [...pairs.entries()].map(([k, v]) => `${k}=${v}`).join("; ");
+}
+
 // The approval page as the plans' user goes through it: keep the plans it
 // ticks (or tick the given ones), approve, deny or disconnect; then what the page hands the app.
+// When the app asked for `keep: "app"` and the stub user has not yet connected
+// an `app`-kept credential for this app, connects one of the stub user's
+// configured `linkPlans` or `keys` through the popup first so the full (b)
+// flow runs with no real subscription.
 async function driveApproval(
   baseUrl: string,
   cookie: string,
   authorizeUrl: string,
-  options: { credentialIds?: string[]; deny?: boolean; disconnect?: boolean },
+  options: {
+    credentialIds?: string[];
+    deny?: boolean;
+    disconnect?: boolean;
+    stubKeys?: readonly string[];
+    stubLinkPlans?: readonly string[];
+  },
 ): Promise<StubLinkMessage> {
   const url = new URL(authorizeUrl);
   const page = `${baseUrl}${url.pathname}${url.search}`;
   const params = [...url.searchParams];
-  const choose = await (await fetch(page, { headers: { cookie } })).text();
-  const csrf = /name="csrf" value="([^"]+)"/.exec(choose)?.[1];
+  let activeCookie = cookie;
+  let choose = await (await fetch(page, { headers: { cookie: activeCookie } })).text();
+  let csrf = /name="csrf" value="([^"]+)"/.exec(choose)?.[1];
+
+  if (csrf === undefined && choose.includes('name="decision" value="select"')) {
+    const connected = await connectAppCredentialInPopup(baseUrl, url.pathname, activeCookie, choose, options.stubLinkPlans ?? [], options.stubKeys ?? []);
+    if (connected !== null) {
+      activeCookie = connected.cookie;
+      choose = connected.html;
+      csrf = /name="csrf" value="([^"]+)"/.exec(choose)?.[1];
+    }
+  }
+
   if (csrf === undefined) {
     throw new Error(
       "The approval page offers this app nothing to approve: none of the stub user's plans or keys serves it. "
-        + "Dari Link offers only API keys.",
+        + "Dari Link offers only API keys unless linkPlans is set.",
     );
   }
-  const ticked = [...choose.matchAll(/name="credential_id" value="([^"]+)"[^>]* checked>/g)].map((match) => match[1]!);
+  const ticked = [...choose.matchAll(/name="credential_id" value="([^"]+)"[^>]*\bchecked(?=[\s>])/g)].map((match) => match[1]!);
   const decided = await fetch(`${baseUrl}${url.pathname}`, {
     method: "POST",
     redirect: "manual",
-    headers: { cookie },
+    headers: { cookie: activeCookie },
     body: new URLSearchParams([
       ...params,
       ["csrf", csrf],
@@ -519,6 +863,81 @@ async function driveApproval(
   if (posted === undefined) throw new Error(`The approval did not return to the app:\n${html}`);
   const [message, targetOrigin] = JSON.parse(posted) as [Record<string, string>, string];
   return { message, targetOrigin };
+}
+
+// Drive the popup's in-page connect flow for an `app`-kept stub plan or API
+// key (only when the page offers one of the stub user's configured kinds/keys
+// in `app` mode). Returns the resulting choose-page HTML, or null if nothing
+// matching is offered in `app` mode.
+async function connectAppCredentialInPopup(
+  baseUrl: string,
+  pathname: string,
+  cookie: string,
+  introHtml: string,
+  stubLinkPlans: readonly string[],
+  stubKeys: readonly string[],
+): Promise<{ html: string; cookie: string } | null> {
+  const postStep = async (html: string, fields: Array<[string, string]>, curCookie: string) => {
+    const response = await fetch(`${baseUrl}${pathname}`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { cookie: curCookie },
+      body: new URLSearchParams([...hiddenFields(html), ...fields]),
+    });
+    const nextCookie = withCookies(curCookie, response);
+    const loc = response.headers.get("location");
+    if (loc !== null) {
+      const followed = await fetch(new URL(loc, baseUrl).toString(), { headers: { cookie: nextCookie } });
+      return { html: await followed.text(), cookie: withCookies(nextCookie, followed) };
+    }
+    return { html: await response.text(), cookie: nextCookie };
+  };
+
+  // Step 1: Continue from intro page to select page (or straight to a single plan's connect page).
+  const select = await postStep(introHtml, [["decision", "select"]], cookie);
+  const finishConnectPage = async (connectHtml: string, curCookie: string, kind: string) => {
+    let authResponse = "";
+    if (kind === "vercel_token_pass") {
+      authResponse = "vtp-stub-app-key";
+    } else if (kind === "anthropic_claude_code") {
+      const state = /[?&amp;]state=([^"&]+)/.exec(connectHtml)?.[1] ?? "";
+      authResponse = `stub-claude-code#${decodeURIComponent(state)}`;
+    }
+    return await postStep(connectHtml, [["decision", "complete"], ["authorization_response", authResponse]], curCookie);
+  };
+
+  // If intro jumped directly to a single plan's connect page (only 1 kind offered, no keys).
+  if (select.html.includes('name="decision" value="complete"') && select.html.includes("Kept By ") && !select.html.includes("Kept By Dari")) {
+    const kind = stubLinkPlans[0];
+    if (kind) return await finishConnectPage(select.html, select.cookie, kind);
+  }
+
+  // Try connecting the first stub linkPlan offered on the select page in `app` mode.
+  for (const kind of stubLinkPlans) {
+    const pattern = new RegExp(`name="connect" value="${kind}"[^>]*>[\\s\\S]*?</button>`);
+    const button = pattern.exec(select.html)?.[0];
+    if (button && button.includes("Kept By ") && !button.includes("Kept By Dari")) {
+      const connectPage = await postStep(select.html, [["connect", kind]], select.cookie);
+      return await finishConnectPage(connectPage.html, connectPage.cookie, kind);
+    }
+  }
+
+  // Otherwise try adding the first stub API key offered in `app` mode.
+  let keysHtml = select.html;
+  let keysCookie = select.cookie;
+  if (keysHtml.includes('name="decision" value="keys"')) {
+    const opened = await postStep(keysHtml, [["decision", "keys"]], keysCookie);
+    keysHtml = opened.html;
+    keysCookie = opened.cookie;
+  }
+  for (const key of stubKeys) {
+    if (!keysHtml.includes(`name="key" value="${key}"`)) continue;
+    const keyPage = await postStep(keysHtml, [["key", key]], keysCookie);
+    if (!keyPage.html.includes("Kept By ") || keyPage.html.includes("Kept By Dari")) continue;
+    return await postStep(keyPage.html, [["decision", "add_key"], ["api_key", `stub-key-${key}`]], keyPage.cookie);
+  }
+
+  return null;
 }
 
 // A usage-limit refusal in the plan's provider protocol, resetting at `until`.

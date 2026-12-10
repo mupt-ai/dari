@@ -23,7 +23,18 @@ import {
 import { CANONICAL_MODELS, otherModelProviders, providerModel } from "../models/canonical.js";
 import { gatewayFor } from "../models/gateways.js";
 import { candidatesFor, DEFAULT_RESET_MIN_HOURS, SELF_HOSTED_DEFAULT_SOURCES, type PlanOption, type Source } from "../models/sources.js";
-import { linkNothingServed, plansExhausted, providersUnavailable, withUserLimits } from "../link/errors.js";
+import {
+  credentialsExpired,
+  credentialsMissing,
+  linkNothingServed,
+  mergeLinkUnavailable,
+  mostTelling,
+  planMoved,
+  plansExhausted,
+  providersUnavailable,
+  withUserLimits,
+} from "../link/errors.js";
+import { isAppCredentialExpired } from "../link/kept_credentials.js";
 import { buildModel, pi, registeredModelPrice } from "../providers/pi.js";
 import type {
   LinkUnavailable,
@@ -42,7 +53,7 @@ import {
 } from "./config.js";
 import type { ActiveLinkGrant } from "../link/grants.js";
 import type { HostedConnection } from "./connected.js";
-import type { SqliteLinkStore } from "../link/sqlite_store.js";
+import type { LinkAppCredential, SqliteLinkStore } from "../link/sqlite_store.js";
 import { linkPlanCredentials, linkPlansWithIds } from "../link/self_hosted.js";
 import { linkTokenGrant } from "../link/service.js";
 import { deviceGrant } from "./device_plan.js";
@@ -98,10 +109,20 @@ export type SelfHostedResolverDeps = {
   localModels?: string;
 };
 
-// One way to serve a model: a connected plan, its provider's API key, or
-// hosted Dari, with the user's Dari key and the endpoint that serves it.
+// One `app`-kept subscription plan ready to serve from `Dari-Credentials`.
+type ServedAppPlan = {
+  credential: LinkAppCredential;
+  kind: SubscriptionProvider;
+  accessToken: string;
+  accountId: string | null;
+};
+
+// One way to serve a model: a connected plan (gateway-kept or app-kept), its
+// provider's API key, or hosted Dari, with the user's Dari key and the endpoint
+// that serves it.
 type Candidate =
   | { provider: string; plan: SubscriptionCredential }
+  | { provider: string; appPlan: ServedAppPlan }
   | { provider: string; key: string }
   | { provider: string; key: string; config: ResolvedRouterModelConfig };
 
@@ -145,22 +166,90 @@ export async function resolveSelfHostedRouter(
   const localIds = new Set(local?.models.map((model) => model.id));
   const ownModels = router === undefined ? [] : routerModelsFor(router, request.clientHarness);
   const routed = [...ownModels, ...(local?.models ?? []).filter((model) => !ownModels.some((own) => own.id === model.id))];
+  const now = new Date();
   // A relayed call is for the owner's own plans, never another user's; a Link
   // grant's are its user's, never the owner's.
   let granted: SubscriptionCredential[] = [];
+  const movedDariPlans: SubscriptionCredential[] = [];
+  const readyAppPlans: ServedAppPlan[] = [];
+  const heldAppPlans: LinkAppCredential[] = [];
+  const expiredAppPlans: LinkAppCredential[] = [];
+  const missingAppPlans: LinkAppCredential[] = [];
+  const movedAppPlans: LinkAppCredential[] = [];
+  const readyAppKeys: Array<{ id: string; provider: string; apiKey: string }> = [];
+  const missingAppKeys: LinkAppCredential[] = [];
   if (deps.devicePlan !== undefined) {
     granted = deps.subscriptions.withIds(grant!.credentialIds).filter((credential) => credential.owner === null);
   } else if (grant !== null) {
-    granted = linkPlanCredentials(deps, grant.credentialIds);
+    const allowedKinds = new Set<SubscriptionProvider>(deps.config.link?.plans ?? []);
+    const allDariPlans = deps.subscriptions.withIds(grant.credentialIds).filter((credential) => credential.owner !== null);
+    for (const plan of allDariPlans) {
+      if (allowedKinds.has(plan.provider)) granted.push(plan);
+      else movedDariPlans.push(plan);
+    }
+    const appCreds = deps.links.appCredentialsWithIds(grant.credentialIds)
+      .filter((credential) => credential.appClientId === grant.clientId);
+    for (const credential of appCreds) {
+      const entry = request.linkCredentials?.[credential.id];
+      if (credential.kind === "api_key") {
+        const provider = credential.apiKeyProvider;
+        if (provider === null) continue;
+        if (entry !== undefined && entry.kind === "api_key" && entry.provider === provider) {
+          readyAppKeys.push({ id: credential.id, provider, apiKey: entry.key });
+        } else {
+          missingAppKeys.push(credential);
+        }
+        continue;
+      }
+      const kind = credential.kind as SubscriptionProvider;
+      if (!allowedKinds.has(kind)) {
+        movedAppPlans.push(credential);
+        continue;
+      }
+      if (entry === undefined || entry.kind !== kind) {
+        missingAppPlans.push(credential);
+        continue;
+      }
+      if (isAppCredentialExpired(entry, now)) {
+        expiredAppPlans.push(credential);
+        continue;
+      }
+      if (credential.unavailableUntil !== null && credential.unavailableUntil > now) {
+        heldAppPlans.push(credential);
+        continue;
+      }
+      readyAppPlans.push({
+        credential,
+        kind,
+        accessToken: entry.access_token,
+        accountId: entry.account_id ?? credential.accountId,
+      });
+    }
   }
   if (deps.devicePlan !== undefined && granted.length === 0) {
     throw new HttpError(404, "That plan is not on this computer.", "link_device_plan_missing");
   }
-  // A grant's API keys, by the provider or gateway each is a key for.
-  const grantKeys = grant === null ? [] : deps.links.keysWithIds(grant.credentialIds);
+  // A grant's API keys (gateway-kept and ready app-kept), by provider or gateway.
+  const grantKeys = grant === null ? [] : [...deps.links.keysWithIds(grant.credentialIds), ...readyAppKeys];
   const grantedKeys = new Map(grantKeys.map((key) => [key.provider, key.apiKey]));
-  const listed = grant === null ? routed : grantModels(grant, routed, granted, grantedKeys);
-  const now = new Date();
+  const allGrantedPlanKinds = grant === null
+    ? []
+    : [
+        ...granted.map((credential) => credential.provider),
+        ...movedDariPlans.map((credential) => credential.provider),
+        ...readyAppPlans.map((entry) => entry.kind),
+        ...heldAppPlans.map((credential) => credential.kind as SubscriptionProvider),
+        ...expiredAppPlans.map((credential) => credential.kind as SubscriptionProvider),
+        ...missingAppPlans.map((credential) => credential.kind as SubscriptionProvider),
+        ...movedAppPlans.map((credential) => credential.kind as SubscriptionProvider),
+      ];
+  const allGrantedKeyProviders = grant === null
+    ? []
+    : [
+        ...grantedKeys.keys(),
+        ...missingAppKeys.flatMap((credential) => credential.apiKeyProvider === null ? [] : [credential.apiKeyProvider]),
+      ];
+  const listed = grant === null ? routed : grantModels(grant, routed, allGrantedPlanKinds, allGrantedKeyProviders, grantedKeys);
   const servable = grant === null ? undefined : new Set(granted.map((credential) => credential.id));
   // The plan of each kind that serves this conversation, chosen once.
   const conversationPlans = new Map<SubscriptionProvider, SubscriptionCredential | null>();
@@ -234,8 +323,15 @@ export async function resolveSelfHostedRouter(
   const exhausted = new Set<SubscriptionProvider>();
   // The providers of models nothing serves.
   const unserved = new Set<string>();
-  // A model held at its own limit on every plan that serves it.
+  // A model held at its own limit (or missing/expired/moved) on every plan that serves it.
   const modelsUnavailable: Record<string, LinkUnavailable> = {};
+  const expiredByProvider: Record<string, string[]> = {};
+  const missingByProvider: Record<string, string[]> = {};
+  const movedByProvider: Record<string, string[]> = {};
+  const addIds = (map: Record<string, string[]>, provider: string, ids: readonly string[]) => {
+    if (ids.length === 0) return;
+    map[provider] = [...new Set([...(map[provider] ?? []), ...ids])];
+  };
   const models: RouterModelConfig[] = [];
   for (const model of listed) {
     const base = modelProvider(model);
@@ -247,8 +343,9 @@ export async function resolveSelfHostedRouter(
     const plans: PlanOption<Candidate>[] = [];
     for (const kind of modelSubscriptions(model.id)) {
       const client = subscriptionClient(kind);
+      const servesClient = client === undefined || client === request.clientHarness;
       plans.push({
-        servesClient: client === undefined || client === request.clientHarness,
+        servesClient,
         candidate: async () => {
           const plan = planFor(kind, model.id);
           if (plan !== null) return { provider: subscriptionModelProvider(kind), plan };
@@ -258,6 +355,19 @@ export async function resolveSelfHostedRouter(
           for (const credential of connected) {
             for (const hold of activeModelHolds(credential, now)) {
               if (hold.model === model.id) modelHolds.push(hold.until);
+            }
+          }
+          const appReady = readyAppPlans.filter((entry) => entry.kind === kind);
+          const chosenApp = appReady.find((entry) =>
+            !entry.credential.modelHolds.some((hold) => hold.model === model.id && hold.until > now)
+          );
+          if (chosenApp !== undefined) return { provider: subscriptionModelProvider(kind), appPlan: chosenApp };
+          if (appReady.length > 0 || heldAppPlans.some((credential) => credential.kind === kind)) {
+            heldKinds.push(kind);
+          }
+          for (const entry of appReady) {
+            for (const hold of entry.credential.modelHolds) {
+              if (hold.model === model.id && hold.until > now) modelHolds.push(hold.until);
             }
           }
           return null;
@@ -297,8 +407,46 @@ export async function resolveSelfHostedRouter(
       for (const kind of heldKinds) exhausted.add(kind);
       for (const provider of keyed) unserved.add(provider);
       // A granted plan may serve another maker's model: name the plan's provider too.
-      if (grant !== null) for (const kind of heldKinds) unserved.add(subscriptionModelProvider(kind));
-      if (modelHolds.length > 0) {
+      if (grant !== null) {
+        for (const kind of heldKinds) unserved.add(subscriptionModelProvider(kind));
+        const causes: LinkUnavailable[] = [];
+        if (modelHolds.length > 0) {
+          causes.push(plansExhausted(heldKinds, new Date(Math.min(...modelHolds.map((until) => until.getTime())))));
+        }
+        for (const kind of modelSubscriptions(model.id)) {
+          const client = subscriptionClient(kind);
+          if (client !== undefined && client !== request.clientHarness) continue;
+          const kindProvider = subscriptionModelProvider(kind);
+          const expiredIds = expiredAppPlans.filter((c) => c.kind === kind).map((c) => c.id);
+          const missingIds = missingAppPlans.filter((c) => c.kind === kind).map((c) => c.id);
+          const movedIds = [
+            ...movedAppPlans.filter((c) => c.kind === kind).map((c) => c.id),
+            ...movedDariPlans.filter((c) => c.provider === kind).map((c) => c.id),
+          ];
+          if (expiredIds.length > 0) {
+            causes.push(credentialsExpired(expiredIds));
+            addIds(expiredByProvider, kindProvider, expiredIds);
+          }
+          if (missingIds.length > 0) {
+            causes.push(credentialsMissing(missingIds));
+            addIds(missingByProvider, kindProvider, missingIds);
+          }
+          if (movedIds.length > 0) {
+            causes.push(planMoved(movedIds));
+            addIds(movedByProvider, kindProvider, movedIds);
+          }
+        }
+        const missingKeyIds = missingAppKeys.filter((c) => c.apiKeyProvider !== null && keyed.includes(c.apiKeyProvider)).map((c) => c.id);
+        if (missingKeyIds.length > 0) {
+          causes.push(credentialsMissing(missingKeyIds));
+          addIds(missingByProvider, base, missingKeyIds);
+        }
+        const winner = mostTelling(causes);
+        if (winner !== undefined) {
+          const samePlans = causes.filter((c) => c.code === winner.code).flatMap((c) => c.plans ?? []);
+          modelsUnavailable[model.id] = samePlans.length > 0 ? { ...winner, plans: [...new Set(samePlans)] } : winner;
+        }
+      } else if (modelHolds.length > 0) {
         modelsUnavailable[model.id] = plansExhausted(heldKinds, new Date(Math.min(...modelHolds.map((until) => until.getTime()))));
       }
       continue;
@@ -318,6 +466,15 @@ export async function resolveSelfHostedRouter(
         ...planAccount(first.plan),
         ...(first.plan.accountId === null ? {} : { accountId: first.plan.accountId }),
       };
+    } else if ("appPlan" in first!) {
+      if (request.provisional !== true) deps.links.touchAppCredential(first.appPlan.credential.id, now);
+      resolved.provider_credentials![model.id] = {
+        apiKey: first.appPlan.accessToken,
+        subscription: first.appPlan.kind,
+        credentialId: first.appPlan.credential.id,
+        ...planAccount(first.appPlan.credential),
+        ...(first.appPlan.accountId === null ? {} : { accountId: first.appPlan.accountId }),
+      };
     } else {
       resolved.provider_keys[first!.provider] = first!.key;
       resolved.provider_key_sources![first!.provider] = "user";
@@ -326,6 +483,7 @@ export async function resolveSelfHostedRouter(
       const config = candidateConfig(deps, model.id, candidate) ?? registryConfig(model.id, candidate.provider);
       if (config === undefined) return [];
       if ("plan" in candidate) return [{ config, subscription: candidate.plan.provider }];
+      if ("appPlan" in candidate) return [{ config, subscription: candidate.appPlan.kind }];
       resolved.provider_keys[candidate.provider] = candidate.key;
       resolved.provider_key_sources![candidate.provider] = "user";
       return [{ config }];
@@ -339,20 +497,31 @@ export async function resolveSelfHostedRouter(
     resolved.provider_keys[provider] = key;
     resolved.provider_key_sources![provider] = "user";
   }
+  // Missing app-kept gateway keys (e.g. OpenRouter) have no catalog models, so
+  // record their unavailability per gateway provider directly.
+  for (const key of missingAppKeys) {
+    if (key.apiKeyProvider !== null) addIds(missingByProvider, key.apiKeyProvider, [key.id]);
+  }
   // A provider the request wanted that no granted plan served.
   const linkUnavailable = grant === null
     ? {}
-    : {
-        ...withUserLimits(
+    : mergeLinkUnavailable(
+        withUserLimits(
           providersUnavailable(
-            granted.map((credential) => ({ kind: credential.provider, unavailableUntil: credential.unavailableUntil })),
+            [
+              ...granted.map((credential) => ({ kind: credential.provider, unavailableUntil: credential.unavailableUntil })),
+              ...heldAppPlans.map((credential) => ({ kind: credential.kind as SubscriptionProvider, unavailableUntil: credential.unavailableUntil })),
+            ],
             unserved,
             now,
           ),
           grant.limited,
         ),
-        ...modelsUnavailable,
-      };
+        Object.fromEntries(Object.entries(expiredByProvider).map(([provider, ids]) => [provider, credentialsExpired(ids)])),
+        Object.fromEntries(Object.entries(missingByProvider).map(([provider, ids]) => [provider, credentialsMissing(ids)])),
+        Object.fromEntries(Object.entries(movedByProvider).map(([provider, ids]) => [provider, planMoved(ids)])),
+        modelsUnavailable,
+      );
 
   const gatewayKeyed = [...grantedKeys.keys()].some((provider) => gatewayFor(provider) !== undefined);
   if (models.length === 0 && !gatewayKeyed) {
@@ -397,14 +566,15 @@ export async function resolveSelfHostedRouter(
 function grantModels(
   grant: ActiveLinkGrant,
   routed: readonly RouterModelConfig[],
-  granted: readonly SubscriptionCredential[],
+  planKinds: readonly SubscriptionProvider[],
+  keyProvidersList: readonly string[],
   grantedKeys: ReadonlyMap<string, string>,
 ): RouterModelConfig[] {
   const providers = new Set([
-    ...granted.map((credential) => subscriptionModelProvider(credential.provider)),
-    ...grantedKeys.keys(),
+    ...planKinds.map((kind) => subscriptionModelProvider(kind)),
+    ...keyProvidersList,
   ]);
-  const kinds = new Set(granted.map((credential) => credential.provider));
+  const kinds = new Set(planKinds);
   const routedIds = new Set(routed.map((model) => model.id));
   const models = [
     ...routed,
@@ -463,6 +633,9 @@ function candidateConfig(
     return isChatGPTSignIn(candidate.plan.refreshToken)
       ? chatgptPlanModelConfig(modelId, price, deps.config.providers.chatgpt?.baseUrl)
       : codexModelConfig(modelId, price, deps.config.providers["openai-codex"]?.baseUrl);
+  }
+  if ("appPlan" in candidate && candidate.appPlan.kind === "openai_codex") {
+    return codexModelConfig(modelId, price, deps.config.providers["openai-codex"]?.baseUrl);
   }
   const served = providerModel(modelId, provider);
   const endpoint = deps.config.providers[provider];

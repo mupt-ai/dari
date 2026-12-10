@@ -51,12 +51,33 @@
  * approval URL to send the user to.
  */
 
+export type LinkKeep = "device" | "app" | "dari";
+
+/**
+ * Preference order of who keeps each plan's or API key's sign-in: one mode,
+ * an ordered list, or a per-kind map (`openai_codex`, `anthropic_claude_code`,
+ * `xai_grok`, `meta_muse`, `opencode_go`, `vercel_token_pass`, `api_key`, and
+ * `"default"` for any kind not named). Dari uses the first mode it allows for
+ * each kind. Omitted defaults to `["device", "dari"]`.
+ */
+export type LinkKeepOption =
+  | LinkKeep
+  | readonly LinkKeep[]
+  | Partial<Record<string, readonly LinkKeep[]>>;
+
 export type LinkPlan = {
   id: string;
   // "api_key", for an API key the user added; otherwise the kind of plan:
   // "anthropic_claude_code", "openai_codex", "xai_grok", "meta_muse",
   // "opencode_go", or "vercel_token_pass".
   kind: string;
+  // Who keeps this plan's or key's sign-in: "device" (the user's computer),
+  // "app" (your database, sent in Dari-Credentials), or "dari" (Dari or the
+  // self-hosted gateway).
+  kept_by: LinkKeep;
+  // Set when Dari's copy of a "dari"-kept plan's sign-in was revoked at the
+  // provider: the user must reconnect it (open Link in update mode).
+  needs_reconnect?: boolean;
   // The one client it serves: "claude_code" for a Claude plan, "muse_code"
   // for a Meta Muse plan, recognized by that client's own requests. null for
   // every other plan and key, which serve any app.
@@ -110,6 +131,8 @@ export type LinkUnavailableReason =
   | "subscription_exhausted"
   | "grant_budget_exhausted"
   | "link_device_offline"
+  | "plan_moved"
+  | "credentials_missing"
   | "model_not_granted";
 
 export type LinkBudgetWindow = { window_minutes: number; max_tokens: number; used_tokens: number; resets_at: string | null };
@@ -146,6 +169,26 @@ export type LinkTokenSet = LinkGrant & {
   refreshToken: string;
   // When the access token expires, in milliseconds since the epoch.
   expiresAt: number;
+  // Present when the grant has any app-kept plan (or credentials were sent to
+  // `exchange`). Opaque string (`dcr_...`) to encrypt and save with the user.
+  credentials?: string;
+};
+
+/**
+ * Where your app keeps one user's app-kept credentials bundle (`dcr_...`),
+ * treated as an opaque string. `load` returns null (or undefined) before any
+ * app-kept plan is connected; `save` persists the updated bundle returned at
+ * `exchange` or after a credentials refresh. Encrypt the value at rest.
+ */
+export type LinkCredentialsStorage = {
+  load: () => string | null | undefined | Promise<string | null | undefined>;
+  save: (credentials: string) => void | Promise<unknown>;
+};
+
+export type LinkCredentialsRefresh = {
+  credentials: string;
+  // Plan ids removed from the bundle: no longer in the grant, or refused by their provider.
+  dropped: string[];
 };
 
 export type LinkChildToken = {
@@ -241,6 +284,7 @@ export async function authorizeUrl(args: AuthorizeOptions): Promise<{ url: strin
 export async function createLinkToken(
   args: Client & { clientSecret: string } & Omit<AuthorizeOptions, "gatewayUrl" | "clientId" | "redirectUri" | "state" | "responseMode"> & {
     redirectUri?: string;
+    keep?: LinkKeepOption;
   },
 ): Promise<{ linkToken: string; expiration: string }> {
   const response = await (args.fetch ?? fetch)(endpoint(args.gatewayUrl, "/v1/link/link_token/create"), {
@@ -255,6 +299,7 @@ export async function createLinkToken(
       ...(args.purposes ? { purposes: args.purposes } : {}),
       ...(args.allowPooling ? { allow_pooling: true } : {}),
       ...(args.grantId ? { grant_id: args.grantId } : {}),
+      ...(args.keep !== undefined ? { keep: args.keep } : {}),
     }),
   });
   const body = await json(response);
@@ -599,16 +644,30 @@ async function approvalOrigin(args: Gateway): Promise<string> {
  * Redeem the code `DariLink.open` returned for the grant's first tokens. A
  * code from a link token needs only your client secret; one from an
  * authorize URL also needs its `redirectUri` and `codeVerifier`.
+ *
+ * When `credentials` storage is given, sends the user's current app-kept
+ * credentials bundle (if any) and saves the merged bundle that comes back.
  */
 export async function exchange(
-  args: Client & { code: string; redirectUri?: string; codeVerifier?: string },
+  args: Client & {
+    code: string;
+    redirectUri?: string;
+    codeVerifier?: string;
+    credentials?: LinkCredentialsStorage;
+  },
 ): Promise<LinkTokenSet> {
-  return tokenSet(await tokenCall(args, {
+  const current = args.credentials ? await loadCredentials(args.credentials) : null;
+  const payload = await tokenCall(args, {
     grant_type: "authorization_code",
     code: args.code,
     ...(args.redirectUri ? { redirect_uri: args.redirectUri } : {}),
     ...(args.codeVerifier ? { code_verifier: args.codeVerifier } : {}),
-  }));
+    ...(current !== null ? { credentials: current } : {}),
+  });
+  if (args.credentials && typeof payload.credentials === "string") {
+    await args.credentials.save(payload.credentials);
+  }
+  return tokenSet(payload);
 }
 
 /**
@@ -620,11 +679,38 @@ export async function refresh(args: Client & { refreshToken: string }): Promise<
 }
 
 /**
+ * Refresh any expiring app-kept provider tokens in `credentials` for the grant
+ * named by `refreshToken`, dropping plans no longer in the grant or refused by
+ * their provider. `linkFetch` calls this automatically on `401
+ * credentials_expired`; call it directly when managing headers yourself.
+ */
+export async function refreshCredentials(
+  args: Client & { refreshToken: string; credentials: string },
+): Promise<LinkCredentialsRefresh> {
+  const response = await (args.fetch ?? fetch)(endpoint(args.gatewayUrl, "/v1/link/credentials/refresh"), {
+    method: "POST",
+    headers: clientHeaders(args),
+    body: new URLSearchParams({
+      client_id: args.clientId,
+      refresh_token: args.refreshToken,
+      credentials: args.credentials,
+    }),
+  });
+  const payload = await json(response);
+  return {
+    credentials: String(payload.credentials),
+    dropped: Array.isArray(payload.dropped) ? payload.dropped.map(String) : [],
+  };
+}
+
+/**
  * Mint a child token for a sandbox or worker, from the grant's refresh token
  * or token storage (as `linkFetch` takes them), or from an access token: it
  * serves only its models (each at one thinking level when pinned) for up to
  * twelve hours, cannot refresh, mint, or read the grant, and dies with the
- * grant.
+ * grant. When `credentials` storage is given, app-kept plans covering those
+ * models have their current provider access tokens sealed inside the child
+ * token; its expiry is then the earlier of `expiresIn` and those tokens'.
  */
 export async function childToken(args: Client & ({ accessToken: string } | LinkTokens) & {
   // Such as `[{ model: "dari/model/openai/gpt-5.5", thinking: "high" }]`.
@@ -633,10 +719,14 @@ export async function childToken(args: Client & ({ accessToken: string } | LinkT
   expiresIn?: number;
   // Labels for the child token's requests, like the X-Dari-Tags header.
   tags?: Record<string, string>;
+  // Storage for app-kept credentials, sealed into the child token for the requested models.
+  credentials?: LinkCredentialsStorage;
   now?: () => number;
 }): Promise<LinkChildToken> {
   const pinned = args.models.some((entry) => entry.thinking);
-  const mint = async (accessToken: string) => await tokenCall(args, [
+  const credSource = credentialSource(args);
+  let creds = credSource ? await credSource.load() : null;
+  const mint = async (accessToken: string, currentCreds: string | null) => await tokenCall(args, [
     ["grant_type", "urn:ietf:params:oauth:grant-type:token-exchange"],
     ["subject_token", accessToken],
     ["subject_token_type", "urn:ietf:params:oauth:token-type:access_token"],
@@ -647,19 +737,34 @@ export async function childToken(args: Client & ({ accessToken: string } | LinkT
     ...(args.tags && Object.keys(args.tags).length > 0
       ? [["tags", Object.entries(args.tags).map(([key, value]) => `${key}=${value}`).join(",")] as [string, string]]
       : []),
+    ...(currentCreds !== null ? [["credentials", currentCreds] as [string, string]] : []),
   ]);
   let payload: Record<string, unknown>;
   if ("accessToken" in args) {
-    payload = await mint(args.accessToken);
+    payload = await mint(args.accessToken, creds);
   } else {
-    // Refreshing the grant's access token as linkFetch does.
+    // Refreshing the grant's access token (and app-kept credentials if expired) as linkFetch does.
     const source = tokenSource(args);
-    const tokens = await source.fresh();
-    try {
-      payload = await mint(tokens.accessToken);
-    } catch (error) {
-      if (!(error instanceof LinkError && error.code === "invalid_grant")) throw error;
-      payload = await mint((await source.rotate(tokens)).accessToken);
+    let tokens = await source.fresh();
+    let rotatedToken = false;
+    let refreshedCreds = false;
+    while (true) {
+      try {
+        payload = await mint(tokens.accessToken, creds);
+        break;
+      } catch (error) {
+        if (error instanceof LinkError && error.code === "invalid_grant" && !rotatedToken) {
+          rotatedToken = true;
+          tokens = await source.rotate(tokens);
+          continue;
+        }
+        if (error instanceof LinkError && error.code === "credentials_expired" && !refreshedCreds && credSource && creds !== null) {
+          refreshedCreds = true;
+          creds = await credSource.refresh(creds, tokens.refreshToken);
+          continue;
+        }
+        throw error;
+      }
     }
   }
   return {
@@ -682,34 +787,57 @@ export async function revoke(args: Client & { token: string }): Promise<void> {
 /**
  * A fetch for the gateway on one grant: paths resolve against `gatewayUrl`
  * and the access token is attached, refreshed shortly before it expires and
- * once after a 401 for an expired token. A server passes the grant's
- * `refreshToken`; a public client passes its storage, which is then the
- * source of truth: the tokens are read with `loadTokens` on every call, and
- * every new token set reaches `saveTokens` before use. Concurrent calls in a
- * process share one refresh. A grant that is gone throws LinkError with code
- * `invalid_grant` from the refresh, and a revoked access token's 401
- * (`grant_revoked`) is returned as it is: either way the user is unlinked and
- * must link again. With no tokens stored it throws `not_linked`.
+ * once after a 401 for an expired token. When `credentials` storage is given,
+ * each request also carries `Dari-Credentials`, and a `401 credentials_expired`
+ * refreshes the bundle once through `/v1/link/credentials/refresh` (one refresh
+ * at a time per process per grant, reloading storage on `409 refresh_race`),
+ * saves it, and retries. A server passes the grant's `refreshToken`; a public
+ * client passes its storage, which is then the source of truth: the tokens are
+ * read with `loadTokens` on every call, and every new token set reaches
+ * `saveTokens` before use. Concurrent calls in a process share one refresh. A
+ * grant that is gone throws LinkError with code `invalid_grant` from the
+ * refresh, and a revoked access token's 401 (`grant_revoked`) is returned as
+ * it is: either way the user is unlinked and must link again. With no tokens
+ * stored it throws `not_linked`.
  */
 export function linkFetch(args: Client & LinkTokens & {
+  credentials?: LinkCredentialsStorage;
   now?: () => number;
 }): (input: string, init?: RequestInit) => Promise<Response> {
   const fetchImpl = args.fetch ?? fetch;
   const source = tokenSource(args);
+  const credSource = credentialSource(args);
 
-  const call = (tokens: HeldTokens, input: string, init: RequestInit | undefined) => {
+  const call = (tokens: HeldTokens, creds: string | null, input: string, init: RequestInit | undefined) => {
     const headers = new Headers(init?.headers);
     headers.set("authorization", `Bearer ${tokens.accessToken}`);
+    if (creds !== null) headers.set("dari-credentials", creds);
     return fetchImpl(endpoint(args.gatewayUrl, input), { ...init, headers });
   };
 
   return async (input, init) => {
-    const tokens = await source.fresh();
-    const response = await call(tokens, input, init);
-    if (response.status !== 401 || !replayable(init?.body)) return response;
-    // A revoked grant cannot be refreshed back to life.
-    if ((await errorCode(response.clone())) === "grant_revoked") return response;
-    return await call(await source.rotate(tokens), input, init);
+    let tokens = await source.fresh();
+    let creds = credSource ? await credSource.load() : null;
+    let response = await call(tokens, creds, input, init);
+    let rotatedToken = false;
+    let refreshedCreds = false;
+    while (response.status === 401 && replayable(init?.body)) {
+      const code = await errorCode(response.clone());
+      // A revoked grant cannot be refreshed back to life.
+      if (code === "grant_revoked") return response;
+      if (code === "credentials_expired") {
+        if (refreshedCreds || !credSource || creds === null) return response;
+        refreshedCreds = true;
+        creds = await credSource.refresh(creds, tokens.refreshToken);
+        if (creds === null) return response;
+      } else {
+        if (rotatedToken) return response;
+        rotatedToken = true;
+        tokens = await source.rotate(tokens);
+      }
+      response = await call(tokens, creds, input, init);
+    }
+    return response;
   };
 }
 
@@ -737,7 +865,7 @@ export type LinkUsage = LinkUsageTotals & {
 // A `linkFetch` the app already made, or what makes one.
 type GrantCall =
   | { fetcher: (input: string, init?: RequestInit) => Promise<Response> }
-  | (Client & LinkTokens & { now?: () => number });
+  | (Client & LinkTokens & { credentials?: LinkCredentialsStorage; now?: () => number });
 
 /**
  * What the grant holds now: its plans and API keys, whether each can serve,
@@ -820,6 +948,64 @@ type HeldTokens = Pick<LinkTokenSet, "accessToken" | "refreshToken" | "expiresAt
 // client, and refresh token, and each one's refresh in flight.
 const held = new Map<string, HeldTokens>();
 const refreshes = new Map<string, Promise<HeldTokens>>();
+// App-kept credentials refreshes in flight, one per process per grant.
+const credentialRefreshes = new Map<string, Promise<string | null>>();
+
+async function loadCredentials(storage: LinkCredentialsStorage): Promise<string | null> {
+  const value = await storage.load();
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+// How long a process that lost a refresh race waits for the winner's save.
+const RACE_POLL_MS = 100;
+const RACE_WAIT_MS = 10_000;
+
+// One grant's app-kept credentials: read from storage, refreshed at most once
+// at a time per process per grant, and reloaded from storage on refresh_race.
+function credentialSource(args: Client & { credentials?: LinkCredentialsStorage }) {
+  const storage = args.credentials;
+  if (!storage) return null;
+  let refreshing: Promise<string | null> | null = null;
+  const refreshOnce = (stale: string, refreshToken: string): Promise<string | null> => {
+    const key = `${args.gatewayUrl}\n${args.clientId}\n${refreshToken}`;
+    const running = credentialRefreshes.get(key) ?? refreshing;
+    if (running !== null) return running;
+    const started = (async () => {
+      try {
+        // Another call or process may have refreshed since `stale` was read.
+        const stored = await loadCredentials(storage);
+        if (stored !== null && stored !== stale) return stored;
+        const current = stored ?? stale;
+        try {
+          const next = await refreshCredentials({ ...args, refreshToken, credentials: current });
+          await storage.save(next.credentials);
+          return next.credentials;
+        } catch (error) {
+          // Another process is rotating these credentials and will save what it
+          // receives; it may still be waiting on the provider.
+          if (error instanceof LinkError && error.code === "refresh_race") {
+            for (let waited = 0; ; waited += RACE_POLL_MS) {
+              const reloaded = await loadCredentials(storage);
+              if (reloaded !== current || waited >= RACE_WAIT_MS) return reloaded;
+              await new Promise((resolve) => setTimeout(resolve, RACE_POLL_MS));
+            }
+          }
+          throw error;
+        }
+      } finally {
+        refreshing = null;
+        credentialRefreshes.delete(key);
+      }
+    })();
+    refreshing = started;
+    credentialRefreshes.set(key, started);
+    return started;
+  };
+  return {
+    load: () => loadCredentials(storage),
+    refresh: refreshOnce,
+  };
+}
 
 // One grant's tokens: fresh ones, refreshed shortly before they expire, and
 // a rotation that concurrent callers share.
@@ -914,6 +1100,7 @@ function tokenSet(payload: Record<string, unknown>): LinkTokenSet {
     accessToken: String(payload.access_token),
     refreshToken: String(payload.refresh_token),
     expiresAt: Date.now() + Number(payload.expires_in) * 1000,
+    ...(typeof payload.credentials === "string" ? { credentials: payload.credentials } : {}),
   };
 }
 

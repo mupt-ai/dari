@@ -1,5 +1,6 @@
 import type { Source } from "../models/sources.js";
 import type { ActivityPlatform } from "../activity/http.js";
+import type { LinkCredentialMap, LinkRequestCredentialMap } from "../link/credentials.js";
 import type {
   Provider,
   ReasoningEffort,
@@ -129,6 +130,10 @@ export type GatewayPlatform = {
 export type LinkPlatform = {
   /** What the gateway's approval and connections pages need. */
   approval: LinkApprovalPage;
+  /** Which `keep` modes this platform allows for each kind right now, in order. */
+  keeps: LinkKeeps;
+  /** Optional injected fetch for provider OAuth refresh calls; defaults to global `fetch`. */
+  oauthFetch?: (url: string, init: RequestInit) => Promise<Response>;
   /**
    * Hosts, besides loopback, an app may register an http (not https) redirect
    * URI on: exact names, or `*.suffix` for any subdomain. For private dev hosts
@@ -175,6 +180,28 @@ export type LinkPlatform = {
    * the time range. Authenticates like `grant`: a child token gets 403.
    */
   usage(request: LinkUsageQuery): Promise<LinkUsage>;
+  /**
+   * The live grant a client's refresh token belongs to, without issuing or
+   * rotating tokens. Throws `invalid_client` or `invalid_grant` otherwise.
+   */
+  grantForRefreshToken(request: LinkClient & { refreshToken: string }): Promise<LinkGrantDetail>;
+  /**
+   * Take and delete unexpired pending secrets for these `app`-kept plans or
+   * keys of `clientId` at code exchange, recording each plan's delivered
+   * refresh token hash. Empty when none are pending.
+   */
+  takePendingCredentials(clientId: string, credentialIds: readonly string[]): Promise<LinkCredentialMap>;
+  /** SHA-256 hex digest of the last refresh token delivered for an `app`-kept plan; null if none. */
+  deliveredRefreshHash(credentialId: string): Promise<string | null>;
+  /**
+   * Atomically update an `app`-kept plan's delivered refresh token hash when it
+   * still equals `expectedHash`. False when another process rotated it first.
+   */
+  compareAndSwapRefreshHash(
+    credentialId: string,
+    expectedHash: string | null,
+    nextHash: string,
+  ): Promise<boolean>;
   /**
    * Revoke the grant a token (access, refresh, or child) belongs to when it
    * is the client's (RFC 7009). Unknown tokens are ignored.
@@ -302,24 +329,31 @@ export type LinkApprovalPage = {
   /** The providers and gateways a user can add an API key for, in the order offered. */
   keyProviders: readonly LinkKeyProvider[];
   /**
-   * Add the user's API key for one of `keyProviders`, replacing their earlier
-   * key for it; without a subject, the key makes a new user. Throws
-   * HttpError(400) for a key the provider refuses.
+   * Add the user's API key for one of `keyProviders`. For `keep: "dari"`
+   * (default), replaces their earlier Dari-kept key for it; for `keep: "app"`,
+   * stores metadata for `clientId` and holds the secret pending until exchange.
+   * Without a subject, the key makes a new user. Throws HttpError(400) for a
+   * key the provider refuses.
    */
-  addKey(subject: string | null, provider: string, apiKey: string): Promise<LinkPlanAdded>;
-  /** The plans on this user's computers and the API keys they added, which an approval chooses among. */
+  addKey(
+    subject: string | null,
+    provider: string,
+    apiKey: string,
+    options?: { keep?: LinkKeep; clientId?: string | null },
+  ): Promise<LinkPlanAdded>;
+  /** The plans and API keys this user connected, which an approval chooses among. */
   subscriptions(subject: string): Promise<LinkSubscription[]>;
-  /** The kinds of plan the page offers to connect, in the order offered. */
-  connectable: readonly SubscriptionKind[];
+  /** Which `keep` modes this platform allows for each kind right now, in order. */
+  keeps: LinkKeeps;
   /**
-   * Start the provider's sign-in for a plan of this kind. For a kind that
-   * lives on the user's computer it runs on one of `subject`'s online
-   * computers; throws HttpError(409, `link_device_offline`) with none online
-   * and `link_device_required` with none paired. `clientId` is the app the
-   * plan is connected for, whose `chatgptSignIn` a ChatGPT plan follows;
-   * null for a plan the user adds for no app.
+   * Start the provider's sign-in for a plan of this kind under `keep` (default
+   * the kind's first allowed mode). For `keep: "device"` it runs on one of
+   * `subject`'s online computers; throws HttpError(409, `link_device_offline`)
+   * with none online and `link_device_required` with none paired. For `app` and
+   * `dari` it runs in the popup. `clientId` is the app the plan is connected
+   * for (required for `keep: "app"`); null for a plan added for no app.
    */
-  startConnect(kind: SubscriptionKind, subject: string | null, clientId: string | null): Promise<LinkConnect>;
+  startConnect(kind: SubscriptionKind, subject: string | null, clientId: string | null, keep?: LinkKeep): Promise<LinkConnect>;
   /** The user's paired computers; absent on a platform with none. */
   devices?(subject: string): Promise<LinkDevice[]>;
   /** Start pairing a computer to this user; absent on a platform with none. */
@@ -523,6 +557,15 @@ export type LinkUsageWindow = {
   resetsAt: string;
 };
 
+/** Who keeps a plan's or API key's sign-in. */
+export type LinkKeep = "device" | "app" | "dari";
+
+/** A plan kind or API key, for `keep` preferences and platform allowances. */
+export type LinkKind = SubscriptionKind | "api_key";
+
+/** Which `keep` modes a platform allows for each kind right now, in order. */
+export type LinkKeeps = Partial<Record<LinkKind, readonly LinkKeep[]>>;
+
 export type LinkSubscription = {
   id: string;
   // The plan, such as `anthropic_claude_code` or `openai_codex`; `api_key`
@@ -539,6 +582,12 @@ export type LinkSubscription = {
   // ChatGPT account id). Plans with the same one are one account, and one
   // quota, on different computers; an email alone never says so.
   accountId?: string;
+  // Who keeps this plan's or API key's sign-in.
+  keptBy: LinkKeep;
+  // Set when `keptBy === "app"`: the app whose database holds the sign-in.
+  appClientId?: string;
+  // Set when a `dari`-kept plan's provider sign-in was revoked and must be reconnected.
+  needsReconnect?: boolean;
   // When the plan is held at its usage limit, the time the hold ends.
   unavailableUntil: string | null;
   // Quota windows the plan last reported, shortest first; empty when unknown.
@@ -591,6 +640,9 @@ export type LinkTokenExchange = LinkClient & {
   expiresIn: number;
   // Attribution labels the child token carries onto its requests.
   tags: Record<string, string>;
+  // Appended as `.{tokenSuffix}` to the issued child token before hashing, for
+  // carrying sealed `app`-kept provider tokens inside `dlk_ct_<random>.<sealed>`.
+  tokenSuffix?: string;
 };
 
 export type LinkChildToken = {
@@ -674,6 +726,10 @@ export type ResolveRouterRequest = {
   // credentials, so none from it serve the request: a platform should not
   // mark a credential used or refresh it for this resolve.
   provisional?: boolean;
+  // Parsed `Dari-Credentials` or unsealed child-token credentials for a Dari
+  // Link request carrying `app`-kept credentials (never carries refresh_token;
+  // never logged or forwarded).
+  linkCredentials?: LinkRequestCredentialMap;
 };
 
 export type ProviderCredentialRequest = {

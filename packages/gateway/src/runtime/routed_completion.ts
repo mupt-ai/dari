@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 
 import { isBackgroundRequest, type InteractionRequest } from "../interaction/types.js";
+import { parseRequestCredentials } from "../link/kept_credentials.js";
+import { gatewayPlatform } from "../platform/platform.js";
 import { PRIVATE_HEADER } from "../platform/routing_contract.js";
 import { explicitModelId } from "../protocol/input/router_model.js";
 import { captureRequestError } from "../observability/errors.js";
@@ -46,20 +48,29 @@ export async function handleRoutedCompletion(args: {
     headers["x-dari-agent-source-protocol"] = protocol;
     if (protocol !== interaction.sourceProtocol) interaction = { ...interaction, activitySourceProtocol: protocol };
   }
-  const prepared = await prepareRoutedCompletion({
-    routerId: args.routerId,
-    apiKey: args.apiKey,
-    interaction,
-    protocol: { responseBody: args.responseBody, streamBody: args.streamBody },
-    receivedAt,
-    startedMs,
-    requestId,
-    clientRequestId,
-    tagsHeader: args.request.headers.get("x-dari-tags"),
-    privateRequest: args.request.headers.get(PRIVATE_HEADER) === "true",
-    clientHarness: args.clientHarness,
-    clientHeaders: headers,
-    harnessConversationIdentity: args.harnessConversationIdentity,
+  const prepared = await Promise.resolve().then(() => {
+    const approval = gatewayPlatform().link?.approval;
+    const linkCredentials = parseRequestCredentials(
+      args.request.headers,
+      args.apiKey,
+      approval?.sessionSecret ? () => approval.sessionSecret() : undefined,
+    );
+    return prepareRoutedCompletion({
+      routerId: args.routerId,
+      apiKey: args.apiKey,
+      interaction,
+      protocol: { responseBody: args.responseBody, streamBody: args.streamBody },
+      receivedAt,
+      startedMs,
+      requestId,
+      clientRequestId,
+      tagsHeader: args.request.headers.get("x-dari-tags"),
+      privateRequest: args.request.headers.get(PRIVATE_HEADER) === "true",
+      clientHarness: args.clientHarness,
+      clientHeaders: headers,
+      harnessConversationIdentity: args.harnessConversationIdentity,
+      ...(linkCredentials === undefined ? {} : { linkCredentials }),
+    });
   }).catch((error: unknown) => ({ error }));
   if ("error" in prepared) {
     const response = args.errorResponse(withModelMenuHint(prepared.error, args.clientHarness));

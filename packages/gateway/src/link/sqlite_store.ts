@@ -8,8 +8,11 @@ import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 
 import { type SecretBox, openWithoutKey } from "../self_host/secret_box.js";
-import type { LinkBudget, LinkLimit, LinkUsageQuery } from "../platform/platform.js";
+import type { LinkBudget, LinkKind, LinkLimit, LinkUsageQuery } from "../platform/platform.js";
+import { subscriptionUsageFromWindows, type SubscriptionUsage } from "../providers/subscription_limits.js";
+import type { SubscriptionModelHold } from "../self_host/subscriptions/store.js";
 import type { BudgetUse, LinkTokenCounts } from "./budget.js";
+import type { LinkCredentialEntry, LinkCredentialMap } from "./credentials.js";
 import {
   type LinkAppRecord,
   type LinkPin,
@@ -18,6 +21,7 @@ import {
   type LinkTokenKind,
   type LinkTokenRecord,
   type LinkUsageRecord,
+  linkHash,
 } from "./grants.js";
 import { LINK_PERSONAL_CLIENT_ID, type LinkGrantRecord, type LinkStore } from "./service.js";
 
@@ -41,11 +45,66 @@ type GrantRow = {
 /** An API key a user added on the approval page, for one model provider or gateway. */
 export type LinkApiKey = { id: string; subject: string; provider: string; apiKey: string; createdAt: Date };
 
+/**
+ * Metadata for an `app`-kept plan or API key stored in SQLite (no long-lived
+ * secret: pending secrets live at most 1 hour until code exchange delivers and
+ * deletes them; holds and usage live here just like stored plans).
+ */
+export type LinkAppCredential = {
+  id: string;
+  subject: string;
+  appClientId: string;
+  kind: LinkKind;
+  apiKeyProvider: string | null;
+  name: string;
+  label: string | null;
+  accountEmail: string | null;
+  accountId: string | null;
+  unavailableUntil: Date | null;
+  unavailableReason: string | null;
+  modelHolds: SubscriptionModelHold[];
+  usage: (SubscriptionUsage & { observedAt: Date }) | null;
+  lastUsedAt: Date | null;
+  createdAt: Date;
+};
+
+// Pending `app`-kept secrets expire after 1 hour if not exchanged.
+export const LINK_PENDING_SECRET_TTL_MS = 60 * 60_000;
+
 type KeyRow = { id: string; subject: string; provider: string; api_key: string; created_at: number };
+
+type AppCredentialRow = {
+  id: string;
+  subject: string;
+  app_client_id: string;
+  kind: LinkKind;
+  api_key_provider: string | null;
+  name: string;
+  label: string | null;
+  account_email: string | null;
+  account_id: string | null;
+  pending_secret: string | null;
+  pending_expires_at: number | null;
+  delivered_refresh_hash: string | null;
+  unavailable_until: number | null;
+  unavailable_reason: string | null;
+  usage_utilization: number | null;
+  usage_resets_at: number | null;
+  usage_observed_at: number | null;
+  usage_windows: string | null;
+  model_holds: string | null;
+  last_used_at: number | null;
+  created_at: number;
+};
 
 // Where a stored API key belongs, which its encryption is bound to.
 function keyPlace(id: string): string {
   return `link_api_keys:${id}:api_key`;
+}
+
+// Where a pending `app`-kept secret belongs, which its encryption is bound to.
+function pendingSecretPlace(id: string): string {
+  return `link_app_credentials:${id}:pending_secret`;
 }
 
 type TokenRow = {
@@ -151,11 +210,37 @@ export class SqliteLinkStore implements LinkStore {
       created_at INTEGER NOT NULL,
       UNIQUE (subject, provider)
     )`);
+    // Metadata, holds, usage, refresh hash, and short-lived pending secrets
+    // for `app`-kept plans and API keys.
+    db.run(`CREATE TABLE IF NOT EXISTS link_app_credentials (
+      id TEXT PRIMARY KEY,
+      subject TEXT NOT NULL,
+      app_client_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      api_key_provider TEXT,
+      name TEXT NOT NULL,
+      label TEXT,
+      account_email TEXT,
+      account_id TEXT,
+      pending_secret TEXT,
+      pending_expires_at INTEGER,
+      delivered_refresh_hash TEXT,
+      unavailable_until INTEGER,
+      unavailable_reason TEXT,
+      usage_utilization REAL,
+      usage_resets_at INTEGER,
+      usage_observed_at INTEGER,
+      usage_windows TEXT,
+      model_holds TEXT,
+      last_used_at INTEGER,
+      created_at INTEGER NOT NULL
+    )`);
+    db.run("CREATE INDEX IF NOT EXISTS link_app_credentials_subject ON link_app_credentials (subject)");
     this.encryptStored();
   }
 
-  // Seal API keys stored before encryption was turned on, or under a key
-  // that no longer encrypts.
+  // Seal API keys and pending app-kept secrets stored before encryption was
+  // turned on, or under a key that no longer encrypts.
   private encryptStored(): void {
     const box = this.box;
     if (box === null) return;
@@ -164,6 +249,20 @@ export class SqliteLinkStore implements LinkStore {
         if (box.current(row.api_key)) continue;
         this.db.run("UPDATE link_api_keys SET api_key = ? WHERE id = ?", [
           box.seal(box.adopt(row.api_key, keyPlace(row.id)), keyPlace(row.id)),
+          row.id,
+        ]);
+      }
+      for (
+        const row of this.db
+          .query<{ id: string; pending_secret: string }, []>(
+            "SELECT id, pending_secret FROM link_app_credentials WHERE pending_secret IS NOT NULL",
+          )
+          .all()
+      ) {
+        if (box.current(row.pending_secret)) continue;
+        const place = pendingSecretPlace(row.id);
+        this.db.run("UPDATE link_app_credentials SET pending_secret = ? WHERE id = ?", [
+          box.seal(box.adopt(row.pending_secret, place), place),
           row.id,
         ]);
       }
@@ -241,6 +340,211 @@ export class SqliteLinkStore implements LinkStore {
         );
       }
     })();
+  }
+
+  /**
+   * Store metadata for an `app`-kept plan or API key and hold its sealed
+   * secret pending for up to 1 hour until code exchange takes and deletes it.
+   */
+  addAppCredential(
+    entry: {
+      subject: string;
+      appClientId: string;
+      kind: LinkKind;
+      apiKeyProvider?: string | null;
+      name: string;
+      label: string | null;
+      accountEmail: string | null;
+      accountId: string | null;
+      secret: LinkCredentialEntry;
+    },
+    now = new Date(),
+  ): LinkAppCredential {
+    const prefix = entry.kind === "api_key" ? "key_" : "lkp_";
+    const id = `${prefix}${randomUUID().replaceAll("-", "")}`;
+    const sealed = this.seal(JSON.stringify(entry.secret), pendingSecretPlace(id));
+    const expiresAt = now.getTime() + LINK_PENDING_SECRET_TTL_MS;
+    this.db.run(
+      `INSERT INTO link_app_credentials (
+         id, subject, app_client_id, kind, api_key_provider, name, label,
+         account_email, account_id, pending_secret, pending_expires_at, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        entry.subject,
+        entry.appClientId,
+        entry.kind,
+        entry.apiKeyProvider ?? null,
+        entry.name,
+        entry.label,
+        entry.accountEmail,
+        entry.accountId,
+        sealed,
+        expiresAt,
+        now.getTime(),
+      ],
+    );
+    return this.appCredential(id)!;
+  }
+
+  /** One `app`-kept credential's metadata by id, or null. */
+  appCredential(id: string): LinkAppCredential | null {
+    const row = this.db.query<AppCredentialRow, [string]>("SELECT * FROM link_app_credentials WHERE id = ?").get(id);
+    return row === null ? null : toAppCredential(row);
+  }
+
+  /** A user's `app`-kept credentials, oldest first. */
+  appCredentials(subject: string): LinkAppCredential[] {
+    return this.db
+      .query<AppCredentialRow, [string]>("SELECT * FROM link_app_credentials WHERE subject = ? ORDER BY created_at, rowid")
+      .all(subject)
+      .map(toAppCredential);
+  }
+
+  /** The `app`-kept credentials with these ids, oldest first. */
+  appCredentialsWithIds(ids: ReadonlySet<string>): LinkAppCredential[] {
+    if (ids.size === 0) return [];
+    return this.db
+      .query<AppCredentialRow, []>("SELECT * FROM link_app_credentials ORDER BY created_at, rowid")
+      .all()
+      .filter((row) => ids.has(row.id))
+      .map(toAppCredential);
+  }
+
+  /** Delete a user's `app`-kept credential; false when they have none by that id. */
+  removeAppCredential(subject: string, id: string): boolean {
+    return this.db.run("DELETE FROM link_app_credentials WHERE id = ? AND subject = ?", [id, subject]).changes > 0;
+  }
+
+  /**
+   * Atomically take and delete unexpired pending secrets for `clientId`'s
+   * `app`-kept credentials, recording each plan's delivered refresh token hash.
+   * Decrypts and parses every matched secret before deleting any, inside one
+   * transaction, so a decrypt or parse failure never clears pending secrets.
+   */
+  takePendingCredentials(clientId: string, credentialIds: readonly string[], now = new Date()): LinkCredentialMap {
+    const nowMs = now.getTime();
+    return this.db.transaction(() => {
+      const pending: Array<{ id: string; secret: LinkCredentialEntry; refreshHash: string | null }> = [];
+      for (const id of credentialIds) {
+        const row = this.db
+          .query<{ id: string; pending_secret: string | null }, [string, string, number]>(
+            `SELECT id, pending_secret FROM link_app_credentials
+             WHERE id = ? AND app_client_id = ? AND pending_secret IS NOT NULL AND pending_expires_at > ?`,
+          )
+          .get(id, clientId, nowMs);
+        if (row === null || row.pending_secret === null) continue;
+        const plain = this.box === null
+          ? openWithoutKey(row.pending_secret)
+          : this.box.open(row.pending_secret, pendingSecretPlace(row.id));
+        const secret = JSON.parse(plain) as LinkCredentialEntry;
+        if (
+          typeof secret !== "object"
+          || secret === null
+          || typeof secret.kind !== "string"
+          || (secret.kind !== "api_key" && typeof secret.refresh_token !== "string")
+        ) {
+          throw new Error(`Stored pending credential ${row.id} is malformed.`);
+        }
+        pending.push({
+          id: row.id,
+          secret,
+          refreshHash: secret.kind === "api_key" ? null : linkHash(secret.refresh_token),
+        });
+      }
+      // Purge expired pending secrets and clear taken ones only after every
+      // matched secret decrypted and parsed cleanly.
+      this.db.run(
+        "UPDATE link_app_credentials SET pending_secret = NULL, pending_expires_at = NULL WHERE pending_expires_at IS NOT NULL AND pending_expires_at <= ?",
+        [nowMs],
+      );
+      const taken: LinkCredentialMap = {};
+      for (const entry of pending) {
+        this.db.run(
+          `UPDATE link_app_credentials
+           SET pending_secret = NULL, pending_expires_at = NULL,
+               delivered_refresh_hash = COALESCE(?, delivered_refresh_hash)
+           WHERE id = ?`,
+          [entry.refreshHash, entry.id],
+        );
+        taken[entry.id] = entry.secret;
+      }
+      return taken;
+    })();
+  }
+
+  /** SHA-256 hex digest of the last delivered refresh token for an `app`-kept plan; null if none. */
+  deliveredRefreshHash(credentialId: string): string | null {
+    const row = this.db
+      .query<{ delivered_refresh_hash: string | null }, [string]>(
+        "SELECT delivered_refresh_hash FROM link_app_credentials WHERE id = ?",
+      )
+      .get(credentialId);
+    return row?.delivered_refresh_hash ?? null;
+  }
+
+  /**
+   * Compare-and-swap an `app`-kept plan's delivered refresh token hash.
+   * Returns false when another request rotated it first.
+   */
+  compareAndSwapRefreshHash(credentialId: string, expectedHash: string | null, nextHash: string): boolean {
+    if (expectedHash === null) {
+      return this.db.run(
+        "UPDATE link_app_credentials SET delivered_refresh_hash = ? WHERE id = ? AND delivered_refresh_hash IS NULL",
+        [nextHash, credentialId],
+      ).changes > 0;
+    }
+    return this.db.run(
+      "UPDATE link_app_credentials SET delivered_refresh_hash = ? WHERE id = ? AND delivered_refresh_hash = ?",
+      [nextHash, credentialId, expectedHash],
+    ).changes > 0;
+  }
+
+  /** Record when an `app`-kept plan last served a request. */
+  touchAppCredential(id: string, now = new Date()): void {
+    this.db.run("UPDATE link_app_credentials SET last_used_at = ? WHERE id = ?", [now.getTime(), id]);
+  }
+
+  /** Hold an `app`-kept plan at its usage limit until `until`. */
+  markAppCredentialUnavailable(id: string, until: Date, reason: string): boolean {
+    return this.db.run(
+      "UPDATE link_app_credentials SET unavailable_until = ?, unavailable_reason = ? WHERE id = ?",
+      [until.getTime(), reason, id],
+    ).changes > 0;
+  }
+
+  /** Hold a single model on an `app`-kept plan until `until`. */
+  holdAppCredentialModel(id: string, model: string, until: Date, reason: string, now = new Date()): boolean {
+    const existing = this.appCredential(id);
+    if (existing === null) return false;
+    const holds = existing.modelHolds.filter((hold) => hold.model !== model && hold.until > now);
+    holds.push({ model, until, reason });
+    return this.db.run(
+      "UPDATE link_app_credentials SET model_holds = ? WHERE id = ?",
+      [JSON.stringify(holds.map((hold) => ({ model: hold.model, until: hold.until.getTime(), reason: hold.reason }))), id],
+    ).changes > 0;
+  }
+
+  /** Record quota usage windows reported by the provider on an `app`-kept plan. */
+  recordAppCredentialUsage(id: string, usage: SubscriptionUsage, now = new Date()): void {
+    const windows = usage.windows.map((window) => ({
+      ...(window.modelFamily === undefined ? {} : { modelFamily: window.modelFamily }),
+      minutes: window.minutes,
+      utilization: window.utilization,
+      resetsAt: window.resetsAt.getTime(),
+    }));
+    this.db.run(
+      `UPDATE link_app_credentials
+       SET usage_utilization = ?, usage_resets_at = ?, usage_observed_at = ?, usage_windows = ?
+       WHERE id = ?`,
+      [
+        usage.utilization,
+        usage.resetsAt.getTime(),
+        now.getTime(),
+        windows.length === 0 ? null : JSON.stringify(windows),
+        id,
+      ],
+    );
   }
 
   budgetUses(grantId: string, since: number): BudgetUse[] {
@@ -605,4 +909,60 @@ function parseIds(value: string): string[] {
 function parseBudget(value: string | null): LinkBudget[] {
   const entries = value === null ? [] : JSON.parse(value) as Array<Partial<LinkBudget>>;
   return entries.filter((entry): entry is LinkBudget => typeof entry.maxTokens === "number");
+}
+
+function toAppCredential(row: AppCredentialRow): LinkAppCredential {
+  const modelHolds = parseModelHolds(row.model_holds);
+  const usage = parseAppUsage(row);
+  return {
+    id: row.id,
+    subject: row.subject,
+    appClientId: row.app_client_id,
+    kind: row.kind,
+    apiKeyProvider: row.api_key_provider,
+    name: row.name,
+    label: row.label,
+    accountEmail: row.account_email,
+    accountId: row.account_id,
+    unavailableUntil: row.unavailable_until === null ? null : new Date(row.unavailable_until),
+    unavailableReason: row.unavailable_reason,
+    modelHolds,
+    usage,
+    lastUsedAt: row.last_used_at === null ? null : new Date(row.last_used_at),
+    createdAt: new Date(row.created_at),
+  };
+}
+
+function parseModelHolds(raw: string | null): SubscriptionModelHold[] {
+  if (raw === null) return [];
+  const entries = JSON.parse(raw) as Array<{ model: string; until: number; reason: string }>;
+  return entries.map((entry) => ({ model: entry.model, until: new Date(entry.until), reason: entry.reason }));
+}
+
+function parseAppUsage(row: AppCredentialRow): (SubscriptionUsage & { observedAt: Date }) | null {
+  if (row.usage_observed_at === null) return null;
+  const observedAt = new Date(row.usage_observed_at);
+  if (row.usage_windows !== null) {
+    const parsed = JSON.parse(row.usage_windows) as Array<{
+      modelFamily?: "fable";
+      minutes: number;
+      utilization: number;
+      resetsAt: number;
+    }>;
+    const windows = parsed.map((window) => ({
+      ...(window.modelFamily === undefined ? {} : { modelFamily: window.modelFamily }),
+      minutes: window.minutes,
+      used: window.utilization,
+      resetsAt: new Date(window.resetsAt),
+    }));
+    const derived = subscriptionUsageFromWindows(windows, observedAt);
+    if (derived !== null) return { ...derived, observedAt };
+  }
+  if (row.usage_utilization === null || row.usage_resets_at === null) return null;
+  return {
+    utilization: row.usage_utilization,
+    resetsAt: new Date(row.usage_resets_at),
+    windows: [],
+    observedAt,
+  };
 }

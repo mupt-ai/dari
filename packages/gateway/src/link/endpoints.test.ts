@@ -55,6 +55,7 @@ test("the plans listing gives each plan's computer, quota windows, and when they
       usage: [{ minutes: 300, utilization: 0.58, resetsAt: "2026-12-05T00:00:00.000Z" }],
       usageObservedAt: "2026-12-04T21:00:00.000Z",
       lastUsedAt: "2026-12-04T23:10:00.000Z",
+      keptBy: "device",
       device: { id: "dev_1", name: "Work Mac", online: true },
     }],
     approval: { keyProviders: [{ id: "openrouter", name: "OpenRouter" }] },
@@ -67,6 +68,7 @@ test("the plans listing gives each plan's computer, quota windows, and when they
   expect(plans[0]).toMatchObject({
     id: "cred_1",
     kind: "anthropic_claude_code",
+    kept_by: "device",
     device: { id: "dev_1", name: "Work Mac", online: true },
     unavailable_until: null,
     usage: [{ window_minutes: 300, utilization: 0.58, resets_at: "2026-12-05T00:00:00.000Z" }],
@@ -351,6 +353,39 @@ test("a plan on an offline computer is unavailable, and so is a grant with nothi
 
   // No plan at all serves nothing.
   expect(await grantOf([])).toMatchObject({ state: "unavailable", reason: "model_not_granted", available_at: null });
+
+  // A plan whose kept_by mode was turned off by the platform is unavailable with plan_moved.
+  const movedLink = {
+    keeps: { anthropic_claude_code: ["dari", "app"], openai_codex: ["device", "dari", "app"] },
+    grant: async () => ({
+      id: "lgr_moved",
+      clientId: "lnk_1",
+      appName: "Notes",
+      endpoint: false,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      budget: [],
+      spend: [],
+      subscriptions: [
+        subscription("sub_moved", {
+          provider: "anthropic_claude_code",
+          name: "Claude",
+          keptBy: "device",
+          device: { id: "dev_1", name: "Work Mac", online: true },
+        }),
+      ],
+    }),
+  } as unknown as LinkPlatform;
+  const movedResp = await handleLinkRequest(
+    new Request("http://gateway.test/v1/link/grant", { headers: { authorization: "Bearer dlk_at_test" } }),
+    { link: movedLink, resolveRouter: async () => ({ link_models: [], enabled_models: [] }) } as unknown as GatewayPlatform,
+  );
+  expect(movedResp.status).toBe(200);
+  expect(await movedResp.json()).toMatchObject({
+    state: "unavailable",
+    reason: "plan_moved",
+    available_at: null,
+    plans: [{ id: "sub_moved", kept_by: "device", state: "unavailable", reason: "plan_moved", available_at: null }],
+  });
 });
 
 // A Claude plan serves only Claude Code. The grant lists its models under
@@ -439,4 +474,141 @@ test("a Claude plan's models are listed as Claude Code's, and a child token can 
   expect(refused.status).toBe(400);
   expect(await refused.json()).toMatchObject({ error: "invalid_target", error_code: "model_not_granted" });
   expect(minted).toHaveLength(1);
+});
+
+test("GET /v1/link/grant marks plans in a disabled keep mode plan_moved and missing app credentials credentials_missing", async () => {
+  const link = {
+    keeps: { api_key: ["app", "dari"], anthropic_claude_code: ["app", "dari"] },
+    grant: async () => ({
+      id: "lgr_1",
+      clientId: "lnk_1",
+      appName: "Acme",
+      endpoint: false,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      budget: [],
+      spend: [],
+      subscriptions: [
+        {
+          id: "lkp_codex",
+          provider: "openai_codex",
+          name: "ChatGPT",
+          label: null,
+          accountEmail: "u@example.test",
+          keptBy: "app",
+          appClientId: "lnk_1",
+          unavailableUntil: null,
+          usage: [],
+          usageObservedAt: null,
+          lastUsedAt: null,
+        },
+        {
+          id: "lkp_claude",
+          provider: "anthropic_claude_code",
+          name: "Claude",
+          label: null,
+          accountEmail: "u@example.test",
+          keptBy: "app",
+          appClientId: "lnk_1",
+          unavailableUntil: null,
+          usage: [],
+          usageObservedAt: null,
+          lastUsedAt: null,
+        },
+      ],
+    }),
+  } as unknown as LinkPlatform;
+  const platform = {
+    link,
+    resolveRouter: async () => ({ link_models: [], enabled_models: [] }),
+  } as unknown as GatewayPlatform;
+
+  // Without Dari-Credentials: only disabled openai_codex is plan_moved; enabled claude is ready.
+  const withoutHeader = await handleLinkRequest(
+    new Request("http://gateway.test/v1/link/grant", { headers: { authorization: "Bearer dlk_at_test" } }),
+    platform,
+  );
+  expect(withoutHeader.status).toBe(200);
+  const body1 = (await withoutHeader.json()) as {
+    state: string;
+    reason: string | null;
+    plans: Array<{ id: string; state: string; reason: string | null }>;
+  };
+  expect(body1.plans.find((p) => p.id === "lkp_codex")).toMatchObject({ state: "unavailable", reason: "plan_moved" });
+  expect(body1.plans.find((p) => p.id === "lkp_claude")).toMatchObject({ state: "ready", reason: null });
+  expect(body1.state).toBe("ready");
+
+  // With an empty Dari-Credentials bundle: claude is reported credentials_missing, and the grant is unavailable.
+  const emptyBundle = `dcr_${Buffer.from(JSON.stringify({ v: 1, plans: {} }), "utf8").toString("base64url")}`;
+  const withHeader = await handleLinkRequest(
+    new Request("http://gateway.test/v1/link/grant", {
+      headers: { authorization: "Bearer dlk_at_test", "dari-credentials": emptyBundle },
+    }),
+    platform,
+  );
+  expect(withHeader.status).toBe(200);
+  const body2 = (await withHeader.json()) as typeof body1;
+  expect(body2.plans.find((p) => p.id === "lkp_codex")).toMatchObject({ state: "unavailable", reason: "plan_moved" });
+  expect(body2.plans.find((p) => p.id === "lkp_claude")).toMatchObject({ state: "unavailable", reason: "credentials_missing" });
+  expect(body2).toMatchObject({ state: "unavailable", reason: "credentials_missing" });
+});
+
+test("GET /v1/link/grant marks plans as plan_moved when disallowed by keeps and credentials_missing when revoked", async () => {
+  const plan = (overrides: Record<string, unknown>) => ({
+    id: "lkp_1",
+    provider: "openai_codex",
+    name: "ChatGPT",
+    label: "ada@example.test",
+    accountEmail: "ada@example.test",
+    keptBy: "dari" as const,
+    unavailableUntil: null,
+    usage: [],
+    usageObservedAt: null,
+    lastUsedAt: null,
+    ...overrides,
+  });
+  const link = {
+    keeps: {
+      openai_codex: ["app"],
+      anthropic_claude_code: ["dari"],
+      api_key: ["dari"],
+    },
+    grant: async () => ({
+      id: "lgr_1",
+      clientId: "lnk_1",
+      appName: "Agents",
+      endpoint: false,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      budget: [],
+      spend: [],
+      subscriptions: [
+        plan({ id: "lkp_moved", provider: "openai_codex", keptBy: "dari" }),
+        plan({ id: "lkp_revoked", provider: "anthropic_claude_code", keptBy: "dari", needsReconnect: true }),
+      ],
+    }),
+  } as unknown as LinkPlatform;
+  const platform = {
+    link,
+    resolveRouter: async () => ({ link_models: [], enabled_models: [] }),
+  } as unknown as GatewayPlatform;
+
+  const response = await handleLinkRequest(
+    new Request("http://gateway.test/v1/link/grant", { headers: { authorization: "Bearer dlk_at_test" } }),
+    platform,
+  );
+  expect(response.status).toBe(200);
+  const body = (await response.json()) as {
+    state: string;
+    reason: string | null;
+    plans: Array<{ id: string; state: string; reason: string | null; needs_reconnect?: boolean }>;
+  };
+  expect(body.state).toBe("unavailable");
+  expect(body.plans.find((entry) => entry.id === "lkp_moved")).toMatchObject({
+    state: "unavailable",
+    reason: "plan_moved",
+  });
+  expect(body.plans.find((entry) => entry.id === "lkp_revoked")).toMatchObject({
+    state: "unavailable",
+    reason: "credentials_missing",
+    needs_reconnect: true,
+  });
 });

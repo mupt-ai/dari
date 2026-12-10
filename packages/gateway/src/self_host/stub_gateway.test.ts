@@ -1,6 +1,14 @@
 import { expect, test } from "bun:test";
 
-import { childToken, exchange } from "../link/client.js";
+import {
+  childToken,
+  createLinkToken,
+  exchange,
+  grant,
+  linkFetch,
+  refreshCredentials,
+  type LinkCredentialsStorage,
+} from "../link/client.js";
 import { startStubGateway } from "./stub_gateway.js";
 
 const STUB_MAIN = new URL("./stub_main.ts", import.meta.url).pathname;
@@ -72,4 +80,162 @@ test("the gateway exits with the process that started it, even one killed outrig
     if (up) await Bun.sleep(50);
   }
   expect(up).toBe(false);
+});
+
+test("stub supports keep: app on API keys end to end (exchange, Dari-Credentials, credentials_missing, childToken)", async () => {
+  const gateway = await startStubGateway({ models: ["openai/gpt-6.2-astra"] });
+  try {
+    let saved = null as string | null;
+    const credentials: LinkCredentialsStorage = {
+      load: () => saved,
+      save: (value) => { saved = value; },
+    };
+
+    const { linkToken } = await createLinkToken({ ...gateway.app, keep: "app" });
+    const { message } = await gateway.approve(
+      `${gateway.baseUrl}/v1/link/authorize?link_token=${encodeURIComponent(linkToken)}&response_mode=web_message`,
+    );
+    const tokens = await exchange({ ...gateway.app, code: message.code!, credentials });
+    expect(tokens.plans).toHaveLength(1);
+    expect(tokens.plans[0]?.kept_by).toBe("app");
+    expect(saved).toMatch(/^dcr_/);
+
+    // With Dari-Credentials, requests succeed.
+    const withCreds = linkFetch({ ...gateway.app, refreshToken: tokens.refreshToken, credentials });
+    const ok = await withCreds("/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "dari/model/openai/gpt-6.2-astra", messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(ok.status).toBe(200);
+    expect(gateway.calls.at(-1)?.token).toBe("stub-key-openai");
+
+    // Without Dari-Credentials, the gateway refuses with 424 credentials_missing.
+    const withoutCreds = linkFetch({ ...gateway.app, refreshToken: tokens.refreshToken });
+    const missing = await withoutCreds("/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "dari/model/openai/gpt-6.2-astra", messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(missing.status).toBe(424);
+    expect(((await missing.json()) as { error: { code: string } }).error.code).toBe("credentials_missing");
+
+    // Child token carries the sealed credential and serves without Dari-Credentials.
+    const child = await childToken({
+      ...gateway.app,
+      refreshToken: tokens.refreshToken,
+      credentials,
+      models: [{ model: "dari/model/openai/gpt-6.2-astra" }],
+    });
+    const viaChild = await fetch(`${gateway.baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${child.accessToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: "dari/model/openai/gpt-6.2-astra", messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(viaChild.status).toBe(200);
+  } finally {
+    await gateway.stop();
+  }
+});
+
+test("stub supports keep: app OAuth plans end to end (401 credentials_expired, refresh, 409 refresh_race)", async () => {
+  const gateway = await startStubGateway({
+    linkPlans: ["openai_codex"],
+    models: ["openai/gpt-6.2-astra"],
+    oauthTokenTtlSeconds: 30,
+  });
+  try {
+    let saved = null as string | null;
+    const credentials: LinkCredentialsStorage = {
+      load: () => saved,
+      save: (value) => { saved = value; },
+    };
+
+    const { linkToken } = await createLinkToken({ ...gateway.app, keep: "app", plans: ["openai_codex"] });
+    const { message } = await gateway.approve(
+      `${gateway.baseUrl}/v1/link/authorize?link_token=${encodeURIComponent(linkToken)}&response_mode=web_message`,
+    );
+    const tokens = await exchange({ ...gateway.app, code: message.code!, credentials });
+    expect(tokens.plans).toHaveLength(1);
+    expect(tokens.plans[0]?.kind).toBe("openai_codex");
+    expect(tokens.plans[0]?.kept_by).toBe("app");
+    expect(saved).toMatch(/^dcr_/);
+    const staleBundle = saved!;
+
+    // 30s TTL is within the 60s expiry margin: first attempt hits 401 credentials_expired,
+    // linkFetch refreshes via POST /v1/link/credentials/refresh, saves, and retries to 200.
+    const fetchDari = linkFetch({ ...gateway.app, refreshToken: tokens.refreshToken, credentials });
+    const reply = await fetchDari("/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "dari/model/openai/gpt-6.2-astra", messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(reply.status).toBe(200);
+    expect(saved).not.toBe(staleBundle);
+    expect(gateway.calls.at(-1)?.kind).toBe("openai_codex");
+
+    // Re-presenting the pre-rotation bundle fails with 409 refresh_race.
+    await expect(
+      refreshCredentials({ ...gateway.app, refreshToken: tokens.refreshToken, credentials: staleBundle }),
+    ).rejects.toMatchObject({ code: "refresh_race", status: 409 });
+  } finally {
+    await gateway.stop();
+  }
+});
+
+test("stub supports keep: device (with deviceOffline) and keep: dari modes on linkPlans", async () => {
+  const gateway = await startStubGateway({
+    linkPlans: ["openai_codex"],
+    models: ["openai/gpt-6.2-astra"],
+  });
+  try {
+    // Mode (c): kept by Dari.
+    const dariConn = await gateway.connect({ keep: "dari", plans: ["openai_codex"] });
+    const dariTokens = await exchange({ ...gateway.app, code: dariConn.code });
+    expect(dariTokens.plans[0]?.kept_by).toBe("dari");
+    const dariFetch = linkFetch({ ...gateway.app, refreshToken: dariTokens.refreshToken });
+    const dariReply = await dariFetch("/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "dari/model/openai/gpt-6.2-astra", messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(dariReply.status).toBe(200);
+
+    // Mode (a): kept on the user's computer (virtual device).
+    const devConn = await gateway.connect({ keep: "device", plans: ["openai_codex"] });
+    const devTokens = await exchange({ ...gateway.app, code: devConn.code });
+    expect(devTokens.plans[0]?.kept_by).toBe("device");
+    expect(devTokens.plans[0]?.device).toEqual({ id: "gw_stub_device", name: "Stub MacBook", online: true });
+
+    const devFetch = linkFetch({ ...gateway.app, refreshToken: devTokens.refreshToken });
+    const onlineReply = await devFetch("/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "dari/model/openai/gpt-6.2-astra", messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(onlineReply.status).toBe(200);
+
+    // Turning the device offline surfaces link_device_offline on grant() and model requests.
+    gateway.setState({ deviceOffline: true });
+    const offlineGrant = await grant({ ...gateway.app, refreshToken: devTokens.refreshToken });
+    expect(offlineGrant.plans[0]?.device?.online).toBe(false);
+    expect(offlineGrant.plans[0]?.reason).toBe("link_device_offline");
+    const offlineReply = await devFetch("/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "dari/model/openai/gpt-6.2-astra", messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(offlineReply.status).toBe(424);
+    expect(((await offlineReply.json()) as { error: { code: string } }).error.code).toBe("link_device_offline");
+
+    gateway.setState({ deviceOffline: false });
+    const backOnline = await devFetch("/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "dari/model/openai/gpt-6.2-astra", messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(backOnline.status).toBe(200);
+  } finally {
+    await gateway.stop();
+  }
 });

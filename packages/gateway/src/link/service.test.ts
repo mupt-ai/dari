@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 
 import { HttpError } from "../http/errors.js";
-import type { LinkEvent, LinkLimit, LinkSubscription } from "../platform/platform.js";
+import type { LinkEvent, LinkKeep, LinkLimit, LinkSubscription } from "../platform/platform.js";
 import { linkGrants } from "./grants.js";
 import { LINK_PERSONAL_CLIENT_ID, type LinkUsers, linkPlatform, linkTokenGrant } from "./service.js";
 import { SqliteLinkStore } from "./sqlite_store.js";
@@ -12,13 +12,14 @@ import { addTestApp } from "./test_support.js";
 const USER = "lu_1";
 const KEY = "dak_personal";
 
-const plan = (id: string, provider: string, apiKeyProvider?: string): LinkSubscription => ({
+const plan = (id: string, provider: string, apiKeyProvider?: string, keptBy: LinkKeep = "dari"): LinkSubscription => ({
   id,
   provider,
   ...(apiKeyProvider === undefined ? {} : { apiKeyProvider }),
   name: id,
   label: null,
   accountEmail: null,
+  keptBy,
   unavailableUntil: null,
   usage: [],
   usageObservedAt: null,
@@ -33,14 +34,12 @@ function platform() {
   const events: LinkEvent[] = [];
   const store = new SqliteLinkStore(new Database(":memory:"));
   const PLANS = [
-    plan("sub_pass", "vercel_token_pass"),
     plan("key_openai", "api_key", "openai"),
     plan("key_anthropic", "api_key", "anthropic"),
-    plan("sub_claude", "anthropic_claude_code"),
-    plan("sub_go", "opencode_go"),
-    { ...plan("ldp_chatgpt", "openai_codex"), device: { id: "gw_ada", name: "Ada's MacBook", online: true } },
+    { ...plan("ldp_chatgpt", "openai_codex", undefined, "device"), device: { id: "gw_ada", name: "Ada's MacBook", online: true } },
   ];
   const users = {
+    keeps: { openai_codex: ["device"], api_key: ["dari"] },
     async manager(apiKey: string) {
       if (apiKey !== KEY) throw new HttpError(401, "Missing or invalid Dari API key.", "authentication_error");
       return USER;
@@ -291,9 +290,9 @@ test("a ChatGPT plan signs in the way the app it is connected for chose", async 
   });
   const started: string[] = [];
   const users = {
-    connectable: ["openai_codex"],
-    async startConnect(_kind: string, _subject: string | null, chatgptSignIn: string) {
-      started.push(chatgptSignIn);
+    keeps: { openai_codex: ["device"] },
+    async startConnect(_kind: string, _subject: string | null, options: { chatgptSignIn: string }) {
+      started.push(options.chatgptSignIn);
       return { session: "s", authorizationUrl: "https://auth.test", userCode: null };
     },
   } as unknown as LinkUsers;
@@ -304,4 +303,62 @@ test("a ChatGPT plan signs in the way the app it is connected for chose", async 
   await approval.startConnect("openai_codex", USER, null);
   await approval.startConnect("openai_codex", USER, "app_gone");
   expect(started).toEqual(["codex", "chatgpt", "chatgpt", "chatgpt"]);
+});
+
+test("app-kept plans can only be granted to their owning app, and grantForRefreshToken authenticates the client", async () => {
+  const { store, plans, link } = platform();
+  const appA = addTestApp(store, "App A", ["https://appa.test/cb"], true);
+  const appB = addTestApp(store, "App B", ["https://appb.test/cb"], true);
+  plans.push({ ...plan("lkp_a", "openai_codex", undefined, "app"), appClientId: appA.clientId });
+
+  const challenge = pkceChallenge("v".repeat(43));
+  // App B cannot approve App A's app-kept plan, and neither can a personal endpoint.
+  expect(await codeOf(() => link.approval.approve({
+    subject: USER,
+    clientId: appB.clientId,
+    redirectUri: "https://appb.test/cb",
+    codeChallenge: challenge,
+    credentialIds: ["lkp_a"],
+    budget: [],
+    limits: [],
+  }))).toBe("invalid_request");
+  expect(await codeOf(() => link.createEndpoint({
+    apiKey: KEY,
+    name: "Mine",
+    credentialIds: ["lkp_a"],
+    limits: [],
+  }))).toBe("invalid_request");
+
+  // App A can approve its own app-kept plan and inspect its grant via grantForRefreshToken.
+  const { code } = await link.approval.approve({
+    subject: USER,
+    clientId: appA.clientId,
+    redirectUri: "https://appa.test/cb",
+    codeChallenge: challenge,
+    credentialIds: ["lkp_a"],
+    budget: [],
+    limits: [],
+  });
+  const tokens = await link.exchangeCode({
+    clientId: appA.clientId,
+    clientSecret: appA.clientSecret!,
+    code,
+    redirectUri: "https://appa.test/cb",
+    codeChallenge: challenge,
+  });
+  const detail = await link.grantForRefreshToken({
+    clientId: appA.clientId,
+    clientSecret: appA.clientSecret!,
+    refreshToken: tokens.refreshToken,
+  });
+  expect(detail.subscriptions.map((sub) => ({ id: sub.id, keptBy: sub.keptBy, appClientId: sub.appClientId }))).toEqual([
+    { id: "lkp_a", keptBy: "app", appClientId: appA.clientId },
+  ]);
+
+  // Another client cannot read App A's grant with App A's refresh token.
+  expect(await codeOf(() => link.grantForRefreshToken({
+    clientId: appB.clientId,
+    clientSecret: appB.clientSecret!,
+    refreshToken: tokens.refreshToken,
+  }))).toBe("invalid_grant");
 });

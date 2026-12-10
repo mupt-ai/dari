@@ -215,14 +215,17 @@ export function linkGrants(repo: LinkRepo) {
 
   const issue = async (
     grantId: string,
-    kinds: Array<Omit<LinkTokenIssue, "tokenHash">>,
+    kinds: Array<Omit<LinkTokenIssue, "tokenHash"> & { suffix?: string }>,
     now: Date,
     rotate?: string,
   ): Promise<string[]> => {
-    const tokens = kinds.map((entry) => linkSecret(TOKEN_PREFIX[entry.kind]));
+    const tokens = kinds.map((entry) => {
+      const secret = linkSecret(TOKEN_PREFIX[entry.kind]);
+      return entry.suffix ? `${secret}.${entry.suffix}` : secret;
+    });
     const result = await repo.issueTokens({
       grantId,
-      tokens: kinds.map((entry, index) => ({ ...entry, tokenHash: linkHash(tokens[index]!) })),
+      tokens: kinds.map(({ suffix: _, ...entry }, index) => ({ ...entry, tokenHash: linkHash(tokens[index]!) })),
       ...(rotate === undefined ? {} : { rotate }),
       now: now.getTime(),
       // Rotated refresh tokens stay while the grant lives (revoking it deletes
@@ -328,6 +331,7 @@ export function linkGrants(repo: LinkRepo) {
           expiresAt: now.getTime() + request.expiresIn * 1000,
           pins: request.models.map((entry) => ({ model: entry.model, thinking: entry.thinking ?? null })),
           ...(Object.keys(request.tags).length === 0 ? {} : { tags: request.tags }),
+          ...(request.tokenSuffix === undefined ? {} : { suffix: request.tokenSuffix }),
         }],
         now,
       );

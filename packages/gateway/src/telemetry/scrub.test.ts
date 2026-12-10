@@ -25,6 +25,11 @@ test("continues to scrub API keys without explicit secret context", () => {
   );
 });
 
+test("scrubs Dari-Credentials bundles and sealed child tokens from error text", () => {
+  const text = "rejected dcr_eyJ2IjoxLCJwbGFucyI6e319 and dlk_ct_abc123XYZ.sealedPayloadHere";
+  expect(scrubSecrets(text)).toBe("rejected dcr_… and dlk_ct_…");
+});
+
 test("scrubs the exact provider key from payload values", () => {
   const value = scrubSecretValues(
     { errorMessage: "401 for sk-live-router-key-0123456789" },

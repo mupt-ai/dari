@@ -1,5 +1,7 @@
 import { bearerToken } from "../http/auth.js";
 import { errorResponse } from "../http/errors.js";
+import { parseRequestCredentials } from "../link/kept_credentials.js";
+import { gatewayPlatform } from "../platform/platform.js";
 import { resolveRouter } from "../strategies/routing.js";
 import { listedContextWindow } from "../models/context_limits.js";
 import type { ResolvedRouter } from "../types.js";
@@ -33,7 +35,19 @@ export function museCodeModelsResponse(
 export async function handleMuseCodeModels(request: Request, routerId: string): Promise<Response> {
   try {
     // Only Muse Code fetches this list, so its plans apply even without a Meta key.
-    const router = await resolveRouter({ routerId, apiKey: bearerToken(request.headers), clientHarness: "muse_code" });
+    const apiKey = bearerToken(request.headers);
+    const approval = gatewayPlatform().link?.approval;
+    const linkCredentials = parseRequestCredentials(
+      request.headers,
+      apiKey,
+      approval?.sessionSecret ? () => approval.sessionSecret() : undefined,
+    );
+    const router = await resolveRouter({
+      routerId,
+      apiKey,
+      clientHarness: "muse_code",
+      ...(linkCredentials === undefined ? {} : { linkCredentials }),
+    });
     return Response.json(museCodeModelsResponse(router), { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return errorResponse(error);

@@ -4,7 +4,9 @@ import { antigravityLabelHeaders } from "../harnesses/antigravity.js";
 import { geminiToken } from "../http/auth.js";
 import { errorResponseHeaders, HttpError, normalizeError } from "../http/errors.js";
 import { LINK_GRANT_ERROR_CODES, LINK_TOKEN_ERROR_CODES } from "../link/errors.js";
+import { parseRequestCredentials } from "../link/kept_credentials.js";
 import { captureRequestError } from "../observability/errors.js";
+import { gatewayPlatform } from "../platform/platform.js";
 import { geminiGenerateContentToInteraction } from "../protocol/input/gemini_generate_content.js";
 import { listedContextWindow } from "../models/context_limits.js";
 import { CANONICAL_ROUTER_MODEL, explicitModelId, explicitModelSlug, linkTokenModel } from "../protocol/input/router_model.js";
@@ -155,11 +157,19 @@ export function geminiModelsResponse(
 export async function handleGeminiModels(request: Request, routerId: string): Promise<Response> {
   try {
     // The Dari CLI names the agent it launched, whose models the router may set apart.
+    const apiKey = geminiToken(request.headers);
     const clientHarness = namedClientHarness(request.headers);
+    const approval = gatewayPlatform().link?.approval;
+    const linkCredentials = parseRequestCredentials(
+      request.headers,
+      apiKey,
+      approval?.sessionSecret ? () => approval.sessionSecret() : undefined,
+    );
     const router = await resolveRouter({
       routerId,
-      apiKey: geminiToken(request.headers),
+      apiKey,
       ...(clientHarness ? { clientHarness } : {}),
+      ...(linkCredentials === undefined ? {} : { linkCredentials }),
     });
     return Response.json(geminiModelsResponse(router), { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
@@ -184,6 +194,7 @@ const CLIENT_VISIBLE_ERROR_CODES = new Set<string>([
 
 export function geminiErrorResponse(error: unknown): Response {
   const { status, message, code } = normalizeError(error);
+  const plans = error instanceof HttpError && Array.isArray(error.body?.plans) ? error.body.plans : undefined;
   return Response.json(
     {
       error: {
@@ -191,6 +202,7 @@ export function geminiErrorResponse(error: unknown): Response {
         message,
         status: geminiStatus(status),
         ...(CLIENT_VISIBLE_ERROR_CODES.has(code) ? { dari_code: code } : {}),
+        ...(plans === undefined ? {} : { plans }),
       },
     },
     { status, headers: errorResponseHeaders(error) },

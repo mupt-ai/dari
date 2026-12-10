@@ -167,15 +167,17 @@ const CLIENT_VISIBLE_ERROR_CODES = new Set<string>([
   "subscription_usage_limit",
 ]);
 
-// What a Dari Link error carries beside its code: when a plan resets, and who
-// revoked a grant and when.
-function linkErrorFields(error: HttpError): Record<string, string> {
-  return Object.fromEntries(
+// What a Dari Link error carries beside its code: when a plan resets, who
+// revoked a grant and when, and which plan ids need credentials or reconnection.
+function linkErrorFields(error: HttpError): Record<string, unknown> {
+  const fields: Record<string, unknown> = Object.fromEntries(
     ["resets_at", "revoked_by", "revoked_at"].flatMap((field) => {
       const value = error.body?.[field];
       return typeof value === "string" ? [[field, value]] : [];
     }),
   );
+  if (Array.isArray(error.body?.plans)) fields.plans = error.body.plans;
+  return fields;
 }
 
 export function anthropicErrorResponse(error: unknown): Response {

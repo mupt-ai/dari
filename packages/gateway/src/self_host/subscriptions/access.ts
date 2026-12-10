@@ -1,11 +1,10 @@
-import { refreshOAuth, type OAuthFetch } from "./oauth.js";
+import {
+  freshKeptPlanAccessToken,
+  type KeptPlanTokenRecord,
+  type KeptPlanTokenStore,
+} from "../../link/kept_credentials.js";
+import type { OAuthFetch } from "./oauth.js";
 import type { SubscriptionCredential, SubscriptionStore } from "./store.js";
-
-const REFRESH_MARGIN_MS = 5 * 60_000;
-
-// One refresh per credential at a time in this process. Providers rotate
-// refresh tokens, so a second concurrent refresh with the old token would fail.
-const inFlight = new Map<string, Promise<string>>();
 
 /**
  * A usable access token for a subscription, refreshed and persisted first
@@ -16,8 +15,10 @@ export async function freshAccessToken(
   credential: SubscriptionCredential,
   options: { fetch: OAuthFetch; now?: Date },
 ): Promise<string> {
-  store.touch(credential.id, options.now ?? new Date());
-  return await refreshedAccessToken(store, credential, options);
+  return await freshKeptPlanAccessToken(subscriptionTokenStore(store), toRecord(credential), {
+    ...options,
+    touch: true,
+  });
 }
 
 /** A usable access token without recording a use. */
@@ -26,27 +27,37 @@ export async function refreshedAccessToken(
   credential: SubscriptionCredential,
   options: { fetch: OAuthFetch; now?: Date },
 ): Promise<string> {
-  const now = options.now ?? new Date();
-  if (!expiresSoon(credential, now)) return credential.accessToken;
-
-  const pending = inFlight.get(credential.id);
-  if (pending !== undefined) return pending;
-  const refresh = (async () => {
-    // Another caller may have refreshed since `credential` was read.
-    const current = store.get(credential.id);
-    if (current === null) throw new Error("Connected subscription credential is no longer available.");
-    if (!expiresSoon(current, now)) return current.accessToken;
-    const tokens = await refreshOAuth(current, { fetch: options.fetch, now });
-    if (tokens.provider !== current.provider) {
-      throw new Error("Subscription OAuth provider returned a mismatched credential.");
-    }
-    await store.updateTokens(current.id, tokens, now);
-    return tokens.accessToken;
-  })().finally(() => inFlight.delete(credential.id));
-  inFlight.set(credential.id, refresh);
-  return refresh;
+  return await freshKeptPlanAccessToken(subscriptionTokenStore(store), toRecord(credential), {
+    ...options,
+    touch: false,
+  });
 }
 
-function expiresSoon(credential: SubscriptionCredential, now: Date): boolean {
-  return credential.expiresAt.getTime() <= now.getTime() + REFRESH_MARGIN_MS;
+function toRecord(credential: SubscriptionCredential): KeptPlanTokenRecord {
+  return {
+    id: credential.id,
+    provider: credential.provider,
+    accessToken: credential.accessToken,
+    refreshToken: credential.refreshToken,
+    expiresAt: credential.expiresAt,
+    accountId: credential.accountId,
+    version: String(credential.tokenVersion),
+  };
+}
+
+function subscriptionTokenStore(store: SubscriptionStore): KeptPlanTokenStore {
+  return {
+    read(id) {
+      const current = store.get(id);
+      return current === null ? null : toRecord(current);
+    },
+    compareAndSwap(id, expectedVersion, tokens, now) {
+      const parsed = Number(expectedVersion);
+      if (!Number.isInteger(parsed)) return false;
+      return store.compareAndSwapTokens(id, parsed, tokens, now);
+    },
+    touch(id, now) {
+      store.touch(id, now);
+    },
+  };
 }

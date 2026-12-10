@@ -413,4 +413,27 @@ describe("usage", () => {
     store.recordUsage("cred_old", used(0.3, 60), now);
     expect(store.list(CLAUDE)[0]!.usage?.utilization).toBe(0.3);
   });
+
+  test("compareAndSwapTokens atomically guards token writes with monotonic tokenVersion", async () => {
+    const { store, credentials: [cred] } = connected("a@example.com");
+    expect(cred!.tokenVersion).toBe(1);
+    const next = {
+      provider: "anthropic_claude_code" as const,
+      accessToken: "at_winner",
+      refreshToken: "rt_winner",
+      expiresAt: later(600),
+      accountId: null,
+      accountEmail: "a@example.com",
+    };
+    const loser = { ...next, accessToken: "at_loser", refreshToken: "rt_loser" };
+
+    // First swap at the exact same timestamp succeeds and bumps tokenVersion.
+    expect(await store.compareAndSwapTokens(cred!.id, 1, next, now)).toBe(true);
+    // Stale version fails without overwriting the winner's tokens.
+    expect(await store.compareAndSwapTokens(cred!.id, 1, loser, now)).toBe(false);
+    const stored = store.get(cred!.id)!;
+    expect(stored.tokenVersion).toBe(2);
+    expect(stored.accessToken).toBe("at_winner");
+    expect(stored.refreshToken).toBe("rt_winner");
+  });
 });

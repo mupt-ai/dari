@@ -29,6 +29,7 @@ import { RoutingBillingFinalization } from "../telemetry/billing_finalization.js
 import type { ClientHarness, ProviderCredential, ResolvedRouter, RouterRole } from "../types.js";
 import { requestTags } from "./request_tags.js";
 import { linkGrantAccess } from "../link/grant_access.js";
+import type { LinkRequestCredentialMap } from "../link/credentials.js";
 import { rolePrompt, withRoleModel } from "./role_model.js";
 import { strictProviderAccess } from "./strict_provider_access.js";
 import type { RoutedRuntimeReporter } from "./runtime_reporter.js";
@@ -80,6 +81,7 @@ export async function prepareRoutedCompletion(args: {
   clientHarness?: ClientHarness;
   clientHeaders?: Record<string, string>;
   harnessConversationIdentity?: HarnessConversationIdentity;
+  linkCredentials?: LinkRequestCredentialMap;
 }): Promise<PreparedRoutedCompletion> {
   const tags = requestTags(args.tagsHeader);
   // Eval relevance draws from the public catalog, which resolve only returns
@@ -90,6 +92,7 @@ export async function prepareRoutedCompletion(args: {
     includePublicEvalCatalog: true,
     clientHeaders: args.clientHeaders,
     ...(args.privateRequest ? { private: true } : {}),
+    ...(args.linkCredentials === undefined ? {} : { linkCredentials: args.linkCredentials }),
   };
   // Direct /v1 callers are authenticated by API key, so their canonical
   // organization router is not known until this resolve completes. Fingerprint
@@ -168,7 +171,12 @@ export async function prepareRoutedCompletion(args: {
     && credentials.strict !== true
     && explicitModelId(args.interaction.model) === null
     ? await agentConversationRow({
-        resolveRequest: { routerId: args.routerId, apiKey: args.apiKey, clientHarness: args.clientHarness },
+        resolveRequest: {
+          routerId: args.routerId,
+          apiKey: args.apiKey,
+          clientHarness: args.clientHarness,
+          ...(args.linkCredentials === undefined ? {} : { linkCredentials: args.linkCredentials }),
+        },
         identity: args.harnessConversationIdentity,
         interaction: args.interaction,
         scope: harnessScope,
@@ -291,7 +299,7 @@ export async function prepareRoutedCompletion(args: {
    main agent (an Agent Teams teammate). Other background work
    (a web search, a safety check) carries its own transcript and finds none. */
 async function agentConversationRow(args: {
-  resolveRequest: Pick<ResolveRouterRequest, "routerId" | "apiKey" | "clientHarness">;
+  resolveRequest: Pick<ResolveRouterRequest, "routerId" | "apiKey" | "clientHarness" | "linkCredentials">;
   identity: HarnessConversationIdentity;
   interaction: InteractionRequest;
   scope: HarnessConversationScope;

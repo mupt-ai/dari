@@ -10,6 +10,10 @@
      (`user`, `app`, or `reuse_detected`) and `revoked_at` when. The user must
      link again.
 
+   - `credentials_expired`: the provider access token sent in `Dari-Credentials`
+     is expired or within 60 seconds of expiry (401); `plans` lists the plan
+     ids so the app can call `POST /v1/link/credentials/refresh` and retry.
+
    424, the grant's subscriptions cannot serve the request:
    - `subscription_exhausted`: the plans that can serve the request are at
      their usage limits, whether the gateway knew before the request or the
@@ -24,6 +28,12 @@
      A request also ends with it when the computer serving it goes offline
      before it finishes: as this error when nothing was sent yet, or as the
      stream's error event mid-stream.
+   - `credentials_missing`: the plans or keys that can serve the request are
+     kept by the app, and their entries are missing from `Dari-Credentials`;
+     `plans` lists those ids.
+   - `plan_moved`: the plans or keys that can serve the request are kept in a
+     mode the platform no longer allows for their kind; `plans` lists those ids
+     so the app can open Link (update mode) to reconnect them.
    - `model_not_granted`: no granted plan serves the model the request named,
      or any model the router lists. */
 
@@ -39,6 +49,10 @@ export const LINK_GRANT_ERROR_CODES = [
   "subscription_exhausted",
   "grant_budget_exhausted",
   "link_device_offline",
+  "credentials_expired",
+  "credentials_missing",
+  "provider_error",
+  "plan_moved",
   "model_not_granted",
 ] as const;
 
@@ -103,6 +117,56 @@ export function deviceWentOffline(computer: string | null): LinkUnavailable {
   return {
     code: "link_device_offline",
     message: `${computer ?? "The computer serving this request"} went offline before the request finished; open Dari on it to serve this Dari Link grant's plans.`,
+  };
+}
+
+/** The `app`-kept plans' credentials in `Dari-Credentials` expired (or are within 60 s of expiry). */
+export function credentialsExpired(plans: readonly string[]): LinkUnavailable {
+  const unique = [...new Set(plans)];
+  return {
+    code: "credentials_expired",
+    message: "The credentials sent in Dari-Credentials for this Dari Link grant have expired. Refresh them at POST /v1/link/credentials/refresh and retry.",
+    ...(unique.length === 0 ? {} : { plans: unique }),
+  };
+}
+
+/** The `app`-kept plans or keys that can serve this request are absent from `Dari-Credentials`. */
+export function credentialsMissing(plans: readonly string[]): LinkUnavailable {
+  const unique = [...new Set(plans)];
+  return {
+    code: "credentials_missing",
+    message: "This Dari Link grant's app-kept plans require their credentials in the Dari-Credentials header.",
+    ...(unique.length === 0 ? {} : { plans: unique }),
+  };
+}
+
+/** The `dari`-kept plans that can serve this request were revoked at their provider and must be reconnected. */
+export function planNeedsReconnect(plans: readonly string[]): LinkUnavailable {
+  const unique = [...new Set(plans)];
+  return {
+    code: "credentials_missing",
+    message: "The sign-in for one or more plans on this Dari Link grant was revoked by the provider. Open Link to reconnect them.",
+    ...(unique.length === 0 ? {} : { plans: unique }),
+  };
+}
+
+/** A `dari`-kept plan's provider refresh failed transiently (e.g. 408/429/5xx); retry shortly. */
+export function providerRefreshFailed(plans: readonly string[]): LinkUnavailable {
+  const unique = [...new Set(plans)];
+  return {
+    code: "provider_error",
+    message: "The provider could not refresh that sign-in right now. Retry shortly.",
+    ...(unique.length === 0 ? {} : { plans: unique }),
+  };
+}
+
+/** The granted plans or keys are kept in a mode the platform no longer allows for their kind. */
+export function planMoved(plans: readonly string[]): LinkUnavailable {
+  const unique = [...new Set(plans)];
+  return {
+    code: "plan_moved",
+    message: "This Dari Link grant's plans can no longer be served in their current keep mode. Open Link to reconnect them.",
+    ...(unique.length === 0 ? {} : { plans: unique }),
   };
 }
 
@@ -199,11 +263,20 @@ export function linkNothingServed(
     : linkGrantUnavailableError(unavailable);
 }
 
-// Of several reasons, the one that says most: a plan at its own usage limit
-// is back soonest, a plan or key at the user's limit next, and a plan that
-// serves only another client never serves this one. A computer that is offline
-// has no time it is back.
-const LINK_UNAVAILABLE_ORDER: readonly string[] = ["subscription_exhausted", "grant_budget_exhausted", "link_device_offline"];
+// Of several reasons, the one that says most: expired app-kept credentials win
+// (401) so the SDK refreshes and retries once; a plan at its own usage limit is
+// back soonest, a plan or key at the user's limit next, an offline computer
+// waits on the user, missing credentials need the app's bundle, and a moved
+// plan needs reconnecting in Link.
+const LINK_UNAVAILABLE_ORDER: readonly string[] = [
+  "credentials_expired",
+  "subscription_exhausted",
+  "grant_budget_exhausted",
+  "link_device_offline",
+  "credentials_missing",
+  "provider_error",
+  "plan_moved",
+];
 
 export function mostTelling<T extends { code?: string }>(causes: readonly T[]): T | undefined {
   const rank = (cause: T) => {
@@ -213,24 +286,52 @@ export function mostTelling<T extends { code?: string }>(causes: readonly T[]): 
   return [...causes].sort((a, b) => rank(a) - rank(b))[0];
 }
 
+/** Merge several per-provider/per-model unavailability maps, keeping each key's most telling cause (and unioning `plans` on ties). */
+export function mergeLinkUnavailable(
+  ...maps: ReadonlyArray<Record<string, LinkUnavailable> | undefined>
+): Record<string, LinkUnavailable> {
+  const keys = new Set<string>();
+  for (const map of maps) {
+    if (map === undefined) continue;
+    for (const key of Object.keys(map)) keys.add(key);
+  }
+  const merged: Record<string, LinkUnavailable> = {};
+  for (const key of keys) {
+    const causes = maps.flatMap((map) => (map?.[key] === undefined ? [] : [map[key]!]));
+    const winner = mostTelling(causes);
+    if (winner === undefined) continue;
+    const samePlans = causes
+      .filter((cause) => cause.code === winner.code)
+      .flatMap((cause) => cause.plans ?? []);
+    merged[key] = samePlans.length > 0 ? { ...winner, plans: [...new Set(samePlans)] } : winner;
+  }
+  return merged;
+}
+
 /** The granted plans' reasons with the user's limits, each key's most telling. */
 export function withUserLimits(
   unavailable: Record<string, LinkUnavailable>,
   limited: Record<string, LinkUnavailable> = {},
 ): Record<string, LinkUnavailable> {
-  return Object.fromEntries([...new Set([...Object.keys(limited), ...Object.keys(unavailable)])].map((key) => [
-    key,
-    mostTelling([unavailable[key], limited[key]].filter((cause) => cause !== undefined))!,
-  ]));
+  return mergeLinkUnavailable(unavailable, limited);
 }
 
 /**
- * Why a grant serves nothing at all: its plans are at their limits (their own
- * or the user's), serve only another client, or serve no model.
+ * Why a grant serves nothing at all: its plans are expired, at their limits
+ * (their own or the user's), offline, missing credentials, moved, or serve no
+ * model.
  */
 export function linkGrantUnavailableError(unavailable: Record<string, LinkUnavailable>): HttpError {
-  const cause = mostTelling(Object.values(unavailable));
-  if (cause !== undefined) return linkUnavailableError(cause);
+  const causes = Object.values(unavailable);
+  const cause = mostTelling(causes);
+  if (cause !== undefined) {
+    const samePlans = causes
+      .filter((entry) => entry.code === cause.code)
+      .flatMap((entry) => entry.plans ?? []);
+    return linkUnavailableError(
+      samePlans.length > 0 ? { ...cause, plans: [...new Set(samePlans)] } : cause,
+    );
+  }
   return linkGrantError(
     "model_not_granted",
     "No subscription this Dari Link grant may use serves a model. GET /v1/link/grant shows the grant's plans and models.",
@@ -266,19 +367,35 @@ export function noSuchModel(name: string): HttpError {
 
 export function linkUnavailableError(cause: LinkUnavailable): HttpError {
   const resetsAt = typeof cause.resets_at === "string" ? new Date(cause.resets_at) : null;
-  return linkGrantError(cause.code, cause.message, resetsAt !== null && !Number.isNaN(resetsAt.getTime()) ? resetsAt : null);
+  return linkGrantError(
+    cause.code,
+    cause.message,
+    resetsAt !== null && !Number.isNaN(resetsAt.getTime()) ? resetsAt : null,
+    cause.plans,
+  );
 }
 
-export function linkGrantError(code: LinkGrantErrorCode, message: string, resetsAt: Date | null = null): HttpError {
-  if (resetsAt === null) return new HttpError(424, message, code);
-  const retryAfter = Math.max(1, Math.ceil((resetsAt.getTime() - Date.now()) / 1000));
+export function linkGrantError(
+  code: LinkGrantErrorCode,
+  message: string,
+  resetsAt: Date | null = null,
+  plans?: readonly string[],
+): HttpError {
+  const status = code === "credentials_expired" ? 401 : code === "provider_error" ? 502 : 424;
+  const headers = resetsAt === null
+    ? undefined
+    : { "Retry-After": String(Math.max(1, Math.ceil((resetsAt.getTime() - Date.now()) / 1000))) };
+  const body: Record<string, unknown> = {
+    ...(resetsAt === null ? {} : { resets_at: resetsAt.toISOString() }),
+    ...(plans !== undefined && plans.length > 0 ? { plans: [...new Set(plans)] } : {}),
+  };
   return new HttpError(
-    424,
+    status,
     message,
     code,
     undefined,
-    { "Retry-After": String(retryAfter) },
-    { resets_at: resetsAt.toISOString() },
+    headers,
+    Object.keys(body).length === 0 ? undefined : body,
   );
 }
 

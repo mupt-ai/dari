@@ -9,7 +9,10 @@
 import { anthropicToken, bearerToken } from "../http/auth.js";
 import { errorResponse, HttpError } from "../http/errors.js";
 import { LINK_GRANT_ERROR_CODES } from "../link/errors.js";
+import type { LinkRequestCredentialMap } from "../link/credentials.js";
+import { parseRequestCredentials } from "../link/kept_credentials.js";
 import { captureRequestError } from "../observability/errors.js";
+import { gatewayPlatform } from "../platform/platform.js";
 import { anthropicErrorResponse } from "./anthropic_messages.js";
 import { listModelCatalog } from "../models/catalog.js";
 import { modelSupportsImageInput, modelSupportsNativeCompaction } from "../providers/model_capabilities.js";
@@ -41,18 +44,26 @@ export async function handleModels(request: Request, routerId: string): Promise<
     // names its own version in the query, as only Codex does.
     const codexDirect = !anthropicClient && query.has("client_version");
     const clientHarness = namedClientHarness(request.headers) ?? (codexDirect ? "codex" : undefined);
+    const approval = gatewayPlatform().link?.approval;
+    const linkCredentials = parseRequestCredentials(
+      request.headers,
+      apiKey,
+      approval?.sessionSecret ? () => approval.sessionSecret() : undefined,
+    );
     let router;
     try {
       router = await resolveRouter({
         routerId,
         apiKey,
         ...(clientHarness ? { clientHarness } : {}),
+        ...(linkCredentials === undefined ? {} : { linkCredentials }),
       });
     } catch (error) {
-      // A Dari Link grant that can serve this client nothing now lists no
-      // models; a child token still lists its one model.
-      if (error instanceof HttpError && isLinkGrantErrorCode(error.code)) {
-        return linkModelsResponse(await childTokenModels(routerId, apiKey), false);
+      // A Dari Link grant that can serve this client nothing now (424) lists no
+      // models; a child token still lists its one model. A 401 (`credentials_expired`)
+      // passes through so the SDK refreshes and retries.
+      if (error instanceof HttpError && error.status === 424 && isLinkGrantErrorCode(error.code)) {
+        return linkModelsResponse(await childTokenModels(routerId, apiKey, linkCredentials), false);
       }
       throw error;
     }
@@ -101,14 +112,24 @@ export async function handleModels(request: Request, routerId: string): Promise<
 }
 
 // A child token's one model, when it serves only Claude Code or Muse Code.
-async function childTokenModels(routerId: string, apiKey: string): Promise<string[]> {
+async function childTokenModels(
+  routerId: string,
+  apiKey: string,
+  linkCredentials?: LinkRequestCredentialMap,
+): Promise<string[]> {
   if (!apiKey.startsWith(LINK_CHILD_TOKEN_PREFIX)) return [];
   for (const clientHarness of OWN_PLAN_HARNESSES) {
     try {
-      const router = await resolveRouter({ routerId, apiKey, clientHarness, provisional: true });
+      const router = await resolveRouter({
+        routerId,
+        apiKey,
+        clientHarness,
+        provisional: true,
+        ...(linkCredentials === undefined ? {} : { linkCredentials }),
+      });
       return router.link_models ?? router.enabled_models;
     } catch (error) {
-      if (!(error instanceof HttpError && isLinkGrantErrorCode(error.code))) throw error;
+      if (!(error instanceof HttpError && error.status === 424 && isLinkGrantErrorCode(error.code))) throw error;
     }
   }
   return [];

@@ -24,8 +24,8 @@ const INFERENCE_PATHS = new Set(["/v1/responses", "/v1/messages", "/v1/chat/comp
 const SUBSCRIPTIONS = "/v1/subscriptions";
 const SUBSCRIPTION_API = "/v1/organizations/current/credentials";
 const PLAN_HEADER = "x-dari-device-plan";
-// Headers the relay's caller set that the gateway builds itself.
-const OWN_HEADERS = new Set(["host", "content-length", "connection", "authorization", "x-api-key", PLAN_HEADER]);
+// Headers the relay's caller set that the gateway builds itself (or never accepts on a device).
+const OWN_HEADERS = new Set(["host", "content-length", "connection", "authorization", "x-api-key", "dari-credentials", PLAN_HEADER]);
 
 export type DeviceRelayTiming = {
   pingMs: number;

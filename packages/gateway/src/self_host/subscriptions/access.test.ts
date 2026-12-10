@@ -79,3 +79,31 @@ test("a ChatGPT plan signed in with Codex's sign-in refreshes on the Codex clien
   expect(JSON.parse(fetch.calls[0]!.body)).toMatchObject({ grant_type: "refresh_token", refresh_token: "codex-refresh", client_id: "app_EMoamEEZ73f0CkXaXp7hrann" });
   expect(store.get(credential.id)!.refreshToken).toBe("rotated");
 });
+
+test("same-millisecond concurrent token write causes atomic token_version CAS to adopt the winner", async () => {
+  const { store, credential } = storeWithCredential(4);
+  const inner = fakeFetch([jsonResponse({ access_token: "loser", refresh_token: "rt-loser", expires_in: 3600 })]);
+  const racingFetch = Object.assign(
+    async (url: string, init: RequestInit) => {
+      // Another writer updates the row at the exact same `now` millisecond while our refresh is in flight.
+      await store.updateTokens(
+        credential.id,
+        tokens({
+          accessToken: "winner-same-ms",
+          refreshToken: "rt-winner",
+          expiresAt: new Date(now.getTime() + 3600_000),
+        }),
+        now,
+      );
+      return inner(url, init);
+    },
+    { calls: inner.calls },
+  );
+
+  expect(await freshAccessToken(store, credential, { fetch: racingFetch, now })).toBe("winner-same-ms");
+  expect(store.get(credential.id)).toMatchObject({
+    accessToken: "winner-same-ms",
+    refreshToken: "rt-winner",
+    tokenVersion: 2,
+  });
+});

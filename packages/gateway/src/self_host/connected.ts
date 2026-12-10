@@ -272,7 +272,7 @@ async function forward(
 ): Promise<Response> {
   const url = new URL(request.url);
   const headers = new Headers(request.headers);
-  for (const name of ["host", "authorization", "x-api-key", "x-goog-api-key", "content-length", "connection", "accept-encoding"]) {
+  for (const name of ["host", "authorization", "x-api-key", "x-goog-api-key", "dari-credentials", "content-length", "connection", "accept-encoding"]) {
     headers.delete(name);
   }
   headers.set("authorization", `Bearer ${deps.hosted.apiKey}`);

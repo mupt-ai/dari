@@ -54,6 +54,8 @@ export type SubscriptionCredential = {
   accessToken: string;
   refreshToken: string;
   expiresAt: Date;
+  // Monotonic counter incremented on every token write, for compare-and-swap refresh.
+  tokenVersion: number;
   unavailableUntil: Date | null;
   unavailableReason: string | null;
   // Models at their own usage limit on this plan, including expired holds.
@@ -173,6 +175,7 @@ type CredentialRow = {
   created_at: number;
   updated_at: number;
   last_used_at: number | null;
+  token_version: number;
 };
 
 // Columns added after the table first shipped; existing databases gain them
@@ -186,6 +189,7 @@ const ADDED_COLUMNS = {
   owner: "TEXT",
   private: "INTEGER", // read once, by clearLegacyPrivate
   auto_redeem_resets: "INTEGER", // no longer read; resets follow each model's sources
+  token_version: "INTEGER NOT NULL DEFAULT 1",
 } as const;
 
 type SessionRow = {
@@ -228,7 +232,8 @@ export class SubscriptionStore {
       position INTEGER NOT NULL,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
-      last_used_at INTEGER
+      last_used_at INTEGER,
+      token_version INTEGER NOT NULL DEFAULT 1
     )`);
     const columns = new Set(
       db.query<{ name: string }, []>("PRAGMA table_info(subscription_credentials)").all().map((column) => column.name),
@@ -383,7 +388,7 @@ export class SubscriptionStore {
         if (local !== null) {
           this.db.run(
             `UPDATE subscription_credentials SET access_token = ?, refresh_token = ?, expires_at = ?, label = ?,
-               account_email = ?, account_id = ?, owner = ?, updated_at = ? WHERE id = ?`,
+               account_email = ?, account_id = ?, owner = ?, updated_at = ?, token_version = token_version + 1 WHERE id = ?`,
             [...tokens, plan.label, plan.accountEmail, plan.accountId, plan.owner, plan.updatedAt.getTime(), plan.id],
           );
           continue;
@@ -563,7 +568,7 @@ export class SubscriptionStore {
           `UPDATE subscription_credentials SET access_token = ?, refresh_token = ?, expires_at = ?,
              account_id = ?, account_email = ?, unavailable_until = ?, unavailable_reason = ?,
              usage_utilization = ?, usage_resets_at = ?, usage_observed_at = ?, usage_windows = ?, model_holds = ?,
-             updated_at = ?
+             updated_at = ?, token_version = token_version + 1
            WHERE id = ?`,
           [
             this.seal(tokens.accessToken, tokenPlace(existing.id, "access_token")),
@@ -632,7 +637,7 @@ export class SubscriptionStore {
   async updateTokens(id: string, tokens: OAuthTokens, now = new Date()): Promise<void> {
     this.db.run(
       `UPDATE subscription_credentials SET access_token = ?, refresh_token = ?, expires_at = ?,
-         account_id = COALESCE(?, account_id), updated_at = ? WHERE id = ?`,
+         account_id = COALESCE(?, account_id), updated_at = ?, token_version = token_version + 1 WHERE id = ?`,
       [
         this.seal(tokens.accessToken, tokenPlace(id, "access_token")),
         this.seal(tokens.refreshToken, tokenPlace(id, "refresh_token")),
@@ -644,6 +649,39 @@ export class SubscriptionStore {
     );
     const plan = this.vault === null ? null : this.get(id);
     if (plan !== null && plan.owner !== null) await this.vault!.saveRefreshed(plan);
+  }
+
+  /**
+   * Atomically persist refreshed tokens only when `token_version` still equals
+   * `expectedVersion`, bumping `token_version` in the same SQL UPDATE. Returns
+   * true if the swap committed, false if another refresh won the race.
+   */
+  async compareAndSwapTokens(
+    id: string,
+    expectedVersion: number,
+    tokens: OAuthTokens,
+    now = new Date(),
+  ): Promise<boolean> {
+    const changed = this.db.run(
+      `UPDATE subscription_credentials
+       SET access_token = ?, refresh_token = ?, expires_at = ?,
+           account_id = COALESCE(?, account_id), updated_at = ?,
+           token_version = token_version + 1
+       WHERE id = ? AND token_version = ?`,
+      [
+        this.seal(tokens.accessToken, tokenPlace(id, "access_token")),
+        this.seal(tokens.refreshToken, tokenPlace(id, "refresh_token")),
+        tokens.expiresAt.getTime(),
+        tokens.accountId,
+        now.getTime(),
+        id,
+        expectedVersion,
+      ],
+    ).changes;
+    if (changed === 0) return false;
+    const plan = this.vault === null ? null : this.get(id);
+    if (plan !== null && plan.owner !== null) await this.vault!.saveRefreshed(plan);
+    return true;
   }
 
   touch(id: string, now = new Date()): void {
@@ -881,6 +919,7 @@ function credentialFromRow(row: CredentialRow): SubscriptionCredential {
     accessToken: row.access_token,
     refreshToken: row.refresh_token,
     expiresAt: new Date(row.expires_at),
+    tokenVersion: row.token_version ?? 1,
     unavailableUntil: row.unavailable_until === null ? null : new Date(row.unavailable_until),
     unavailableReason: row.unavailable_reason,
     usage: row.usage_utilization === null || row.usage_resets_at === null || row.usage_observed_at === null

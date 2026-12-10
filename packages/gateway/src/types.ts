@@ -159,9 +159,18 @@ export type ModelFallback = {
 
 /** Why a Dari Link grant cannot serve one provider's models now. */
 export type LinkUnavailable = {
-  code: "subscription_exhausted" | "grant_budget_exhausted" | "link_device_offline";
+  code:
+    | "subscription_exhausted"
+    | "grant_budget_exhausted"
+    | "link_device_offline"
+    | "credentials_expired"
+    | "credentials_missing"
+    | "provider_error"
+    | "plan_moved";
   message: string;
   resets_at?: string | null;
+  // The granted plan or key ids behind `credentials_expired`, `credentials_missing`, or `plan_moved`.
+  plans?: string[];
 };
 
 // Subagents include workflow agents. Background requests have no role.

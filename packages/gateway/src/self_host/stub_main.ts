@@ -20,10 +20,13 @@
  * <controlUrl>/messages` lists; `POST <controlUrl>/state` with `{"limited"?,
  * "five_hour"?, "weekly"?}` forces plan error states (see stub_gateway.ts).
  * Options: `--plans` (comma-separated
- * `vercel_token_pass`, `openai_codex`, and `anthropic_claude_code`: the gateway owner's, which Dari Link never offers), `--keys` (comma-separated
+ * `vercel_token_pass`, `openai_codex`, and `anthropic_claude_code`: the gateway owner's, which Dari Link never offers),
+ * `--link-plans` (comma-separated `vercel_token_pass`, `openai_codex`, and `anthropic_claude_code`: Link plans the user can connect in `"device"`, `"app"`, and `"dari"` modes),
+ * `--keys` (comma-separated
  * `anthropic`, `openai`, and `openrouter`: an API key of the page's user for each; default `openai`), `--models` (the default
  * router's models), `--key` (the gateway key), `--port` (the gateway's port; 0 or none picks a free one),
  * `--redirect-uri` (the redirect URI `app` is registered with),
+ * `--oauth-token-ttl` (lifetime in seconds for stand-in provider OAuth tokens; default 3600),
  * and `--allow-http-redirect-host` (repeatable: a host apps may register http
  * redirect URIs on, such as `*.example.ts.net`).
  */
@@ -41,6 +44,11 @@ if (plans?.some((plan) => plan !== "vercel_token_pass" && plan !== "openai_codex
   console.error("--plans takes vercel_token_pass, openai_codex, and anthropic_claude_code, comma-separated.");
   process.exit(2);
 }
+const linkPlans = list(option("link-plans"));
+if (linkPlans?.some((plan) => plan !== "vercel_token_pass" && plan !== "openai_codex" && plan !== "anthropic_claude_code")) {
+  console.error("--link-plans takes vercel_token_pass, openai_codex, and anthropic_claude_code, comma-separated.");
+  process.exit(2);
+}
 const keys = list(option("keys"));
 if (keys?.some((key) => key !== "anthropic" && key !== "openai" && key !== "openrouter")) {
   console.error("--keys takes anthropic, openai, and openrouter, comma-separated.");
@@ -53,21 +61,30 @@ if (port !== undefined && !/^\d+$/.test(port)) {
   console.error("--port takes a port number.");
   process.exit(2);
 }
+const oauthTokenTtl = option("oauth-token-ttl");
+if (oauthTokenTtl !== undefined && !/^\d+$/.test(oauthTokenTtl)) {
+  console.error("--oauth-token-ttl takes a whole number of seconds.");
+  process.exit(2);
+}
 const redirectUri = option("redirect-uri");
 const httpHosts = process.argv.flatMap((arg, index) => arg === "--allow-http-redirect-host" ? [process.argv[index + 1] ?? ""] : []);
 const gateway = await startStubGateway({
   ...(plans ? { plans: plans as NonNullable<StubGatewayOptions["plans"]> } : {}),
+  ...(linkPlans ? { linkPlans: linkPlans as NonNullable<StubGatewayOptions["linkPlans"]> } : {}),
   ...(keys ? { keys: keys as NonNullable<StubGatewayOptions["keys"]> } : {}),
   ...(models ? { models } : {}),
   ...(gatewayKey ? { gatewayKey } : {}),
   ...(port ? { port: Number(port) } : {}),
   ...(redirectUri ? { redirectUri } : {}),
+  ...(oauthTokenTtl ? { oauthTokenTtlSeconds: Number(oauthTokenTtl) } : {}),
   ...(httpHosts.length > 0 ? { allowHttpRedirectHosts: httpHosts } : {}),
 });
 console.log(JSON.stringify({
   baseUrl: gateway.baseUrl,
   gatewayKey: gateway.gatewayKey,
   planIds: gateway.planIds,
+  linkPlanIds: gateway.linkPlanIds,
+  devicePlanIds: gateway.devicePlanIds,
   keyIds: gateway.keyIds,
   userCookie: gateway.userCookie,
   controlUrl: gateway.controlUrl,

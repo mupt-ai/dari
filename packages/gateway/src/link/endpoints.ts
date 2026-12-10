@@ -82,7 +82,30 @@ import { isReasoningEffort, providerForModel } from "@mupt-ai/dari-router/policy
 
 import { bearerToken } from "../http/auth.js";
 import { errorResponse, HttpError } from "../http/errors.js";
-import { linkUnavailableError, modelNotGranted, mostTelling, noSuchModel, SUBSCRIPTION_PLAN_LABELS, type LinkGrantErrorCode } from "./errors.js";
+import {
+  decodeCredentials,
+  encodeCredentials,
+  mergeCredentials,
+  toRequestCredentials,
+  type LinkCredentialMap,
+  type LinkRequestCredentialMap,
+} from "./credentials.js";
+import {
+  credentialsExpired,
+  linkUnavailableError,
+  modelNotGranted,
+  mostTelling,
+  noSuchModel,
+  SUBSCRIPTION_PLAN_LABELS,
+  type LinkGrantErrorCode,
+} from "./errors.js";
+import {
+  earliestCredentialExpiry,
+  isAppCredentialExpired,
+  parseRequestCredentials,
+  refreshKeptCredentials,
+  sealChildTokenCredentials,
+} from "./kept_credentials.js";
 import { DEVICE_PLAN_KINDS, modelSubscriptions, subscriptionClient } from "../models/subscriptions.js";
 import type {
   GatewayPlatform,
@@ -98,6 +121,9 @@ import type {
   LinkEventName,
   LinkPlanAdded,
   LinkGrantDetail,
+  LinkKeep,
+  LinkKeeps,
+  LinkKind,
   LinkSpend,
   LinkKeyProvider,
   LinkManagedGrant,
@@ -209,6 +235,10 @@ type OfferKind = SubscriptionKind | typeof API_KEY;
 const OFFER_KINDS: readonly OfferKind[] = [...PLAN_KINDS, API_KEY];
 // `plans=supported` offers every plan Link can, and every API key.
 const SUPPORTED = "supported";
+const KEEP_MODES: readonly LinkKeep[] = ["device", "app", "dari"];
+// Omitted `keep` matches today's behavior: plans on the user's computer,
+// keys (and self-hosted plans, where `device` is never allowed) by Dari.
+const DEFAULT_KEEP: readonly LinkKeep[] = ["device", "dari"];
 
 export const LINK_ROUTE_PREFIX = "/v1/link/";
 const LINK_TOKEN_CREATE_PATH = "/v1/link/link_token/create";
@@ -270,6 +300,9 @@ export async function handleLinkRequest(request: Request, platform: GatewayPlatf
     }
     if (pathname === "/v1/link/token" && request.method === "POST") {
       return withCors(await oauthEndpoint(() => token(platform, link, request)));
+    }
+    if (pathname === "/v1/link/credentials/refresh" && request.method === "POST") {
+      return withCors(await refreshCredentialsEndpoint(link, request));
     }
     if (pathname === LINK_TOKEN_CREATE_PATH && request.method === "POST") {
       return await oauthEndpoint(() => createLinkToken(link, request));
@@ -348,6 +381,9 @@ function planBody(plan: LinkSubscription) {
     plan: keyFor === undefined ? SUBSCRIPTION_PLAN_LABELS[kind] ?? kind : `${plan.name} API Key`,
     label: planLabel(plan),
     account_email: plan.accountEmail,
+    kept_by: plan.keptBy,
+    ...(plan.appClientId === undefined ? {} : { app_client_id: plan.appClientId }),
+    ...(plan.needsReconnect ? { needs_reconnect: true } : {}),
     last_used_at: plan.lastUsedAt,
     ...deviceBody(plan),
     ...usageBody(plan),
@@ -790,6 +826,10 @@ async function token(platform: GatewayPlatform, link: LinkPlatform, request: Req
     const code = body.get("code") ?? "";
     const verifier = body.get("code_verifier");
     if (!code) return oauthError("invalid_request", "code is required.");
+    // Validate any incoming `credentials` bundle before redeeming the one-time code.
+    const rawCredentials = body.get("credentials");
+    const credentialsSent = rawCredentials !== null;
+    const incomingCredentials: LinkCredentialMap = rawCredentials ? decodeCredentials(rawCredentials) : {};
     if (verifier === null && client.clientSecret !== undefined) {
       // A code from a link token: the client's secret proves it, as Plaid's
       // public token exchange does. It was approved on one of the app's
@@ -805,7 +845,7 @@ async function token(platform: GatewayPlatform, link: LinkPlatform, request: Req
           failure = error;
           continue;
         }
-        return await tokenResponse(platform, link, request, tokens);
+        return await exchangeTokenResponse(platform, link, request, client, tokens, incomingCredentials, credentialsSent);
       }
       throw failure;
     }
@@ -814,12 +854,13 @@ async function token(platform: GatewayPlatform, link: LinkPlatform, request: Req
     if (!VERIFIER.test(verifier ?? "")) {
       return oauthError("invalid_request", "code_verifier must be 43 to 128 unreserved characters.");
     }
-    return await tokenResponse(platform, link, request, await link.exchangeCode({
+    const tokens = await link.exchangeCode({
       ...client,
       code,
       redirectUri,
       codeChallenge: pkceChallenge(verifier!),
-    }));
+    });
+    return await exchangeTokenResponse(platform, link, request, client, tokens, incomingCredentials, credentialsSent);
   }
   if (grantType === "refresh_token") {
     const refreshToken = body.get("refresh_token") ?? "";
@@ -830,6 +871,72 @@ async function token(platform: GatewayPlatform, link: LinkPlatform, request: Req
   return oauthError(
     "unsupported_grant_type",
     `grant_type must be authorization_code, refresh_token, or ${TOKEN_EXCHANGE_GRANT}.`,
+  );
+}
+
+// Refresh `app`-kept provider tokens in `credentials` that expire within 5 minutes.
+async function refreshCredentialsEndpoint(link: LinkPlatform, request: Request): Promise<Response> {
+  try {
+    const body = await formBody(request);
+    if (body === null) return oauthError("invalid_request", "The request body must be a form or a JSON object.");
+    const client = clientFrom(request, body);
+    if (client === null) return oauthError("invalid_request", "client_id is required.");
+    const refreshToken = body.get("refresh_token") ?? "";
+    const credentials = body.get("credentials") ?? "";
+    if (!refreshToken) return oauthError("invalid_request", "refresh_token is required.");
+    if (!credentials) return oauthError("invalid_request", "credentials is required.");
+    const refreshed = await refreshKeptCredentials(link, { ...client, refreshToken, credentials });
+    return Response.json(refreshed, { headers: { "Cache-Control": "no-store", Pragma: "no-cache" } });
+  } catch (error) {
+    if (!(error instanceof HttpError)) throw error;
+    if (error.code === "invalid_client") {
+      return oauthError("invalid_client", error.message, 401, { "WWW-Authenticate": 'Basic realm="dari-link"' });
+    }
+    if (error.code === "refresh_race") return oauthError("refresh_race", error.message, 409);
+    if (error.status === 400 || error.status === 502) return oauthError(error.code, error.message, error.status);
+    throw error;
+  }
+}
+
+async function exchangeTokenResponse(
+  platform: GatewayPlatform,
+  link: LinkPlatform,
+  request: Request,
+  client: LinkClient,
+  tokens: LinkTokens,
+  incoming: LinkCredentialMap,
+  credentialsSent: boolean,
+): Promise<Response> {
+  const detail = await link.grant(tokens.accessToken);
+  const appPlanIds = detail.subscriptions
+    .filter((plan) => plan.keptBy === "app" && plan.appClientId === client.clientId)
+    .map((plan) => plan.id);
+  const pending = appPlanIds.length > 0
+    ? await link.takePendingCredentials(client.clientId, appPlanIds)
+    : {};
+  let delivered: LinkCredentialMap | undefined;
+  let credentialsBundle: string | undefined;
+  if (appPlanIds.length > 0 || credentialsSent) {
+    delivered = mergeCredentials(incoming, pending, new Set(appPlanIds));
+    credentialsBundle = encodeCredentials(delivered);
+  }
+  return Response.json(
+    {
+      access_token: tokens.accessToken,
+      token_type: "Bearer",
+      expires_in: tokens.expiresIn,
+      refresh_token: tokens.refreshToken,
+      ...(credentialsBundle === undefined ? {} : { credentials: credentialsBundle }),
+      ...(await grantBody(
+        platform,
+        link.keeps,
+        request,
+        tokens.accessToken,
+        detail,
+        delivered === undefined ? undefined : toRequestCredentials(delivered),
+      )),
+    },
+    { headers: { "Cache-Control": "no-store", Pragma: "no-cache" } },
   );
 }
 
@@ -886,6 +993,11 @@ async function childToken(
   } catch {
     return oauthError("invalid_request", "tags must be comma-separated key=value pairs.");
   }
+  const rawCredentials = body.get("credentials");
+  const incomingCredentials: LinkCredentialMap | undefined = rawCredentials
+    ? decodeCredentials(rawCredentials)
+    : undefined;
+  const resolveCredentials = incomingCredentials === undefined ? undefined : toRequestCredentials(incomingCredentials);
   // The grant must hold a plan for the model's provider; whether that plan
   // can serve is decided on each request.
   let detail: LinkGrantDetail;
@@ -902,7 +1014,9 @@ async function childToken(
   // level it offers. A model only Claude Code is served (a Claude plan's) can
   // be minted; the child token's requests are then served only from Claude Code.
   const resolved = await Promise.all(
-    [undefined, ...grantClients(detail)].map(async (client) => await servedRouterOrRefusal(platform, subjectToken, client)),
+    [undefined, ...grantClients(detail)].map(async (harness) =>
+      await servedRouterOrRefusal(platform, subjectToken, harness, resolveCredentials)
+    ),
   );
   const served = resolved.filter((router): router is ResolvedRouter => !(router instanceof HttpError));
   // Why a name the grant does not serve now is not served: no such model, the
@@ -943,7 +1057,50 @@ async function childToken(
     }
     models.push({ model, ...(thinking === undefined ? {} : { thinking }) });
   }
-  const child = await link.exchangeToken({ ...client, subjectToken, models, expiresIn, tags });
+  // Seal `app`-kept access tokens covering the requested models into the child
+  // token itself; expiry is capped to the earliest carried access token's expiry.
+  let effectiveExpiresIn = expiresIn;
+  let tokenSuffix: string | undefined;
+  if (incomingCredentials !== undefined) {
+    const carried: LinkCredentialMap = {};
+    const now = new Date();
+    for (const plan of detail.subscriptions) {
+      if (plan.keptBy !== "app" || plan.appClientId !== client.clientId) continue;
+      const covers = plan.apiKeyProvider !== undefined
+        ? models.some(({ model }) => providerForModel(model) === plan.apiKeyProvider || model.startsWith(`${plan.apiKeyProvider}/`))
+        : models.some(({ model }) => modelSubscriptions(model).includes(plan.provider as SubscriptionKind));
+      if (!covers) continue;
+      const entry = incomingCredentials[plan.id];
+      if (entry === undefined) continue;
+      if (entry.kind === "api_key") {
+        if (plan.apiKeyProvider === entry.provider) carried[plan.id] = entry;
+      } else if (plan.apiKeyProvider === undefined && plan.provider === entry.kind && !isAppCredentialExpired(entry, now)) {
+        carried[plan.id] = entry;
+      }
+    }
+    if (Object.keys(carried).length > 0) {
+      const earliest = earliestCredentialExpiry(carried);
+      if (earliest !== null) {
+        const remainingSeconds = Math.floor((earliest.getTime() - now.getTime()) / 1000);
+        if (remainingSeconds <= 0) {
+          const expiredIds = Object.entries(carried)
+            .filter(([, entry]) => entry.kind !== "api_key" && Date.parse(entry.expires_at) <= now.getTime())
+            .map(([id]) => id);
+          return refusedWith("invalid_target", linkUnavailableError(credentialsExpired(expiredIds)));
+        }
+        effectiveExpiresIn = Math.min(expiresIn, remainingSeconds);
+      }
+      tokenSuffix = sealChildTokenCredentials(link.approval.sessionSecret(), carried);
+    }
+  }
+  const child = await link.exchangeToken({
+    ...client,
+    subjectToken,
+    models,
+    expiresIn: effectiveExpiresIn,
+    tags,
+    ...(tokenSuffix === undefined ? {} : { tokenSuffix }),
+  });
   return Response.json(
     {
       access_token: child.accessToken,
@@ -972,8 +1129,13 @@ async function revoke(link: LinkPlatform, request: Request): Promise<Response> {
 
 async function grant(platform: GatewayPlatform, link: LinkPlatform, request: Request): Promise<Response> {
   const accessToken = bearerToken(request.headers);
+  const linkCredentials = parseRequestCredentials(
+    request.headers,
+    accessToken,
+    link.approval?.sessionSecret ? () => link.approval.sessionSecret() : undefined,
+  );
   const detail = await link.grant(accessToken);
-  return Response.json(await grantBody(platform, request, accessToken, detail), { headers: { "Cache-Control": "no-store" } });
+  return Response.json(await grantBody(platform, link.keeps, request, accessToken, detail, linkCredentials), { headers: { "Cache-Control": "no-store" } });
 }
 
 /**
@@ -1056,7 +1218,7 @@ async function tokenResponse(platform: GatewayPlatform, link: LinkPlatform, requ
       token_type: "Bearer",
       expires_in: tokens.expiresIn,
       refresh_token: tokens.refreshToken,
-      ...(await grantBody(platform, request, tokens.accessToken, await link.grant(tokens.accessToken))),
+      ...(await grantBody(platform, link.keeps, request, tokens.accessToken, await link.grant(tokens.accessToken))),
     },
     { headers: { "Cache-Control": "no-store", Pragma: "no-cache" } },
   );
@@ -1068,15 +1230,22 @@ async function tokenResponse(platform: GatewayPlatform, link: LinkPlatform, requ
  * `dari/routing` serves it. A Claude Code or Muse Code plan serves only that
  * client: it and its models carry `client`, which is null for what serves any.
  */
-async function grantBody(platform: GatewayPlatform, request: Request, accessToken: string, detail: LinkGrantDetail) {
+async function grantBody(
+  platform: GatewayPlatform,
+  keeps: LinkKeeps | undefined,
+  request: Request,
+  accessToken: string,
+  detail: LinkGrantDetail,
+  linkCredentials?: LinkRequestCredentialMap,
+) {
   const now = Date.now();
-  const served = await servedRouter(platform, accessToken);
+  const served = await servedRouter(platform, accessToken, undefined, linkCredentials);
   const servedModels = served?.link_models ?? served?.enabled_models ?? [];
   // What each client the grant's own-client plans serve is served now.
   const clients = grantClients(detail);
   const clientModels = new Map<ClientHarness, string[]>();
   for (const client of clients) {
-    const router = await servedRouter(platform, accessToken, client);
+    const router = await servedRouter(platform, accessToken, client, linkCredentials);
     clientModels.set(client, router?.link_models ?? router?.enabled_models ?? []);
   }
   const plans = detail.subscriptions.map((subscription) => {
@@ -1087,7 +1256,7 @@ async function grantBody(platform: GatewayPlatform, request: Request, accessToke
     const spend = detail.spend.find((entry) => entry.credentialId === subscription.id);
     const monthlyUsd = spend?.monthlyUsd ?? null;
     return {
-      ...planState(subscription, spend, now),
+      ...planState(subscription, spend, keeps, now, linkCredentials),
       id: subscription.id,
       kind: keyFor === undefined ? kind : API_KEY,
       // What to call it on screen: "Vercel Token Pass", "OpenRouter".
@@ -1098,6 +1267,8 @@ async function grantBody(platform: GatewayPlatform, request: Request, accessToke
       plan: keyFor === undefined ? SUBSCRIPTION_PLAN_LABELS[kind] ?? kind : `${subscription.name} API Key`,
       label: planLabel(subscription),
       account_email: subscription.accountEmail,
+      kept_by: subscription.keptBy,
+      ...(subscription.needsReconnect ? { needs_reconnect: true } : {}),
       // The one client it serves, such as `claude_code`; null for any app.
       client,
       ...deviceBody(subscription),
@@ -1156,13 +1327,27 @@ function latest(times: readonly string[]): string | null {
  * own limit. `available_at` is when it serves again: null when ready, or when
  * not known (an offline computer).
  */
-function planState(subscription: LinkSubscription, spend: LinkSpend | undefined, now: number): LinkState {
+function planState(
+  subscription: LinkSubscription,
+  spend: LinkSpend | undefined,
+  keeps: LinkKeeps | undefined,
+  now: number,
+  linkCredentials?: LinkRequestCredentialMap,
+): LinkState {
+  if (spend?.reached) return unavailable("grant_budget_exhausted", spend.resetsAt);
+  const kind: LinkKind = subscription.apiKeyProvider === undefined ? (subscription.provider as SubscriptionKind) : API_KEY;
+  if (keeps !== undefined && !(keeps[kind] ?? []).includes(subscription.keptBy)) return unavailable("plan_moved", null);
+  if (subscription.device !== undefined && !subscription.device.online) return unavailable("link_device_offline", null);
+  // Dari's copy of the sign-in was revoked at the provider.
+  if (subscription.needsReconnect) return unavailable("credentials_missing", null);
+  // Only when the app sent its bundle: without one, nothing says what it holds.
+  if (subscription.keptBy === "app" && linkCredentials !== undefined && !(subscription.id in linkCredentials)) {
+    return unavailable("credentials_missing", null);
+  }
   const planTimes = [
     ...(subscription.unavailableUntil !== null && Date.parse(subscription.unavailableUntil) > now ? [subscription.unavailableUntil] : []),
     ...subscription.usage.filter((window) => window.modelFamily === undefined && window.utilization >= 1 && Date.parse(window.resetsAt) > now).map((window) => window.resetsAt),
   ];
-  if (spend?.reached) return unavailable("grant_budget_exhausted", spend.resetsAt);
-  if (subscription.device !== undefined && !subscription.device.online) return unavailable("link_device_offline", null);
   if (planTimes.length > 0) return unavailable("subscription_exhausted", latest(planTimes));
   return READY;
 }
@@ -1219,16 +1404,22 @@ function planLabel(subscription: LinkSubscription): string {
 
 // What the default router serves this token right now, for any app or for
 // one client.
-async function servedRouter(platform: GatewayPlatform, accessToken: string, clientHarness?: ClientHarness): Promise<ResolvedRouter | null> {
-  const served = await servedRouterOrRefusal(platform, accessToken, clientHarness);
+async function servedRouter(
+  platform: GatewayPlatform,
+  accessToken: string,
+  clientHarness?: ClientHarness,
+  linkCredentials?: LinkRequestCredentialMap,
+): Promise<ResolvedRouter | null> {
+  const served = await servedRouterOrRefusal(platform, accessToken, clientHarness, linkCredentials);
   return served instanceof HttpError ? null : served;
 }
 
-// The same, or the 424 that says why the grant serves nothing now.
+// The same, or the 424 (or 401 `credentials_expired`) that says why the grant serves nothing now.
 async function servedRouterOrRefusal(
   platform: GatewayPlatform,
   accessToken: string,
   clientHarness?: ClientHarness,
+  linkCredentials?: LinkRequestCredentialMap,
 ): Promise<ResolvedRouter | HttpError> {
   try {
     return await platform.resolveRouter({
@@ -1236,9 +1427,10 @@ async function servedRouterOrRefusal(
       apiKey: accessToken,
       provisional: true,
       ...(clientHarness === undefined ? {} : { clientHarness }),
+      ...(linkCredentials === undefined ? {} : { linkCredentials }),
     });
   } catch (error) {
-    if (error instanceof HttpError && error.status === 424) return error;
+    if (error instanceof HttpError && (error.status === 424 || error.code === "credentials_expired")) return error;
     throw error;
   }
 }
@@ -1308,6 +1500,17 @@ async function createLinkToken(link: LinkPlatform, request: Request): Promise<Re
   };
   const purposes = typeof body.purposes === "object" && body.purposes !== null ? body.purposes as Record<string, unknown> : {};
   const purpose = purposes.any_app;
+  let keepField: string | undefined;
+  if (body.keep !== undefined) {
+    const parsedKeep = parseKeepOption(body.keep);
+    if (parsedKeep === null) {
+      return oauthError(
+        "invalid_request",
+        "keep must be \"device\", \"app\", \"dari\", a list of them, or an object mapping plan kinds (or \"default\") to lists of them.",
+      );
+    }
+    keepField = JSON.stringify(parsedKeep);
+  }
   const fields: Record<string, string> = {
     client_id: app.clientId,
     redirect_uri: typeof body.redirect_uri === "string" ? body.redirect_uri : app.redirectUris[0] ?? "",
@@ -1316,6 +1519,7 @@ async function createLinkToken(link: LinkPlatform, request: Request): Promise<Re
     ...(body.allow_pooling === true ? { allow_pooling: "true" } : {}),
     ...(typeof body.grant_id === "string" ? { grant_id: body.grant_id } : {}),
     ...(typeof purpose === "string" ? { purpose_any_app: purpose } : {}),
+    ...(keepField === undefined ? {} : { keep: keepField }),
   };
   // Exactly a registered URI, which the code exchange tries; then the same
   // checks the approval page makes, so a bad request fails here.
@@ -1329,6 +1533,13 @@ async function createLinkToken(link: LinkPlatform, request: Request): Promise<Re
     code_challenge_method: "S256",
   }));
   if (checked instanceof Response) return oauthError("invalid_request", await errorText(checked));
+  if (connectKinds(link.approval, checked).length === 0 && keyProviders(link.approval, checked).length === 0) {
+    return oauthError(
+      "keep_unavailable",
+      "None of the requested plans or API keys are available under the requested keep modes.",
+      400,
+    );
+  }
   const expiration = new Date(Date.now() + LINK_TOKEN_SECONDS * 1000);
   return Response.json(
     {
@@ -1382,7 +1593,63 @@ type AuthorizeRequest = {
   allowPooling: boolean;
   // Update mode: the user's grant for this app whose plans to change in place.
   grantId: string | null;
+  // Ordered keep preference per kind, normalized from the link token or query.
+  keep: Record<LinkKind, readonly LinkKeep[]>;
+  // Serialized keep parameter to preserve across redirects and forms; null when omitted.
+  rawKeep: string | null;
 };
+
+function isKeepMode(value: unknown): value is LinkKeep {
+  return typeof value === "string" && (KEEP_MODES as readonly string[]).includes(value);
+}
+
+function parseKeepList(value: unknown): LinkKeep[] | null {
+  if (isKeepMode(value)) return [value];
+  if (!Array.isArray(value) || !value.every(isKeepMode)) return null;
+  return [...new Set(value)];
+}
+
+/**
+ * Parse and normalize the developer's `keep` option into an ordered list per
+ * kind. Omitted defaults to `["device", "dari"]`. Null for malformed input.
+ */
+export function parseKeepOption(value: unknown): Record<LinkKind, LinkKeep[]> | null {
+  if (value === undefined) return uniformKeep(DEFAULT_KEEP);
+  const list = parseKeepList(value);
+  if (list !== null) return uniformKeep(list);
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const entries = Object.entries(value as Record<string, unknown>);
+  const fallback = "default" in (value as Record<string, unknown>)
+    ? parseKeepList((value as Record<string, unknown>).default)
+    : [...DEFAULT_KEEP];
+  if (fallback === null) return null;
+  const result = uniformKeep(fallback);
+  for (const [key, raw] of entries) {
+    if (key === "default") continue;
+    if (!(OFFER_KINDS as readonly string[]).includes(key)) return null;
+    const modes = parseKeepList(raw);
+    if (modes === null) return null;
+    result[key as LinkKind] = modes;
+  }
+  return result;
+}
+
+function uniformKeep(modes: readonly LinkKeep[]): Record<LinkKind, LinkKeep[]> {
+  return Object.fromEntries(OFFER_KINDS.map((kind) => [kind, [...modes]])) as Record<LinkKind, LinkKeep[]>;
+}
+
+function parseKeepParam(value: string | null): Record<LinkKind, LinkKeep[]> | null {
+  if (value === null || value.trim() === "") return uniformKeep(DEFAULT_KEEP);
+  const trimmed = value.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.startsWith("\"")) {
+    try {
+      return parseKeepOption(JSON.parse(trimmed));
+    } catch {
+      return null;
+    }
+  }
+  return parseKeepOption(listParam(trimmed));
+}
 
 // A space- or comma-separated list parameter.
 function listParam(value: string | null): string[] {
@@ -1452,6 +1719,11 @@ async function authorizeRequest(link: LinkPlatform, params: URLSearchParams): Pr
   if (grantId !== null && !GRANT_ID.test(grantId)) {
     return badRequest("grant_id names one of the user's grants for this app.");
   }
+  const rawKeep = params.get("keep");
+  const keep = parseKeepParam(rawKeep);
+  if (keep === null) {
+    return badRequest("keep must be \"device\", \"app\", \"dari\", a list of them, or a JSON map by kind.");
+  }
   return {
     app,
     redirectUri,
@@ -1463,6 +1735,8 @@ async function authorizeRequest(link: LinkPlatform, params: URLSearchParams): Pr
     purpose,
     allowPooling: allowPooling === "true",
     grantId,
+    keep,
+    rawKeep: rawKeep === null || rawKeep.trim() === "" ? null : JSON.stringify(keep),
   };
 }
 
@@ -1472,7 +1746,8 @@ async function authorizePage(link: LinkPlatform, request: Request, params: URLSe
   const approval = link.approval;
   const session = sessionFrom(request, approval);
   // On a platform with accounts, only a signed-in user has a provider sign-in under way.
-  const under = session === null && approval.signIn !== undefined
+  // A fresh `link_token` opens a new Link flow and should not resume an abandoned connect cookie.
+  const under = params.has("link_token") || (session === null && approval.signIn !== undefined)
     ? null
     : await connectUnderWay(approval, request, approvalFlow(approval, authorize), approvalSteps(approval, request, authorize, session));
   return under ?? await homePage(approval, authorize, session, params.get("added") ?? undefined);
@@ -1489,11 +1764,32 @@ async function homePage(approval: LinkApprovalPage, authorize: AuthorizeRequest,
     return introPage(approval, authorize, approval.signIn?.phone === undefined ? undefined : {});
   }
   const subscriptions = await approval.subscriptions(session.subject);
-  const choosing = shareable(authorize, subscriptions).length > 0;
+  const moved = movedPlans(approval, current, subscriptions);
+  const choosing = shareable(approval, authorize, subscriptions).length > 0;
   track("link.page_viewed", { page: choosing ? "choose" : "intro", signed_in: true, plan_count: subscriptions.length });
-  return choosing
-    ? await choosePage(approval, authorize, session, subscriptions, current, undefined, added)
-    : introPage(approval, authorize);
+  if (choosing) return await choosePage(approval, authorize, session, subscriptions, current, movedNotice(moved), added);
+  if (moved.length > 0) return selectPage(approvalFlow(approval, authorize), movedNotice(moved));
+  return introPage(approval, authorize);
+}
+
+// Plans on an existing grant whose custody mode is no longer allowed by the platform.
+function movedPlans(
+  approval: LinkApprovalPage,
+  current: GrantToUpdate | null,
+  subscriptions: readonly LinkSubscription[],
+): LinkSubscription[] {
+  if (current === null) return [];
+  return subscriptions.filter((plan) => {
+    if (!current.credentialIds.includes(plan.id)) return false;
+    const kind: LinkKind = plan.apiKeyProvider === undefined ? (plan.provider as SubscriptionKind) : API_KEY;
+    return !(approval.keeps[kind] ?? []).includes(plan.keptBy);
+  });
+}
+
+function movedNotice(moved: readonly LinkSubscription[]): string | undefined {
+  if (moved.length === 0) return undefined;
+  const names = [...new Set(moved.map(planName))].join(", ");
+  return `${names} can no longer be kept where ${moved.length === 1 ? "it was" : "they were"}. Reconnect ${moved.length === 1 ? "it" : "them"} to keep serving.`;
 }
 
 // In update mode, the grant being changed. A grant this browser's user does
@@ -1504,7 +1800,7 @@ async function grantToUpdate(
   authorize: AuthorizeRequest,
   session: Session | null,
 ): Promise<GrantToUpdate | null | Response> {
-  if (authorize.grantId === null) return null;
+  if (authorize.grantId === null || (session === null && approval.signIn !== undefined)) return null;
   const grant = session === null ? null : await approval.grant(session.subject, authorize.grantId);
   if (grant === null || grant.clientId !== authorize.app.clientId) {
     authorize.grantId = null;
@@ -1555,7 +1851,7 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
   if (managing) return await manageStep(approval, authorize, session, subscriptions, current, form, endConnect);
   const credentialIds = [...new Set(form.getAll("credential_id"))];
   if (credentialIds.length === 0) return await choosePage(approval, authorize, session, subscriptions, current, "Choose at least one subscription.");
-  const plans = shareable(authorize, subscriptions);
+  const plans = shareable(approval, authorize, subscriptions);
   const usable = new Set(plans.map((subscription) => subscription.id));
   if (!credentialIds.every((id) => usable.has(id))) {
     return await choosePage(approval, authorize, session, subscriptions, current, `${authorize.app.name} cannot use one of the plans you chose.`);
@@ -1639,13 +1935,13 @@ async function manageStep(
       [endConnect],
     );
   }
-  const plan = shareable(authorize, subscriptions).find((candidate) => candidate.id === form.get("remove_id"));
+  const plan = shareable(approval, authorize, subscriptions).find((candidate) => candidate.id === form.get("remove_id"));
   if (plan !== undefined && decision === null) {
     return pane(flow, {
       title: `Remove ${planName(plan)}`,
       step: "choose_plans",
       back: "home",
-      body: `${removeText(plan)}${csrf}
+      body: `${removeText(plan, authorize.app.name)}${csrf}
 <input type="hidden" name="remove_id" value="${escapeHtml(plan.id)}">`,
       footer: `<button class="btn danger" type="submit" name="decision" value="remove_confirmed">Remove</button>`,
     });
@@ -1670,12 +1966,17 @@ async function manageStep(
 }
 
 // What removing a plan or key from Dari does, for the page that asks.
-function removeText(plan: LinkSubscription): string {
+function removeText(plan: LinkSubscription, appName?: string): string {
   const name = planName(plan);
+  const detail = plan.keptBy === "device" && plan.device !== undefined
+    ? `Dari signs this plan out on ${escapeHtml(plan.device.name)}. Every app you shared it with stops using it.`
+    : plan.keptBy === "app"
+      ? `Dari stops serving this ${plan.apiKeyProvider === undefined ? "plan" : "key"} for ${escapeHtml(appName ?? "this app")}.`
+      : `Dari deletes ${plan.apiKeyProvider === undefined ? "the sign-in it holds for this plan" : "this key"}. Every app you shared it with stops using it.`;
   return `<span class="who">${logo(plan.apiKeyProvider ?? plan.provider, name)}</span>
 <h1>Remove ${escapeHtml(name)}</h1>
 <p>${escapeHtml(planLabel(plan))}</p>
-<p>Dari ${plan.device !== undefined ? `signs this plan out on ${escapeHtml(plan.device.name)}` : `deletes ${plan.apiKeyProvider === undefined ? "the sign-in it holds for this plan" : "this key"}`}. Every app you shared it with stops using it.</p>`;
+<p>${detail}</p>`;
 }
 
 // Where connecting a plan or key goes on: `next` shows where the user stands,
@@ -1746,9 +2047,10 @@ async function connectStep(
     if (keyProvider === undefined) return selectPage(flow, "Choose a provider to add a key for.", [endConnect], true);
     const apiKey = form.get("api_key")?.trim() ?? "";
     if (!apiKey) return keyPage(flow, keyProvider, `Paste your ${keyProvider.name} API key.`);
+    const keep = flow.keepFor(API_KEY);
     let added;
     try {
-      added = await approval.addKey(steps.subject, keyProvider.id, apiKey);
+      added = await approval.addKey(steps.subject, keyProvider.id, apiKey, { keep, clientId: flow.clientId });
     } catch (error) {
       if (!(error instanceof HttpError) || (error.status !== 400 && error.code !== "link_not_configured")) throw error;
       steps.track("link.plan_connect_failed", { plan: API_KEY, key_provider: keyProvider.id, reason: error.code ?? "invalid_request" });
@@ -1774,9 +2076,10 @@ async function beginConnect(
   flow: Flow,
   subject: string | null,
   wait: DeviceWait,
+  keep: LinkKeep,
 ): Promise<LinkConnect | DeviceWaiting> {
   try {
-    return await approval.startConnect(wait.kind, subject, flow.clientId);
+    return await approval.startConnect(wait.kind, subject, flow.clientId, keep);
   } catch (error) {
     if (!(error instanceof HttpError) || subject === null) throw error;
     // A code the user is pairing with stays until it runs out.
@@ -1804,9 +2107,13 @@ async function connectKind(
   clicked: boolean,
 ): Promise<Response> {
   const { kind } = wait;
+  const keep = flow.keepFor(kind);
+  if (keep === undefined) {
+    return selectPage(flow, "Plans of that kind cannot be connected here.", [clearCookie(request, CONNECT_COOKIE)]);
+  }
   let begun: LinkConnect | DeviceWaiting;
   try {
-    begun = await beginConnect(approval, flow, steps.subject, wait);
+    begun = await beginConnect(approval, flow, steps.subject, wait, keep);
   } catch (error) {
     // A page that waits keeps waiting through a failure that may pass.
     if (!(error instanceof HttpError) || (!clicked && error.status >= 500)) throw error;
@@ -1821,6 +2128,7 @@ async function connectKind(
       session: begun.session,
       url: begun.authorizationUrl,
       code: begun.userCode,
+      keep,
       ...(begun.onDevice === undefined ? {} : { device: begun.onDevice.device.name }),
     })]);
   }
@@ -1835,9 +2143,13 @@ async function connectKind(
 async function connectUnderWay(approval: LinkApprovalPage, request: Request, flow: Flow, steps: ConnectSteps): Promise<Response | null> {
   const secret = approval.sessionSecret();
   const wait = deviceWaitFrom(request, secret, steps.grantId);
-  if (wait !== null) return await connectKind(approval, request, flow, steps, wait, false);
+  if (wait !== null) {
+    if (!flow.kinds.includes(wait.kind) || flow.keepFor(wait.kind) !== "device") return null;
+    return await connectKind(approval, request, flow, steps, wait, false);
+  }
   const connect = connectFrom(request, secret, steps.grantId);
   if (connect === null) return null;
+  if (!flow.kinds.includes(connect.kind) || connect.keep !== flow.keepFor(connect.kind)) return null;
   return finishesAlone(connect) ? await finishConnect(approval, request, flow, connect, "", steps) : providerPage(flow, connect);
 }
 
@@ -1898,10 +2210,12 @@ async function connectionsPage(approval: LinkApprovalPage, request: Request, err
   const link = (id: string, mark: string, name: string, detail: string) =>
     `<a class="nrow${id === opened ? " on" : ""}" href="#${escapeHtml(id)}">${mark}<span class="grow"><strong>${escapeHtml(name)}</strong><small>${detail}</small></span>${ICONS.right}</a>`;
   const shown = (id: string) => `${id === opened ? " first" : ""}${id === failed ? " shown" : ""}`;
+  const appNames = new Map(connections.map((connection) => [connection.clientId, connection.appName]));
   const removable = plans.map((plan) => {
     const apps = connections.filter((connection) => connection.subscriptions.some((shared) => shared.id === plan.id)).length;
+    const ownerApp = plan.appClientId === undefined ? undefined : appNames.get(plan.appClientId);
     return `<form class="srow" method="post" action="${CONNECTIONS_PATH}">${csrf}
-<input type="hidden" name="remove_id" value="${escapeHtml(plan.id)}">${logo(plan.apiKeyProvider ?? plan.provider, planName(plan))}<span class="grow"><strong>${escapeHtml(planName(plan))}${offline(plan)}</strong><small>${escapeHtml(plan.apiKeyProvider === undefined ? planLabel(plan) : redacted(plan))}${where(plan)}</small></span><small>${apps} ${apps === 1 ? "app" : "apps"}</small><button class="nav drop" type="submit" name="decision" value="remove" aria-label="Remove">${ICONS.trash}</button></form>`;
+<input type="hidden" name="remove_id" value="${escapeHtml(plan.id)}">${logo(plan.apiKeyProvider ?? plan.provider, planName(plan))}<span class="grow"><strong>${escapeHtml(planName(plan))}${offline(plan)}</strong><small>${escapeHtml(plan.apiKeyProvider === undefined ? planLabel(plan) : redacted(plan))}${where(plan, ownerApp)}</small></span><small>${apps} ${apps === 1 ? "app" : "apps"}</small><button class="nav drop" type="submit" name="decision" value="remove" aria-label="Remove">${ICONS.trash}</button></form>`;
   });
   // The user's computers, which hold the plans Dari may not: each one's plans
   // serve only while it is online.
@@ -2017,6 +2331,7 @@ async function addPlan(approval: LinkApprovalPage, request: Request, form: URLSe
   const done = seeOther(`${CONNECTIONS_PATH}#${PLANS_PANE}`, [clearCookie(request, CONNECT_COOKIE)]);
   if (form !== null && !sameText(form.get("csrf") ?? "", session.csrf)) return done;
   const plans = await approval.subscriptions(session.subject);
+  const nonAppKeep = (kind: LinkKind): LinkKeep | undefined => (approval.keeps[kind] ?? []).find((mode) => mode !== "app");
   const flow: Flow = {
     action: ADD_PATH,
     fields: `<input type="hidden" name="csrf" value="${session.csrf}">`,
@@ -2024,10 +2339,13 @@ async function addPlan(approval: LinkApprovalPage, request: Request, form: URLSe
     appName: "An app",
     title: "Add A Plan",
     adding: true,
-    kinds: approval.connectable,
+    kinds: connectableKinds(approval).filter((kind) => nonAppKeep(kind) !== undefined),
     // A provider's key the user has would be replaced for every app.
-    keys: approval.keyProviders.filter((provider) => !plans.some((plan) => plan.apiKeyProvider === provider.id)),
+    keys: nonAppKeep(API_KEY) === undefined
+      ? []
+      : approval.keyProviders.filter((provider) => !plans.some((plan) => plan.apiKeyProvider === provider.id && plan.keptBy === "dari")),
     shareable: [],
+    keepFor: nonAppKeep,
   };
   const steps: ConnectSteps = {
     subject: session.subject,
@@ -2051,6 +2369,9 @@ async function grantFlow(approval: LinkApprovalPage, session: Session, grantId: 
   const shared = plans.filter((plan) => grant.credentialIds.includes(plan.id));
   const open = (kind: string) => grant.endpoint || !shared.some((plan) => pool(plan) === kind);
   const name = `${grant.appName}${grant.endpoint ? " (Endpoint)" : ""}`;
+  // Adding from the connections page has no code exchange to deliver an
+  // `app`-kept secret, so new plans connected here use device or Dari.
+  const nonAppKeep = (kind: LinkKind): LinkKeep | undefined => (approval.keeps[kind] ?? []).find((mode) => mode !== "app");
   return {
     action: CONNECTIONS_PATH,
     fields: `<input type="hidden" name="csrf" value="${session.csrf}">
@@ -2059,9 +2380,15 @@ async function grantFlow(approval: LinkApprovalPage, session: Session, grantId: 
     appName: name,
     title: `Add To ${name}`,
     adding: true,
-    kinds: approval.connectable.filter(open),
-    keys: approval.keyProviders.filter((provider) => !plans.some((plan) => plan.apiKeyProvider === provider.id)),
-    shareable: plans.filter((plan) => !grant.credentialIds.includes(plan.id) && open(pool(plan))),
+    kinds: connectableKinds(approval).filter((kind) => open(kind) && nonAppKeep(kind) !== undefined),
+    keys: nonAppKeep(API_KEY) === undefined
+      ? []
+      : approval.keyProviders.filter((provider) => !plans.some((plan) => plan.apiKeyProvider === provider.id && plan.keptBy === "dari")),
+    shareable: plans.filter((plan) =>
+      !grant.credentialIds.includes(plan.id)
+      && open(pool(plan))
+      && (plan.keptBy !== "app" || plan.appClientId === grant.clientId)),
+    keepFor: nonAppKeep,
   };
 }
 
@@ -2118,7 +2445,7 @@ function connectionCard(connection: LinkConnection, csrf: string, back: string, 
         ? `<span class="mx">Not reported</span>`
         : `<span class="mx${percent >= 100 ? " full" : ""}"><span class="bar" role="meter" aria-label="Quota Used" aria-valuenow="${percent}" aria-valuemin="0" aria-valuemax="100"><span style="width:${Math.max(percent, 1)}%"></span>${value == null ? "" : `<i class="tick" aria-hidden="true" style="left:${Math.min(value, 100)}%"></i>`}</span><span class="pct">${percent}%</span></span>`;
     const name = escapeHtml(planName(plan));
-    return `<label class="trow">${logo(plan.apiKeyProvider ?? plan.provider, planName(plan))}<span class="grow"><strong>${name}${offline(plan)}</strong><small>${escapeHtml(plan.apiKeyProvider === undefined ? planLabel(plan) : redacted(plan))}${where(plan)}${spend?.reached ? ", at the limit" : ""}</small></span>${used}
+    return `<label class="trow">${logo(plan.apiKeyProvider ?? plan.provider, planName(plan))}<span class="grow"><strong>${name}${offline(plan)}</strong><small>${escapeHtml(plan.apiKeyProvider === undefined ? planLabel(plan) : redacted(plan))}${where(plan, connection.appName)}${spend?.reached ? ", at the limit" : ""}</small></span>${used}
 <span class="ub">${key ? "<i>$</i>" : ""}<input type="text" inputmode="decimal" name="${field}" value="${value ?? ""}" placeholder="None" aria-label="${name}${twice(plan) ? ` (${escapeHtml(planLabel(plan))})` : ""} ${key ? "Monthly Limit ($)" : "Most Of Plan (%)"}" autocomplete="off"><i>${key ? "/ Mo" : "%"}</i></span></label>`;
   };
   const shares = connection.subscriptions.length > 0;
@@ -2161,8 +2488,12 @@ async function connectionsSubmit(approval: LinkApprovalPage, request: Request, f
   const removing = form.get("remove_id");
   const plan = removing === null ? undefined : (await approval.subscriptions(session.subject)).find((candidate) => candidate.id === removing);
   if (plan !== undefined && decision === "remove") {
+    const connections = plan.keptBy === "app" ? await approval.connections(session.subject) : [];
+    const ownerApp = plan.appClientId === undefined
+      ? undefined
+      : connections.find((connection) => connection.clientId === plan.appClientId)?.appName;
     return page(`Remove ${planName(plan)}`, `<form method="post" action="${CONNECTIONS_PATH}"><div class="body">
-${removeText(plan)}
+${removeText(plan, ownerApp)}
 <input type="hidden" name="csrf" value="${session.csrf}">
 <input type="hidden" name="remove_id" value="${escapeHtml(plan.id)}">
 </div><div class="foot"><button class="btn danger" type="submit" name="decision" value="remove_confirmed">Remove</button></div></form>`);
@@ -2220,26 +2551,51 @@ function seeOther(location: string, cookies: string[] = []): Response {
   return new Response(null, { status: 303, headers });
 }
 
-// The kinds of plan the user can connect for this app: those it asked for and can use.
+// The kinds of plan the platform allows to connect in any mode, in order.
+function connectableKinds(approval: LinkApprovalPage): SubscriptionKind[] {
+  return (Object.keys(approval.keeps) as Array<keyof typeof approval.keeps>)
+    .filter((kind): kind is SubscriptionKind => kind !== API_KEY && (approval.keeps[kind]?.length ?? 0) > 0);
+}
+
+// Effective keep modes for one kind: the app's ordered preference filtered to
+// what the platform allows right now.
+function effectiveModes(approval: LinkApprovalPage, authorize: AuthorizeRequest, kind: LinkKind): LinkKeep[] {
+  const allowed = approval.keeps[kind] ?? [];
+  return authorize.keep[kind].filter((mode) => allowed.includes(mode));
+}
+
+// The kinds of plan the user can connect for this app: those it asked for that
+// have at least one effective keep mode.
 function connectKinds(approval: LinkApprovalPage, authorize: AuthorizeRequest): SubscriptionKind[] {
-  return approval.connectable.filter((kind) => authorize.plans === null || authorize.plans.includes(kind));
+  return connectableKinds(approval).filter((kind) =>
+    (authorize.plans === null || authorize.plans.includes(kind)) && effectiveModes(approval, authorize, kind).length > 0);
 }
 
 // Whose API key the user can add for this app: none when it asked only for
-// plans, and only the providers it named when it named some.
+// plans, when api_key has no effective keep mode, or only the named providers.
 function keyProviders(approval: LinkApprovalPage, authorize: AuthorizeRequest): readonly LinkKeyProvider[] {
   if (authorize.plans !== null && !authorize.plans.includes(API_KEY)) return [];
+  if (effectiveModes(approval, authorize, API_KEY).length === 0) return [];
   return approval.keyProviders.filter((provider) => authorize.keyProviders === null || authorize.keyProviders.includes(provider.id));
 }
 
-// The user's plans and API keys the app asked for and can use. A key serves any app.
-function shareable(authorize: AuthorizeRequest, subscriptions: LinkSubscription[]): LinkSubscription[] {
+// The user's plans and API keys the app asked for, whose keptBy is an effective
+// mode for their kind; an `app`-kept plan is listed only to its own app.
+function shareable(
+  approval: LinkApprovalPage,
+  authorize: AuthorizeRequest,
+  subscriptions: LinkSubscription[],
+): LinkSubscription[] {
   return subscriptions.filter((subscription) => {
+    if (subscription.keptBy === "app" && subscription.appClientId !== authorize.app.clientId) return false;
     if (subscription.apiKeyProvider !== undefined) {
       return (authorize.plans === null || authorize.plans.includes(API_KEY))
-        && (authorize.keyProviders === null || authorize.keyProviders.includes(subscription.apiKeyProvider));
+        && (authorize.keyProviders === null || authorize.keyProviders.includes(subscription.apiKeyProvider))
+        && effectiveModes(approval, authorize, API_KEY).includes(subscription.keptBy);
     }
-    return authorize.plans === null || authorize.plans.includes(subscription.provider as SubscriptionKind);
+    const kind = subscription.provider as SubscriptionKind;
+    return (authorize.plans === null || authorize.plans.includes(kind))
+      && effectiveModes(approval, authorize, kind).includes(subscription.keptBy);
   });
 }
 
@@ -2259,7 +2615,7 @@ function sessionFrom(request: Request, approval: LinkApprovalPage): Session | nu
 }
 
 // A provider sign-in under way; `device` names the user's computer it runs on.
-type Connect = { session: string; kind: SubscriptionKind; url: string; userCode: string | null; device: string | null };
+type Connect = { session: string; kind: SubscriptionKind; url: string; userCode: string | null; device: string | null; keep: LinkKeep };
 
 // A plan of this kind waits on the user's computer: on the one being paired
 // with `pairing`'s code, or without one on a paired computer that is offline.
@@ -2276,12 +2632,15 @@ function connectValue(request: Request, secret: string, grantId: string | null):
 function connectFrom(request: Request, secret: string, grantId: string | null): Connect | null {
   const value = connectValue(request, secret, grantId);
   if (value === null || typeof value.session !== "string" || typeof value.url !== "string") return null;
+  const device = typeof value.device === "string" ? value.device : null;
+  const keep: LinkKeep = isKeepMode(value.keep) ? value.keep : device !== null ? "device" : "dari";
   return {
     session: value.session,
     kind: value.kind as SubscriptionKind,
     url: value.url,
     userCode: typeof value.code === "string" ? value.code : null,
-    device: typeof value.device === "string" ? value.device : null,
+    device,
+    keep,
   };
 }
 
@@ -2663,7 +3022,13 @@ ${captcha}`,
 <button class="link-alt" type="submit" name="decision" value="sign_in" formnovalidate>Use Another Way</button>`,
     });
   }
-  return pane(approvalFlow(approval, authorize), {
+  const flow = approvalFlow(approval, authorize);
+  const allAppKept = [...kinds, ...(keys.length > 0 ? [API_KEY as LinkKind] : [])]
+    .every((kind) => flow.keepFor(kind) === "app");
+  const controlCopy = allAppKept
+    ? `${app} keeps the sign-ins you connect here and can only send model requests on what you share. You can disconnect it any time.`
+    : `${app} can only send model requests on what you share. It sees each shared plan's account email, never a key or your other plans, and you can disconnect it any time.`;
+  return pane(flow, {
     title: `Connect ${authorize.app.name}`,
     step: "connect_subscription",
     body: `<div class="pair"><span class="tile">${escapeHtml(authorize.app.name.trim().charAt(0).toUpperCase())}</span><span class="join"></span>${DARI_MARK}</div>
@@ -2671,7 +3036,7 @@ ${captcha}`,
 <p class="returns">Returns to ${escapeHtml(new URL(authorize.redirectUri).host)}</p>
 <ul class="points">
 <li>${ICONS.zap}<div><strong>Connect In Seconds</strong><p>${kinds.length > 0 ? `Use what you already pay for: ${escapeHtml(ways)}.` : "Add the API key you already have."}</p></div></li>
-<li>${ICONS.shield}<div><strong>You Stay In Control</strong><p>${app} can only send model requests on what you share. It sees each shared plan's account email, never a key or your other plans, and you can disconnect it any time.</p></div></li>
+<li>${ICONS.shield}<div><strong>You Stay In Control</strong><p>${controlCopy}</p></div></li>
 </ul>`,
     footer: `<button class="btn primary" type="submit" name="decision" value="select">Continue</button>`,
   });
@@ -2698,6 +3063,11 @@ function selectPage(flow: Flow, error?: string, cookies: string[] = [], keysStep
   }
   const heading = flow.adding ? flow.title : keys.length === 0 ? "Select Your Subscription" : "Choose What To Connect";
   const more = kinds.length > 0 || keys.length > 0;
+  const kindDetail = (kind: SubscriptionKind) => {
+    const mode = flow.keepFor(kind);
+    const kept = mode === undefined ? "" : ` &middot; ${escapeHtml(keepDestination(mode, flow.appName))}`;
+    return `<small>${KINDS[kind].plan}${kept}</small>`;
+  };
   return pane(flow, {
     title: flow.title,
     step: "connect_subscription",
@@ -2706,9 +3076,9 @@ function selectPage(flow: Flow, error?: string, cookies: string[] = [], keysStep
     cookies,
     body: `<h1>${escapeHtml(heading)}</h1>
 ${shareable.length === 0 ? "" : `<p class="label">Your Plans And Keys</p>
-<div class="list">${shareable.map((plan) => `<button class="nrow" type="submit" name="share" value="${escapeHtml(plan.id)}" formnovalidate>${logo(plan.apiKeyProvider ?? plan.provider, planName(plan))}<span class="grow"><strong>${escapeHtml(planName(plan))}${offline(plan)}</strong><small>${escapeHtml(plan.apiKeyProvider === undefined ? planLabel(plan) : redacted(plan))}${where(plan)}</small></span>${ICONS.plus}</button>`).join("")}</div>
+<div class="list">${shareable.map((plan) => `<button class="nrow" type="submit" name="share" value="${escapeHtml(plan.id)}" formnovalidate>${logo(plan.apiKeyProvider ?? plan.provider, planName(plan))}<span class="grow"><strong>${escapeHtml(planName(plan))}${offline(plan)}</strong><small>${escapeHtml(plan.apiKeyProvider === undefined ? planLabel(plan) : redacted(plan))}${where(plan, flow.appName)}</small></span>${ICONS.plus}</button>`).join("")}</div>
 ${more ? `<p class="label">Connect Another</p>` : ""}`}
-${kinds.length === 0 ? "" : `<div class="list">${kinds.map((kind) => row("connect", kind, logo(kind, KINDS[kind].name), KINDS[kind].name, `<small>${KINDS[kind].plan}</small>`)).join("")}</div>`}
+${kinds.length === 0 ? "" : `<div class="list">${kinds.map((kind) => row("connect", kind, logo(kind, KINDS[kind].name), KINDS[kind].name, kindDetail(kind))).join("")}</div>`}
 ${keys.length === 0 ? "" : `<div class="list">${row("decision", "keys", ICONS.key.replace('class="icon"', 'class="logo"'), "Use An API Key", `<span class="stack">${keys.slice(0, 5).map((provider) => logo(provider.id, provider.name)).join("")}</span>`)}</div>`}
 ${more || shareable.length > 0 ? "" : `<p>${escapeHtml(flow.appName)} already shares everything you can add.</p>`}`,
   });
@@ -2717,6 +3087,10 @@ ${more || shareable.length > 0 ? "" : `<p>${escapeHtml(flow.appName)} already sh
 // One provider's API key, pasted once.
 function keyPage(flow: Flow, provider: LinkKeyProvider, error?: string, cookies: string[] = []): Response {
   const name = escapeHtml(provider.name);
+  const keep = flow.keepFor(API_KEY);
+  const hint = keep === "app"
+    ? `Kept By ${escapeHtml(flow.appName)}. Dari hands this key to ${escapeHtml(flow.appName)} once when you finish and does not keep it.`
+    : `Kept By Dari. Dari keeps the key and uses it only for the apps you allow. ${escapeHtml(flow.appName)} never sees it.`;
   return pane(flow, {
     title: `Add Your ${provider.name} API Key`,
     step: "connect_subscription",
@@ -2728,7 +3102,7 @@ function keyPage(flow: Flow, provider: LinkKeyProvider, error?: string, cookies:
 <input type="hidden" name="key_provider" value="${escapeHtml(provider.id)}">
 <label class="field" for="api_key">API Key</label>
 <input id="api_key" type="password" name="api_key" autocomplete="off" spellcheck="false" placeholder="Paste Key" required>
-<p class="hint">Dari keeps the key and uses it only for the apps you allow. ${escapeHtml(flow.appName)} never sees it.</p>`,
+<p class="hint">${hint}</p>`,
     footer: `<button class="btn primary" type="submit" name="decision" value="add_key">Continue</button>`,
   });
 }
@@ -2737,9 +3111,11 @@ function keyPage(flow: Flow, provider: LinkKeyProvider, error?: string, cookies:
 // there; or, for a plan that is a key, where to create the key to paste back.
 function providerPage(flow: Flow, connect: Connect, error?: string): Response {
   const { name, at, pastedKey, onComputer } = KINDS[connect.kind];
-  // A plan with no computer to stay on is kept by the gateway serving this page.
-  const kept = connect.device !== null ? "" : `
-<p class="hint">Dari keeps your sign-in and uses it only for the apps you allow. ${escapeHtml(flow.appName)} never sees it.</p>`;
+  const kept = connect.device !== null
+    ? ""
+    : connect.keep === "app"
+      ? `\n<p class="hint">Kept By ${escapeHtml(flow.appName)}. Dari hands your sign-in to ${escapeHtml(flow.appName)} once when you finish and does not keep it.</p>`
+      : `\n<p class="hint">Kept By Dari. Dari keeps your sign-in and uses it only for the apps you allow. ${escapeHtml(flow.appName)} never sees it.</p>`;
   const open = (style: string) =>
     `<a class="btn ${style}" href="${escapeHtml(connect.url)}" target="_blank" rel="noopener noreferrer">Open ${pastedKey ? at : name}${ICONS.external}</a>`;
   if (pastedKey) {
@@ -2865,7 +3241,7 @@ async function choosePage(
   added?: string,
 ): Promise<Response> {
   const app = escapeHtml(authorize.app.name);
-  const plans = shareable(authorize, subscriptions);
+  const plans = shareable(approval, authorize, subscriptions);
   // What the apps the user connected spent on each key this month.
   const spent = new Map<string, number>();
   if (plans.some((plan) => plan.apiKeyProvider !== undefined)) {
@@ -2994,12 +3370,12 @@ function kindCard(
   const pills = accounts.map((account, index) => {
     const name = escapeHtml(nameOf(index));
     const machines = account.plans.map((plan) => {
-      const computer = plan.device === undefined ? "This Gateway" : plan.device.name;
+      const place = keptLabel(plan, authorize.app.name);
       const status = plan.device === undefined
-        ? ""
+        ? (plan.needsReconnect ? `<span class="st"><i aria-hidden="true"></i>Needs Reconnect</span>` : "")
         : `<span class="st${plan.device.online ? " on" : ""}"><i aria-hidden="true"></i>${plan.device.online ? "Online" : "Offline"}</span>`;
-      return `<div class="mrow"><label class="grow"><input type="checkbox"${pooled} data-account="${escapeHtml(account.id)}" name="credential_id" value="${escapeHtml(plan.id)}"${ticked.has(plan.id) ? " checked" : ""} aria-label="Share ${name} On ${escapeHtml(computer)}"><span title="${escapeHtml(computer)}">${escapeHtml(computer)}</span></label>${status}
-<button class="nav drop" type="submit" name="remove_id" value="${escapeHtml(plan.id)}" formnovalidate aria-label="Remove ${name} On ${escapeHtml(computer)} From Dari">${ICONS.trash}</button></div>`;
+      return `<div class="mrow"><label class="grow"><input type="checkbox"${pooled} data-account="${escapeHtml(account.id)}" name="credential_id" value="${escapeHtml(plan.id)}"${ticked.has(plan.id) ? " checked" : ""} aria-label="Share ${name} (${escapeHtml(place)})"><span title="${escapeHtml(place)}">${escapeHtml(place)}</span></label>${status}
+<button class="nav drop" type="submit" name="remove_id" value="${escapeHtml(plan.id)}" formnovalidate aria-label="Remove ${name} (${escapeHtml(place)}) From Dari">${ICONS.trash}</button></div>`;
     }).join("\n");
     // Its computers report one quota; the latest reading speaks for it.
     const latest = account.plans.reduce((best, plan) => (plan.usageObservedAt ?? "") > (best.usageObservedAt ?? "") ? plan : best);
@@ -3009,8 +3385,14 @@ function kindCard(
       return typeof share === "number" ? [share] : [];
     });
     const limit = shares.length === 0 ? undefined : Math.min(...shares);
+    const devicesCount = account.plans.filter((plan) => plan.keptBy === "device").length;
+    // One place that is not a computer is already named on its row below.
+    const summary = devicesCount === account.plans.length
+      ? (account.plans.length === 1 ? "1 computer" : `${account.plans.length} computers, one quota`)
+      : (account.plans.length === 1 ? null : `${account.plans.length} places, one quota`);
+    const headline = [summary === null ? null : escapeHtml(summary), used(latest)].filter((part) => part !== null).join(" &middot; ");
     return `<div class="acct"><label class="pill${shared(account) ? " in" : ""}" data-pill="${escapeHtml(account.id)}"><input type="radio" name="${group}" value="${escapeHtml(account.id)}"${account === open ? " checked" : ""}>${ICONS.check}<span>${name}</span></label>
-<div class="mach"><small class="aline">${account.plans.length === 1 ? "1 computer" : `${account.plans.length} computers, one quota`}${used(latest)}</small>
+<div class="mach"><small class="aline">${headline}</small>
 ${limitControl(`${escapeHtml(kindName)} ${name}`, `pct_${escapeHtml(account.id)}`, limit, false)}
 ${machines}</div></div>`;
   }).join("\n");
@@ -3025,12 +3407,25 @@ function planRow(authorize: AuthorizeRequest, key: LinkSubscription, ticked: boo
   const box = `<span class="room"></span><input type="checkbox"${pooled} data-account="${escapeHtml(key.id)}" name="credential_id" value="${escapeHtml(key.id)}"${ticked ? " checked" : ""}>`;
   // What the app says it does with the key, on hover.
   const purpose = authorize.purpose === undefined ? "" : ` title="${escapeHtml(authorize.purpose)}"`;
-  return `<label class="option pick"${purpose}>${logo(key.apiKeyProvider!, key.name)}<span class="grow"><strong>${escapeHtml(key.name)}</strong><small>${escapeHtml(redacted(key))} &middot; ${dollars(spentUsd)} used</small></span>${box}</label>`;
+  return `<label class="option pick"${purpose}>${logo(key.apiKeyProvider!, key.name)}<span class="grow"><strong>${escapeHtml(key.name)}</strong><small>${escapeHtml(redacted(key))} &middot; ${dollars(spentUsd)} used &middot; ${escapeHtml(keptLabel(key, authorize.app.name))}</small></span>${box}</label>`;
 }
 
-// After the account of a plan on one of the user's computers: which computer.
-function where(plan: LinkSubscription): string {
-  return plan.device === undefined ? "" : ` &middot; On ${escapeHtml(plan.device.name)}`;
+// Where a plan's or key's sign-in is kept, shown on the choose and manage screens.
+function keptLabel(plan: LinkSubscription, appName?: string): string {
+  if (plan.keptBy === "device") return plan.device === undefined ? "Kept On Your Computer" : `Kept On ${plan.device.name}`;
+  if (plan.keptBy === "app") return `Kept By ${appName ?? "This App"}`;
+  return "Kept By Dari";
+}
+
+function keepDestination(mode: LinkKeep, appName: string): string {
+  if (mode === "device") return "Kept On Your Computer";
+  if (mode === "app") return `Kept By ${appName}`;
+  return "Kept By Dari";
+}
+
+// After the account of a plan or key on the manage screens: where it is kept.
+function where(plan: LinkSubscription, appName?: string): string {
+  return ` &middot; ${escapeHtml(keptLabel(plan, appName))}`;
 }
 
 // Beside the name of a plan whose computer is offline. It can still be shared,
@@ -3047,11 +3442,11 @@ function redacted(key: LinkSubscription): string {
 
 // How much of the plan's quota it used, after its account, as the dashboard
 // shows it; red at the limit, with when it resets on hover.
-function used(subscription: LinkSubscription): string {
+function used(subscription: LinkSubscription): string | null {
   const shown = quotaUsed(subscription);
-  if (shown === null) return "";
+  if (shown === null) return null;
   const full = shown.percent >= 100;
-  return ` &middot; <span class="pct${full ? " full" : ""}" title="${full ? "Until" : "Resets"} ${escapeHtml(new Date(shown.until).toUTCString())}">${full ? "Limit reached" : `${shown.percent}% used`}</span>`;
+  return `<span class="pct${full ? " full" : ""}" title="${full ? "Until" : "Resets"} ${escapeHtml(new Date(shown.until).toUTCString())}">${full ? "Limit reached" : `${shown.percent}% used`}</span>`;
 }
 
 // The plan's fullest shared window that has not reset, or 100% while the
@@ -3085,6 +3480,7 @@ function authorizeFields(authorize: AuthorizeRequest): Record<string, string> {
     ...(authorize.allowPooling ? { allow_pooling: "true" } : {}),
     ...(authorize.purpose !== undefined ? { purpose_any_app: authorize.purpose } : {}),
     ...(authorize.grantId !== null ? { grant_id: authorize.grantId } : {}),
+    ...(authorize.rawKeep !== null ? { keep: authorize.rawKeep } : {}),
   };
 }
 
@@ -3116,6 +3512,8 @@ type Flow = {
   keys: readonly LinkKeyProvider[];
   // Plans and keys the user has that the app does not share.
   shareable: readonly LinkSubscription[];
+  // The first effective keep mode for connecting a kind in this flow.
+  keepFor: (kind: LinkKind) => LinkKeep | undefined;
   event?: (step: LinkStep) => PageEvent | undefined;
 };
 
@@ -3136,6 +3534,7 @@ function approvalFlow(approval: LinkApprovalPage, authorize: AuthorizeRequest): 
     kinds: connectKinds(approval, authorize),
     keys: keyProviders(approval, authorize),
     shareable: [],
+    keepFor: (kind) => effectiveModes(approval, authorize, kind)[0],
     event: (step) => eventFor(authorize, step),
   };
 }
@@ -3463,6 +3862,7 @@ function escapeHtml(value: string): string {
  */
 const CORS_PATHS = new Set([
   "/v1/link/token",
+  "/v1/link/credentials/refresh",
   "/v1/link/register",
   "/v1/link/revoke",
   "/v1/link/grant",
@@ -3473,7 +3873,7 @@ const CORS_PATHS = new Set([
 function withCors(response: Response): Response {
   response.headers.set("Access-Control-Allow-Origin", "*");
   response.headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  response.headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type");
+  response.headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, Dari-Credentials");
   response.headers.set("Access-Control-Max-Age", "600");
   return response;
 }

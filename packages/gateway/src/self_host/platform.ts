@@ -50,7 +50,11 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
       deps.sessionPins.write(write);
     },
     recordSubscriptionUsage: async (report) => {
-      deps.subscriptions.recordUsage(report.credentialId, report.usage);
+      if (deps.links.appCredential(report.credentialId) !== null) {
+        deps.links.recordAppCredentialUsage(report.credentialId, report.usage);
+      } else {
+        deps.subscriptions.recordUsage(report.credentialId, report.usage);
+      }
     },
     async nextSubscription(request) {
       const plan = subscriptionOAuthProviderFor(request.provider, "subscription");
@@ -75,6 +79,15 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
     },
     async markSubscriptionUnavailable({ credentialId, limit, linkGrantId, sources, resetMinHours }) {
       if (credentialId === undefined) return false;
+      const appCred = deps.links.appCredential(credentialId);
+      if (appCred !== null) {
+        if (limit.model !== undefined) {
+          return deps.links.holdAppCredentialModel(credentialId, limit.model, limit.resetsAt, limit.reason);
+        }
+        deps.links.markAppCredentialUnavailable(credentialId, limit.resetsAt, limit.reason);
+        if (appCred.kind === "api_key" || linkGrantId === undefined) return false;
+        return deps.subscriptions.activeCredential(appCred.kind, new Date(), grantPlans(linkGrantId)) !== null;
+      }
       if (limit.model !== undefined) {
         return deps.subscriptions.holdModel(credentialId, limit.model, limit.resetsAt, limit.reason);
       }

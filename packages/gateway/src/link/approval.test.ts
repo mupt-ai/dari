@@ -613,7 +613,7 @@ function computerPlatform() {
     startedFor: [] as (string | null)[],
   };
   const approval = {
-    connectable: ["openai_codex", "anthropic_claude_code"] as const,
+    keeps: { openai_codex: ["device"], anthropic_claude_code: ["device"], api_key: ["dari"] } as const,
     subscriptions: async () => state.plans,
     devices: async () => state.computers,
     pairDevice: async () => {
@@ -660,6 +660,7 @@ const claudeOnMacbook = (device: LinkDevice): LinkSubscription => ({
   name: "Claude",
   label: null,
   accountEmail: "ada@example.com",
+  keptBy: "device",
   unavailableUntil: null,
   usage: [],
   usageObservedAt: null,
@@ -724,7 +725,7 @@ test("a plan on the user's computer waits for Dari there, then signs in on it", 
   expect(choose).toContain("Share With Notes App");
   expect(choose).toContain('name="credential_id" value="ldp_chatgpt" checked');
   expect(choose).toContain("<span>ada@example.com</span>");
-  expect(choose).toContain('<span title="Ada&#39;s MacBook">Ada&#39;s MacBook</span>');
+  expect(choose).toContain('<span title="Kept On Ada&#39;s MacBook">Kept On Ada&#39;s MacBook</span>');
   expect(browser.events.filter((event) => event.name.startsWith("link.plan_connect")).map((event) => event.name))
     .toEqual(["link.plan_connect_started", "link.plan_connected"]);
 });
@@ -805,7 +806,7 @@ test("the pages name each plan's computer, mark an offline one, and remove a com
   state.computers = [off];
   state.plans = [claudeOnMacbook(off)];
   const choose = await browser.page();
-  expect(choose).toContain('<span title="Ada&#39;s MacBook">Ada&#39;s MacBook</span></label><span class="st"><i aria-hidden="true"></i>Offline</span>');
+  expect(choose).toContain('<span title="Kept On Ada&#39;s MacBook">Kept On Ada&#39;s MacBook</span></label><span class="st"><i aria-hidden="true"></i>Offline</span>');
   expect(choose).toContain('name="credential_id" value="ldp_claude" checked');
 
   const connections = await browser.connections();
@@ -838,6 +839,7 @@ function accountsPlatform(grant?: { credentialIds: string[]; limits?: LinkLimit[
   const chatgpt = (id: string, device: LinkDevice, accountId?: string): LinkSubscription => ({
     id, provider: "openai_codex", name: "ChatGPT", label: null, accountEmail: "ada@example.com",
     ...(accountId === undefined ? {} : { accountId }),
+    keptBy: "device",
     unavailableUntil: null, usage: [], usageObservedAt: null, lastUsedAt: null, device,
   });
   const state = {
@@ -850,7 +852,7 @@ function accountsPlatform(grant?: { credentialIds: string[]; limits?: LinkLimit[
     ],
   };
   const browser = gateway([], undefined, grant === undefined ? {} : { grant_id: "lgr_1" }, {
-    connectable: ["openai_codex"],
+    keeps: { openai_codex: ["device"] },
     subscriptions: async () => state.plans,
     devices: async () => [mini, macbook],
     grant: async (_subject: string, id: string) =>
@@ -975,7 +977,7 @@ test("a signed-in user adds a plan of their own from the connections page", asyn
   const done = await browser.get(add);
   expect(done.headers.get("location")).toBe("/v1/link/connections#plans-and-keys");
   const connections = await browser.connections();
-  expect(connections).toContain("ada@example.com &middot; On Ada&#39;s MacBook");
+  expect(connections).toContain("ada@example.com &middot; Kept On Ada&#39;s MacBook");
   expect(connections).toContain(`href="${add}"`);
 
   // A user with no plans, computers or apps still finds the way to add one.
@@ -1003,4 +1005,265 @@ test("the Mac app's sign-in hands the Mac a pairing code with its state", async 
     expect((await browser.get(`/v1/link/devices/connect?${new URLSearchParams({ state: bad })}`)).status).toBe(400);
   }
   expect(state.pairings).toBe(1);
+});
+
+test("link_token/create normalizes keep against platform allowance and fails keep_unavailable when nothing is left", async () => {
+  const browser = gateway([], undefined, {}, {}, { plans: ["anthropic_claude_code", "openai_codex"] });
+  const app = addTestApp(browser.links, "MyApp", [REDIRECT_URI], true);
+  const createToken = async (body: Record<string, unknown>) => {
+    const response = await handleLinkRequest(
+      new Request(`${BASE}/v1/link/link_token/create`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_id: app.clientId, secret: app.clientSecret, ...body }),
+      }),
+      { link: createSelfHostedPlatform({
+        config: parseGatewayConfig({ link: { plans: ["anthropic_claude_code", "openai_codex"] } }),
+        routers: testRouters({ default: { models: ["anthropic/claude-sonnet-5-5", "openai/gpt-5.5"] } }, new Database(":memory:")),
+        activity: new ActivityStore(new Database(":memory:")),
+        gatewayKeys: ["k"],
+        subscriptions: browser.subscriptions,
+        links: browser.links,
+        prefixes: new PrefixStore(new Database(":memory:")),
+        sessionPins: new SessionPinStore(new Database(":memory:")),
+        providerApiKey: async () => undefined,
+        autoRouting: false,
+        env: {},
+        fetch: fakeFetch([]),
+      }).link! } as unknown as Parameters<typeof handleLinkRequest>[1],
+    );
+    return { status: response.status, body: await response.json() as Record<string, unknown> };
+  };
+
+  // Self-hosted never allows `device`: requesting only `device` fails 400 keep_unavailable.
+  const deviceOnly = await createToken({ keep: "device" });
+  expect(deviceOnly.status).toBe(400);
+  expect(deviceOnly.body.error).toBe("keep_unavailable");
+
+  // Falling through `["device", "app"]` succeeds on self-hosted (uses `app`).
+  const fallthrough = await createToken({ keep: ["device", "app"], plans: ["anthropic_claude_code"] });
+  expect(fallthrough.status).toBe(200);
+  expect(typeof fallthrough.body.link_token).toBe("string");
+
+  // Per-kind map where the requested plan has no allowed mode fails keep_unavailable.
+  const emptyForPlan = await createToken({ plans: ["openai_codex"], keep: { openai_codex: ["device"], default: ["app"] } });
+  expect(emptyForPlan.status).toBe(400);
+  expect(emptyForPlan.body.error).toBe("keep_unavailable");
+
+  // Malformed keep fails 400 invalid_request.
+  const invalid = await createToken({ keep: "cloud" });
+  expect(invalid.status).toBe(400);
+  expect(invalid.body.error).toBe("invalid_request");
+  const badKind = await createToken({ keep: { bogus_kind: ["app"] } });
+  expect(badKind.status).toBe(400);
+  expect(badKind.body.error).toBe("invalid_request");
+});
+
+test("self-hosted keep=app runs in-popup, isolates plans to their app, and hands pending secrets once", async () => {
+  const browser = gateway(
+    [
+      jsonResponse({
+        access_token: "claude-at-1",
+        refresh_token: "claude-rt-1",
+        expires_in: 3600,
+        account: { email_address: "ada@example.com" },
+      }),
+      // API key check for OpenAI
+      () => new Response(JSON.stringify({ data: [] }), { status: 200 }),
+    ],
+    undefined,
+    { keep: "app" },
+    {},
+    { plans: ["anthropic_claude_code"] },
+  );
+
+  // Start connecting Claude in-popup under keep: "app".
+  expect((await browser.submit({ connect: "anthropic_claude_code" })).status).toBe(303);
+  const signInPage = await browser.page();
+  expect(signInPage).toContain("Kept By Notes App");
+  expect(signInPage).not.toContain("never sees it");
+
+  // Complete Claude OAuth in-popup.
+  const state = /state=([A-Za-z0-9_-]+)/.exec(signInPage)![1]!;
+  expect((await browser.submit({ decision: "complete", authorization_response: `auth-code#${state}` })).status).toBe(303);
+
+  // Choose page shows the newly connected app-kept plan with "Kept By Notes App".
+  const choose = await browser.page();
+  expect(choose).toContain("Kept By Notes App");
+  const planId = /name="credential_id" value="([^"]+)"/.exec(choose)![1]!;
+  // Plan secret is NOT stored in SubscriptionStore.
+  expect(browser.subscriptions.list("anthropic_claude_code")).toEqual([]);
+
+  // Also add an app-kept OpenAI API key.
+  expect((await browser.submit({ decision: "add_key", key_provider: "openai", api_key: "sk-app-key-9999" })).status).toBe(303);
+  const chooseWithKey = await browser.page();
+  expect(chooseWithKey).toContain("Kept By Notes App");
+  expect(browser.links.allKeys()).toEqual([]);
+
+  const allAppCreds = browser.links.appCredentialsWithIds(new Set([planId]));
+  expect(allAppCreds).toHaveLength(1);
+  expect(allAppCreds[0]!.appClientId).toBe(browser.clientId);
+  const keyCred = browser.links.appCredentials(allAppCreds[0]!.subject).find((cred) => cred.kind === "api_key")!;
+
+  // Pending secrets are NOT delivered to another app.
+  expect(browser.links.takePendingCredentials("lnk_other_app", [planId, keyCred.id])).toEqual({});
+
+  // Pending secrets are delivered ONCE to the owning app, then deleted.
+  const taken = browser.links.takePendingCredentials(browser.clientId, [planId, keyCred.id]);
+  expect(taken[planId]).toMatchObject({
+    kind: "anthropic_claude_code",
+    access_token: "claude-at-1",
+    refresh_token: "claude-rt-1",
+  });
+  expect(taken[keyCred.id]).toEqual({ kind: "api_key", provider: "openai", key: "sk-app-key-9999" });
+  expect(browser.links.takePendingCredentials(browser.clientId, [planId, keyCred.id])).toEqual({});
+
+  // Delivered refresh token hash is recorded and CAS detects concurrent rotation.
+  const initialHash = browser.links.deliveredRefreshHash(planId);
+  expect(initialHash).not.toBeNull();
+  expect(browser.links.compareAndSwapRefreshHash(planId, "wrong-hash", "next-hash")).toBe(false);
+  expect(browser.links.compareAndSwapRefreshHash(planId, initialHash, "next-hash")).toBe(true);
+  expect(browser.links.compareAndSwapRefreshHash(planId, initialHash, "other-hash")).toBe(false);
+  expect(browser.links.deliveredRefreshHash(planId)).toBe("next-hash");
+
+  // Pending secrets expire after 1 hour.
+  const expiring = browser.links.addAppCredential({
+    subject: allAppCreds[0]!.subject,
+    appClientId: browser.clientId,
+    kind: "api_key",
+    apiKeyProvider: "openai",
+    name: "OpenAI",
+    label: "Key ending 1111",
+    accountEmail: null,
+    accountId: null,
+    secret: { kind: "api_key", provider: "openai", key: "sk-expire" },
+  }, new Date("2026-12-10T10:00:00Z"));
+  expect(browser.links.takePendingCredentials(browser.clientId, [expiring.id], new Date("2026-12-10T11:01:00Z"))).toEqual({});
+
+  // A decrypt/parse failure must not clear any pending secret: decrypt and
+  // parse happen before DELETE/UPDATE in one transaction.
+  const db = new Database(":memory:");
+  const rightBox = new SecretBox([randomBytes(32)]);
+  const wrongBox = new SecretBox([randomBytes(32)]);
+  const rightStore = new SqliteLinkStore(db, rightBox);
+  const wrongStore = new SqliteLinkStore(db, wrongBox);
+  const first = rightStore.addAppCredential({
+    subject: "lu_1",
+    appClientId: browser.clientId,
+    kind: "api_key",
+    apiKeyProvider: "openai",
+    name: "OpenAI",
+    label: "Key ending 2222",
+    accountEmail: null,
+    accountId: null,
+    secret: { kind: "api_key", provider: "openai", key: "sk-keep-intact" },
+  });
+  const second = wrongStore.addAppCredential({
+    subject: "lu_1",
+    appClientId: browser.clientId,
+    kind: "api_key",
+    apiKeyProvider: "anthropic",
+    name: "Anthropic",
+    label: "Key ending 3333",
+    accountEmail: null,
+    accountId: null,
+    secret: { kind: "api_key", provider: "anthropic", key: "sk-other-key" },
+  });
+  // Taking [first, second] with rightStore fails decrypting second and rolls
+  // back without clearing first or second.
+  expect(() => rightStore.takePendingCredentials(browser.clientId, [first.id, second.id])).toThrow();
+  expect(rightStore.takePendingCredentials(browser.clientId, [first.id])[first.id]).toEqual({
+    kind: "api_key",
+    provider: "openai",
+    key: "sk-keep-intact",
+  });
+  expect(wrongStore.takePendingCredentials(browser.clientId, [second.id])[second.id]).toEqual({
+    kind: "api_key",
+    provider: "anthropic",
+    key: "sk-other-key",
+  });
+});
+
+test("choose page hides another app's app-kept plans and update mode prompts reconnect for moved plans", async () => {
+  const otherAppPlan: LinkSubscription = {
+    id: "lkp_other",
+    provider: "openai_codex",
+    name: "ChatGPT",
+    label: null,
+    accountEmail: "other@example.com",
+    keptBy: "app",
+    appClientId: "lnk_different_app",
+    unavailableUntil: null,
+    usage: [],
+    usageObservedAt: null,
+    lastUsedAt: null,
+  };
+  const movedDariPlan: LinkSubscription = {
+    id: "lkp_moved",
+    provider: "openai_codex",
+    name: "ChatGPT",
+    label: null,
+    accountEmail: "moved@example.com",
+    keptBy: "dari",
+    unavailableUntil: null,
+    usage: [],
+    usageObservedAt: null,
+    lastUsedAt: null,
+  };
+
+  // Platform switched `dari` off for openai_codex, leaving only `app`.
+  const browser = gateway([], undefined, { grant_id: "lgr_moved", keep: "app" }, {
+    keeps: { openai_codex: ["app"] },
+    subscriptions: async () => [otherAppPlan, movedDariPlan],
+    grant: async (_subject: string, id: string) =>
+      ({ id, clientId: browser.clientId, credentialIds: [movedDariPlan.id], budget: [], limits: [] }) as unknown as LinkGrant,
+  });
+  browser.signInAs("usr_ada");
+
+  const html = await browser.page();
+  expect(html).not.toContain("other@example.com");
+  expect(html).not.toContain('value="lkp_moved"');
+  expect(html).toContain("can no longer be kept");
+  expect(html).toContain("Reconnect");
+});
+
+test("hosted update mode keeps grant_id across sign-in and single dari-kept plan does not repeat Kept By Dari", async () => {
+  const dariPlan: LinkSubscription = {
+    id: "lkp_dari",
+    provider: "openai_codex",
+    name: "ChatGPT",
+    label: null,
+    accountEmail: "ada@example.com",
+    keptBy: "dari",
+    unavailableUntil: null,
+    usage: [],
+    usageObservedAt: null,
+    lastUsedAt: null,
+  };
+  const tickets = new Map<string, { subject: string; state: string; issuedAt: number }>();
+  const browser = gateway([], {
+    url: () => "https://link.dari.test/link/sign-in",
+    signOutUrl: () => "https://link.dari.test/link/sign-out",
+    redeem: async (ticket) => tickets.get(ticket) ?? null,
+  }, { grant_id: "lgr_existing", keep: "dari" }, {
+    keeps: { openai_codex: ["dari"] },
+    subscriptions: async () => [dariPlan],
+    grant: async (_subject: string, id: string) =>
+      ({ id, clientId: browser.clientId, credentialIds: [dariPlan.id], budget: [], limits: [] }) as unknown as LinkGrant,
+  });
+
+  // Before sign-in, the intro form preserves grant_id and passes it through sign-in's `next` URL.
+  const intro = await browser.page();
+  expect(intro).toContain('<input type="hidden" name="grant_id" value="lgr_existing">');
+  const started = await browser.submit({ decision: "select" });
+  const toSignIn = new URL(started.headers.get("location")!);
+  expect(toSignIn.searchParams.get("next")).toContain("grant_id=lgr_existing");
+
+  // Completing sign-in returns to Manage mode, and the single dari-kept plan does not repeat "Kept By Dari".
+  tickets.set("tkt_1", { subject: "usr_ada", state: toSignIn.searchParams.get("state")!, issuedAt: Date.now() });
+  const returned = await browser.get(`/v1/link/session?${new URLSearchParams({ ticket: "tkt_1", next: toSignIn.searchParams.get("next")! })}`);
+  const choose = await (await browser.get(returned.headers.get("location")!)).text();
+  expect(choose).toContain("<title>Manage ");
+  expect(choose).toContain('<small class="aline"></small>');
+  expect(choose).toContain('<span title="Kept By Dari">Kept By Dari</span>');
 });

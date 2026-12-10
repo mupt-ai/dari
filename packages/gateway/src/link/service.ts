@@ -22,6 +22,8 @@ import type {
   LinkDevicePairing,
   LinkEvent,
   LinkGrant,
+  LinkKeep,
+  LinkKeeps,
   LinkKeyProvider,
   LinkLimit,
   LinkManagedGrant,
@@ -32,6 +34,7 @@ import type {
   LinkSubscription,
 } from "../platform/platform.js";
 import type { SubscriptionKind } from "../types.js";
+import type { LinkCredentialMap } from "./credentials.js";
 import {
   type BudgetUse,
   budgetStandings,
@@ -162,19 +165,42 @@ export type LinkUsers = {
   /** The plans and API keys with these ids, whoever added them. */
   plansWithIds(ids: readonly string[]): Promise<LinkSubscription[]>;
   /** See `LinkApprovalPage.addKey`; the provider is one of `keyProviders`. */
-  addKey(subject: string | null, provider: string, apiKey: string): Promise<LinkPlanAdded>;
+  addKey(
+    subject: string | null,
+    provider: string,
+    apiKey: string,
+    options: { keep: LinkKeep; clientId: string | null },
+  ): Promise<LinkPlanAdded>;
   /**
-   * See `LinkApprovalPage.startConnect`, with how a ChatGPT plan signs in;
-   * absent on a platform that connects no plans.
+   * See `LinkApprovalPage.startConnect`, with the chosen `keep` mode, the app
+   * it is for, and how a ChatGPT plan signs in; absent on a platform that
+   * connects no plans.
    */
-  startConnect?(kind: SubscriptionKind, subject: string | null, chatgptSignIn: ChatGPTSignIn): Promise<LinkConnect>;
-  /** See `LinkApprovalPage.connectable`: the platform's kill switch per kind. */
-  connectable: readonly SubscriptionKind[];
+  startConnect?(
+    kind: SubscriptionKind,
+    subject: string | null,
+    options: { keep: LinkKeep; clientId: string | null; chatgptSignIn: ChatGPTSignIn },
+  ): Promise<LinkConnect>;
+  /** Which `keep` modes this platform allows for each kind right now, in order. */
+  keeps: LinkKeeps;
   /**
-   * The kinds of plan the platform keeps for its users itself, rather than on
-   * their computers. Absent on a platform that keeps none.
+   * Take and delete unexpired pending secrets for these `app`-kept plans or
+   * keys of `clientId`, recording each plan's delivered refresh token hash.
    */
-  stored?: readonly SubscriptionKind[];
+  takePendingCredentials?(clientId: string, credentialIds: readonly string[]): Promise<LinkCredentialMap>;
+  /** SHA-256 hex digest of the last refresh token delivered for an `app`-kept plan; null if none. */
+  deliveredRefreshHash?(credentialId: string): Promise<string | null>;
+  /**
+   * Atomically update an `app`-kept plan's delivered refresh token hash when it
+   * still equals `expectedHash`. False when another process rotated it first.
+   */
+  compareAndSwapRefreshHash?(
+    credentialId: string,
+    expectedHash: string | null,
+    nextHash: string,
+  ): Promise<boolean>;
+  /** Optional injected fetch for provider OAuth refresh calls. */
+  oauthFetch?: (url: string, init: RequestInit) => Promise<Response>;
   /** See `LinkApprovalPage.devices`. */
   devices?(subject: string): Promise<LinkDevice[]>;
   /** See `LinkApprovalPage.pairDevice`. */
@@ -194,18 +220,7 @@ export type LinkUsers = {
   track?(event: LinkEvent): void;
 };
 
-export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): LinkPlatform {
-  // Link serves API keys, the plans on users' computers, and the kinds of
-  // plan the platform keeps for them: any other stored plan stays out of
-  // every page and grant.
-  const stored: readonly string[] = platformUsers.stored ?? [];
-  const linkable = (plans: LinkSubscription[]) =>
-    plans.filter((plan) => plan.apiKeyProvider !== undefined || plan.device !== undefined || stored.includes(plan.provider));
-  const users: LinkUsers = {
-    ...platformUsers,
-    plans: async (subject) => linkable(await platformUsers.plans(subject)),
-    plansWithIds: async (ids) => linkable(await platformUsers.plansWithIds(ids)),
-  };
+export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatform {
   // Analytics never fail a Link request.
   const track = (event: LinkEvent) => {
     try {
@@ -267,11 +282,24 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
     spend: (await standings(grant)).spend,
   });
 
-  // Plans and keys the user can grant, and limits only on them.
-  const ownedCredentials = async (subject: string, credentialIds: readonly string[], limits: readonly LinkLimit[] = []) => {
+  // Plans and keys the user can grant to `clientId`, and limits only on them.
+  // An `app`-kept plan belongs to one app and cannot be shared with another or
+  // with a personal endpoint.
+  const ownedCredentials = async (
+    subject: string,
+    credentialIds: readonly string[],
+    limits: readonly LinkLimit[] = [],
+    clientId?: string,
+  ) => {
     const plans = await users.plans(subject);
-    const owned = new Set(plans.map((plan) => plan.id));
-    if (credentialIds.length === 0 || !credentialIds.every((id) => owned.has(id))) {
+    const byId = new Map(plans.map((plan) => [plan.id, plan]));
+    if (
+      credentialIds.length === 0
+      || !credentialIds.every((id) => {
+        const plan = byId.get(id);
+        return plan !== undefined && (plan.keptBy !== "app" || (clientId !== undefined && plan.appClientId === clientId));
+      })
+    ) {
       throw new HttpError(400, "Choose one or more of your connected plans or API keys.", "invalid_request");
     }
     requireLimitsFit(limits, credentialIds, plans);
@@ -300,7 +328,12 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
       throw new HttpError(400, "This grant has no user whose plans it could share.", "invalid_request");
     }
     const { missing } = await splitPlans(grant);
-    const granted = await ownedCredentials(grant.subject, credentialIds.filter((id) => !missing.includes(id)));
+    const granted = await ownedCredentials(
+      grant.subject,
+      credentialIds.filter((id) => !missing.includes(id)),
+      [],
+      grant.clientId,
+    );
     const kept = [...new Set([...granted, ...missing])].sort();
     return { credentialIds: kept, limits: grant.limits.filter((limit) => kept.includes(limit.credentialId)) };
   };
@@ -348,27 +381,46 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
 
   return {
     httpRedirectHosts: users.httpRedirectHosts ?? [],
+    keeps: users.keeps,
+    ...(users.oauthFetch === undefined ? {} : { oauthFetch: users.oauthFetch }),
     approval: {
       track,
       sessionSecret: () => users.sessionSecret(),
       ...(users.signIn === undefined ? {} : { signIn: users.signIn }),
       keyProviders: users.keyProviders,
+      keeps: users.keeps,
       subscriptions: (subject) => users.plans(subject),
-      async addKey(subject, provider, apiKey) {
+      async addKey(subject, provider, apiKey, options) {
         if (!users.keyProviders.some((candidate) => candidate.id === provider)) {
           throw new HttpError(400, "Choose a provider to add a key for.", "invalid_request");
         }
-        return await users.addKey(subject, provider, apiKey);
+        const keep = options?.keep ?? "dari";
+        const clientId = options?.clientId ?? null;
+        if (keep === "device" || !(users.keeps.api_key ?? []).includes(keep)) {
+          throw new HttpError(400, "API keys cannot be kept that way here.", "keep_unavailable");
+        }
+        if (keep === "app" && clientId === null) {
+          throw new HttpError(400, "App-kept API keys require an app.", "invalid_request");
+        }
+        return await users.addKey(subject, provider, apiKey, { keep, clientId });
       },
-      startConnect: async (kind, subject, clientId) => {
-        if (users.startConnect === undefined || !users.connectable.includes(kind)) throw noPlansHere();
+      startConnect: async (kind, subject, clientId, keep) => {
+        const allowed = users.keeps[kind] ?? [];
+        const chosen = keep ?? allowed[0];
+        if (users.startConnect === undefined || chosen === undefined || !allowed.includes(chosen)) throw noPlansHere();
+        if (chosen === "app" && clientId === null) {
+          throw new HttpError(400, "App-kept plans require an app.", "invalid_request");
+        }
         const app = clientId === null ? null : await store.appRecord(clientId);
-        return await users.startConnect(kind, subject, app?.chatgptSignIn ?? "chatgpt");
+        return await users.startConnect(kind, subject, {
+          keep: chosen,
+          clientId,
+          chatgptSignIn: app?.chatgptSignIn ?? "chatgpt",
+        });
       },
       ...(users.devices === undefined ? {} : { devices: users.devices }),
       ...(users.pairDevice === undefined ? {} : { pairDevice: users.pairDevice }),
       ...(users.removeDevice === undefined ? {} : { removeDevice: users.removeDevice }),
-      connectable: users.connectable,
       completeConnect: async (subject, session, response) => {
         if (users.completeConnect === undefined) throw noPlansHere();
         return await users.completeConnect(subject, session, response);
@@ -384,8 +436,14 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
       },
       async approve(request) {
         const plans = await users.plans(request.subject);
-        const owned = new Set(plans.map((plan) => plan.id));
-        if (request.credentialIds.length === 0 || !request.credentialIds.every((id) => owned.has(id))) {
+        const byId = new Map(plans.map((plan) => [plan.id, plan]));
+        if (
+          request.credentialIds.length === 0
+          || !request.credentialIds.every((id) => {
+            const plan = byId.get(id);
+            return plan !== undefined && (plan.keptBy !== "app" || plan.appClientId === request.clientId);
+          })
+        ) {
           throw new HttpError(400, "Choose one or more connected subscriptions.", "invalid_request");
         }
         requireLimitsFit(request.limits, request.credentialIds, plans);
@@ -473,6 +531,43 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
     refresh: (request) => protocol.refresh(request),
     exchangeToken: (request) => protocol.exchangeToken(request),
     revokeToken: (request) => protocol.revokeToken(request),
+    async grantForRefreshToken(request) {
+      await protocol.authenticateClient(request);
+      const record = await store.tokenRecord(linkHash(request.refreshToken));
+      if (
+        record === null
+        || record.kind !== "refresh"
+        || record.clientId !== request.clientId
+        || record.revokedAt !== null
+        || record.rotatedAt !== null
+        || !record.usable
+      ) {
+        throw new HttpError(400, "The refresh token is invalid or revoked.", "invalid_grant");
+      }
+      const grant = await store.grant(record.grantId);
+      if (grant === null) throw new HttpError(400, "The refresh token is invalid or revoked.", "invalid_grant");
+      return {
+        id: grant.id,
+        clientId: grant.clientId,
+        appName: grant.appName,
+        endpoint: grant.clientId === LINK_PERSONAL_CLIENT_ID,
+        createdAt: grant.createdAt,
+        ...(await standings(grant)),
+        subscriptions: await users.plansWithIds(grant.credentialIds),
+      };
+    },
+    async takePendingCredentials(clientId, credentialIds) {
+      if (users.takePendingCredentials === undefined || credentialIds.length === 0) return {};
+      return await users.takePendingCredentials(clientId, credentialIds);
+    },
+    async deliveredRefreshHash(credentialId) {
+      if (users.deliveredRefreshHash === undefined) return null;
+      return await users.deliveredRefreshHash(credentialId);
+    },
+    async compareAndSwapRefreshHash(credentialId, expectedHash, nextHash) {
+      if (users.compareAndSwapRefreshHash === undefined) return false;
+      return await users.compareAndSwapRefreshHash(credentialId, expectedHash, nextHash);
+    },
     async grant(accessToken) {
       const { id } = await protocol.parentGrant(accessToken);
       const grant = await store.grant(id);
@@ -517,14 +612,17 @@ export function linkPlatform(linkStore: LinkStore, platformUsers: LinkUsers): Li
       if (!users.keyProviders.some((candidate) => candidate.id === provider)) {
         throw new HttpError(400, `No API keys for ${provider}; key_providers lists those there are.`, "invalid_request_error", "provider");
       }
-      const { credentialId } = await users.addKey(subject, provider, key);
+      if (!(users.keeps.api_key ?? []).includes("dari")) {
+        throw new HttpError(400, "Dari-kept API keys are not enabled here.", "keep_unavailable");
+      }
+      const { credentialId } = await users.addKey(subject, provider, key, { keep: "dari", clientId: null });
       const added = (await users.plans(subject)).find((plan) => plan.id === credentialId);
       if (added === undefined) throw new Error(`Added API key ${credentialId} is not among the user's plans.`);
       return added;
     },
     async createEndpoint({ apiKey, name, credentialIds, limits }) {
       const subject = await endpointOwner(apiKey);
-      const granted = await ownedCredentials(subject, credentialIds, limits);
+      const granted = await ownedCredentials(subject, credentialIds, limits, LINK_PERSONAL_CLIENT_ID);
       const { key, issue } = newKey();
       const grantId = await store.createEndpoint({
         subject,

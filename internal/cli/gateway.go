@@ -9,9 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/spf13/cobra"
-
-	"github.com/mupt-ai/dari/internal/api"
 	"github.com/mupt-ai/dari/internal/auth"
 	"github.com/mupt-ai/dari/internal/cli/agents"
 	"github.com/mupt-ai/dari/internal/gateway"
@@ -143,34 +140,4 @@ func (gw *gatewayConfig) ensure(ctx context.Context, stderr io.Writer) error {
 		return nil
 	}
 	return gateway.EnsureRunning(ctx, gw.settings, cliVersion, func(line string) { agentStep(stderr, line) })
-}
-
-// subscriptionClient authenticates subscription commands with the standalone
-// gateway's key, and otherwise with the current organization's key.
-func subscriptionClient(ctx context.Context, gf *globalFlags, stderr io.Writer) (*api.Client, error) {
-	gw, err := standaloneGateway()
-	if err != nil {
-		return nil, err
-	}
-	if gw != nil {
-		if err := gw.ensure(ctx, stderr); err != nil {
-			return nil, err
-		}
-		return api.New(gw.url).WithBearer(gw.key), nil
-	}
-	apiURL, err := gf.resolveAPIURL()
-	if err != nil {
-		return nil, err
-	}
-	return auth.OrgKeyClient(apiURL)
-}
-
-// subscriptionRequest is orgKeyRequest for the subscription commands, which
-// talk to the standalone gateway when there is one.
-func subscriptionRequest(cmd *cobra.Command, gf *globalFlags, method, path string, body, out any) error {
-	client, err := subscriptionClient(cmd.Context(), gf, cmd.ErrOrStderr())
-	if err != nil {
-		return err
-	}
-	return client.Do(cmd.Context(), method, path, body, out)
 }

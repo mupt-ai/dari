@@ -352,7 +352,7 @@ func (s *server) disconnect(r *http.Request) (any, error) {
 	if body.Name == "" {
 		return nil, errors.New("Choose a plan to remove.")
 	}
-	if _, err := s.run(r.Context(), "accounts", "subscription", "disconnect", body.Name, "--on", "local"); err != nil {
+	if _, err := s.run(r.Context(), "accounts", "subscription", "disconnect", body.Name); err != nil {
 		return nil, err
 	}
 	s.onChange()

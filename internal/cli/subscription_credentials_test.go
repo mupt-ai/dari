@@ -87,9 +87,10 @@ func TestSubscriptionListShowsConnectionOrderWithActiveAndHeld(t *testing.T) {
 	useTestAPIKey(t)
 	srv := multipleSubscriptionsServer(t, map[string]map[string]any{})
 	defer srv.Close()
+	servePlansFrom(t, srv.URL)
 
 	cmd := newRootCmd("dev")
-	cmd.SetArgs([]string{"--api-url", srv.URL, "accounts", "subscription", "list"})
+	cmd.SetArgs([]string{"accounts", "subscription", "list"})
 	output, err := captureStdoutBytes(t, cmd.Execute)
 	if err != nil {
 		t.Fatal(err)
@@ -140,78 +141,54 @@ func TestSubscriptionCommandsNeedANameWhenSeveralAreConnected(t *testing.T) {
 	seen := map[string]map[string]any{}
 	srv := multipleSubscriptionsServer(t, seen)
 	defer srv.Close()
+	servePlansFrom(t, srv.URL)
 
 	ambiguous := newRootCmd("dev")
-	ambiguous.SetArgs([]string{"--api-url", srv.URL, "accounts", "subscription", "mark-available", "codex"})
+	ambiguous.SetArgs([]string{"accounts", "subscription", "mark-available", "codex"})
 	err := captureStdout(t, ambiguous.Execute)
 	if err == nil || !strings.Contains(err.Error(), "pass one of: "+
 		"OPENAI_CODEX_OAUTH_TOKEN, OPENAI_CODEX_OAUTH_TOKEN_2, OPENAI_CODEX_OAUTH_TOKEN_3") {
 		t.Fatalf("err = %v", err)
 	}
-
-	// Dari's cloud holds no plans now: one it stored can only be disconnected.
 	for _, args := range [][]string{
 		{"accounts", "subscription", "mark-available", "openai_codex_oauth_token"},
+		// The only Muse Code and Claude Code subscriptions are found by their provider aliases.
 		{"accounts", "subscription", "rename", "muse-code", "Muse Max"},
-	} {
-		cmd := newRootCmd("dev")
-		cmd.SetArgs(append([]string{"--api-url", srv.URL}, args...))
-		if err := captureStdout(t, cmd.Execute); err == nil || !strings.Contains(err.Error(), "no longer holds subscription plans") {
-			t.Fatalf("dari %v: %v", args, err)
-		}
-	}
-	for _, args := range [][]string{
-		// The only Claude Code subscription is found by its provider alias.
 		{"accounts", "subscription", "disconnect", "claude-code"},
-		{"accounts", "subscription", "disconnect", "muse-code"},
 	} {
 		cmd := newRootCmd("dev")
-		cmd.SetArgs(append([]string{"--api-url", srv.URL}, args...))
+		cmd.SetArgs(args)
 		if err := captureStdout(t, cmd.Execute); err != nil {
 			t.Fatalf("dari %v: %v", args, err)
 		}
 	}
 	for _, want := range []string{
+		"POST /v1/organizations/current/credentials/OPENAI_CODEX_OAUTH_TOKEN/mark-available",
+		"PUT /v1/organizations/current/credentials/META_MUSE_OAUTH_TOKEN/label",
 		"DELETE /v1/organizations/current/credentials/ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN",
-		"DELETE /v1/organizations/current/credentials/META_MUSE_OAUTH_TOKEN",
 	} {
 		if _, ok := seen[want]; !ok {
 			t.Fatalf("did not see request %s", want)
 		}
 	}
-	for request := range seen {
-		if strings.HasSuffix(request, "/mark-available") || strings.HasSuffix(request, "/label") {
-			t.Fatalf("sent %s to Dari's cloud", request)
-		}
-	}
 }
 
-func TestSubscriptionConnectNeverConnectsOnDarisCloud(t *testing.T) {
+// Signed in, a plan still connects on this computer's gateway: hosted Dari
+// holds none.
+func TestSubscriptionConnectNeverConnectsOnHostedDari(t *testing.T) {
 	useTestAPIKey(t)
-	for _, tc := range []struct {
-		args []string
-		want string
-	}{
-		{[]string{"vercel-token-pass", "--on", "dari"}, "--on local"},
-		{[]string{"vercel-token-pass", "--on", "cloud"}, "--on local"},
-		{[]string{"muse-code", "--reconnect", "meta_muse_oauth_token"}, "no longer holds subscription plans"},
-		// Without --on a plan connects on this computer's gateway.
-		{[]string{"vercel-token-pass"}, "tests never start this computer's gateway"},
-	} {
-		seen := map[string]map[string]any{}
-		srv := multipleSubscriptionsServer(t, seen)
-		cmd := newRootCmd("dev")
-		cmd.SetIn(strings.NewReader("\n"))
-		cmd.SetErr(&strings.Builder{})
-		cmd.SetArgs(append([]string{"--api-url", srv.URL, "accounts", "subscription", "connect"}, tc.args...))
-		err := captureStdout(t, cmd.Execute)
-		srv.Close()
-		if err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Fatalf("connect %v: %v, want %q", tc.args, err, tc.want)
-		}
-		if _, ok := seen["POST /v1/organizations/current/credentials/oauth/sessions"]; ok {
-			t.Fatalf("connect %v started a sign-in on Dari's cloud", tc.args)
-		}
+	seen := map[string]map[string]any{}
+	srv := multipleSubscriptionsServer(t, seen)
+	defer srv.Close()
+	cmd := newRootCmd("dev")
+	cmd.SetIn(strings.NewReader("\n"))
+	cmd.SetErr(&strings.Builder{})
+	cmd.SetArgs([]string{"--api-url", srv.URL, "accounts", "subscription", "connect", "vercel-token-pass"})
+	if err := captureStdout(t, cmd.Execute); err == nil || !strings.Contains(err.Error(), "tests never start this computer's gateway") {
+		t.Fatalf("connect: %v, want this computer's gateway", err)
+	}
+	if len(seen) != 0 {
+		t.Fatalf("connect reached hosted Dari: %v", seen)
 	}
 }
 
@@ -286,13 +263,13 @@ func TestSubscriptionsConnectAndDisconnectWithoutATerminal(t *testing.T) {
 	if got, err := run("connect", "claude-code", "--session", "sess_2", "--code", "abc#def"); err != nil || got["status"] != "connected" {
 		t.Fatalf("finish = %v, %v", got, err)
 	}
-	if _, err := run("disconnect", "meta_muse_oauth_token", "--on", "local"); err != nil {
+	if _, err := run("disconnect", "meta_muse_oauth_token"); err != nil {
 		t.Fatalf("disconnect: %v", err)
 	}
 	if last := seen[len(seen)-1]; last != "DELETE /v1/organizations/current/credentials/META_MUSE_OAUTH_TOKEN?scope=user " {
 		t.Fatalf("disconnect sent %q", last)
 	}
-	if !strings.HasSuffix(seen[len(seen)-3], "abc#def") {
-		t.Fatalf("finish sent %q", seen[len(seen)-3])
+	if !strings.HasSuffix(seen[len(seen)-2], "abc#def") {
+		t.Fatalf("finish sent %q", seen[len(seen)-2])
 	}
 }

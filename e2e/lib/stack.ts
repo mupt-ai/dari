@@ -245,7 +245,6 @@ export async function launch(agent: Agent, args: string[], options: {
       // The router by its ID, and as the default a launch on no router of its
       // own (`--local`) reaches.
       if (url.pathname === `/v1/gateway/routers/${ROUTER_ID}` || url.pathname === "/v1/gateway/router") return Response.json(router);
-      if (url.pathname === "/v1/gateway/accounts") return Response.json({ accounts: [] });
       if (url.pathname === "/v1/gateway/requests") {
         const body = await request.json() as { requests: Array<{ row: Record<string, unknown>; hosted_request_id?: string }> };
         // A request hosted served is already hosted's row; its decision only joins it.

@@ -291,7 +291,7 @@ public enum DariCLI {
 
     /// Removes a plan from this Mac.
     public static func disconnect(_ plan: LinkStatus.Plan) async throws {
-        _ = try await run(["accounts", "subscription", "disconnect", plan.name ?? "", "--on", "local"])
+        _ = try await run(["accounts", "subscription", "disconnect", plan.name ?? ""])
     }
 
     public static func status() async throws -> LinkStatus {

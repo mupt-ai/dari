@@ -45,7 +45,7 @@ function gatewayWithTwoHeldPlans(policy: { sources: Source[]; resetMinHours: num
   const a = subscriptions.connect(tokens({ accountEmail: "a@example.com", expiresAt }), null)!;
   const b = subscriptions.connect(tokens({ accountEmail: "b@example.com", expiresAt }), null)!;
   subscriptions.markUnavailable(b.id, new Date(Date.now() + 3_600_000), "usage_limit");
-  const hold = () => platform.markSubscriptionUnavailable({
+  const hold = () => platform.markSubscriptionUnavailable!({
     userId: "owner",
     credentialId: a.id,
     limit: { oauthProvider: "anthropic_claude_code", resetsAt: new Date(Date.now() + 1_800_000), reason: "usage_limit" },
@@ -141,7 +141,7 @@ function gatewayWithCodexPlans(
     expiresAt,
     ...(signIn === "codex" ? { refreshToken: `codex-refresh-${index}` } : {}),
   }), null)!);
-  const hold = (plan: (typeof plans)[number]) => platform.markSubscriptionUnavailable({
+  const hold = (plan: (typeof plans)[number]) => platform.markSubscriptionUnavailable!({
     userId: "owner",
     credentialId: plan.id,
     limit: { oauthProvider: "openai_codex", resetsAt: new Date(Date.now() + 1_800_000), reason: "usage_limit" },

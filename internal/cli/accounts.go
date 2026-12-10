@@ -3,7 +3,6 @@ package cli
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -36,7 +35,7 @@ func init() {
 			},
 		}
 		cmd.AddCommand(
-			newSubscriptionCredentialsCmd(gf),
+			newSubscriptionCredentialsCmd(),
 			newProviderCredentialsCmd(gf),
 			newCredentialsListCmd(gf),
 			newAccountsAutoRoutingCmd(),
@@ -190,11 +189,12 @@ func applyHostedAccounts(ctx context.Context, client *api.Client, result account
 	return nil
 }
 
-// accountsPage is the Accounts page. Hosted Dari and gateways serve the same
-// subscription API, so subscriptions work the same on both; API keys and
-// auto-routing are organization credentials and a plan when hosted, and
-// settings of a local gateway.
+// accountsPage is the Accounts page. Subscriptions are always a gateway's:
+// this computer's, or the one the page manages. API keys and auto-routing are
+// organization credentials and a plan when hosted, and settings of a local
+// gateway.
 type accountsPage struct {
+	// client is hosted Dari's API when hosted, else the gateway's.
 	client    *api.Client
 	providers []agentSubscriptionProvider
 	hosted    bool
@@ -207,24 +207,9 @@ type accountsPage struct {
 	// Muse Code's for `dari muse`. Until it is connected, the page offers it
 	// first.
 	ownPlan agentSubscriptionProvider
-	// computer manages the plans on this computer's gateway beside hosted
-	// ones; nil when it has none.
-	computer *api.Client
-}
-
-// clientFor is the API that manages a subscription: this computer's gateway
-// for a plan on it, and otherwise the page's.
-func (page accountsPage) clientFor(subscription subscriptionCredential) *api.Client {
-	if subscription.place != "" && subscription.place != placeDari {
-		return page.computer
-	}
-	return page.client
-}
-
-// subscriptionKey tells apart a hosted plan and one on this computer that
-// share a credential name.
-func subscriptionKey(subscription subscriptionCredential) string {
-	return string(subscription.place) + ":" + subscription.Name
+	// plans is the API of the gateway holding the plans the page lists; nil
+	// while a hosted page finds none on this computer.
+	plans *api.Client
 }
 
 type accountsResult struct {
@@ -245,47 +230,48 @@ func (page accountsPage) run(ctx context.Context, stdin io.Reader, stderr io.Wri
 	reopen := ""
 	// The page reloads only after something may have changed; going back
 	// shows the last listing at once.
-	var raw json.RawMessage
-	var computerPlans []subscriptionCredential
+	var plans []subscriptionCredential
+	keys := map[string]agentProviderCredential{}
 	stale, routing := true, true
 	resets := map[string]*resetsFetch{}
 	showAgentLoading(stderr, "Loading accounts")
 	for {
 		if stale {
-			// Vercel Token Pass reports plan usage only when asked.
-			if err := page.client.Do(ctx, http.MethodGet, "/v1/organizations/current/credentials?refresh_usage=true", nil, &raw); err != nil {
-				return result, api.HumanError(err)
-			}
+			var err error
 			if page.hosted {
-				var err error
+				var listed struct {
+					Credentials []agentProviderCredential `json:"credentials"`
+				}
+				if err := page.client.Do(ctx, http.MethodGet, "/v1/organizations/current/credentials", nil, &listed); err != nil {
+					return result, api.HumanError(err)
+				}
+				keys = agentAPIKeys(listed.Credentials)
 				if routing, err = autoroutingAllowed(ctx, page.client); err != nil {
 					return result, err
 				}
-				if computerPlans, page.computer, err = computerSubscriptions(ctx, stderr, true); err != nil {
+				if plans, page.plans, err = computerSubscriptions(ctx, stderr, true); err != nil {
 					return result, err
 				}
+			} else {
+				if plans, err = listSubscriptions(ctx, page.client); err != nil {
+					return result, err
+				}
+				page.plans = page.client
 			}
 			resets = map[string]*resetsFetch{}
 			stale = false
 		}
-		var listed struct {
-			Credentials []subscriptionCredential `json:"credentials"`
-		}
-		if err := json.Unmarshal(raw, &listed); err != nil {
-			return result, err
-		}
-		subscriptions := slices.DeleteFunc(append(personalSubscriptions(listed.Credentials), computerPlans...), func(c subscriptionCredential) bool {
+		subscriptions := slices.DeleteFunc(slices.Clone(plans), func(c subscriptionCredential) bool {
 			return !slices.ContainsFunc(page.providers, func(p agentSubscriptionProvider) bool { return p.id == c.OAuthProvider })
 		})
-		page.sortBySection(subscriptions)
 		// Each subscription's banked resets load while the list shows, so its
 		// page opens without waiting.
 		for _, subscription := range subscriptions {
-			if hasBankedResets(subscription) && resets[subscriptionKey(subscription)] == nil {
-				resets[subscriptionKey(subscription)] = fetchSubscriptionResets(ctx, page.clientFor(subscription), subscription.Name)
+			if hasBankedResets(subscription) && resets[subscription.Name] == nil {
+				resets[subscription.Name] = fetchSubscriptionResets(ctx, page.plans, subscription.Name)
 			}
 		}
-		if i := slices.IndexFunc(subscriptions, func(c subscriptionCredential) bool { return subscriptionKey(c) == reopen }); i >= 0 {
+		if i := slices.IndexFunc(subscriptions, func(c subscriptionCredential) bool { return c.Name == reopen }); i >= 0 {
 			outcome, err := page.manageSubscription(ctx, subscriptions[i], subscriptions, resets[reopen], stdin, stderr)
 			if err != nil {
 				return result, err
@@ -298,16 +284,6 @@ func (page accountsPage) run(ctx context.Context, stdin io.Reader, stderr io.Wri
 		reopen = ""
 		// changed is cleared by an action that only looked.
 		changed := true
-		keys := map[string]agentProviderCredential{}
-		if page.hosted {
-			var listedKeys struct {
-				Credentials []agentProviderCredential `json:"credentials"`
-			}
-			if err := json.Unmarshal(raw, &listedKeys); err != nil {
-				return result, err
-			}
-			keys = agentAPIKeys(listedKeys.Credentials)
-		}
 		// Each key is a page of its own: its name and how to remove it.
 		type accountKey struct {
 			name   string
@@ -360,12 +336,14 @@ func (page accountsPage) run(ctx context.Context, stdin io.Reader, stderr io.Wri
 				details: subscriptionDetailLines(subscription, columns),
 				boxed:   true,
 			}
-			option.heading = page.sectionHeading(subscriptions, i)
+			if i == 0 {
+				option.heading = "Subscriptions"
+			}
 			add(option, func() (bool, error) {
-				outcome, err := page.manageSubscription(ctx, subscription, subscriptions, resets[subscriptionKey(subscription)], stdin, stderr)
+				outcome, err := page.manageSubscription(ctx, subscription, subscriptions, resets[subscription.Name], stdin, stderr)
 				changed = outcome != subscriptionPageBack
 				if outcome == subscriptionPageActed {
-					reopen = subscriptionKey(subscription)
+					reopen = subscription.Name
 				}
 				return false, err
 			})
@@ -382,7 +360,7 @@ func (page accountsPage) run(ctx context.Context, stdin io.Reader, stderr io.Wri
 			})
 		}
 		settings := "Settings"
-		if own := page.ownPlan; own.id != "" && !slices.ContainsFunc(subscriptions, func(c subscriptionCredential) bool { return c.OAuthProvider == own.id && !c.CloudRemoved }) {
+		if own := page.ownPlan; own.id != "" && !slices.ContainsFunc(subscriptions, func(c subscriptionCredential) bool { return c.OAuthProvider == own.id }) {
 			add(agentChoiceOption{label: "Connect " + own.name, heading: settings}, func() (bool, error) {
 				err := page.connect(ctx, own, stdin, stderr)
 				changed = err == nil
@@ -462,43 +440,6 @@ func (page accountsPage) run(ctx context.Context, stdin io.Reader, stderr io.Wri
 	}
 }
 
-// sortBySection lists Local plans before Cloud ones.
-func (page accountsPage) sortBySection(subscriptions []subscriptionCredential) {
-	cloud := func(c subscriptionCredential) int {
-		if page.placeOf(c) == placeDari {
-			return 1
-		}
-		return 0
-	}
-	slices.SortStableFunc(subscriptions, func(a, b subscriptionCredential) int { return cmp.Compare(cloud(a), cloud(b)) })
-}
-
-// sectionHeading is the heading above subscriptions[i], Local or Cloud, when
-// it starts a section; plans in a section carry no tag of their own. A
-// gateway run elsewhere has neither place, so its plans are one section.
-func (page accountsPage) sectionHeading(subscriptions []subscriptionCredential, i int) string {
-	if page.gw != nil && !page.gw.local {
-		if i > 0 {
-			return ""
-		}
-		return "Subscriptions"
-	}
-	place := page.placeOf(subscriptions[i])
-	if i > 0 && page.placeOf(subscriptions[i-1]) == place {
-		return ""
-	}
-	return placeNames[place]
-}
-
-// placeOf is where a plan lives: on this computer's gateway, which a local
-// page manages whole, or on hosted Dari.
-func (page accountsPage) placeOf(subscription subscriptionCredential) subscriptionPlace {
-	if page.local() || subscription.place == placeComputer {
-		return placeComputer
-	}
-	return placeDari
-}
-
 func (page accountsPage) local() bool { return page.gw != nil && page.gw.local }
 
 // addSubscription connects a provider's account, or buys another one first.
@@ -560,13 +501,11 @@ func (page accountsPage) addSubscription(ctx context.Context, subscriptions []su
 	return selected.provider, true, nil
 }
 
-// connect signs in a subscription of provider where the page keeps them.
+// connect signs in a subscription of provider on the gateway the page lists
+// plans from: this computer's when hosted.
 func (page accountsPage) connect(ctx context.Context, provider agentSubscriptionProvider, stdin io.Reader, stderr io.Writer) error {
 	if page.hosted {
-		// As `dari accounts subscription connect`, which first offers to move
-		// a plan already on Dari or on this computer.
-		// The same API the page lists from, --api-url included.
-		return connectOrMove(ctx, &globalFlags{apiURL: page.client.BaseURL}, provider, placeComputer, stdin, stderr)
+		return connectOnComputer(ctx, provider, stdin, stderr)
 	}
 	return connectAgentPersonalSubscription(ctx, provider, page.client, stdin, stderr, "")
 }
@@ -578,11 +517,8 @@ func (page accountsPage) manageSubscription(ctx context.Context, subscription su
 	name := subscriptionName(subscription)
 	provider := subscriptionProviderFor(subscription.OAuthProvider)
 	path := "/v1/organizations/current/credentials/" + url.PathEscape(subscription.Name)
-	client := page.clientFor(subscription)
-	// Dari's cloud holds no plans now: one it stored serves nothing and can
-	// only be disconnected.
-	onDari := page.hosted && (subscription.place == "" || subscription.place == placeDari)
-	resettable := !onDari && hasBankedResets(subscription)
+	client := page.plans
+	resettable := hasBankedResets(subscription)
 	var resets []subscriptionReset
 	var resetsErr error
 	readAt := ""
@@ -613,9 +549,6 @@ func (page accountsPage) manageSubscription(ctx context.Context, subscription su
 	rows := summary(subscription)
 	rows[0] += strings.Repeat(" ", max(0, boxWidth-ansiVisibleWidth(rows[0])))
 	details := []string{}
-	if onDari {
-		details = append(details, "", "  "+ansiGray+"Removed: Dari no longer holds subscription plans. Connect it on this computer with `dari accounts subscription connect --on local`."+ansiReset)
-	}
 	if resettable && resetsErr != nil {
 		details = append(details, "", "  "+ansiGray+"Couldn't read banked resets: "+resetsErr.Error()+ansiReset)
 	} else if resettable && len(resets) == 0 {
@@ -663,25 +596,23 @@ func (page accountsPage) manageSubscription(ctx context.Context, subscription su
 				return false, nil
 			})
 		}
-		if !onDari {
-			add(agentChoiceOption{label: "Rename"}, func() (bool, error) {
-				return runAgentTextInputTUI(stdin, stderr, "Rename "+name, []string{"Empty shows the account email."}, name, func(label string) error {
-					var updated map[string]any
-					return api.HumanError(client.Do(ctx, http.MethodPut, path+"/label", map[string]string{"label": strings.TrimSpace(label)}, &updated))
-				})
+		add(agentChoiceOption{label: "Rename"}, func() (bool, error) {
+			return runAgentTextInputTUI(stdin, stderr, "Rename "+name, []string{"Empty shows the account email."}, name, func(label string) error {
+				var updated map[string]any
+				return api.HumanError(client.Do(ctx, http.MethodPut, path+"/label", map[string]string{"label": strings.TrimSpace(label)}, &updated))
 			})
-			if subscriptionStatus(subscription) == "held" || len(activeModelHolds(subscription, time.Now())) > 0 {
-				add(agentChoiceOption{label: "Mark Available"}, func() (bool, error) {
-					var updated map[string]any
-					return true, api.HumanError(client.Do(ctx, http.MethodPost, path+"/mark-available", nil, &updated))
-				})
-			}
-			// Reconnect and Disconnect, the connection's own actions, sit together.
-			add(agentChoiceOption{label: "Reconnect"}, func() (bool, error) {
-				err := connectAgentPersonalSubscription(ctx, provider, client, stdin, stderr, subscription.Name)
-				return err == nil, err
+		})
+		if subscriptionStatus(subscription) == "held" || len(activeModelHolds(subscription, time.Now())) > 0 {
+			add(agentChoiceOption{label: "Mark Available"}, func() (bool, error) {
+				var updated map[string]any
+				return true, api.HumanError(client.Do(ctx, http.MethodPost, path+"/mark-available", nil, &updated))
 			})
 		}
+		// Reconnect and Disconnect, the connection's own actions, sit together.
+		add(agentChoiceOption{label: "Reconnect"}, func() (bool, error) {
+			err := connectAgentPersonalSubscription(ctx, provider, client, stdin, stderr, subscription.Name)
+			return err == nil, err
+		})
 		disconnected := false
 		add(agentChoiceOption{label: "Disconnect"}, func() (bool, error) {
 			details := []string{"Routing stops using it."}

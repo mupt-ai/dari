@@ -14,11 +14,6 @@ import (
 	"github.com/mupt-ai/dari/internal/cli/agents"
 )
 
-type agentSubscriptionStatus struct {
-	Credentials        []agentCredential `json:"credentials"`
-	AutoroutingAllowed *bool             `json:"autorouting_allowed"`
-}
-
 // errNoProviderCredentials is a gateway router with no subscription or API
 // key that can serve any of its models.
 var errNoProviderCredentials = errors.New("no connected account or API key can serve this gateway's models; " +
@@ -97,7 +92,9 @@ func routerModels(ctx context.Context, baseURL, key, agent string) (agents.Model
 // autoroutingAllowed reports whether the organization has the Autorouting
 // plan. Older servers do not report it; they route as before.
 func autoroutingAllowed(ctx context.Context, client *api.Client) (bool, error) {
-	var status agentSubscriptionStatus
+	var status struct {
+		AutoroutingAllowed *bool `json:"autorouting_allowed"`
+	}
 	if err := client.Do(ctx, http.MethodGet, "/v1/organizations/current/credentials", nil, &status); err != nil {
 		return false, api.HumanError(err)
 	}

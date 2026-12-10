@@ -23,7 +23,7 @@ func TestFreshMachineReusesConfiguredMusePlan(t *testing.T) {
 				"model_sources":   map[string][]string{"meta/muse-spark": {"plan"}},
 			}}})
 		case "/v1/organizations/current/credentials":
-			_ = json.NewEncoder(w).Encode(map[string]any{"credentials": []map[string]string{{"oauth_provider": museSubscription.id}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"credentials": []subscriptionCredential{planRow(museSubscription.id)}})
 		default:
 			t.Errorf("configured Muse plan must not trigger setup: %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
@@ -32,6 +32,7 @@ func TestFreshMachineReusesConfiguredMusePlan(t *testing.T) {
 	defer server.Close()
 	for range 2 {
 		t.Setenv("DARI_CONFIG_DIR", t.TempDir())
+		servePlansFrom(t, server.URL)
 		var output strings.Builder
 		id, err := ensureAgentRouter(context.Background(), "muse", agentRoutingAccess{apiURL: server.URL}, false, strings.NewReader(""), &output)
 		if err != nil {

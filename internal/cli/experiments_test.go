@@ -210,7 +210,7 @@ func TestExperimentPaysThroughTheTemplatesProvider(t *testing.T) {
 				"models": []map[string]any{{"id": "deepseek/flash", "display_name": "Flash", "provider": "fireworks", "default_provider": "fireworks", "supports_managed_key": true}},
 			}}})
 		case r.URL.Path == "/v1/organizations/current/credentials":
-			_ = json.NewEncoder(w).Encode(map[string]any{"credentials": []map[string]any{{"oauth_provider": "opencode_go"}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"credentials": []subscriptionCredential{planRow(opencodeGoSubscription.id)}})
 		case r.Method == http.MethodPut:
 			_ = json.NewDecoder(r.Body).Decode(&put)
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": "rtr_copy"})
@@ -219,6 +219,8 @@ func TestExperimentPaysThroughTheTemplatesProvider(t *testing.T) {
 		}
 	}))
 	defer server.Close()
+	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
+	servePlansFrom(t, server.URL)
 	client := api.New(server.URL).WithBearer("dari_test")
 	experiment := agentExperiment{Flag: "flash", Name: "Flash", AllowBYOK: true, AllowManaged: true}
 	if _, err := applyAgentExperiment(context.Background(), client, "claude", experiment, strings.NewReader(""), io.Discard); err != nil {

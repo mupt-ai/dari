@@ -84,9 +84,7 @@ func agentKeyCredential(id, provider, label string) map[string]any {
 
 func TestAgentProviderKeysWithoutKeysKeepDariCredits(t *testing.T) {
 	models, choices := providerKeysTestModels()
-	client := providerKeysTestServer(t, []map[string]any{
-		{"id": "cred_sub", "oauth_provider": "anthropic_claude_code", "credential_scope": "user"},
-	}, nil)
+	client := providerKeysTestServer(t, nil, nil)
 	body := agentRouterCreateBody(agentSetups["claude"], models, choices, nil)
 
 	var stderr strings.Builder

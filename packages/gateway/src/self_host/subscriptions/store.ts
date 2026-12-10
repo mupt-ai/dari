@@ -91,9 +91,6 @@ export type PendingOAuthSession = {
   credentialName: string | null;
   // The Dari Link user connecting the plan; null for the gateway owner.
   owner: string | null;
-  // The plan on hosted Dari this sign-in moves here, by name: its account is
-  // not a second copy, since the caller disconnects it there next.
-  movingFrom: string | null;
   expiresAt: Date;
 };
 
@@ -113,23 +110,10 @@ export type AccountRef = {
   accountEmail: string | null;
 };
 
-/**
- * A plan of the same user that already holds an account: on hosted Dari, or
- * on this computer. The same account may also be on any number of the user's
- * other computers. `name` is the plan's handle.
- */
-export type ConnectedAccount = AccountRef & {
-  place: "dari" | "this_computer";
-  name: string | null;
-  // When a plan on Dari was connected; hosted Dari before this release does
-  // not say.
-  connectedAt?: Date;
-};
-
-/** Connecting an account the same user already has connected; the message says where it lives and how to move it. */
+/** Connecting an account the same user already has connected on this computer. */
 export class SubscriptionAccountConnectedError extends Error {
-  // The plan on this gateway that already holds the account; null when it is held elsewhere.
-  constructor(message: string, readonly existing: SubscriptionCredential | null = null) {
+  // The plan on this gateway that already holds the account.
+  constructor(message: string, readonly existing: SubscriptionCredential) {
     super(message);
   }
 }
@@ -154,14 +138,8 @@ const PROVIDER_LABELS: Record<SubscriptionProvider, string> = {
   vercel_token_pass: "Vercel Token Pass",
 };
 
-const PLACE_NAMES: Record<ConnectedAccount["place"], string> = {
-  dari: "on Dari",
-  this_computer: "on This Computer",
-};
-
-function connectedAccountMessage(account: ConnectedAccount): string {
-  const asName = account.name === null ? "" : ` as ${account.name}`;
-  return `This ${PROVIDER_LABELS[account.provider]} account is already connected ${PLACE_NAMES[account.place]}${asName}. Run \`dari accounts subscription connect\` again and choose Move, or disconnect it first.`;
+function connectedAccountMessage(plan: SubscriptionCredential): string {
+  return `This ${PROVIDER_LABELS[plan.provider]} account is already connected on This Computer as ${plan.name}. Disconnect it first.`;
 }
 
 const BASE_NAMES: Record<SubscriptionProvider, string> = {
@@ -216,7 +194,6 @@ type SessionRow = {
   flow_json: string;
   credential_name: string | null;
   owner: string | null;
-  moving_from: string | null;
   expires_at: number;
 };
 
@@ -272,15 +249,12 @@ export class SubscriptionStore {
       flow_json TEXT NOT NULL,
       credential_name TEXT,
       owner TEXT,
-      moving_from TEXT,
       expires_at INTEGER NOT NULL
     )`);
     const sessionColumns = new Set(
       db.query<{ name: string }, []>("PRAGMA table_info(subscription_oauth_sessions)").all().map((column) => column.name),
     );
-    for (const [column, type] of [["owner", "TEXT"], ["moving_from", "TEXT"]] as const) {
-      if (!sessionColumns.has(column)) db.run(`ALTER TABLE subscription_oauth_sessions ADD COLUMN ${column} ${type}`);
-    }
+    if (!sessionColumns.has("owner")) db.run("ALTER TABLE subscription_oauth_sessions ADD COLUMN owner TEXT");
     // Shared with private mode (private_mode.ts).
     db.run("CREATE TABLE IF NOT EXISTS gateway_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
     this.encryptStored();
@@ -566,15 +540,13 @@ export class SubscriptionStore {
    * in order under the first free name. A sign-in refused as a second copy
    * throws `SubscriptionAccountConnectedError`: the same account is already
    * connected for this owner (`owner` is the Dari Link user connecting it;
-   * null is the gateway owner), or `elsewhere` (the owner's plans on hosted
-   * Dari and other computers) holds it.
+   * null is the gateway owner).
    */
   connect(
     tokens: OAuthTokens,
     reconnectName: string | null,
     now = new Date(),
     owner: string | null = null,
-    elsewhere: ConnectedAccount[] = [],
   ): SubscriptionCredential | null {
     const connected = this.db.transaction(() => {
       const existing = reconnectName !== null ? this.getByName(reconnectName, owner ?? null) : null;
@@ -585,7 +557,7 @@ export class SubscriptionStore {
         // reported usage, or conversations (whose cache is the previous
         // account's). Reconnecting the same account keeps them.
         const sameAccount = sameConnectedAccount(existing, tokens);
-        if (!sameAccount) this.refuseSecondCopy(tokens, owner ?? null, existing.id, elsewhere);
+        if (!sameAccount) this.refuseSecondCopy(tokens, owner ?? null, existing.id);
         const usage = sameAccount ? existing.usage : null;
         this.db.run(
           `UPDATE subscription_credentials SET access_token = ?, refresh_token = ?, expires_at = ?,
@@ -616,7 +588,7 @@ export class SubscriptionStore {
         return this.get(existing.id);
       }
 
-      this.refuseSecondCopy(tokens, owner ?? null, null, elsewhere);
+      this.refuseSecondCopy(tokens, owner ?? null, null);
       const id = `cred_${randomUUID().replaceAll("-", "")}`;
       const position = this.db
         .query<{ next: number }, []>("SELECT COALESCE(MAX(position), 0) + 1 AS next FROM subscription_credentials")
@@ -645,22 +617,12 @@ export class SubscriptionStore {
     return connected;
   }
 
-  // Throws when the owner's other plans, or `elsewhere`, already hold this
-  // account. `exceptId` is the plan being reconnected, which may not be a copy.
-  private refuseSecondCopy(tokens: AccountRef, owner: string | null, exceptId: string | null, elsewhere: ConnectedAccount[]): void {
+  // Throws when the owner's other plans already hold this account.
+  // `exceptId` is the plan being reconnected, which may not be a copy.
+  private refuseSecondCopy(tokens: AccountRef, owner: string | null, exceptId: string | null): void {
     const local = this.every(tokens.provider).find((credential) =>
       credential.owner === owner && credential.id !== exceptId && sameConnectedAccount(credential, tokens));
-    if (local !== undefined) {
-      throw new SubscriptionAccountConnectedError(connectedAccountMessage({
-        provider: local.provider,
-        accountId: local.accountId,
-        accountEmail: local.accountEmail,
-        place: "this_computer",
-        name: local.name,
-      }), local);
-    }
-    const other = elsewhere.find((account) => sameConnectedAccount(account, tokens));
-    if (other !== undefined) throw new SubscriptionAccountConnectedError(connectedAccountMessage(other));
+    if (local !== undefined) throw new SubscriptionAccountConnectedError(connectedAccountMessage(local), local);
   }
 
   /**
@@ -778,15 +740,14 @@ export class SubscriptionStore {
     const token = randomBytes(32).toString("base64url");
     this.db.run("DELETE FROM subscription_oauth_sessions WHERE expires_at <= ?", [now.getTime()]);
     this.db.run(
-      `INSERT INTO subscription_oauth_sessions (token, provider, flow_json, credential_name, owner, moving_from, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO subscription_oauth_sessions (token, provider, flow_json, credential_name, owner, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
       [
         token,
         session.provider,
         this.seal(JSON.stringify(session.flow), flowPlace(token)),
         session.credentialName,
         session.owner,
-        session.movingFrom,
         session.expiresAt.getTime(),
       ],
     );
@@ -805,7 +766,6 @@ export class SubscriptionStore {
       flow: JSON.parse(this.open(row.flow_json, flowPlace(row.token))) as Record<string, string>,
       credentialName: row.credential_name,
       owner: row.owner,
-      movingFrom: row.moving_from,
       expiresAt: new Date(row.expires_at),
     };
   }

@@ -223,7 +223,7 @@ describe("detectSubscriptionUsageLimit", () => {
       now: NOW,
     });
     expect(bare?.resetsAt).toEqual(new Date(NOW.getTime() + DEFAULT_USAGE_LIMIT_WINDOW_MS));
-    expect(subscriptionUsageLimitMessage(bare!, undefined, NOW)).toStartWith("Your Muse Code subscription hit its usage limit. It resets in 1h.");
+    expect(subscriptionUsageLimitMessage(bare!, NOW)).toStartWith("Your Muse Code subscription hit its usage limit. It resets in 1h.");
     expect(subscriptionUsageLimitFromFailure(failureWithSubscriptionUsageLimit({}, bare!))).toEqual(bare);
   });
 
@@ -392,13 +392,8 @@ test("the failure marker round-trips through the provider message", () => {
   expect(tagged.errorMessage).toBe(FAILURE.errorMessage);
   expect(subscriptionUsageLimitFromFailure(tagged)).toEqual(limit);
   expect(subscriptionUsageLimitFromFailure(FAILURE)).toBeNull();
-  expect(subscriptionUsageLimitMessage(limit, "https://app.dari.dev/credentials", NOW)).toBe(
-    "Your Claude Code subscription hit its usage limit. It resets in 3h. To keep going, add another at "
-      + "https://app.dari.dev/credentials?buy=anthropic_claude_code or mark this one available early at "
-      + "https://app.dari.dev/credentials.",
-  );
-  // A self-hosted gateway has no web page; `dari accounts` manages its plans.
-  expect(subscriptionUsageLimitMessage(limit, undefined, NOW)).toBe(
+  // Plans live on the user's computer; `dari accounts` manages them.
+  expect(subscriptionUsageLimitMessage(limit, NOW)).toBe(
     "Your Claude Code subscription hit its usage limit. It resets in 3h. "
       + "To keep going, add another or mark this one available early with `dari accounts`.",
   );
@@ -413,7 +408,7 @@ test("the failure marker round-trips through the provider message", () => {
 
 test("a reset reads as the time left in its two largest units", () => {
   const limit = { oauthProvider: "xai_grok" as const, reason: "" };
-  const message = (ms: number) => subscriptionUsageLimitMessage({ ...limit, resetsAt: new Date(NOW.getTime() + ms) }, "u", NOW);
+  const message = (ms: number) => subscriptionUsageLimitMessage({ ...limit, resetsAt: new Date(NOW.getTime() + ms) }, NOW);
   expect(message(0)).toContain("It resets in under a minute.");
   expect(message(20_000)).toContain("It resets in 1m.");
   expect(message(12 * 60_000)).toContain("It resets in 12m.");
@@ -562,12 +557,9 @@ test("a ChatGPT refusal sent as a WebSocket error event is read as the response 
 
 test("an exhausted ChatGPT plan answers in the shape Codex shows, with how to add another", () => {
   const limit = { oauthProvider: "openai_codex" as const, resetsAt: new Date(RESET_SECONDS * 1000), reason: "ChatGPT usage limit reached." };
-  expect(codexUsageLimitError(limit, "https://app.dari.dev/credentials")).toEqual({
+  expect(codexUsageLimitError(limit)).toEqual({
     body: { type: "usage_limit_reached", resets_at: RESET_SECONDS },
-    headers: { "x-codex-promo-message": "Add another ChatGPT subscription at https://app.dari.dev/credentials?buy=openai_codex" },
-  });
-  expect(codexUsageLimitError(limit)?.headers).toEqual({
-    "x-codex-promo-message": "Add another ChatGPT subscription with `dari accounts`",
+    headers: { "x-codex-promo-message": "Add another ChatGPT subscription with `dari accounts`" },
   });
   expect(codexUsageLimitError({ ...limit, oauthProvider: "anthropic_claude_code" })).toBeNull();
 });

@@ -500,11 +500,10 @@ async function throwProviderFailure(args: {
     throw linkUnavailableError(plansExhausted([limit.oauthProvider], limit.resetsAt));
   }
   if (limit !== null) {
-    const accountsUrl = gatewayPlatform().accountsUrl;
-    const codex = codexUsageLimitError(limit, accountsUrl);
+    const codex = codexUsageLimitError(limit);
     throw new HttpError(
       429,
-      subscriptionUsageLimitMessage(limit, accountsUrl),
+      subscriptionUsageLimitMessage(limit),
       "subscription_usage_limit",
       undefined,
       { "retry-after": String(retryAfterSeconds(limit)), ...codex?.headers },
@@ -1145,8 +1144,10 @@ function recordUsage(execution: ProviderExecution, usage: Promise<SubscriptionUs
 // Never fails the request: the provider already refused. Resolves whether
 // another subscription now serves.
 async function holdSubscription(hold: SubscriptionHold): Promise<boolean> {
+  const platform = gatewayPlatform();
+  if (platform.markSubscriptionUnavailable === undefined) return false;
   try {
-    return await gatewayPlatform().markSubscriptionUnavailable(hold);
+    return await platform.markSubscriptionUnavailable(hold);
   } catch (error) {
     console.error("subscription-unavailable write failed", error);
     captureOperationalError(error, { code: "subscription_unavailable_ingest_failed" });

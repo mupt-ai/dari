@@ -209,13 +209,6 @@ type agentRouterSubscriptionUpdateRequest struct {
 	ModelSources        map[string][]string `json:"model_sources"`
 }
 
-type agentCredential struct {
-	OAuthProvider string `json:"oauth_provider"`
-	// CloudRemoved marks a plan Dari stored before it stopped holding plans,
-	// which serves nothing.
-	CloudRemoved bool `json:"cloud_removed"`
-}
-
 // How long, and how often, a device-code approval is awaited when no one is
 // at the terminal to say it is done.
 var (
@@ -285,7 +278,7 @@ func ensureAgentRouter(
 		if !paidOnlyByPlans(router) {
 			return nil
 		}
-		plans, err := connectedAgentSubscriptions(ctx, client, setup.plans())
+		plans, err := connectedAgentSubscriptions(ctx, setup.plans())
 		if err != nil {
 			return err
 		}
@@ -394,7 +387,7 @@ func ensureAgentRouter(
 			}
 		}
 		if resolution.enabled {
-			if subscribed, err = connectedAgentSubscriptions(ctx, client, setup.subscriptions); err != nil {
+			if subscribed, err = connectedAgentSubscriptions(ctx, setup.subscriptions); err != nil {
 				return "", err
 			}
 		}
@@ -529,7 +522,7 @@ func reconfigureAgentRouter(ctx context.Context, client *api.Client, setup agent
 	if _, err := (accountsPage{client: client, providers: setup.subscriptions, hosted: true, onboarding: true}).run(ctx, stdin, stderr); err != nil && !errors.Is(err, errAgentChoiceCanceled) {
 		return err
 	}
-	subscribed, err := connectedAgentSubscriptions(ctx, client, setup.subscriptions)
+	subscribed, err := connectedAgentSubscriptions(ctx, setup.subscriptions)
 	if err != nil {
 		return err
 	}
@@ -636,21 +629,14 @@ func pickAgentModels(
 }
 
 // connectedAgentSubscriptions are the providers whose personal subscription
-// the user has connected.
-func connectedAgentSubscriptions(ctx context.Context, client *api.Client, providers []agentSubscriptionProvider) ([]agentSubscriptionProvider, error) {
-	var listed agentSubscriptionStatus
-	if err := client.Do(ctx, http.MethodGet, "/v1/organizations/current/credentials", nil, &listed); err != nil {
-		return nil, api.HumanError(err)
-	}
-	// A plan on this computer's gateway is connected too.
-	local, _, err := computerSubscriptions(ctx, io.Discard, false)
+// the user has connected on this computer's gateway, where plans live.
+func connectedAgentSubscriptions(ctx context.Context, providers []agentSubscriptionProvider) ([]agentSubscriptionProvider, error) {
+	plans, _, err := computerSubscriptions(ctx, io.Discard, false)
 	if err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(slices.Clone(providers), func(provider agentSubscriptionProvider) bool {
-		return !slices.ContainsFunc(listed.Credentials, func(credential agentCredential) bool {
-			return credential.OAuthProvider == provider.id && !credential.CloudRemoved
-		}) && !slices.ContainsFunc(local, func(plan subscriptionCredential) bool {
+		return !slices.ContainsFunc(plans, func(plan subscriptionCredential) bool {
 			return plan.OAuthProvider == provider.id
 		})
 	}), nil
@@ -711,7 +697,7 @@ func resolveAgentPersonalSubscription(
 ) (agentSubscriptionResolution, error) {
 	// Only the agent's own subscription decides without asking: a ChatGPT
 	// account connected for Codex does not set up Claude Code.
-	own, err := connectedAgentSubscriptions(ctx, client, providers[:1])
+	own, err := connectedAgentSubscriptions(ctx, providers[:1])
 	if err != nil {
 		return agentSubscriptionResolution{}, err
 	}
@@ -731,7 +717,7 @@ func resolveAgentPersonalSubscription(
 				return agentSubscriptionResolution{}, err
 			}
 			// Continuing with subscriptions the page already listed uses them.
-			connected, err := connectedAgentSubscriptions(ctx, client, providers)
+			connected, err := connectedAgentSubscriptions(ctx, providers)
 			if err != nil {
 				return agentSubscriptionResolution{}, err
 			}
@@ -756,7 +742,7 @@ func resolveAgentPersonalSubscription(
 	if !useSubscription {
 		return agentSubscriptionResolution{decided: true, preferenceChanged: true}, nil
 	}
-	if err := connectAgentPersonalSubscription(ctx, provider, client, stdin, stderr, ""); err != nil {
+	if err := connectOnComputer(ctx, provider, stdin, stderr); err != nil {
 		return agentSubscriptionResolution{}, err
 	}
 	return agentSubscriptionResolution{enabled: true, decided: true, preferenceChanged: true, connectedNow: true}, nil
@@ -772,14 +758,13 @@ func connectAgentPersonalSubscription(
 	stderr io.Writer,
 	credentialName string,
 ) error {
-	_, err := connectSubscription(ctx, provider, client, stdin, stderr, credentialName, "", provider.name+" subscription connected")
+	_, err := connectSubscription(ctx, provider, client, stdin, stderr, credentialName, provider.name+" subscription connected")
 	return err
 }
 
-// connectSubscription is connectAgentPersonalSubscription on a client that
-// may be a local gateway: movingFrom names the plan a move replaces (as the client's side knows it),
-// and done, when set, is the line printed once it is connected. It returns
-// the plan the sign-in connected.
+// connectSubscription is connectAgentPersonalSubscription where done, when
+// set, is the line printed once it is connected. It returns the plan the
+// sign-in connected.
 func connectSubscription(
 	ctx context.Context,
 	provider agentSubscriptionProvider,
@@ -787,7 +772,6 @@ func connectSubscription(
 	stdin io.Reader,
 	stderr io.Writer,
 	credentialName string,
-	movingFrom string,
 	done string,
 ) (subscriptionCredential, error) {
 	body := map[string]any{"provider": provider.id}
@@ -808,11 +792,6 @@ func connectSubscription(
 	}
 	if credentialName != "" {
 		body["credential_name"] = credentialName
-	}
-	// The plan being moved still holds the account until the move disconnects
-	// it; naming it keeps the sign-in from being refused as a second copy.
-	if movingFrom != "" {
-		body["moving_from"] = movingFrom
 	}
 	var started agentSubscriptionOAuthStart
 	if err := client.Do(

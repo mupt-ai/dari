@@ -42,7 +42,7 @@ describe("connecting", () => {
     const { store, credentials } = connected("one@example.com");
     store.markUnavailable(credentials[0]!.id, later(60), "usage_limit", now);
     expect(() => store.connect(tokens({ accessToken: "fresh" }), null, later(1))).toThrow(
-      "This Claude account is already connected on This Computer as ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN. Run `dari accounts subscription connect` again and choose Move, or disconnect it first.",
+      "This Claude account is already connected on This Computer as ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN. Disconnect it first.",
     );
     expect(store.list()).toHaveLength(1);
     expect(store.get(credentials[0]!.id)?.accessToken).toBe("access-0");
@@ -60,7 +60,7 @@ describe("connecting", () => {
       tokens({ provider: "openai_codex", accountId, accountEmail });
     const first = store.connect(codex("acct_1", "a@example.com"), null, now)!;
     expect(() => store.connect(codex("acct_1", "other@example.com"), null, later(1))).toThrow(
-      `This ChatGPT account is already connected on This Computer as ${first.name}. Run \`dari accounts subscription connect\` again and choose Move, or disconnect it first.`,
+      `This ChatGPT account is already connected on This Computer as ${first.name}. Disconnect it first.`,
     );
     // Another workspace under the same email is another account.
     expect(store.connect(codex("acct_2", "a@example.com"), null, later(2))!.name).toBe("OPENAI_CODEX_OAUTH_TOKEN_2");
@@ -69,7 +69,7 @@ describe("connecting", () => {
   test("reconnecting a plan to an account another plan already holds is refused; to a new account it is allowed", () => {
     const { store, credentials: [a, b] } = connected("a@example.com", "b@example.com");
     expect(() => store.connect(tokens({ accountEmail: "b@example.com" }), a!.name, later(1))).toThrow(
-      "This Claude account is already connected on This Computer as ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN_2. Run `dari accounts subscription connect` again and choose Move, or disconnect it first.",
+      "This Claude account is already connected on This Computer as ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN_2. Disconnect it first.",
     );
     expect(store.get(a!.id)?.accountEmail).toBe("a@example.com");
     const moved = store.connect(tokens({ accountEmail: "c@example.com" }), a!.name, later(2))!;
@@ -84,22 +84,6 @@ describe("connecting", () => {
     expect(() => store.connect(tokens({ accountEmail: "shared@example.com" }), null, later(2), "link-user")).toThrow(
       SubscriptionAccountConnectedError,
     );
-  });
-
-  test("an account the owner holds on Dari or on another computer is refused, naming where it lives", () => {
-    const store = new SubscriptionStore(new Database(":memory:"));
-    const dari = [{
-      provider: "anthropic_claude_code" as const,
-      accountId: null,
-      accountEmail: "one@example.com",
-      place: "dari" as const,
-      name: "ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN",
-    }];
-    expect(() => store.connect(tokens(), null, now, null, dari)).toThrow(
-      "This Claude account is already connected on Dari as ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN. Run `dari accounts subscription connect` again and choose Move, or disconnect it first.",
-    );
-    // A different account on Dari does not block.
-    expect(store.connect(tokens({ accountEmail: "two@example.com" }), null, now, null, dari)).not.toBeNull();
   });
 
   test("reconnect replaces the named subscription in place", () => {
@@ -239,11 +223,11 @@ test("plans marked private before private mode are cleared once, saying they wer
 test("pending sessions round-trip and expired ones are pruned on create", () => {
   const store = new SubscriptionStore(new Database(":memory:"));
   const old = store.createSession(
-    { provider: "openai_codex", flow: { device_auth_id: "d" }, credentialName: null, owner: null, movingFrom: null, expiresAt: later(1) },
+    { provider: "openai_codex", flow: { device_auth_id: "d" }, credentialName: null, owner: null, expiresAt: later(1) },
     now,
   );
   const fresh = store.createSession(
-    { provider: "anthropic_claude_code", flow: { state: "s" }, credentialName: "NAME", owner: "lu_1", movingFrom: "ON_DARI", expiresAt: later(20) },
+    { provider: "anthropic_claude_code", flow: { state: "s" }, credentialName: "NAME", owner: "lu_1", expiresAt: later(20) },
     later(5),
   );
   expect(store.getSession(old.token)).toBeNull();

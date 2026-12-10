@@ -285,7 +285,7 @@ func chooseTemplatePayments(
 			})]
 			// A failed or abandoned sign-in comes back here, saying why, so it
 			// can be tried again and quitting still puts payments back.
-			err := connectAgentPersonalSubscription(ctx, plan, client, stdin, stderr, "")
+			err := connectOnComputer(ctx, plan, stdin, stderr)
 			if errors.Is(err, errAgentQuit) {
 				return nil, keyContext, err
 			}
@@ -436,7 +436,7 @@ func applyAgentExperiment(
 		}
 	}
 	models = includeCurrentAgentModels(models, router)
-	connected, err := connectedAgentSubscriptions(ctx, client, setup.subscriptions)
+	connected, err := connectedAgentSubscriptions(ctx, setup.subscriptions)
 	if err != nil {
 		return "", err
 	}

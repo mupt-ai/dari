@@ -20,9 +20,7 @@ import {
   activeModelHolds,
   currentUsage,
   isHeld,
-  sameConnectedAccount,
   SubscriptionAccountConnectedError,
-  type ConnectedAccount,
   type SubscriptionCredential,
   type SubscriptionStore,
 } from "./store.js";
@@ -35,10 +33,6 @@ export type SubscriptionHttpDeps = {
   // Where Claude and ChatGPT are reached for usage and banked resets.
   baseUrls?: ProviderBaseUrls;
   now?: () => Date;
-  // The user's plans hosted Dari holds (on Dari and on other computers), read
-  // before a sign-in connects a new account. Set when this gateway is
-  // connected to hosted Dari.
-  hostedAccounts?: () => Promise<ConnectedAccount[]>;
 };
 
 const BASE = "/v1/organizations/current/credentials";
@@ -127,10 +121,7 @@ export async function handleSubscriptionRequest(
     if (error instanceof SubscriptionAccountConnectedError) {
       // Names the plan here that holds the account, for a caller that only
       // wanted the account connected.
-      return json(409, {
-        detail: error.message,
-        ...(error.existing === null ? {} : { connected: summary(deps.store, error.existing, now) }),
-      });
+      return json(409, { detail: error.message, connected: summary(deps.store, error.existing, now) });
     }
     if (error instanceof SubscriptionOAuthInputError) return json(400, { detail: error.message });
     if (error instanceof SubscriptionOAuthProviderError) return json(502, { detail: error.message });
@@ -162,11 +153,6 @@ async function startSession(deps: SubscriptionHttpDeps, body: Record<string, unk
   if (credentialName !== null && reconnecting?.provider !== provider) {
     throw new HttpError(404, `Unknown subscription credential ${JSON.stringify(credentialName)}.`);
   }
-  // `dari accounts subscription connect` names the hosted plan it moves here.
-  const movingFrom = body.moving_from ?? null;
-  if (movingFrom !== null && (typeof movingFrom !== "string" || !movingFrom.trim())) {
-    throw new HttpError(400, "moving_from must be a non-empty string.");
-  }
   // A ChatGPT plan signs in with the Codex CLI's sign-in, whose plans report
   // usage and bank limit resets, or with Sign in with ChatGPT, whose do not.
   const signIn = body.sign_in ?? "codex";
@@ -182,7 +168,6 @@ async function startSession(deps: SubscriptionHttpDeps, body: Record<string, unk
       flow: authorization.flow,
       credentialName,
       owner: null,
-      movingFrom,
       expiresAt: authorization.expiresAt,
     },
     now,
@@ -214,22 +199,7 @@ async function completeSession(deps: SubscriptionHttpDeps, body: Record<string, 
     now,
   });
   deps.store.deleteSession(token);
-  // Reconnecting a plan to the account it already holds needs no check, so it
-  // works even when hosted Dari cannot be read.
-  const target = session.credentialName === null ? null : deps.store.getByName(session.credentialName);
-  const reconnectsSameAccount = target !== null && sameConnectedAccount(target, tokens);
-  let elsewhere: ConnectedAccount[] = [];
-  if (deps.hostedAccounts !== undefined && !reconnectsSameAccount) {
-    try {
-      elsewhere = (await deps.hostedAccounts()).filter((account) =>
-        !(account.place === "dari" && account.name === session.movingFrom));
-    } catch (error) {
-      // The provider code is spent: keep the sign-in, checked against this
-      // gateway's own plans only, rather than make the user start over.
-      console.error("hosted account check failed", error instanceof Error ? error.message : String(error));
-    }
-  }
-  const stored = deps.store.connect(tokens, session.credentialName, now, null, elsewhere);
+  const stored = deps.store.connect(tokens, session.credentialName, now);
   if (stored === null) {
     throw new HttpError(404, `Unknown subscription credential ${JSON.stringify(session.credentialName)}.`);
   }

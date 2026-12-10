@@ -1,20 +1,12 @@
 import type { Database } from "bun:sqlite";
 
 import type { HostedConnection } from "./connected.js";
-import {
-  SUBSCRIPTION_PROVIDERS,
-  type ConnectedAccount,
-  type SubscriptionProvider,
-  type SubscriptionStore,
-} from "./subscriptions/index.js";
 
 // Hosted Dari's per-call limit, and a size that stays well under its body cap.
 const MAX_BATCH_ROWS = 16;
 const MAX_BATCH_BYTES = 8 * 1024 * 1024;
 // A row past this sheds its request and response bodies, as hosted ingest does.
 const MAX_ROW_BYTES = 4 * 1024 * 1024;
-// How often this computer's plans are checked against the accounts on Dari.
-const ACCOUNTS_CHECK_MS = 60 * 60_000;
 const RETRY_BASE_MS = 5_000;
 const RETRY_MAX_MS = 15 * 60_000;
 const DRAIN_INTERVAL_MS = 2_000;
@@ -25,13 +17,9 @@ type OutboxRow = { id: number; row_json: string; hosted_request_id: string | nul
  * What a gateway connected to hosted Dari tells it: the requests it served,
  * for Activity, `POST /v1/gateway/requests`. Rows wait in a SQLite outbox,
  * sent in batches with backoff until hosted takes them. Requests a private
- * plan served are never queued. This computer's plans themselves never leave
- * it; it only reads the accounts on Dari (`GET /v1/gateway/accounts`), to drop
- * a plan whose account was since connected there.
+ * plan served are never queued. This computer's plans never leave it.
  */
 export class HostedSync {
-  private accountsTimer: ReturnType<typeof setTimeout> | null = null;
-  private accountsFailures = 0;
   private drainTimer: ReturnType<typeof setInterval> | null = null;
   private draining: Promise<void> | null = null;
   private drainFailures = 0;
@@ -39,7 +27,6 @@ export class HostedSync {
 
   constructor(
     private readonly db: Database,
-    private readonly subscriptions: SubscriptionStore,
     private readonly hosted: HostedConnection,
     private readonly fetch: typeof globalThis.fetch,
     private readonly now: () => number = Date.now,
@@ -55,18 +42,15 @@ export class HostedSync {
     }
   }
 
-  /** Check the accounts on Dari and send waiting requests now, then keep at it. */
+  /** Send waiting requests now, then keep at it. */
   start(): void {
-    this.scheduleAccountsCheck(0);
     this.drainTimer = setInterval(() => void this.drain(), DRAIN_INTERVAL_MS);
     this.drainTimer.unref?.();
     void this.drain();
   }
 
   stop(): void {
-    if (this.accountsTimer !== null) clearTimeout(this.accountsTimer);
     if (this.drainTimer !== null) clearInterval(this.drainTimer);
-    this.accountsTimer = null;
     this.drainTimer = null;
   }
 
@@ -94,36 +78,6 @@ export class HostedSync {
   /** Drop rows queued before `cutoff` that hosted never took. */
   prune(cutoff: Date): void {
     this.db.run("DELETE FROM hosted_request_outbox WHERE queued_at < ?", [cutoff.getTime()]);
-  }
-
-  private scheduleAccountsCheck(delayMs: number): void {
-    this.accountsTimer = setTimeout(() => void this.checkAccounts(), delayMs);
-    this.accountsTimer.unref?.();
-  }
-
-  // A plan here whose account was connected on Dari after it was connected
-  // here: Dari's plan serves this computer too, so the copy here goes. Only
-  // the account id matches, never the email alone: one email can hold several
-  // ChatGPT workspaces or Claude organizations.
-  private async checkAccounts(): Promise<void> {
-    try {
-      const onDari = await readHostedAccounts(this.hosted, this.fetch);
-      this.accountsFailures = 0;
-      for (const plan of this.subscriptions.list()) {
-        if (plan.owner !== null || plan.accountId === null) continue;
-        const moved = onDari.some((account) => account.provider === plan.provider
-          && account.accountId === plan.accountId
-          && account.connectedAt !== undefined && account.connectedAt > plan.createdAt);
-        if (!moved) continue;
-        this.subscriptions.disconnect(plan.name);
-        console.error(`${plan.name} is now connected on Dari; removed it from this computer`);
-      }
-      this.scheduleAccountsCheck(ACCOUNTS_CHECK_MS);
-    } catch (error) {
-      this.accountsFailures += 1;
-      console.error("hosted accounts check failed", error instanceof Error ? error.message : String(error));
-      this.scheduleAccountsCheck(backoff(this.accountsFailures));
-    }
   }
 
   /** Send the queued request rows a batch at a time, unless hosted failed lately. */
@@ -197,54 +151,6 @@ export class HostedSync {
       signal: AbortSignal.timeout(60_000),
     });
   }
-}
-
-/**
- * The user's plans on hosted Dari, for the check before a sign-in connects an
- * account and for dropping a plan here that moved there: `GET
- * /v1/gateway/accounts` returns each one's provider, account identity, name,
- * and when it was connected, never a token. Other computers may hold the same
- * account, so only Dari's plans count.
- */
-export async function readHostedAccounts(
-  hosted: HostedConnection,
-  fetchImpl: typeof globalThis.fetch,
-): Promise<ConnectedAccount[]> {
-  const response = await fetchImpl(
-    // Hosted Dari before this release requires gateway_id; it leaves this
-    // gateway's own plans out.
-    `${hosted.url}/v1/gateway/accounts?gateway_id=${encodeURIComponent(hosted.gatewayId)}`,
-    {
-      headers: { authorization: `Bearer ${hosted.apiKey}` },
-      signal: AbortSignal.timeout(30_000),
-    },
-  );
-  if (!response.ok) throw new Error(`HTTP ${response.status}: ${(await response.text()).slice(0, 300)}`);
-  const body = await response.json() as { accounts?: unknown };
-  if (!Array.isArray(body.accounts)) throw new Error("hosted accounts response has no accounts list");
-  const accounts: ConnectedAccount[] = [];
-  for (const entry of body.accounts as Array<Record<string, unknown>>) {
-    // Hosted Dari before this release also listed other computers' plans.
-    if (entry.where !== "dari") continue;
-    // A provider this gateway does not know holds no account of a plan here.
-    if (!SUBSCRIPTION_PROVIDERS.includes(entry.provider as SubscriptionProvider)) continue;
-    let accountId: string | null = null;
-    if (typeof entry.account_id === "string") accountId = entry.account_id;
-    let accountEmail: string | null = null;
-    if (typeof entry.account_email === "string") accountEmail = entry.account_email;
-    let name: string | null = null;
-    if (typeof entry.name === "string") name = entry.name;
-    const connectedAt = typeof entry.connected_at === "string" ? new Date(entry.connected_at) : undefined;
-    accounts.push({
-      provider: entry.provider as SubscriptionProvider,
-      accountId,
-      accountEmail,
-      place: "dari",
-      name,
-      ...(connectedAt === undefined || Number.isNaN(connectedAt.getTime()) ? {} : { connectedAt }),
-    });
-  }
-  return accounts;
 }
 
 function backoff(failures: number): number {

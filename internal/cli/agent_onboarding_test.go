@@ -288,6 +288,8 @@ func TestResolveClaudePersonalSubscriptionUsesExistingConnection(t *testing.T) {
 		writeClaudeSubscriptionCredential(w)
 	}))
 	defer server.Close()
+	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
+	servePlansFrom(t, server.URL)
 
 	var stderr strings.Builder
 	resolution, err := resolveAgentPersonalSubscription(
@@ -320,11 +322,13 @@ func TestResolveClaudePersonalSubscriptionNeedsNoPlan(t *testing.T) {
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"credentials":         []any{map[string]any{"oauth_provider": "anthropic_claude_code"}},
+			"credentials":         []subscriptionCredential{planRow(claudeSubscription.id)},
 			"autorouting_allowed": false,
 		})
 	}))
 	defer server.Close()
+	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
+	servePlansFrom(t, server.URL)
 
 	var stderr strings.Builder
 	resolution, err := resolveAgentPersonalSubscription(
@@ -377,6 +381,8 @@ func TestResolveClaudePersonalSubscriptionDefaultsToConnect(t *testing.T) {
 		}
 	}))
 	defer server.Close()
+	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
+	servePlansFrom(t, server.URL)
 
 	originalOpenBrowser := openAgentBrowser
 	openAgentBrowser = func(string) bool { return false }
@@ -471,6 +477,8 @@ func TestResolveClaudePersonalSubscriptionDoesNotDefaultOnEOF(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"credentials": []any{}})
 	}))
 	defer server.Close()
+	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
+	servePlansFrom(t, server.URL)
 
 	resolution, err := resolveAgentPersonalSubscription(
 		context.Background(),
@@ -530,6 +538,8 @@ func TestResolveClaudePersonalSubscriptionAllowsOptOut(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"credentials": []any{}})
 	}))
 	defer server.Close()
+	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
+	servePlansFrom(t, server.URL)
 
 	resolution, err := resolveAgentPersonalSubscription(
 		context.Background(),
@@ -553,7 +563,8 @@ func TestResolveClaudePersonalSubscriptionAllowsOptOut(t *testing.T) {
 func TestEnsureClaudeAgentRouterCreatesSeparateRouter(t *testing.T) {
 	var created map[string]any
 	server := newAgentTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); got != "Bearer dari_test" {
+		// Hosted Dari's key, or this computer's gateway's for its plans.
+		if got := r.Header.Get("Authorization"); got != "Bearer dari_test" && got != "Bearer "+gatewayTestKey {
 			t.Errorf("Authorization = %q", got)
 		}
 		switch {
@@ -590,6 +601,7 @@ func TestEnsureClaudeAgentRouterCreatesSeparateRouter(t *testing.T) {
 	defer server.Close()
 
 	useTestAPIKey(t)
+	servePlansFrom(t, server.URL)
 	t.Setenv("DARI_API_URL", server.URL)
 	routerID, err := ensureAgentRouter(
 		context.Background(),
@@ -877,6 +889,7 @@ func TestEnsureClaudeAgentRouterRequiresSubscriptionAfterRename(t *testing.T) {
 	defer server.Close()
 
 	useTestAPIKey(t)
+	servePlansFrom(t, server.URL)
 	routerID, err := ensureAgentRouter(
 		context.Background(),
 		"claude",
@@ -932,6 +945,7 @@ func TestEnsureClaudeAgentRouterSkipsUpdateForCompliantRouter(t *testing.T) {
 	defer server.Close()
 
 	useTestAPIKey(t)
+	servePlansFrom(t, server.URL)
 	t.Setenv("DARI_API_URL", server.URL)
 	routerID, err := ensureAgentRouter(
 		context.Background(),
@@ -995,6 +1009,7 @@ func TestEnsureClaudeAgentRouterRecoversFromConcurrentCreate(t *testing.T) {
 	defer server.Close()
 
 	useTestAPIKey(t)
+	servePlansFrom(t, server.URL)
 	routerID, err := ensureAgentRouter(
 		context.Background(),
 		"claude",
@@ -1206,9 +1221,7 @@ func TestEnsureSharedAgentRouterUsesDefaultPreset(t *testing.T) {
 }
 
 func writeClaudeSubscriptionCredential(w http.ResponseWriter) {
-	_ = json.NewEncoder(w).Encode(map[string]any{"credentials": []map[string]any{{
-		"oauth_provider": "anthropic_claude_code",
-	}}})
+	_ = json.NewEncoder(w).Encode(map[string]any{"credentials": []subscriptionCredential{planRow(claudeSubscription.id)}})
 }
 
 func TestListAgentModelsIncludesGPT6ReasoningLevels(t *testing.T) {
@@ -1650,6 +1663,7 @@ func TestEnsureClaudeAgentRouterIgnoresMatchingDefaultRouter(t *testing.T) {
 	defer server.Close()
 
 	useTestAPIKey(t)
+	servePlansFrom(t, server.URL)
 	t.Setenv("DARI_API_URL", server.URL)
 	routerID, err := ensureAgentRouter(
 		context.Background(),
@@ -1702,7 +1716,7 @@ func TestMuseCodeRouterServesThePlan(t *testing.T) {
 				case r.Method == http.MethodGet && r.URL.Path == "/v1/organizations/current/credentials":
 					credentials := []any{}
 					if connected {
-						credentials = append(credentials, map[string]any{"oauth_provider": museSubscription.id})
+						credentials = append(credentials, planRow(museSubscription.id))
 					}
 					_ = json.NewEncoder(w).Encode(map[string]any{"credentials": credentials})
 				case r.Method == http.MethodPost && r.URL.Path == "/v1/organizations/current/credentials/oauth/sessions":
@@ -1738,6 +1752,7 @@ func TestMuseCodeRouterServesThePlan(t *testing.T) {
 			defer server.Close()
 
 			useTestAPIKey(t)
+			servePlansFrom(t, server.URL)
 			t.Setenv("DARI_API_URL", server.URL)
 			original := openAgentBrowser
 			openAgentBrowser = func(string) bool { return false }
@@ -1805,11 +1820,11 @@ func TestClaudeCodeRouterServesChatGPTAlongsideClaudeCode(t *testing.T) {
 
 func TestChatGPTForCodexDoesNotSetUpClaudeCode(t *testing.T) {
 	server := newAgentTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"credentials": []map[string]any{
-			{"oauth_provider": codexSubscription.id, "credential_scope": "user"},
-		}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"credentials": []subscriptionCredential{planRow(codexSubscription.id)}})
 	}))
 	defer server.Close()
+	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
+	servePlansFrom(t, server.URL)
 
 	for _, optedOut := range []bool{false, true} {
 		var stderr strings.Builder

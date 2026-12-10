@@ -70,7 +70,7 @@ export function withDevicePlans(
     // The one plan has no other to move to: a limit only holds it.
     async markSubscriptionUnavailable(hold) {
       if (devicePlanOf(hold.linkGrantId) === null || hold.credentialId === undefined) {
-        return await platform.markSubscriptionUnavailable(hold);
+        return await platform.markSubscriptionUnavailable?.(hold) ?? false;
       }
       if (hold.limit.model !== undefined) {
         return deps.subscriptions.holdModel(hold.credentialId, hold.limit.model, hold.limit.resetsAt, hold.limit.reason);

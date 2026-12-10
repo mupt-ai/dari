@@ -127,7 +127,6 @@ export function selfHostedLink(deps: LinkDeps): LinkPlatform {
         flow: authorization.flow,
         credentialName: null,
         owner: subject ?? newSubject(),
-        movingFrom: null,
         expiresAt: authorization.expiresAt,
       });
       return { session: session.token, authorizationUrl: authorization.authorizationUrl, userCode: authorization.userCode };

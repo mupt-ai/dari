@@ -27,9 +27,8 @@ import type {
  */
 export type GatewayPlatform = {
   /**
-   * Optional. The web page where users manage their subscriptions; usage-limit
-   * errors link to it, with `?buy=<provider>` to add another plan. Without
-   * one they point at `dari accounts`.
+   * Optional. The web page where users manage their API keys; a rejected key's
+   * error links to it. Without one it points at `dari accounts`.
    */
   accountsUrl?: string;
   /**
@@ -59,13 +58,14 @@ export type GatewayPlatform = {
   /** Pin a session to a pair, replacing any earlier pin. */
   writeSessionPin(write: SessionPinKey & SessionPin): Promise<void>;
   /**
-   * Hold an exhausted personal subscription until it resets. Resolves whether
-   * another connected subscription for the same provider can serve a retry.
-   * A limit naming a `model` holds only that model on the subscription, which
-   * keeps serving the router's other models; it resolves whether the hold
-   * landed, since those models then serve a retry.
+   * Optional: a platform that serves personal subscriptions. Hold an
+   * exhausted one until it resets. Resolves whether another connected
+   * subscription for the same provider can serve a retry. A limit naming a
+   * `model` holds only that model on the subscription, which keeps serving
+   * the router's other models; it resolves whether the hold landed, since
+   * those models then serve a retry.
    */
-  markSubscriptionUnavailable(hold: SubscriptionHold): Promise<boolean>;
+  markSubscriptionUnavailable?(hold: SubscriptionHold): Promise<boolean>;
   /**
    * Optional. Record how much of a personal subscription's quota a successful
    * response reports used, so the platform can move new conversations to

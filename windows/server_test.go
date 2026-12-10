@@ -249,7 +249,7 @@ func TestPlanCommands(t *testing.T) {
 		t.Fatalf("open again: %v", *opened)
 	}
 	call(t, srv, web, "POST", "/api/plans/disconnect", `{"name":"OPENAI_CODEX_OAUTH_TOKEN"}`)
-	if !cli.ran("accounts subscription disconnect OPENAI_CODEX_OAUTH_TOKEN --on local") {
+	if !cli.ran("accounts subscription disconnect OPENAI_CODEX_OAUTH_TOKEN") {
 		t.Fatalf("disconnect: %v", cli.calls)
 	}
 }

@@ -280,12 +280,6 @@ type subscriptionCredential struct {
 	SubscriptionActive bool                    `json:"subscription_active"`
 	// Usage is how much of its quota the plan last reported used.
 	Usage *subscriptionUsage `json:"usage"`
-	// CloudRemoved marks a plan Dari stored before it stopped holding plans: it serves
-	// nothing and is deleted soon.
-	CloudRemoved bool `json:"cloud_removed"`
-	// place is where the plan lives when the page shows plans from both
-	// hosted Dari and this computer; empty for a listing from one API.
-	place subscriptionPlace
 }
 
 // subscriptionUsage is the tightest window's share used and reset, and every
@@ -350,58 +344,49 @@ type subscriptionUsageWindow struct {
 	ResetsAt    string  `json:"resets_at"`
 }
 
-func newSubscriptionCredentialsCmd(gf *globalFlags) *cobra.Command {
+func newSubscriptionCredentialsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "subscription",
 		Short: "Manage your personal ChatGPT, Claude Code, Grok, Muse Code, OpenCode Go, and Vercel Token Pass subscriptions",
-		Long: "Connect one or more personal subscriptions per provider. A model tries its maker's plan " +
+		Long: "Plans live on this computer's gateway, or on the gateway DARI_GATEWAY_URL names; Dari holds none. " +
+			"Connect one or more personal subscriptions per provider. A model tries its maker's plan " +
 			"first, then the user's other plans that serve it. Of each kind, routing uses the active one " +
 			"until it reaches its usage limit, then holds it until its reset and switches to the next " +
 			"one in connection order.",
 	}
 	cmd.AddCommand(
-		newSubscriptionListCmd(gf),
-		newSubscriptionConnectCmd(gf),
-		newPlacedSubscriptionCmd(gf, "mark-available", "Clear a subscription's usage-limit holds, its own and its models', so routers can use it again",
+		newSubscriptionListCmd(),
+		newSubscriptionConnectCmd(),
+		newSubscriptionCmd("mark-available", "Clear a subscription's usage-limit holds, its own and its models', so routers can use it again",
 			http.MethodPost, func(name string) string { return url.PathEscape(name) + "/mark-available" }, nil),
-		newPlacedSubscriptionCmd(gf, "disconnect", "Disconnect a subscription, on Cloud or Local",
+		newSubscriptionCmd("disconnect", "Disconnect a subscription",
 			http.MethodDelete, func(name string) string { return url.PathEscape(name) + "?scope=user" }, nil),
-		newSubscriptionResetsCmd(gf),
-		newSubscriptionUseResetCmd(gf),
-		newSubscriptionRenameCmd(gf),
+		newSubscriptionResetsCmd(),
+		newSubscriptionUseResetCmd(),
+		newSubscriptionRenameCmd(),
 	)
 	return cmd
 }
 
-func newSubscriptionListCmd(gf *globalFlags) *cobra.Command {
+func newSubscriptionListCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
-		Short: "List your subscriptions in connection order, with where each lives, which is active, and which are held",
+		Short: "List your subscriptions in connection order, with which is active and which are held",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			selfHosted, err := selfHostedGateway()
+			client, err := planClient(cmd.Context(), nil, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
-			var placed []placedSubscription
-			if selfHosted {
-				subscriptions, err := listSubscriptionCredentials(cmd, gf)
-				if err != nil {
-					return err
-				}
-				for _, subscription := range subscriptions {
-					placed = append(placed, placedSubscription{subscription, "", "Gateway"})
-				}
-			} else if placed, err = listPlacedSubscriptions(cmd.Context(), gf, cmd.ErrOrStderr(), true); err != nil {
+			subscriptions, err := listSubscriptions(cmd.Context(), client)
+			if err != nil {
 				return err
 			}
-			rows := make([]map[string]any, 0, len(placed))
-			for _, p := range placed {
-				subscription := p.subscriptionCredential
+			rows := make([]map[string]any, 0, len(subscriptions))
+			for _, subscription := range subscriptions {
 				rows = append(rows, map[string]any{
 					"name":               subscription.Name,
 					"provider":           subscriptionAlias(subscription.OAuthProvider),
-					"where":              p.where,
 					"label":              subscription.Label,
 					"account_email":      subscription.SafeMetadata["account_email"],
 					"plan":               subscription.SafeMetadata["plan"],
@@ -422,14 +407,14 @@ func newSubscriptionListCmd(gf *globalFlags) *cobra.Command {
 	}
 }
 
-func newSubscriptionConnectCmd(gf *globalFlags) *cobra.Command {
-	var reconnect, on, signIn, session, code string
+func newSubscriptionConnectCmd() *cobra.Command {
+	var reconnect, signIn, session, code string
 	var start bool
 	cmd := &cobra.Command{
 		Use:   "connect <codex|claude-code|grok|muse-code|opencode-go|vercel-token-pass>",
 		Short: "Connect another subscription, or reconnect one with --reconnect",
-		Long: "Connects a subscription on this computer (Local, Activity synced to Dari): Dari holds no\n" +
-			"subscription plans. A plan Dari stored before is first offered to move here.\n" +
+		Long: "Connects a subscription on this computer's gateway (Activity synced to Dari while signed in), or on the\n" +
+			"gateway DARI_GATEWAY_URL names. Dari holds no subscription plans.\n" +
 			"A ChatGPT plan signs in with the Codex CLI's sign-in (the default), which shows usage limits and banked resets,\n" +
 			"or with Sign in with ChatGPT, which shows neither. Choose with --sign-in.\n" +
 			"To keep this computer's requests out of Activity, run `dari private on`.\n" +
@@ -451,41 +436,22 @@ func newSubscriptionConnectCmd(gf *globalFlags) *cobra.Command {
 				if reconnect != "" || (start && session != "") || (code != "" && session == "") {
 					return errors.New("use --start alone, then --session (with --code for what the sign-in page gave)")
 				}
-				return connectInSteps(ctx, gf, cmd, provider, session, strings.TrimSpace(code))
+				return connectInSteps(ctx, cmd, provider, session, strings.TrimSpace(code))
 			}
-			viaGateway, err := routesThroughGateway()
+			client, err := planClient(ctx, cmd.InOrStdin(), cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
-			if !viaGateway && reconnect == "" {
-				place, err := chooseSubscriptionPlace(provider, on)
-				if err != nil {
+			name := ""
+			if reconnect != "" {
+				if name, err = resolveSubscriptionName(ctx, client, reconnect); err != nil {
 					return err
 				}
-				return connectOrMove(ctx, gf, provider, place, cmd.InOrStdin(), cmd.ErrOrStderr())
 			}
-			if !viaGateway {
-				// A plan reconnects where it lives; --on picks between Dari
-				// and this computer when the name is in both.
-				client, name, err := placedSubscriptionClient(cmd, gf, reconnect, on, true)
-				if err != nil {
-					return err
-				}
-				return connectAgentPersonalSubscription(ctx, provider, client, cmd.InOrStdin(), cmd.ErrOrStderr(), name)
-			}
-			if on != "" {
-				return errNoPlaces
-			}
-			client, err := subscriptionClient(ctx, gf, cmd.ErrOrStderr())
-			if err != nil {
-				return err
-			}
-			return connectAgentPersonalSubscription(ctx, provider, client,
-				cmd.InOrStdin(), cmd.ErrOrStderr(), strings.ToUpper(strings.TrimSpace(reconnect)))
+			return connectAgentPersonalSubscription(ctx, provider, client, cmd.InOrStdin(), cmd.ErrOrStderr(), name)
 		},
 	}
-	cmd.Flags().StringVar(&reconnect, "reconnect", "", "credential name of the subscription to reconnect (see `subscription list`)")
-	cmd.Flags().StringVar(&on, "on", "", "where the plan lives: local (this computer, Activity synced to Dari), the only place now")
+	cmd.Flags().StringVar(&reconnect, "reconnect", "", "the subscription to reconnect, by name or provider alias (see `subscription list`)")
 	cmd.Flags().BoolVar(&start, "start", false, "start the sign-in and print it as JSON, without waiting or reading a terminal")
 	cmd.Flags().StringVar(&session, "session", "", "the session_token --start printed: ask whether that sign-in has finished")
 	cmd.Flags().StringVar(&code, "code", "", "with --session: the authorization code or key the sign-in page gave")
@@ -496,17 +462,8 @@ func newSubscriptionConnectCmd(gf *globalFlags) *cobra.Command {
 // connectInSteps signs a plan in on this computer (or the DARI_GATEWAY_URL gateway)
 // without reading a terminal, for Dari for Mac and scripts: one run starts the
 // sign-in and prints it, later runs with its session ask whether it finished.
-func connectInSteps(ctx context.Context, gf *globalFlags, cmd *cobra.Command, provider agentSubscriptionProvider, session, code string) error {
-	selfHosted, err := selfHostedGateway()
-	if err != nil {
-		return err
-	}
-	var client *api.Client
-	if selfHosted {
-		client, err = subscriptionClient(ctx, gf, cmd.ErrOrStderr())
-	} else {
-		client, err = computerClient(ctx, nil, cmd.ErrOrStderr())
-	}
+func connectInSteps(ctx context.Context, cmd *cobra.Command, provider agentSubscriptionProvider, session, code string) error {
+	client, err := planClient(ctx, nil, cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}
@@ -563,8 +520,8 @@ func connectInSteps(ctx context.Context, gf *globalFlags, cmd *cobra.Command, pr
 	})
 }
 
-func newSubscriptionRenameCmd(gf *globalFlags) *cobra.Command {
-	cmd := newPlacedSubscriptionCmd(gf, "rename", "Give a subscription your own name; an empty label clears it",
+func newSubscriptionRenameCmd() *cobra.Command {
+	cmd := newSubscriptionCmd("rename", "Give a subscription your own name; an empty label clears it",
 		http.MethodPut, func(name string) string { return url.PathEscape(name) + "/label" },
 		func(args []string) any { return map[string]string{"label": strings.TrimSpace(args[1])} })
 	cmd.Use = "rename <claude-code|codex|NAME> <label>"
@@ -572,11 +529,9 @@ func newSubscriptionRenameCmd(gf *globalFlags) *cobra.Command {
 	return cmd
 }
 
-// newPlacedSubscriptionCmd acts on one plan where it lives: on hosted Dari, on
-// this computer's gateway, or on the DARI_GATEWAY_URL gateway.
-func newPlacedSubscriptionCmd(gf *globalFlags, use, short, method string, path func(name string) string, body func(args []string) any) *cobra.Command {
-	var on string
-	cmd := &cobra.Command{
+// newSubscriptionCmd acts on one plan on the gateway that holds it.
+func newSubscriptionCmd(use, short, method string, path func(name string) string, body func(args []string) any) *cobra.Command {
+	return &cobra.Command{
 		Use:   use + " <claude-code|codex|NAME>",
 		Short: short,
 		Args:  cobra.ExactArgs(1),
@@ -585,8 +540,7 @@ func newPlacedSubscriptionCmd(gf *globalFlags, use, short, method string, path f
 			if body != nil {
 				payload = body(args)
 			}
-			// Dari's cloud holds no plans: one it stored can only be disconnected.
-			client, name, err := placedSubscriptionClient(cmd, gf, args[0], on, method != http.MethodDelete)
+			client, name, err := subscriptionTarget(cmd, args[0])
 			if err != nil {
 				return err
 			}
@@ -597,60 +551,27 @@ func newPlacedSubscriptionCmd(gf *globalFlags, use, short, method string, path f
 			return printJSON(resp)
 		},
 	}
-	cmd.Flags().StringVar(&on, "on", "", "cloud or local, when the name is connected in both")
-	return cmd
 }
 
-// placedSubscriptionClient finds the plan an argument names wherever it
-// lives, and the API that manages it there. With localOnly, a plan on Dari's
-// cloud, which holds no plans now and only lists the ones it stored, is
-// refused.
-func placedSubscriptionClient(cmd *cobra.Command, gf *globalFlags, arg, on string, localOnly bool) (*api.Client, string, error) {
-	selfHosted, err := selfHostedGateway()
+// subscriptionTarget is the gateway that holds the user's plans and the
+// credential name of the one arg names there.
+func subscriptionTarget(cmd *cobra.Command, arg string) (*api.Client, string, error) {
+	client, err := planClient(cmd.Context(), nil, cmd.ErrOrStderr())
 	if err != nil {
 		return nil, "", err
 	}
-	if selfHosted {
-		name, err := resolveSubscriptionName(cmd, gf, arg)
-		if err != nil {
-			return nil, "", err
-		}
-		client, err := subscriptionClient(cmd.Context(), gf, cmd.ErrOrStderr())
-		return client, name, err
-	}
-	// Named as on this computer, a plan is found here alone, with no Dari
-	// sign-in: a computer paired with Dari for Mac has none.
-	if place, err := parseSubscriptionPlace(on); on != "" && err == nil && place == placeComputer {
-		local, client, err := readComputerPlans(cmd.Context(), cmd.ErrOrStderr())
-		if err != nil {
-			return nil, "", err
-		}
-		found, err := findPlacedSubscription(local, arg, on)
-		return client, found.Name, err
-	}
-	all, err := listPlacedSubscriptions(cmd.Context(), gf, cmd.ErrOrStderr(), false)
-	if err != nil {
-		return nil, "", err
-	}
-	found, err := findPlacedSubscription(all, arg, on)
-	if err != nil {
-		return nil, "", err
-	}
-	if localOnly && found.place == placeDari {
-		return nil, "", fmt.Errorf("%s is on Dari's cloud, which no longer holds subscription plans; disconnect it, and connect it on this computer with --on local", found.Name)
-	}
-	client, err := placedClient(cmd.Context(), gf, found, cmd.ErrOrStderr())
-	return client, found.Name, err
+	name, err := resolveSubscriptionName(cmd.Context(), client, arg)
+	return client, name, err
 }
 
 // resolveSubscriptionName maps a provider alias to its only connected
 // subscription; with several connected, the caller must name one.
-func resolveSubscriptionName(cmd *cobra.Command, gf *globalFlags, arg string) (string, error) {
+func resolveSubscriptionName(ctx context.Context, client *api.Client, arg string) (string, error) {
 	provider, ok := subscriptionProviders[strings.ToLower(strings.TrimSpace(arg))]
 	if !ok {
 		return strings.ToUpper(strings.TrimSpace(arg)), nil
 	}
-	subscriptions, err := listSubscriptionCredentials(cmd, gf)
+	subscriptions, err := listSubscriptions(ctx, client)
 	if err != nil {
 		return "", err
 	}
@@ -668,17 +589,6 @@ func resolveSubscriptionName(cmd *cobra.Command, gf *globalFlags, arg string) (s
 	}
 	return "", fmt.Errorf("%d %s subscriptions are connected; pass one of: %s",
 		len(names), provider.name, strings.Join(names, ", "))
-}
-
-func listSubscriptionCredentials(cmd *cobra.Command, gf *globalFlags) ([]subscriptionCredential, error) {
-	var resp struct {
-		Credentials []subscriptionCredential `json:"credentials"`
-	}
-	// As the Accounts page does: usage that is read only on request is read again when stale.
-	if err := subscriptionRequest(cmd, gf, http.MethodGet, "/v1/organizations/current/credentials?refresh_usage=true", nil, &resp); err != nil {
-		return nil, err
-	}
-	return personalSubscriptions(resp.Credentials), nil
 }
 
 // personalSubscriptions keeps the user's subscriptions, in connection order
@@ -772,14 +682,13 @@ func resolveCredentialValue(name string, explicit *string, useStdin bool) (strin
 	}
 }
 
-func newSubscriptionResetsCmd(gf *globalFlags) *cobra.Command {
-	var on string
-	cmd := &cobra.Command{
+func newSubscriptionResetsCmd() *cobra.Command {
+	return &cobra.Command{
 		Use:   "resets <claude-code|codex|NAME>",
 		Short: "List a ChatGPT or Claude Code subscription's banked limit resets, the soonest to expire first",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			client, name, err := placedSubscriptionClient(cmd, gf, args[0], on, true)
+			client, name, err := subscriptionTarget(cmd, args[0])
 			if err != nil {
 				return err
 			}
@@ -790,13 +699,10 @@ func newSubscriptionResetsCmd(gf *globalFlags) *cobra.Command {
 			return printJSON(resp)
 		},
 	}
-	cmd.Flags().StringVar(&on, "on", "", "cloud or local, when the name is connected in both")
-	return cmd
 }
 
-func newSubscriptionUseResetCmd(gf *globalFlags) *cobra.Command {
-	var on string
-	cmd := &cobra.Command{
+func newSubscriptionUseResetCmd() *cobra.Command {
+	return &cobra.Command{
 		Use:   "use-reset <codex|claude-code|NAME> [RESET_ID]",
 		Short: "Spend one banked limit reset now; without RESET_ID, the usable one that expires first",
 		Long: "Spend one banked limit reset now, clearing the subscription's usage limits. " +
@@ -804,7 +710,7 @@ func newSubscriptionUseResetCmd(gf *globalFlags) *cobra.Command {
 			"usually kept (for example \"nothing_to_reset\" when the plan is not at a limit).",
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			client, name, err := placedSubscriptionClient(cmd, gf, args[0], on, true)
+			client, name, err := subscriptionTarget(cmd, args[0])
 			if err != nil {
 				return err
 			}
@@ -829,6 +735,4 @@ func newSubscriptionUseResetCmd(gf *globalFlags) *cobra.Command {
 			return printJSON(map[string]string{"result": result})
 		},
 	}
-	cmd.Flags().StringVar(&on, "on", "", "cloud or local, when the name is connected in both")
-	return cmd
 }

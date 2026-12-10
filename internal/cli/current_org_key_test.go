@@ -17,14 +17,7 @@ func TestCurrentOrgCommandsUseAPIKeyRoutes(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
 		case "GET /v1/organizations/current/credentials":
-			_ = json.NewEncoder(w).Encode(map[string]any{"credentials": []any{map[string]any{
-				"name": "OPENAI_CODEX_OAUTH_TOKEN", "credential_scope": "user", "oauth_provider": "openai_codex",
-			}}})
-		case "DELETE /v1/organizations/current/credentials/OPENAI_CODEX_OAUTH_TOKEN":
-			if r.URL.RawQuery != "scope=user" {
-				t.Fatalf("subscription disconnect query = %q", r.URL.RawQuery)
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"name": "OPENAI_CODEX_OAUTH_TOKEN"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"credentials": []any{agentKeyCredential("cred_openai", "openai", "")}})
 		case "GET /v1/organizations/current/members":
 			_ = json.NewEncoder(w).Encode(map[string]any{"members": []any{}})
 		case "POST /v1/organizations/current/invitations":
@@ -38,7 +31,6 @@ func TestCurrentOrgCommandsUseAPIKeyRoutes(t *testing.T) {
 
 	commands := [][]string{
 		{"--api-url", srv.URL, "accounts", "list"},
-		{"--api-url", srv.URL, "accounts", "subscription", "disconnect", "codex"},
 		{"--api-url", srv.URL, "org", "members"},
 		{"--api-url", srv.URL, "org", "invite", "new@example.test", "--role", "member"},
 	}
@@ -52,7 +44,6 @@ func TestCurrentOrgCommandsUseAPIKeyRoutes(t *testing.T) {
 
 	for _, want := range []string{
 		"GET /v1/organizations/current/credentials",
-		"DELETE /v1/organizations/current/credentials/OPENAI_CODEX_OAUTH_TOKEN",
 		"GET /v1/organizations/current/members",
 		"POST /v1/organizations/current/invitations",
 	} {

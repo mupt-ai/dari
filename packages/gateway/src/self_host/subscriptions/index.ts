@@ -56,7 +56,6 @@ export {
   planAccount,
   sameConnectedAccount,
   type AccountRef,
-  type ConnectedAccount,
   type PendingOAuthSession,
   type SubscriptionCredential,
   type SubscriptionModelHold,

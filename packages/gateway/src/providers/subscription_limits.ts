@@ -190,9 +190,6 @@ const SUBSCRIPTION_LABEL: Record<SubscriptionOAuthProvider, string> = {
   vercel_token_pass: "Vercel Token Pass",
 };
 
-// Providers whose plan page the accounts page links to for buying another.
-const BUYABLE_SUBSCRIPTIONS = new Set<SubscriptionOAuthProvider>(["anthropic_claude_code", "openai_codex"]);
-
 export function subscriptionOAuthProviderFor(
   provider: string,
   keySource: ProviderKeySource,
@@ -451,24 +448,12 @@ export function subscriptionUsageLimitFromFailure(
 }
 
 /**
- * The error for a plan out of quota with nothing to switch to. With the
- * platform's accounts page it links there; without one (a self-hosted
- * gateway) it points at `dari accounts`, which manages either.
+ * The error for a plan out of quota with nothing to switch to. Plans live on
+ * the user's computer, so it points at `dari accounts`.
  */
-export function subscriptionUsageLimitMessage(
-  limit: SubscriptionUsageLimit,
-  accountsUrl?: string,
-  now = new Date(),
-): string {
+export function subscriptionUsageLimitMessage(limit: SubscriptionUsageLimit, now = new Date()): string {
   const reached = `${usageLimitReached(limit)} It resets ${resetsIn(limit.resetsAt, now)}.`;
-  if (accountsUrl === undefined) {
-    return `${reached} To keep going, add another or mark this one available early with \`dari accounts\`.`;
-  }
-  if (BUYABLE_SUBSCRIPTIONS.has(limit.oauthProvider)) {
-    return `${reached} To keep going, add another at ${accountsUrl}?buy=${limit.oauthProvider}`
-      + ` or mark this one available early at ${accountsUrl}.`;
-  }
-  return `${reached} To keep going, mark it available early at ${accountsUrl}.`;
+  return `${reached} To keep going, add another or mark this one available early with \`dari accounts\`.`;
 }
 
 function usageLimitReached(limit: SubscriptionUsageLimit): string {
@@ -494,15 +479,13 @@ function resetsIn(resetsAt: Date, now: Date): string {
  * message. Codex renders "You've hit your usage limit. <promo>, or try again
  * at <reset>."
  */
-export function codexUsageLimitError(limit: SubscriptionUsageLimit, accountsUrl?: string): {
+export function codexUsageLimitError(limit: SubscriptionUsageLimit): {
   body: Record<string, unknown>;
   headers: Record<string, string>;
 } | null {
   // Codex would show a per-model limit as the whole plan's.
   if (limit.oauthProvider !== "openai_codex" || limit.model !== undefined) return null;
-  const promo = accountsUrl === undefined
-    ? "Add another ChatGPT subscription with `dari accounts`"
-    : `Add another ChatGPT subscription at ${accountsUrl}?buy=openai_codex`;
+  const promo = "Add another ChatGPT subscription with `dari accounts`";
   return {
     body: { type: "usage_limit_reached", resets_at: Math.ceil(limit.resetsAt.getTime() / 1000) },
     headers: { "x-codex-promo-message": promo },

@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 
 import { handleSubscriptionRequest } from "./http.js";
-import { SubscriptionStore, type ConnectedAccount } from "./store.js";
+import { SubscriptionStore } from "./store.js";
 import { codexAccessToken, fakeFetch, jsonResponse, jwt, tokens, type RecordedCall } from "./test_support.js";
 
 const BASE = "http://gateway.test/v1/organizations/current/credentials";
@@ -26,10 +26,7 @@ const CLI_CREDENTIAL_FIELDS = [
   "usage",
 ];
 
-function gateway(
-  responses: Array<() => Response> = [],
-  hostedAccounts?: () => Promise<ConnectedAccount[]>,
-) {
+function gateway(responses: Array<() => Response> = []) {
   const store = new SubscriptionStore(new Database(":memory:"));
   const fetch = fakeFetch(responses);
   const call = async (method: string, path: string, body?: unknown) => {
@@ -38,7 +35,7 @@ function gateway(
         method,
         ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }),
       }),
-      { store, fetch, now: () => now, ...(hostedAccounts === undefined ? {} : { hostedAccounts }) },
+      { store, fetch, now: () => now },
     );
     return response === null ? null : { status: response.status, body: (await response.json()) as any };
   };
@@ -179,66 +176,6 @@ describe("connecting", () => {
       status: 400,
       body: { detail: "sign_in must be chatgpt or codex." },
     });
-  });
-
-  test("a sign-in whose account hosted Dari already holds is refused with a 409 that says where it lives", async () => {
-    const hosted: ConnectedAccount = {
-      provider: "anthropic_claude_code",
-      accountId: null,
-      accountEmail: "me@example.com",
-      place: "dari",
-      name: "ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN",
-    };
-    const g = gateway([claudeToken("me@example.com")], async () => [hosted]);
-    const refused = await connectClaude(g);
-    expect(refused).toEqual({
-      status: 409,
-      body: {
-        detail: "This Claude account is already connected on Dari as ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN. Run `dari accounts subscription connect` again and choose Move, or disconnect it first.",
-      },
-    });
-    expect(g.store.list()).toHaveLength(0);
-  });
-
-  test("moving a hosted plan here signs its account in, though hosted Dari still holds it", async () => {
-    const onDari = (name: string): ConnectedAccount => ({
-      provider: "anthropic_claude_code",
-      accountId: null,
-      accountEmail: "me@example.com",
-      place: "dari",
-      name,
-    });
-    const move = async (movingFrom: string) => {
-      const g = gateway([claudeToken("me@example.com")], async () => [onDari("ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN_2")]);
-      const started = await g.call("POST", "/oauth/sessions", { provider: "anthropic_claude_code", moving_from: movingFrom });
-      const state = new URL(started!.body.authorization_url).searchParams.get("state");
-      return g.call("POST", "/oauth/sessions/complete", {
-        session_token: started!.body.session_token,
-        authorization_response: `pasted-code#${state}`,
-      });
-    };
-    expect((await move("ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN_2"))!.status).toBe(200);
-    // Moving another plan does not excuse a second copy of this one.
-    expect((await move("ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN"))!.status).toBe(409);
-  });
-
-  test("reconnecting a plan to the account it holds does not read hosted Dari", async () => {
-    let read = 0;
-    const g = gateway([claudeToken("me@example.com")], async () => {
-      read += 1;
-      throw new Error("hosted Dari is down");
-    });
-    g.store.connect(tokens({ accountEmail: "me@example.com" }), null, now);
-    expect((await connectClaude(g, "ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN"))!.status).toBe(200);
-    expect(read).toBe(0);
-  });
-
-  test("a sign-in still connects while hosted Dari cannot be read", async () => {
-    const g = gateway([claudeToken("me@example.com")], async () => {
-      throw new Error("hosted Dari is down");
-    });
-    expect((await connectClaude(g))!.status).toBe(200);
-    expect(g.store.list().map((c) => c.accountEmail)).toEqual(["me@example.com"]);
   });
 
   test("reconnect targets the named subscription", async () => {

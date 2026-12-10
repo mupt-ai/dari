@@ -17,7 +17,7 @@ import { LinkCredentialVault, type CredentialStore } from "./credential_store.js
 import { DeviceRelay } from "./device_relay.js";
 import { deviceKeys, withDevicePlans } from "./device_plan.js";
 import { connectedHandler, createConnectedPlatform, hostedConnectionFromEnv, hostedRouters, type HostedConnection } from "./connected.js";
-import { HostedSync, readHostedAccounts } from "./hosted_sync.js";
+import { HostedSync } from "./hosted_sync.js";
 import { createSelfHostedPlatform } from "./platform.js";
 import { checkProviderKey } from "../providers/key_check.js";
 import { CANONICAL_MODELS } from "../models/canonical.js";
@@ -169,7 +169,7 @@ export async function startSelfHostedGateway(
 
   const providerApiKey = async (provider: string) => (await piModels.getAuth(provider))?.auth.apiKey;
   const autoRoutingKey = hosted?.apiKey ?? env.DARI_AUTO_ROUTING_API_KEY?.trim();
-  const sync = hosted === null ? null : new HostedSync(db, subscriptions, hosted, fetch);
+  const sync = hosted === null ? null : new HostedSync(db, hosted, fetch);
   // The hosted router, read once a minute, for both serving and routing calls.
   const hostedRouter = hosted === null ? null : hostedRouters(hosted, fetch);
   const baseUrls = providerBaseUrls(config.providers);
@@ -243,7 +243,6 @@ export async function startSelfHostedGateway(
     store: subscriptions,
     fetch,
     baseUrls,
-    ...(hosted === null ? {} : { hostedAccounts: () => readHostedAccounts(hosted, fetch) }),
   });
   const deviceRelay = new DeviceRelay({
     relay: deviceRelayFromEnv(env, hosted),

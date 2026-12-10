@@ -30,8 +30,9 @@ func TestLoggedInAgentConnectsMissingSubscription(t *testing.T) {
 			t.Setenv(agents.RoutingAPIKeyEnv, "")
 			var connected, updated bool
 			server := newAgentTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Header.Get("Authorization") != "Bearer dari_org" {
-					t.Errorf("unexpected auth")
+				// Hosted Dari's key, or this computer's gateway's for its plans.
+				if auth := r.Header.Get("Authorization"); auth != "Bearer dari_org" && auth != "Bearer "+gatewayTestKey {
+					t.Errorf("unexpected auth %q", auth)
 				}
 				switch r.Method + " " + r.URL.Path {
 				case "GET /v1/organizations/current/routers":
@@ -40,9 +41,9 @@ func TestLoggedInAgentConnectsMissingSubscription(t *testing.T) {
 						{ID: "claude", Name: "Claude", ClientKey: ownRouterKey("claude", true), CodingAgents: []string{"claude_code"}, EnabledModels: []string{"anthropic/test"}, ModelProviders: map[string]string{"anthropic/test": "anthropic"}},
 					}})
 				case "GET /v1/organizations/current/credentials":
-					credentials := []agentCredential{}
+					credentials := []subscriptionCredential{}
 					if connected {
-						credentials = append(credentials, agentCredential{OAuthProvider: tc.provider})
+						credentials = append(credentials, planRow(tc.provider))
 					}
 					_ = json.NewEncoder(w).Encode(map[string]any{"credentials": credentials})
 				case "POST /v1/organizations/current/credentials/oauth/sessions":
@@ -83,6 +84,7 @@ func TestLoggedInAgentConnectsMissingSubscription(t *testing.T) {
 			}))
 			defer server.Close()
 			t.Setenv("DARI_API_URL", server.URL)
+			servePlansFrom(t, server.URL)
 			if err := state.Save(&state.CliState{APIURL: server.URL, CurrentOrgID: "org", SupabaseSession: &state.SupabaseSession{UserID: "user"}, Organizations: map[string]state.Organization{"org": {ID: "org", APIKey: "dari_org"}}}); err != nil {
 				t.Fatal(err)
 			}
@@ -177,7 +179,7 @@ func TestDefaultAgentSubscriptionDoesNotEnableRouterWhenAlreadyConnected(t *test
 				switch r.Method + " " + r.URL.Path {
 				case "GET /v1/organizations/current/credentials":
 					_ = json.NewEncoder(w).Encode(map[string]any{
-						"credentials": []agentCredential{{OAuthProvider: tc.provider}},
+						"credentials": []subscriptionCredential{planRow(tc.provider)},
 					})
 				default:
 					if r.Method == http.MethodPut {
@@ -188,6 +190,7 @@ func TestDefaultAgentSubscriptionDoesNotEnableRouterWhenAlreadyConnected(t *test
 				}
 			}))
 			defer server.Close()
+			servePlansFrom(t, server.URL)
 			router := agentRouter{
 				ID:            "default",
 				Name:          "Dari Recommended Router",
@@ -574,9 +577,9 @@ func TestConnectingAPlanChecksTheRouterItLeft(t *testing.T) {
 				ModelSources:   map[string][]string{"xai/grok-4.3": {"managed"}},
 			}}})
 		case "GET /v1/organizations/current/credentials":
-			credentials := []agentCredential{}
+			credentials := []subscriptionCredential{}
 			if connected {
-				credentials = append(credentials, agentCredential{OAuthProvider: codexSubscription.id})
+				credentials = append(credentials, planRow(codexSubscription.id))
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"credentials": credentials})
 		case "POST /v1/organizations/current/credentials/oauth/sessions":
@@ -591,6 +594,7 @@ func TestConnectingAPlanChecksTheRouterItLeft(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv("DARI_API_URL", server.URL)
+	servePlansFrom(t, server.URL)
 	original := openAgentBrowser
 	openAgentBrowser = func(string) bool { return false }
 	t.Cleanup(func() { openAgentBrowser = original })

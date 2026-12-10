@@ -111,7 +111,6 @@ beforeAll(async () => {
       // Hosted Dari serving a model it was asked for.
       if (pathname === "/rtr_1/v1/messages") return hostedRefusal?.() ?? anthropicReply({ "x-request-id": HOSTED_REQUEST_ID });
       if (pathname === "/rtr_1/v1/responses") return hostedRefusal?.() ?? codexReply("gpt-6.1-sol");
-      if (pathname === "/v1/gateway/accounts") return Response.json({ accounts: [] });
       if (pathname === "/v1/gateway/requests") return Response.json({ stored: ["x"], rejected: [] });
       return Response.json({ served_by: "hosted" });
     },
@@ -210,14 +209,6 @@ const syncedModels = () => syncedEntries()
   .filter((request) => request.hosted_request_id === undefined)
   .map((request) => request.row.selected_model);
 
-test("reads the accounts on Dari as soon as it starts, and reports none of its own plans", async () => {
-  await waitFor(() => hosted("/v1/gateway/accounts").length > 0);
-  const [read] = hosted("/v1/gateway/accounts");
-  expect(read!.method).toBe("GET");
-  expect(read!.authorization).toBe(`Bearer ${HOSTED_KEY}`);
-  expect(hosted("/v1/gateway/subscriptions")).toEqual([]);
-});
-
 test("serves a model its plan serves locally and sends the request to hosted Activity", async () => {
   const response = await claudeCode(`dari/model/${SONNET}`);
   expect(response.status).toBe(200);
@@ -294,7 +285,7 @@ test("hosted Dari's refusal reaches the client with hosted's status and words, n
 
 test("Codex gets hosted's ChatGPT limit in the shape it shows its own notice for", async () => {
   const message = "Your ChatGPT subscription hit its usage limit. It resets in 3h.";
-  const promo = "Add another ChatGPT subscription at https://app.dari.dev/credentials?buy=openai_codex";
+  const promo = "Add another ChatGPT subscription with `dari accounts`";
   hostedRefusal = () => Response.json(
     { error: { message, type: "usage_limit_reached", code: "subscription_usage_limit", resets_at: 1_900_000_000 } },
     { status: 429, headers: { "retry-after": "10800", "x-codex-promo-message": promo } },
@@ -488,19 +479,6 @@ test("forwards nothing for a caller without the gateway key", async () => {
   expect(hostedCalls.length).toBe(before);
 });
 
-test("a renamed plan stays on this computer", async () => {
-  const listed = await (await fetch(`${baseUrl}/v1/organizations/current/credentials`, {
-    headers: { authorization: "Bearer local-key" },
-  })).json() as { credentials: Array<{ name: string; oauth_provider: string }> };
-  expect(listed.credentials.map((plan) => plan.oauth_provider)).toEqual(["anthropic_claude_code", "openai_codex"]);
-  await fetch(`${baseUrl}/v1/organizations/current/credentials/${listed.credentials[0]!.name}/label`, {
-    method: "PUT",
-    headers: { authorization: "Bearer local-key", "content-type": "application/json" },
-    body: JSON.stringify({ label: "Work" }),
-  });
-  expect(hosted("/v1/gateway/subscriptions")).toEqual([]);
-});
-
 test("queued requests wait out a hosted failure and go in batches of 16", async () => {
   let clock = 1_000_000;
   const posts: number[] = [];
@@ -510,7 +488,7 @@ test("queued requests wait out a hosted failure and go in batches of 16", async 
     return failing ? new Response("down", { status: 503 }) : Response.json({ stored: [], rejected: [] });
   }) as unknown as typeof fetch;
   const db = new Database(":memory:");
-  const sync = new HostedSync(db, new SubscriptionStore(db), {
+  const sync = new HostedSync(db, {
     url: "http://hosted.test",
     apiKey: "k",
     gatewayId: "gw",
@@ -545,7 +523,7 @@ test("a decision waits while hosted has not stored the request it joins", async 
     });
   }) as unknown as typeof fetch;
   const db = new Database(":memory:");
-  const sync = new HostedSync(db, new SubscriptionStore(db), {
+  const sync = new HostedSync(db, {
     url: "http://hosted.test", apiKey: "k", gatewayId: "gw", gatewayName: "mac",
   }, fetchStub);
   sync.enqueue({ request_id: "local-1" });
@@ -558,32 +536,6 @@ test("a decision waits while hosted has not stored the request it joins", async 
   await sync.drain();
   expect(sent.at(-1)).toEqual([{ row: { request_id: "local-2" }, hosted_request_id: "hosted-1" }]);
   expect(db.query("SELECT COUNT(*) AS n FROM hosted_request_outbox").get()).toEqual({ n: 0 });
-});
-
-test("drops a plan whose account was connected on Dari after it was connected here", async () => {
-  const db = new Database(":memory:");
-  const store = new SubscriptionStore(db);
-  const connectedAt = new Date("2026-11-01T00:00:00Z");
-  const account = (id: string, email: string) => tokens({ provider: "openai_codex", accountId: id, accountEmail: email });
-  const moved = store.connect(account("acct_moved", "moved@example.test"), null, connectedAt)!;
-  // Connected on Dari before it was connected here: this computer's copy was the move.
-  const earlier = store.connect(account("acct_earlier", "earlier@example.test"), null, connectedAt)!;
-  // The same email on Dari is not enough: one email holds several workspaces.
-  const sameEmail = store.connect(account("acct_other", "moved@example.test"), null, connectedAt)!;
-  const onDari = (id: string, at: string) => ({ where: "dari", provider: "openai_codex", account_id: id, account_email: null, name: "N", connected_at: at });
-  const fetchStub = (async () => Response.json({
-    accounts: [
-      // A provider a newer Dari knows and this gateway does not is passed over.
-      { ...onDari("acct_new", "2026-11-02T00:00:00Z"), provider: "newer_provider" },
-      onDari("acct_moved", "2026-11-02T00:00:00Z"),
-      onDari("acct_earlier", "2026-10-01T00:00:00Z"),
-    ],
-  })) as unknown as typeof fetch;
-  const sync = new HostedSync(db, store, { url: "http://hosted.test", apiKey: "k", gatewayId: "gw", gatewayName: "mac" }, fetchStub);
-  sync.start();
-  await waitFor(() => store.get(moved.id) === null);
-  sync.stop();
-  expect(store.list().map((plan) => plan.id)).toEqual([earlier.id, sameEmail.id]);
 });
 
 test("a private session stays on its local model and this computer until the user lets it leave, and private after", async () => {

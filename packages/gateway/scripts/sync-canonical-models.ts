@@ -22,7 +22,12 @@ type ProviderMapping = ContextLimits & {
   base_url?: string | null;
   supported_thinking_levels?: string[];
 };
-type GatewayMapping = ContextLimits & { model_id: string; gateway: string; native_model_id: string };
+type GatewayMapping = ContextLimits & {
+  model_id: string;
+  gateway: string;
+  native_model_id: string;
+  supported_thinking_levels?: string[];
+};
 
 const contextLimits = (row: ContextLimits) => ({
   context_window: row.context_window ?? null,
@@ -77,6 +82,8 @@ const providerModels = [
 const models = catalog.models.map((model) => {
   const mapping = mappings.provider_model_mappings.find(
     (row) => row.model_id === model.id && row.provider === model.default_provider,
+  ) ?? gatewayMappings.gateway_model_mappings.find(
+    (row) => row.model_id === model.id && row.gateway === model.default_provider,
   );
   if (mapping === undefined) throw new Error(`${model.id} has no ${model.default_provider} mapping`);
   const maker = catalog.makers[model.id.split("/")[0]!];

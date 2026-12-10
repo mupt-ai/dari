@@ -324,6 +324,15 @@
     "standard_context_limit": null
   },
   {
+    "model_id": "zai-org/GLM-5.4",
+    "provider": "openrouter",
+    "native_model_id": "z-ai/glm-5.4",
+    "api": "openai-completions",
+    "base_url": "https://openrouter.ai/api/v1",
+    "context_window": 1048576,
+    "standard_context_limit": null
+  },
+  {
     "model_id": "zai-org/GLM-5.3",
     "provider": "openrouter",
     "native_model_id": "z-ai/glm-5.3",

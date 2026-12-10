@@ -168,6 +168,7 @@ const NATIVE_REASONING_COMPAT_KEYS: ReadonlySet<string> = new Set([
 const MODEL_INPUT_OVERRIDES: Record<string, string[]> = {
   "anthropic/claude-haiku-5-5": ["text", "image"],
   "anthropic/claude-sonnet-5-5": ["text", "image"],
+  "meta/muse-ember-1.1": ["text", "image"],
   "meta/muse-ember": ["text", "image"],
   "openai/gpt-6.2-sol": ["text", "image"],
   "openai/gpt-6.1-sol": ["text", "image"],
@@ -181,6 +182,7 @@ const MODEL_INPUT_OVERRIDES: Record<string, string[]> = {
   "openai/gpt-6-astra": ["text", "image"],
   "moonshotai/Kimi-K3": ["text", "image"],
   "deepseek-ai/DeepSeek-V4.1-Flash-1017": ["text", "image"],
+  "zai-org/GLM-5.4": ["text", "image"],
   "zai-org/GLM-5.3-Flash": ["text", "image"],
   // Grok 4.6 and 4.7 are registered for xAI's Responses API only; Foundry
   // serves them through chat completions with the same text and image input.

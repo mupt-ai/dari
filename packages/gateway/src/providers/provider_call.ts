@@ -11,7 +11,7 @@ import {
 
 import { executionProviderForModel, keySourceForModel } from "../models/execution_provider.js";
 import { HttpError } from "../http/errors.js";
-import type { RequestTags } from "../platform/platform.js";
+import { gatewayPlatform, type RequestTags } from "../platform/platform.js";
 import type { InteractionRequest, ProviderIdentity } from "../interaction/types.js";
 import {
   CustomerDisconnectedError,
@@ -43,6 +43,7 @@ import {
   type ProviderFetch,
   type ProviderResponseCapture,
 } from "./response_capture.js";
+import { acquirePlanSlot, DEFAULT_PLAN_CONCURRENCY } from "./plan_concurrency.js";
 import { subscriptionOAuthProviderFor } from "./subscription_limits.js";
 import {
   completeInteractionModel,
@@ -82,6 +83,8 @@ export type ProviderExecution = ProviderCallConfig & {
   subscriptionCredentialId?: string;
   // That plan's name, as ProviderCredential.account.
   subscriptionAccount?: string;
+  // The provider's id for the plan's account, as ProviderCredential.accountId.
+  subscriptionAccountId?: string;
   // The Dari Link grant whose subscriptions alone may serve this call.
   subscriptionLinkGrantId?: string;
   // The Dari Link grant that made the request, whatever plan or key serves it.
@@ -186,6 +189,7 @@ export function prepareProviderExecution(args: {
         }
       : {}),
     ...(providerKeySource === "subscription" && supplied?.account ? { subscriptionAccount: supplied.account } : {}),
+    ...(providerKeySource === "subscription" && supplied?.accountId ? { subscriptionAccountId: supplied.accountId } : {}),
     ...(args.credentials.link_grant_id ? { linkGrantId: args.credentials.link_grant_id } : {}),
     thinkingLevel,
     ...(args.credentials.private === true ? { private: true } : {}),
@@ -222,19 +226,34 @@ export function startProviderCompletion(args: {
   const responseCapture = responseCaptureFor(args.execution);
   const promise = customerAbort.aborted
     ? Promise.reject(new CustomerDisconnectedError())
-    : completeProvider({
+    : holdPlanSlot(args.execution, customerAbort).then(() => completeProvider({
         interaction: args.interaction,
         execution: args.execution,
         signal: customerAbort.signal,
         fetch: responseCapture?.fetch,
         onProviderEvent: responseCapture?.providerEvent,
-      });
+      }));
   void promise.then(
     () => customerAbort.dispose(),
     () => customerAbort.dispose(),
   );
   promise.catch(() => undefined);
   return { promise, customerAbort, responseCapture };
+}
+
+/**
+ * Wait for a slot among the calls on this plan's account (plan_concurrency.ts),
+ * held until the attempt settles: a completion once it answers, a stream once
+ * it ends, fails, or the client leaves. Only a plan this gateway calls itself
+ * waits; one on a user's computer, reached through hosted Dari's relay, waits
+ * in that computer's gateway.
+ */
+async function holdPlanSlot(execution: ProviderExecution, attempt: ProviderAttemptAbort): Promise<void> {
+  const kind = subscriptionOAuthProviderFor(execution.provider, execution.providerKeySource);
+  const account = execution.subscriptionAccountId ?? execution.subscriptionCredentialId;
+  if (kind === null || account === undefined) return;
+  const cap = gatewayPlatform().planConcurrency?.[kind] ?? DEFAULT_PLAN_CONCURRENCY[kind];
+  attempt.onSettled(await acquirePlanSlot(`${kind}:${account}`, cap, attempt.signal));
 }
 
 function responseCaptureFor(execution: ProviderExecution): ProviderResponseCapture | undefined {
@@ -265,6 +284,7 @@ export async function startProviderStream(args: {
   }
   const responseCapture = responseCaptureFor(args.execution);
   try {
+    await holdPlanSlot(args.execution, customerAbort);
     const providerStream = await streamInteractionModel({
       model: args.execution.model,
       request: withSystemPromptSuffix(args.interaction, args.execution.systemPromptSuffix),

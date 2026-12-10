@@ -17,6 +17,9 @@ export type ProviderAttemptAbort = {
   readonly aborted: boolean;
   abort(): void;
   dispose(): void;
+  // Run `callback` once the attempt is disposed (at once if it already is):
+  // every attempt is, once it answers, fails, or its stream ends.
+  onSettled(callback: () => void): void;
 };
 
 /**
@@ -28,6 +31,12 @@ export function createProviderAttemptAbort(args: {
   clientSignal?: AbortSignal;
 }): ProviderAttemptAbort {
   const controller = new AbortController();
+  let settled = false;
+  const onSettled: Array<() => void> = [];
+  const settle = () => {
+    settled = true;
+    for (const callback of onSettled.splice(0)) callback();
+  };
   const abort = () => {
     if (!controller.signal.aborted) {
       controller.abort(new CustomerDisconnectedError());
@@ -48,6 +57,11 @@ export function createProviderAttemptAbort(args: {
     abort,
     dispose() {
       clientSignal?.removeEventListener("abort", abort);
+      settle();
+    },
+    onSettled(callback) {
+      if (settled) callback();
+      else onSettled.push(callback);
     },
   };
 }

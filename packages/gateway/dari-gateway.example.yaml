@@ -14,6 +14,11 @@
 # link:
 #   plans: [anthropic_claude_code]
 
+# Calls one plan account serves at once, per kind; the rest wait their turn.
+# Defaults: anthropic_claude_code 24, openai_codex 32, the others 8.
+# planConcurrency:
+#   openai_codex: 16
+
 # Endpoints for providers outside the built-in catalog, such as vLLM, Ollama,
 # or any OpenAI-compatible server.
 providers:

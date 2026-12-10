@@ -79,6 +79,10 @@ export type ProviderCredential = {
   // That plan's name, as Activity shows it: its owner's label, else its
   // account's email.
   account?: string;
+  // The provider's own id for that plan's account, when known (a ChatGPT
+  // account id). Plans with the same one share one cap on calls at once
+  // (providers/plan_concurrency.ts); without it the plan has its own.
+  accountId?: string;
   // Dari's managed key: billed to the organization's credits.
   managed?: true;
 };

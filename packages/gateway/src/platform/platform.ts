@@ -32,6 +32,12 @@ export type GatewayPlatform = {
    */
   accountsUrl?: string;
   /**
+   * Optional. How many calls one account of each kind of plan serves at
+   * once, replacing DEFAULT_PLAN_CONCURRENCY for the kinds it names. Calls
+   * past it wait their turn.
+   */
+  planConcurrency?: Partial<Record<SubscriptionKind, number>>;
+  /**
    * Authenticate the request's key and return the router it may use, with
    * decrypted provider credentials and the prefix-cache evidence matching
    * `prefixHashes`. Throws HttpError(401) for an unknown key.
@@ -742,6 +748,8 @@ export type NextSubscription = {
   credentialId: string;
   // The plan's name, as ProviderCredential.account.
   account?: string;
+  // The provider's id for the plan's account, as ProviderCredential.accountId.
+  accountId?: string;
   // The plan's access token, sent as the bearer credential.
   apiKey: string;
 };

@@ -1088,6 +1088,7 @@ function onNextSubscription(choice: ProviderChoice, next: NextSubscription): Pro
       auth: { type: "bearer", apiKey: next.apiKey },
       subscriptionCredentialId: next.credentialId,
       subscriptionAccount: next.account,
+      subscriptionAccountId: next.accountId,
     },
   };
 }

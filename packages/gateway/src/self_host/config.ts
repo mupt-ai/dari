@@ -20,6 +20,9 @@ import type { ClientHarness, RouterRole, RouterRoleModels, RouterRolePrompts, Su
  *     - "*.example.ts.net"   # private dev hosts; `*.` matches any subdomain
  *   plans:                   # the plans users may connect, which this gateway
  *     - anthropic_claude_code # then keeps and serves; none unless listed
+ * planConcurrency:         # optional: calls one plan account serves at once, by
+ *   openai_codex: 16        # kind; the rest wait their turn (default:
+ *                           # DEFAULT_PLAN_CONCURRENCY)
  * providers:                # optional: OpenAI-compatible or self-run endpoints
  *   local:
  *     baseUrl: http://localhost:8000/v1
@@ -39,6 +42,9 @@ import type { ClientHarness, RouterRole, RouterRoleModels, RouterRolePrompts, Su
 export type GatewayConfig = {
   providers: Record<string, ProviderEndpointConfig>;
   link?: LinkConfig;
+  // Calls one account of each kind of plan serves at once, for the kinds
+  // named (GatewayPlatform.planConcurrency).
+  planConcurrency?: Partial<Record<SubscriptionKind, number>>;
 };
 
 export type LinkConfig = {
@@ -176,7 +182,22 @@ export function parseGatewayConfig(raw: unknown): GatewayConfig {
       providers[id] = parseProvider(id, provider);
     }
   }
-  return { providers, ...(raw.link === undefined ? {} : { link: parseLink(raw.link) }) };
+  return {
+    providers,
+    ...(raw.link === undefined ? {} : { link: parseLink(raw.link) }),
+    ...(raw.planConcurrency === undefined ? {} : { planConcurrency: parsePlanConcurrency(raw.planConcurrency) }),
+  };
+}
+
+function parsePlanConcurrency(raw: unknown): Partial<Record<SubscriptionKind, number>> {
+  const usage = `planConcurrency must map kinds of plan (${DEVICE_PLAN_KINDS.join(", ")}) to whole numbers of at least 1.`;
+  if (!isRecord(raw)) throw new Error(usage);
+  for (const [kind, cap] of Object.entries(raw)) {
+    if (!(DEVICE_PLAN_KINDS as readonly string[]).includes(kind) || !Number.isSafeInteger(cap) || (cap as number) < 1) {
+      throw new Error(usage);
+    }
+  }
+  return raw as Partial<Record<SubscriptionKind, number>>;
 }
 
 function parseLink(raw: unknown): LinkConfig {

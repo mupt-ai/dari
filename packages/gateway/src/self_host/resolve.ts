@@ -316,6 +316,7 @@ export async function resolveSelfHostedRouter(
         subscription: first.plan.provider,
         credentialId: first.plan.id,
         ...planAccount(first.plan),
+        ...(first.plan.accountId === null ? {} : { accountId: first.plan.accountId }),
       };
     } else {
       resolved.provider_keys[first!.provider] = first!.key;

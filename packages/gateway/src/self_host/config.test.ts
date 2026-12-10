@@ -48,6 +48,15 @@ agents: { codex: [openai/gpt-6.1-sol] }
 hosted: { speculative_routing: true }
 `;
 
+test("planConcurrency caps calls at once per kind of plan, and is absent by default", () => {
+  expect(parseGatewayConfig({}).planConcurrency).toBeUndefined();
+  expect(parseGatewayConfig({ planConcurrency: { openai_codex: 16, xai_grok: 2 } }).planConcurrency)
+    .toEqual({ openai_codex: 16, xai_grok: 2 });
+  for (const planConcurrency of [{ chatgpt: 4 }, { openai_codex: 0 }, { openai_codex: 2.5 }, { openai_codex: "4" }, [4]]) {
+    expect(() => parseGatewayConfig({ planConcurrency })).toThrow("planConcurrency must map kinds of plan");
+  }
+});
+
 test("a router spec reads as the router the gateway serves", () => {
   // YAML 1.2: an unquoted `off` is the thinking level, not false.
   expect(parseRouterSpec("opus", parseRouterSpecText(EXAMPLE_SPEC))).toEqual({

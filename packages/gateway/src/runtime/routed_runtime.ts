@@ -685,7 +685,12 @@ async function fallbackPlan(
     });
     return next === undefined
       ? undefined
-      : { apiKey: next.apiKey, subscription: fallback.subscription!, credentialId: next.credentialId };
+      : {
+          apiKey: next.apiKey,
+          subscription: fallback.subscription!,
+          credentialId: next.credentialId,
+          ...(next.accountId === undefined ? {} : { accountId: next.accountId }),
+        };
   } catch (error) {
     console.error("fallback subscription lookup failed", error);
     captureOperationalError(error, { code: "next_subscription_lookup_failed" });

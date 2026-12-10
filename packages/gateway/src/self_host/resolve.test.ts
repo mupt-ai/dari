@@ -162,6 +162,8 @@ describe("resolveSelfHostedRouter", () => {
       subscription: "openai_codex",
       credentialId: plan.id,
       account: "one@example.com",
+      // Its account's other plans share its cap on calls at once.
+      accountId: "acct_1",
     });
     expect(resolved.provider_keys).toEqual({ anthropic: "sk-ant", openai: "sk-openai" });
     expect(resolved.model_fallbacks?.["openai/gpt-5.5"]).toEqual([

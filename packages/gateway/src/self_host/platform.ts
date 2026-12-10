@@ -37,6 +37,7 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
   const grantPlans = (grantId: string): ReadonlySet<string> =>
     new Set(linkPlanCredentials(deps, deps.links.credentialIds(grantId)).map((credential) => credential.id));
   return {
+    ...(deps.config.planConcurrency === undefined ? {} : { planConcurrency: deps.config.planConcurrency }),
     resolveRouter: (request) => resolveSelfHostedRouter(resolver, request),
     writePrefixState: async (write) => {
       deps.prefixes.write(write);
@@ -68,6 +69,7 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
       return {
         credentialId: next.id,
         ...planAccount(next),
+        ...(next.accountId === null ? {} : { accountId: next.accountId }),
         apiKey: await refreshedAccessToken(deps.subscriptions, next, { fetch: deps.fetch }),
       };
     },

@@ -1475,12 +1475,12 @@ async function authorizePage(link: LinkPlatform, request: Request, params: URLSe
   const under = session === null && approval.signIn !== undefined
     ? null
     : await connectUnderWay(approval, request, approvalFlow(approval, authorize), approvalSteps(approval, request, authorize, session));
-  return under ?? await homePage(approval, authorize, session);
+  return under ?? await homePage(approval, authorize, session, params.get("added") ?? undefined);
 }
 
 // Where the user stands without a sign-in under way: choosing among the plans
-// they connected, or at the start.
-async function homePage(approval: LinkApprovalPage, authorize: AuthorizeRequest, session: Session | null): Promise<Response> {
+// they connected, or at the start. `added`: the plan or key just connected.
+async function homePage(approval: LinkApprovalPage, authorize: AuthorizeRequest, session: Session | null, added?: string): Promise<Response> {
   const current = await grantToUpdate(approval, authorize, session);
   if (current instanceof Response) return current;
   const track = approvalTrack(approval, authorize, session?.subject ?? null);
@@ -1492,7 +1492,7 @@ async function homePage(approval: LinkApprovalPage, authorize: AuthorizeRequest,
   const choosing = shareable(authorize, subscriptions).length > 0;
   track("link.page_viewed", { page: choosing ? "choose" : "intro", signed_in: true, plan_count: subscriptions.length });
   return choosing
-    ? await choosePage(approval, authorize, session, subscriptions, current)
+    ? await choosePage(approval, authorize, session, subscriptions, current, undefined, added)
     : introPage(approval, authorize);
 }
 
@@ -1543,14 +1543,16 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
   if (decision === "sign_out") return signOut(request, approval, `${AUTHORIZE_PATH}?${authorizeQuery(authorize)}`);
   const step = await connectStep(approval, request, form, approvalFlow(approval, authorize), approvalSteps(approval, request, authorize, session));
   if (step !== null) return step;
+  const managing = decision?.startsWith("disconnect") || form.has("remove_id");
   // Anything else goes back to where the user stands.
-  if (decision !== "approve" || session === null) return seeAuthorize(authorize, [endConnect]);
+  if ((decision !== "approve" && !managing) || session === null) return seeAuthorize(authorize, [endConnect]);
   if (!sameText(form.get("csrf") ?? "", session.csrf)) {
     return page("Approval Expired", `<div class="body"><h1>Approval Expired</h1><p>This approval is no longer valid. Go back to the app and start again.</p></div>`, { status: 403 });
   }
   const current = await grantToUpdate(approval, authorize, session);
   if (current instanceof Response) return current;
   const subscriptions = await approval.subscriptions(session.subject);
+  if (managing) return await manageStep(approval, authorize, session, subscriptions, current, form, endConnect);
   const credentialIds = [...new Set(form.getAll("credential_id"))];
   if (credentialIds.length === 0) return await choosePage(approval, authorize, session, subscriptions, current, "Choose at least one subscription.");
   const usable = new Set(shareable(authorize, subscriptions).map((subscription) => subscription.id));
@@ -1592,6 +1594,80 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
   }
 }
 
+// Managing the app's connection from its own screen: removing one of the
+// user's plans or keys from Dari (`remove_id`), and in update mode
+// disconnecting the app, which returns `grant_revoked` to it. Each asks first.
+async function manageStep(
+  approval: LinkApprovalPage,
+  authorize: AuthorizeRequest,
+  session: Session,
+  subscriptions: LinkSubscription[],
+  current: GrantToUpdate | null,
+  form: URLSearchParams,
+  endConnect: string,
+): Promise<Response> {
+  const decision = form.get("decision");
+  const flow = approvalFlow(approval, authorize);
+  const csrf = `<input type="hidden" name="csrf" value="${session.csrf}">`;
+  const app = authorize.app.name;
+  if (current !== null && authorize.grantId !== null && decision === "disconnect") {
+    return pane(flow, {
+      title: `Disconnect ${app}`,
+      step: "choose_plans",
+      back: "home",
+      body: `<span class="who"><span class="tile">${escapeHtml(app.trim().charAt(0).toUpperCase())}</span></span>
+<h1>Disconnect ${escapeHtml(app)}</h1>
+<p>${escapeHtml(app)} stops using your plans and keys. They stay in Dari for your other apps.</p>${csrf}`,
+      footer: `<button class="btn danger" type="submit" name="decision" value="disconnect_confirmed">Disconnect</button>`,
+    });
+  }
+  if (current !== null && authorize.grantId !== null && decision === "disconnect_confirmed") {
+    await approval.disconnect(session.subject, authorize.grantId);
+    return redirect(
+      { redirectUri: authorize.redirectUri, state: authorize.state, webMessage: authorize.webMessage },
+      { error: "grant_revoked", error_description: `You disconnected ${app}.` },
+      [endConnect],
+    );
+  }
+  const plan = shareable(authorize, subscriptions).find((candidate) => candidate.id === form.get("remove_id"));
+  if (plan !== undefined && decision === null) {
+    return pane(flow, {
+      title: `Remove ${planName(plan)}`,
+      step: "choose_plans",
+      back: "home",
+      body: `${removeText(plan)}${csrf}
+<input type="hidden" name="remove_id" value="${escapeHtml(plan.id)}">`,
+      footer: `<button class="btn danger" type="submit" name="decision" value="remove_confirmed">Remove</button>`,
+    });
+  }
+  if (plan !== undefined && decision === "remove_confirmed") {
+    try {
+      await approval.remove(session.subject, plan.id);
+    } catch (error) {
+      if (!(error instanceof HttpError) || error.code !== "link_device_offline") throw error;
+      return await choosePage(approval, authorize, session, subscriptions, current, `${error.message} The plan stays until then.`);
+    }
+    // A grant left with nothing is revoked: the app hears so, as from Disconnect.
+    if (current !== null && authorize.grantId !== null && await approval.grant(session.subject, authorize.grantId) === null) {
+      return redirect(
+        { redirectUri: authorize.redirectUri, state: authorize.state, webMessage: authorize.webMessage },
+        { error: "grant_revoked", error_description: `You removed everything ${app} used, so it is disconnected.` },
+        [endConnect],
+      );
+    }
+  }
+  return seeAuthorize(authorize, [endConnect]);
+}
+
+// What removing a plan or key from Dari does, for the page that asks.
+function removeText(plan: LinkSubscription): string {
+  const name = planName(plan);
+  return `<span class="who">${logo(plan.apiKeyProvider ?? plan.provider, name)}</span>
+<h1>Remove ${escapeHtml(name)}</h1>
+<p>${escapeHtml(planLabel(plan))}</p>
+<p>Dari ${plan.device !== undefined ? `signs this plan out on ${escapeHtml(plan.device.name)}` : `deletes ${plan.apiKeyProvider === undefined ? "the sign-in it holds for this plan" : "this key"}`}. Every app you shared it with stops using it.</p>`;
+}
+
 // Where connecting a plan or key goes on: `next` shows where the user stands,
 // with these cookies; `added` takes a new plan or key on. Without a subject,
 // a first plan makes the user.
@@ -1611,8 +1687,12 @@ function approvalSteps(approval: LinkApprovalPage, request: Request, authorize: 
     subject: session?.subject ?? null,
     grantId: null,
     next: (cookies) => seeAuthorize(authorize, cookies),
-    // The cookie remembers the user a first plan made.
-    added: async (plan) => seeAuthorize(authorize, [userCookie(request, approval, plan.subject), clearCookie(request, CONNECT_COOKIE)]),
+    // The cookie remembers the user a first plan made. The page comes back
+    // with the new plan or key ticked.
+    added: async (plan) => seeOther(
+      `${AUTHORIZE_PATH}?${authorizeQuery(authorize)}&${new URLSearchParams({ added: plan.credentialId })}`,
+      [userCookie(request, approval, plan.subject), clearCookie(request, CONNECT_COOKIE)],
+    ),
     track: (name, properties, subject) => approvalTrack(approval, authorize, subject ?? session?.subject ?? null)(name, properties),
   };
 }
@@ -1645,7 +1725,12 @@ async function connectStep(
   if (decision === "pair" && waiting !== null && steps.subject !== null && approval.pairDevice !== undefined) {
     return steps.next([connectCookie(request, approval, steps, waiting.kind, { wait: true, pairing: await approval.pairDevice(steps.subject) })]);
   }
-  if (decision === "select") return selectPage(flow, undefined, [endConnect]);
+  if (decision === "select") {
+    // With one kind of plan to connect and nothing else, its sign-in is the choice.
+    const only = reselect(flow) === "home" ? flow.kinds[0] : undefined;
+    if (only === undefined) return selectPage(flow, undefined, [endConnect]);
+    return await connectKind(approval, request, flow, steps, { kind: only, pairing: null }, true);
+  }
   if (decision === "keys") return selectPage(flow, undefined, [endConnect], true);
   if (decision === "add_key") {
     if (keyProvider === undefined) return selectPage(flow, "Choose a provider to add a key for.", [endConnect], true);
@@ -2054,12 +2139,8 @@ async function connectionsSubmit(approval: LinkApprovalPage, request: Request, f
   const removing = form.get("remove_id");
   const plan = removing === null ? undefined : (await approval.subscriptions(session.subject)).find((candidate) => candidate.id === removing);
   if (plan !== undefined && decision === "remove") {
-    const name = planName(plan);
-    return page(`Remove ${name}`, `<form method="post" action="${CONNECTIONS_PATH}"><div class="body">
-<span class="who">${logo(plan.apiKeyProvider ?? plan.provider, name)}</span>
-<h1>Remove ${escapeHtml(name)}</h1>
-<p>${escapeHtml(planLabel(plan))}</p>
-<p>Dari ${plan.device !== undefined ? `signs this plan out on ${escapeHtml(plan.device.name)}` : `deletes ${plan.apiKeyProvider === undefined ? "the sign-in it holds for this plan" : "this key"}`}. Every app you shared it with stops using it.</p>
+    return page(`Remove ${planName(plan)}`, `<form method="post" action="${CONNECTIONS_PATH}"><div class="body">
+${removeText(plan)}
 <input type="hidden" name="csrf" value="${session.csrf}">
 <input type="hidden" name="remove_id" value="${escapeHtml(plan.id)}">
 </div><div class="foot"><button class="btn danger" type="submit" name="decision" value="remove_confirmed">Remove</button></div></form>`);
@@ -2643,7 +2724,7 @@ function providerPage(flow: Flow, connect: Connect, error?: string): Response {
     return pane(flow, {
       title: `Add Your ${name} Key`,
       step: "connect_subscription",
-      back: "select",
+      back: reselect(flow),
       error,
       body: `<span class="who">${logo(connect.kind, name)}</span>
 <h1>Add Your ${name} Key</h1>
@@ -2661,7 +2742,7 @@ function providerPage(flow: Flow, connect: Connect, error?: string): Response {
     return pane(flow, {
       title,
       step: "connect_subscription",
-      back: "select",
+      back: reselect(flow),
       error,
       poll: COMPUTER_POLL_SECONDS,
       body: `<span class="who">${logo(connect.kind, name)}</span>
@@ -2678,7 +2759,7 @@ function providerPage(flow: Flow, connect: Connect, error?: string): Response {
     return pane(flow, {
       title: `Sign In To ${name}`,
       step: "connect_subscription",
-      back: "select",
+      back: reselect(flow),
       error,
       body: `${head}
 <div class="step"><span class="n">1</span><div><p>Sign in at ${at} and approve.</p>${open("outline")}</div></div>
@@ -2689,7 +2770,7 @@ function providerPage(flow: Flow, connect: Connect, error?: string): Response {
   return pane(flow, {
     title: `Sign In To ${name}`,
     step: "connect_subscription",
-    back: "select",
+    back: reselect(flow),
     error,
     refresh: DEVICE_POLL_SECONDS,
     body: `${head}
@@ -2719,7 +2800,7 @@ function devicePage(flow: Flow, kind: SubscriptionKind, waiting: DeviceWaiting, 
     return pane(flow, {
       title: `Your ${computer} Is Offline`,
       step: "connect_subscription",
-      back: "select",
+      back: reselect(flow),
       cookies,
       poll: COMPUTER_POLL_SECONDS,
       body: `<span class="who">${ICONS.laptop}</span>
@@ -2734,7 +2815,7 @@ ${wait("it to come online")}`,
   return pane(flow, {
     title: `Get Dari For ${windows ? "Windows" : "Mac"}`,
     step: "connect_subscription",
-    back: "select",
+    back: reselect(flow),
     cookies,
     poll: COMPUTER_POLL_SECONDS,
     body: `<span class="who">${ICONS.laptop}</span>
@@ -2759,6 +2840,7 @@ async function choosePage(
   subscriptions: LinkSubscription[],
   current: GrantToUpdate | null,
   error?: string,
+  added?: string,
 ): Promise<Response> {
   const app = escapeHtml(authorize.app.name);
   const plans = shareable(authorize, subscriptions);
@@ -2771,16 +2853,19 @@ async function choosePage(
   }
   // A new connection starts with every plan ticked; an update, with the plans
   // it shares now. Without pooling, only the first of each provider's, so an
-  // update of a grant made with pooling saves as it opens.
-  const candidates = plans.filter((plan) => current === null || current.credentialIds.includes(plan.id));
+  // update of a grant made with pooling saves as it opens. A plan or key just
+  // connected is ticked, ahead of the others of its provider.
+  const candidates = plans
+    .filter((plan) => current === null || current.credentialIds.includes(plan.id) || plan.id === added)
+    .sort((a, b) => Number(b.id === added) - Number(a.id === added));
   const ticked = new Set(candidates
     .filter((plan, index) => authorize.allowPooling || !candidates.slice(0, index).some((other) => pool(other) === pool(plan)))
     .map((plan) => plan.id));
   return pane(approvalFlow(approval, authorize), {
-    title: current === null ? `Connect ${authorize.app.name}` : `Update Plans For ${authorize.app.name}`,
+    title: current === null ? `Connect ${authorize.app.name}` : `Manage ${authorize.app.name}`,
     step: "choose_plans",
     error,
-    body: `<h1>${current === null ? `Share With ${app}` : `Update Plans For ${app}`}</h1>
+    body: `<h1>${current === null ? `Share With ${app}` : `Manage ${app}`}</h1>
 <input type="hidden" name="csrf" value="${session.csrf}">
 <!-- First in the form, so Enter in a limit field allows rather than pressing Connect Another. -->
 <button type="submit" name="decision" value="approve" tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px"></button>
@@ -2788,9 +2873,12 @@ ${plans.map((plan) => {
   const set = current?.limits.find((limit) => limit.credentialId === plan.id);
   return planOption(authorize, plan, ticked.has(plan.id), set?.maxPercent ?? set?.monthlyUsd, spent.get(plan.id) ?? 0);
 }).join("\n")}
-<div class="quiet"><button type="submit" name="decision" value="select" formnovalidate>${ICONS.plus}Connect Another</button><span><a href="${CONNECTIONS_PATH}" target="_blank" rel="noopener">Manage${ICONS.external}</a>${session.account ? `<button type="submit" name="decision" value="sign_out" formnovalidate>Sign Out</button>` : ""}</span></div>`,
-    footer: `<button class="btn primary" type="submit" name="decision" value="approve">${current === null ? "Allow" : "Save"}</button>
-<p class="fine">${app} keeps access until either of you disconnects. It pauses while a plan is at its limit or yours.</p>`,
+<div class="quiet"><button type="submit" name="decision" value="select" formnovalidate>${ICONS.plus}Connect Another</button>${session.account ? `<button type="submit" name="decision" value="sign_out" formnovalidate>Sign Out</button>` : ""}</div>`,
+    footer: current === null
+      ? `<button class="btn primary" type="submit" name="decision" value="approve">Allow</button>
+<p class="fine">${app} keeps access until either of you disconnects. It pauses while a plan is at its limit or yours.</p>`
+      : `<button class="btn primary" type="submit" name="decision" value="approve">Save</button>
+<button class="link-alt" type="submit" name="decision" value="disconnect" formnovalidate>Disconnect ${app}</button>`,
   });
 }
 
@@ -2814,7 +2902,8 @@ function planOption(authorize: AuthorizeRequest, subscription: LinkSubscription,
     `<label><input type="radio" name="${name}" value="${value ?? ""}"${!custom && value === limit ? " checked" : ""}><span>${value === undefined ? "None" : amount(value)}</span></label>`;
   return `<div class="plan">${planRow(authorize, subscription, ticked, spentUsd)}
 <details class="cap" name="limit"><summary aria-label="${label} Limit"><span class="v${limit === undefined ? " none" : ""}">${limit === undefined ? "Limit" : amount(limit)}</span>${ICONS.chevron}</summary>
-<div class="seg" role="radiogroup" aria-label="${label} Limit">${[undefined, ...presets].map(preset).join("")}<input type="text" inputmode="decimal" name="${name}" value="${custom ? limit : ""}" placeholder="Custom" aria-label="${label} ${key ? "Monthly Limit ($)" : "Most Of Plan (%)"}" autocomplete="off"></div></details></div>`;
+<div class="seg" role="radiogroup" aria-label="${label} Limit">${[undefined, ...presets].map(preset).join("")}<input type="text" inputmode="decimal" name="${name}" value="${custom ? limit : ""}" placeholder="Custom" aria-label="${label} ${key ? "Monthly Limit ($)" : "Most Of Plan (%)"}" autocomplete="off"></div></details>
+<button class="nav drop" type="submit" name="remove_id" value="${escapeHtml(subscription.id)}" formnovalidate aria-label="Remove ${label} From Dari">${ICONS.trash}</button></div>`;
 }
 
 // The row to tick, with room on its right for the limit laid over it.
@@ -2921,6 +3010,12 @@ type Flow = {
   shareable: readonly LinkSubscription[];
   event?: (step: LinkStep) => PageEvent | undefined;
 };
+
+// Where Back goes from a plan's sign-in: the choice of what to connect, or
+// with only one kind of plan to connect and nothing else, the start.
+function reselect(flow: Flow): "select" | "home" {
+  return flow.kinds.length === 1 && flow.keys.length === 0 && flow.shareable.length === 0 ? "home" : "select";
+}
 
 function approvalFlow(approval: LinkApprovalPage, authorize: AuthorizeRequest): Flow {
   return {
@@ -3164,7 +3259,9 @@ input[type=text]:focus-visible,input[type=password]:focus-visible,input[type=tel
 .plan small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* The limit lies over the row, in the room it leaves before the tick. */
 .room{flex:none;width:64px}
-.plan:not(:has(input[type=checkbox]:checked)) :is(.cap,.room){display:none}
+.plan:not(:has(input[type=checkbox]:checked)) .cap,.plan:has(input[type=checkbox]:checked)>.drop{display:none}
+/* An unticked plan offers removing it from Dari where its limit would be. */
+.plan:not(:has(input[type=checkbox]:checked)) .room{width:28px}.plan>.nav.drop{position:absolute;top:12px;right:42px;margin:0}
 details.cap{margin:0}summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:none}
 .cap summary{position:absolute;top:12px;right:42px;display:flex;align-items:center;justify-content:space-between;gap:2px;width:64px;height:28px;padding:0 5px 0 8px;border:1px solid transparent;border-radius:6px;color:var(--ink);font-size:12px;font-variant-numeric:tabular-nums;transition:border-color .15s,background-color .15s}
 .cap .v{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cap .v.none{color:var(--faint)}

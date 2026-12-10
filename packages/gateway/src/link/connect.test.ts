@@ -108,13 +108,15 @@ test("update mode changes a grant's plans in place, and its tokens keep working"
   // The user manages the grant on the gateway's connections page.
   expect(first.manageUrl).toBe(`${gateway.baseUrl}/v1/link/connections#${first.grantId}`);
 
-  // The page opens on the grant as it stands: titled for an update, its key ticked.
+  // The page opens on the grant as it stands, its key ticked: the app's one
+  // screen, with no link away to manage it elsewhere.
   const request = await authorizeUrl({ gatewayUrl: gateway.baseUrl, clientId: gateway.clientId, redirectUri: REDIRECT_URI, grantId: first.grantId! });
   const cookie = gateway.userCookie;
   const page = await (await fetch(request.url, { headers: { cookie } })).text();
-  expect(page).toContain("<title>Update Plans For Bench</title>");
+  expect(page).toContain("<title>Manage Bench</title>");
   expect(page).toContain(`value="${a}" checked`);
   expect(page).not.toContain(`value="${b}" checked`);
+  expect(page).not.toContain("/v1/link/connections");
   // Enter in a limit field presses the form's first submit button: Save.
   expect(/<button[^>]*type="submit"[^>]*>/.exec(page)![0]).toContain('value="approve"');
 
@@ -133,6 +135,72 @@ test("update mode changes a grant's plans in place, and its tokens keep working"
     expect(await page.text()).not.toContain('name="grant_id"');
   }
   expect((await grantOf(gateway, first.accessToken)).plans.map((plan) => plan.id)).toEqual([b]);
+});
+
+// The hidden fields of the page's form, as a browser would post them.
+function formOf(html: string): Array<[string, string]> {
+  const unescape = (value: string) =>
+    value.replaceAll("&quot;", '"').replaceAll("&#39;", "'").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+  return [...html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map((match) => [match[1]!, unescape(match[2]!)]);
+}
+
+test("the app's one Link screen removes a key from Dari, adds one ticked, and disconnects the app", async () => {
+  const gateway = await start(["openai", "anthropic"]);
+  const [a, b] = gateway.keyIds as [string, string];
+  const first = await connect(gateway, { credentialIds: [a] });
+  const request = await authorizeUrl({ gatewayUrl: gateway.baseUrl, clientId: gateway.clientId, redirectUri: REDIRECT_URI, grantId: first.grantId! });
+  const cookie = gateway.userCookie;
+  const open = async (url = request.url) => await (await fetch(url, { headers: { cookie } })).text();
+  const post = async (html: string, fields: Record<string, string>) =>
+    await fetch(`${gateway.baseUrl}/v1/link/authorize`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { cookie },
+      body: new URLSearchParams([...formOf(html), ...Object.entries(fields)]),
+    });
+
+  // A key the app does not share can be removed from Dari, once confirmed.
+  const screen = await open();
+  expect(screen).toContain(`name="remove_id" value="${b}"`);
+  const asked = await (await post(screen, { remove_id: b })).text();
+  expect(asked).toContain("<title>Remove Anthropic API Key</title>");
+  const removed = await post(asked, { decision: "remove_confirmed" });
+  expect(removed.status).toBe(303);
+  expect(await open(new URL(removed.headers.get("location")!, gateway.baseUrl).toString())).not.toContain(b);
+
+  // A key added from the screen comes back ticked, ready to save.
+  const added = await post(screen, { decision: "add_key", key_provider: "anthropic", api_key: "sk-ant-new" });
+  expect(added.status).toBe(303);
+  const back = await open(new URL(added.headers.get("location")!, gateway.baseUrl).toString());
+  const fresh = [...back.matchAll(/name="credential_id" value="([^"]+)" checked>/g)].map((match) => match[1]);
+  expect(fresh).toHaveLength(2);
+  expect(fresh).toContain(a);
+  const newKey = fresh.find((id) => id !== a)!;
+
+  // Disconnect ends the grant and tells the app so.
+  const { message } = await gateway.approve(request.url, { disconnect: true });
+  expect(message).toMatchObject({ error: "grant_revoked", state: request.state });
+  const ended = await fetch(`${gateway.baseUrl}/v1/link/grant`, { headers: { authorization: `Bearer ${first.accessToken}` } });
+  expect(ended.status).toBe(401);
+
+  // Removing the only key a grant uses ends it, and the app hears so.
+  const lone = await connect(gateway, { credentialIds: [newKey] });
+  const loneRequest = await authorizeUrl({ gatewayUrl: gateway.baseUrl, clientId: gateway.clientId, redirectUri: REDIRECT_URI, grantId: lone.grantId! });
+  const loneScreen = await open(loneRequest.url);
+  const confirm = await (await fetch(`${gateway.baseUrl}/v1/link/authorize`, {
+    method: "POST",
+    headers: { cookie },
+    body: new URLSearchParams([...formOf(loneScreen), ["remove_id", newKey]]),
+  })).text();
+  expect(confirm).toContain("Every app you shared it with stops using it.");
+  const gone = await fetch(`${gateway.baseUrl}/v1/link/authorize`, {
+    method: "POST",
+    redirect: "manual",
+    headers: { cookie },
+    body: new URLSearchParams([...formOf(confirm), ["decision", "remove_confirmed"]]),
+  });
+  expect(new URL(gone.headers.get("location")!).searchParams.get("error")).toBe("grant_revoked");
+  expect((await fetch(`${gateway.baseUrl}/v1/link/grant`, { headers: { authorization: `Bearer ${lone.accessToken}` } })).status).toBe(401);
 });
 
 test("each key says whether it serves the app now, and a request's usage reads back by its id", async () => {

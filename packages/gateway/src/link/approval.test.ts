@@ -172,15 +172,20 @@ test("a new user adds a key, then allows the app", async () => {
   // Nothing went to the gateway's own plans.
   expect(browser.subscriptions.list()).toEqual([]);
 
-  // The user deletes what Dari holds on the connections page, which the
-  // approval page links to: it needs their form token, and a grant left with
-  // nothing is revoked.
-  expect(choose).toContain('href="/v1/link/connections"');
-  await browser.manage({ decision: "remove_confirmed", remove_id: ids[0]!, csrf: "forged" });
+  // The user deletes what Dari holds from the approval page itself, once
+  // asked: it needs their form token, and a grant left with nothing is revoked.
+  expect(choose).not.toContain("/v1/link/connections");
+  expect(await (await browser.submit({ remove_id: ids[0]!, csrf })).text()).toContain("<title>Remove OpenRouter API Key</title>");
+  expect((await browser.submit({ decision: "remove_confirmed", remove_id: ids[0]!, csrf: "forged" })).status).toBe(403);
   expect(browser.links.grants(null)).toHaveLength(1);
-  await browser.manage({ decision: "remove_confirmed", remove_id: ids[0]!, csrf });
+  expect((await browser.submit({ decision: "remove_confirmed", remove_id: ids[0]!, csrf })).status).toBe(303);
   expect(browser.links.keysWithIds(new Set([ids[0]!]))).toEqual([]);
   expect(browser.links.grants(null)).toEqual([]);
+  // The connections page removes one too.
+  await browser.manage({ decision: "remove_confirmed", remove_id: ids[1]!, csrf: "forged" });
+  expect(browser.links.keysWithIds(new Set([ids[1]!]))).toHaveLength(1);
+  await browser.manage({ decision: "remove_confirmed", remove_id: ids[1]!, csrf });
+  expect(browser.links.keysWithIds(new Set([ids[1]!]))).toEqual([]);
 
   browser.cookies.clear();
   expect(await browser.page()).toContain("Uses Dari To Connect");
@@ -296,6 +301,20 @@ test("connecting a plan the user already has says so on the page", async () => {
   expect(again.status).toBe(200);
   expect(await again.text()).toContain("already connected");
   expect(browser.subscriptions.linkPlans()).toHaveLength(1);
+});
+
+// An app that offers one kind of plan skips the choice: Continue is its
+// sign-in, and Back from there goes to the start, not to a list of one.
+test("an app that offers one kind of plan goes straight to its sign-in", async () => {
+  const browser = gateway([], undefined, { plans: "anthropic_claude_code" }, {}, { plans: ["anthropic_claude_code", "openai_codex"] });
+  const started = await browser.submit({ decision: "select" });
+  expect(started.status).toBe(303);
+  const signIn = await browser.page();
+  expect(signIn).toContain("<title>Sign In To Claude</title>");
+  expect(signIn).toContain('name="decision" value="home"');
+  expect(signIn).not.toContain('name="decision" value="select" formnovalidate aria-label="Back"');
+  expect((await browser.submit({ decision: "home" })).status).toBe(303);
+  expect(await browser.page()).toContain("Uses Dari To Connect");
 });
 
 // A gateway that would store other people's tokens unencrypted takes none.

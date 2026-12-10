@@ -133,7 +133,8 @@ export type LinkGrant = {
   // The models any app can name now (`client` null). A model only one client
   // is served, such as a Claude plan's for Claude Code, is listed under its plan.
   models: LinkModel[];
-  // The connections page, where the user manages this connection.
+  // The connections page, listing every app the user connected. An app
+  // needn't link to it: `DariLink.open` with `grantId` manages its connection.
   manageUrl: string;
   // Whether `dari/routing` serves the app now.
   routes: boolean;
@@ -221,8 +222,10 @@ export async function registerClient(
  * `purposes.any_app` says what the app does with the keys,
  * shown beside them. The user shares at most one
  * account per provider unless `allowPooling`. `grantId` (update mode)
- * opens the page on that existing grant: the user changes its plans in place,
- * its id and tokens stay, and the new code redeems for more tokens of it.
+ * opens the page on that existing grant, as the app's one screen for it: the
+ * user changes its plans and limits in place, its id and tokens stay, and the
+ * new code redeems for more tokens of it; or they disconnect, and the page
+ * returns `grant_revoked`.
  */
 export async function authorizeUrl(args: AuthorizeOptions): Promise<{ url: string; codeVerifier: string; state: string }> {
   const { codeVerifier, codeChallenge, state } = await createAuthorization(args.state);
@@ -383,7 +386,9 @@ type PublicLinkOptions = AuthorizeOptions & LinkCallbacks & {
  * your server first does not get the popup blocked.
  *
  * Rejects with a `LinkError`: `popup_blocked`, `popup_closed` when the user
- * closes it, or the OAuth error the page returned, such as `access_denied`.
+ * closes it, or the OAuth error the page returned, such as `access_denied`,
+ * or `grant_revoked` (`unlinked`) when, in update mode, the user disconnected
+ * the app.
  * The result is accepted only from the popup and from the gateway's approval
  * origin, and only with the state this call made.
  *

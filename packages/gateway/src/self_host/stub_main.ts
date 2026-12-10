@@ -10,12 +10,12 @@
  * "userCookie", "controlUrl", "app"}`, then serves until it is killed. The API keys are the approval
  * page's user's: `userCookie` is the `Cookie` header that opens the page as them. `app` is a server
  * app registered on the gateway (`gatewayUrl`, `clientId`, `clientSecret`, `redirectUri`), and
- * `POST <controlUrl>/connect` (with `{"credential_ids"?, "deny"?, "plans"?,
+ * `POST <controlUrl>/connect` (with `{"credential_ids"?, "deny"?, "disconnect"?, "plans"?,
  * "key_providers"?, "allow_pooling"?, "grant_id"?}`, all optional) is its user approving it: it answers
  * `{"code", "code_verifier", "state"}`, what Connect with Dari hands your page. `GET <controlUrl>/served`
  * answers `{"calls": [...]}`: every provider call so far, with its path,
  * model, thinking, and client headers. For an app you registered yourself, `POST <controlUrl>/approve` with
- * `{"url": <authorize URL>, "credential_ids"?, "deny"?}` goes through the
+ * `{"url": <authorize URL>, "credential_ids"?, "deny"?, "disconnect"?}` goes through the
  * approval page and answers `{"message", "target_origin"}`, which `GET
  * <controlUrl>/messages` lists; `POST <controlUrl>/state` with `{"limited"?,
  * "five_hour"?, "weekly"?}` forces plan error states (see stub_gateway.ts).

@@ -21,14 +21,16 @@
  * client: `gatewayUrl`, `clientId`, `clientSecret`, `redirectUri`), and
  * `gateway.connect()` (or `POST <controlUrl>/connect`) is its user approving
  * it: it resolves with what `DariLink.open` hands your page, `{code,
- * codeVerifier, state}`, or rejects with the `LinkError` it would (`deny`).
+ * codeVerifier, state}`, or rejects with the `LinkError` it would (`deny`;
+ * `disconnect` with `grantId`, the user disconnecting the app on its Link
+ * screen, rejects with `grant_revoked`).
  * `plans`, `keyProviders`, `allowPooling`, and `grantId` are `DariLink.open`'s.
  *
  * To drive an approval for an app you registered yourself:
  * `gateway.approve(authorizeUrl)` (or `POST <controlUrl>/approve` with
  * `{"url"}`) opens the approval page as the user who added the stand-in API
  * keys, keeps the keys the page ticks (or ticks `credentialIds`), approves (or
- * denies with `deny`), and returns what the page hands the app:
+ * denies with `deny`, or disconnects with `disconnect`), and returns what the page hands the app:
  * `{message, targetOrigin}`, the `web_message` post or the redirect's query.
  * Each lands in `gateway.messages` and `GET <controlUrl>/messages`.
  *
@@ -129,6 +131,8 @@ export type StubConnectOptions = {
   // the ones the grant shares now.
   credentialIds?: string[];
   deny?: boolean;
+  // In update mode: the user disconnects the app instead of saving.
+  disconnect?: boolean;
   // As `DariLink.open` takes them.
   plans?: string[];
   keyProviders?: string[];
@@ -168,7 +172,7 @@ export type StubGateway = {
   dbPath: string;
   // What each `approve` handed the app, in order.
   messages: StubLinkMessage[];
-  approve(authorizeUrl: string, options?: { credentialIds?: string[]; deny?: boolean }): Promise<StubLinkMessage>;
+  approve(authorizeUrl: string, options?: { credentialIds?: string[]; deny?: boolean; disconnect?: boolean }): Promise<StubLinkMessage>;
   // A server app registered on the gateway, and its user approving it: what
   // `DariLink.open` resolves with.
   app: StubLinkApp;
@@ -231,6 +235,7 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
         const body = ((await request.json().catch(() => null)) ?? {}) as {
           credential_ids?: string[];
           deny?: boolean;
+          disconnect?: boolean;
           plans?: string[];
           key_providers?: string[];
           allow_pooling?: boolean;
@@ -240,6 +245,7 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
           const result = await connect({
             ...(body.credential_ids ? { credentialIds: body.credential_ids } : {}),
             ...(body.deny ? { deny: true } : {}),
+            ...(body.disconnect ? { disconnect: true } : {}),
             ...(body.plans ? { plans: body.plans } : {}),
             ...(body.key_providers ? { keyProviders: body.key_providers } : {}),
             ...(body.allow_pooling ? { allowPooling: true } : {}),
@@ -251,11 +257,12 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
         }
       }
       if (pathname === "/approve" && request.method === "POST") {
-        const body = (await request.json()) as { url: string; credential_ids?: string[]; deny?: boolean };
+        const body = (await request.json()) as { url: string; credential_ids?: string[]; deny?: boolean; disconnect?: boolean };
         try {
           const result = await approve(body.url, {
             ...(body.credential_ids ? { credentialIds: body.credential_ids } : {}),
             ...(body.deny ? { deny: true } : {}),
+            ...(body.disconnect ? { disconnect: true } : {}),
           });
           return Response.json({ message: result.message, target_origin: result.targetOrigin });
         } catch (error) {
@@ -438,9 +445,9 @@ ${keys.filter((key) => key === "openrouter").map((key) => `  ${key}:\n    baseUr
     clientSecret,
     redirectUri: options.redirectUri ?? "https://app.test/dari/callback",
   };
-  connect = async ({ credentialIds, deny, ...request } = {}) => {
+  connect = async ({ credentialIds, deny, disconnect, ...request } = {}) => {
     const { url, codeVerifier, state } = await authorizeUrl({ ...app, ...request, responseMode: "web_message" });
-    const { message } = await approve(url, { ...(credentialIds ? { credentialIds } : {}), ...(deny ? { deny } : {}) });
+    const { message } = await approve(url, { ...(credentialIds ? { credentialIds } : {}), ...(deny ? { deny } : {}), ...(disconnect ? { disconnect } : {}) });
     if (message.code === undefined) {
       throw new LinkError(message.error ?? "invalid_request", message.error_description ?? "Dari Link was not approved.", 0);
     }
@@ -472,12 +479,12 @@ ${keys.filter((key) => key === "openrouter").map((key) => `  ${key}:\n    baseUr
 }
 
 // The approval page as the plans' user goes through it: keep the plans it
-// ticks (or tick the given ones), approve or deny; then what the page hands the app.
+// ticks (or tick the given ones), approve, deny or disconnect; then what the page hands the app.
 async function driveApproval(
   baseUrl: string,
   cookie: string,
   authorizeUrl: string,
-  options: { credentialIds?: string[]; deny?: boolean },
+  options: { credentialIds?: string[]; deny?: boolean; disconnect?: boolean },
 ): Promise<StubLinkMessage> {
   const url = new URL(authorizeUrl);
   const page = `${baseUrl}${url.pathname}${url.search}`;
@@ -498,7 +505,7 @@ async function driveApproval(
     body: new URLSearchParams([
       ...params,
       ["csrf", csrf],
-      ["decision", options.deny ? "deny" : "approve"],
+      ["decision", options.deny ? "deny" : options.disconnect ? "disconnect_confirmed" : "approve"],
       ...(options.credentialIds ?? ticked).map((id) => ["credential_id", id]),
     ]),
   });

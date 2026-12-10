@@ -3,7 +3,7 @@
     "adapter": "dari_engine.engines.qwen4.backend",
     "repository": "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
     "revision": "b2ba2a33a33b9885ec2795ad418bcf54735499d1",
-    "download_gb": 35.2,
+    "download_gb": 36.0,
     "input": ["text"],
     "weights": ["4bit"],
     "settings": [

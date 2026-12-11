@@ -73,7 +73,7 @@ async function approve(
     headers: { cookie },
   });
   const choices = await choose.text();
-  expect(choices).toContain("Share With Notes App");
+  expect(choices).toContain("What Can Notes App Use?");
   const csrf = /name="csrf" value="([^"]+)"/.exec(choices)![1]!;
 
   const approved = await fetch(`${gateway.baseUrl}/v1/link/authorize`, {

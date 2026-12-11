@@ -1849,30 +1849,43 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
   if (current instanceof Response) return current;
   const subscriptions = await approval.subscriptions(session.subject);
   if (managing) return await manageStep(approval, authorize, session, subscriptions, current, form, endConnect);
-  const credentialIds = [...new Set(form.getAll("credential_id"))];
-  if (credentialIds.length === 0) return await choosePage(approval, authorize, session, subscriptions, current, "Choose at least one subscription.");
   const plans = shareable(approval, authorize, subscriptions);
-  const usable = new Set(plans.map((subscription) => subscription.id));
-  if (!credentialIds.every((id) => usable.has(id))) {
+  // One account on several computers is one account, and one quota. The page
+  // ticks accounts, by their first plan's id: sharing one shares it from
+  // every computer it is on and wherever else it is kept.
+  const accountOf = accountsById(plans);
+  const chosen = [...new Set(form.getAll("credential_id"))];
+  if (chosen.length === 0) return await choosePage(approval, authorize, session, subscriptions, current, "Choose at least one subscription.");
+  if (!chosen.every((id) => accountOf.has(id))) {
     return await choosePage(approval, authorize, session, subscriptions, current, `${authorize.app.name} cannot use one of the plans you chose.`);
   }
-  // One account on several computers is one account, and one quota.
-  const accountOf = accountsById(plans);
+  const credentialIds = [...new Set(chosen.flatMap((id) => {
+    const account = accountOf.get(id)!;
+    return account.id === id ? account.plans.map((plan) => plan.id) : [id];
+  }))];
   const pooled = authorize.allowPooling ? undefined : plans.find((subscription, index) =>
     credentialIds.includes(subscription.id)
     && plans.slice(0, index).some((other) =>
       credentialIds.includes(other.id) && pool(other) === pool(subscription) && accountOf.get(other.id) !== accountOf.get(subscription.id)));
   if (pooled !== undefined) {
-    return await choosePage(approval, authorize, session, subscriptions, current, `${authorize.app.name} uses one account per provider: choose one ${planName(pooled)}${pooled.apiKeyProvider === undefined ? " account" : ""}.`);
+    return await choosePage(approval, authorize, session, subscriptions, current, `${authorize.app.name} uses one account per provider: choose one ${planName(pooled)}${pooled.apiKeyProvider === undefined ? " account" : ""}.`, undefined, { form, step: 0 });
   }
   const typed = limitsFromForm(accountLimits(form, accountOf), credentialIds);
-  if (typed === null) return await choosePage(approval, authorize, session, subscriptions, current, LIMITS_ERROR);
+  if (typed === null) return await choosePage(approval, authorize, session, subscriptions, current, LIMITS_ERROR, undefined, { form, step: 1 });
   // A plan still limited in dollars, as before shares, keeps its dollars
-  // unless its account is given a share: the page offers only shares.
-  const limits = [...typed, ...(current?.limits ?? []).filter((limit) =>
-    typeof limit.monthlyUsd === "number" && credentialIds.includes(limit.credentialId)
-    && plans.find((plan) => plan.id === limit.credentialId)?.apiKeyProvider === undefined
-    && !typed.some((other) => other.credentialId === limit.credentialId))];
+  // unless its account is given a share: the page offers only shares. The
+  // account's other places take the same dollars, so sharing never loosens it.
+  const dollarsOf = new Map<PlanAccount, number>();
+  for (const limit of current?.limits ?? []) {
+    const plan = plans.find((candidate) => candidate.id === limit.credentialId);
+    if (typeof limit.monthlyUsd !== "number" || plan === undefined || plan.apiKeyProvider !== undefined) continue;
+    const account = accountOf.get(plan.id)!;
+    dollarsOf.set(account, Math.min(limit.monthlyUsd, dollarsOf.get(account) ?? Number.POSITIVE_INFINITY));
+  }
+  const limits = [...typed, ...credentialIds.flatMap((id) => {
+    const monthlyUsd = dollarsOf.get(accountOf.get(id)!);
+    return monthlyUsd === undefined || typed.some((other) => other.credentialId === id) ? [] : [{ credentialId: id, monthlyUsd }];
+  })];
   try {
     const { code } = await approval.approve({
       subject: session.subject,
@@ -1894,7 +1907,7 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
     return redirect(back, { code }, [endConnect]);
   } catch (error) {
     if (error instanceof HttpError && error.status === 400) {
-      return await choosePage(approval, authorize, session, subscriptions, current, error.message);
+      return await choosePage(approval, authorize, session, subscriptions, current, error.message, undefined, { form, step: 0 });
     }
     throw error;
   }
@@ -3239,6 +3252,9 @@ async function choosePage(
   current: GrantToUpdate | null,
   error?: string,
   added?: string,
+  // A refused submission: the page reopens with what it posted, on the step
+  // to correct (1 for a limit).
+  refused?: { form: URLSearchParams; step: 0 | 1 },
 ): Promise<Response> {
   const app = escapeHtml(authorize.app.name);
   const plans = shareable(approval, authorize, subscriptions);
@@ -3249,43 +3265,68 @@ async function choosePage(
       spent.set(entry.credentialId, (spent.get(entry.credentialId) ?? 0) + entry.spentUsd);
     }
   }
-  // A new connection starts with every plan ticked; an update, with the plans
-  // it shares now, so a computer an account is new on is offered unticked.
-  // Without pooling, only the first account of each provider's, on every
-  // computer it is on, so an update of a grant made with pooling saves as it
-  // opens. A plan or key just connected is ticked, ahead of the others of its
-  // provider.
+  // A new connection starts with every account ticked; an update, with the
+  // accounts it shares now. Without pooling, only the first account of each
+  // provider's, so an update of a grant made with pooling saves as it opens.
+  // A plan or key just connected is ticked, ahead of the others of its provider.
   const accountOf = accountsById(plans);
   const candidates = plans
     .filter((plan) => current === null || current.credentialIds.includes(plan.id) || plan.id === added)
     .sort((a, b) => Number(b.id === added) - Number(a.id === added));
-  const ticked = new Set(candidates
-    .filter((plan, index) => authorize.allowPooling
-      || !candidates.slice(0, index).some((other) => pool(other) === pool(plan) && accountOf.get(other.id) !== accountOf.get(plan.id)))
-    .map((plan) => plan.id));
+  const posted = refused === undefined ? null : new Set(refused.form.getAll("credential_id"));
+  const ticked = new Set(posted !== null
+    ? plans.filter((plan) => posted.has(plan.id) || posted.has(accountOf.get(plan.id)!.id)).map((plan) => plan.id)
+    : candidates
+      .filter((plan, index) => authorize.allowPooling
+        || !candidates.slice(0, index).some((other) => pool(other) === pool(plan) && accountOf.get(other.id) !== accountOf.get(plan.id)))
+      .map((plan) => plan.id));
   const limitOf = (id: string) => current?.limits.find((limit) => limit.credentialId === id);
-  // Each kind of plan once, where its first plan is; each key on its own.
-  const rows = plans.flatMap((plan) => {
-    if (plan.apiKeyProvider !== undefined) return [planOption(authorize, plan, ticked.has(plan.id), limitOf(plan.id)?.monthlyUsd, spent.get(plan.id) ?? 0)];
-    if (plans.find((other) => other.provider === plan.provider && other.apiKeyProvider === undefined) !== plan) return [];
-    const accounts = [...new Set(plans.filter((other) => other.provider === plan.provider && other.apiKeyProvider === undefined).map((other) => accountOf.get(other.id)!))];
-    return [kindCard(authorize, plan.provider as SubscriptionKind, accounts, ticked, limitOf, added)];
-  });
+  // Each account's limit as the page shows it: as posted when refused, so it
+  // matches the error; else the tightest saved one.
+  const limitText = (account: PlanAccount): string | undefined => refused === undefined
+    ? accountLimitValue(account, limitOf)?.toString()
+    : refused.form.getAll(limitField(account)).map((value) => value.trim()).find((value) => value !== "");
+  // One row per account: a plan's account on every computer it is on, or wherever else it is kept.
+  const accounts = [...new Set(plans.map((plan) => accountOf.get(plan.id)!))];
+  // Two accounts of one provider and name, such as one email's personal and
+  // work ChatGPT, are told apart by number.
+  const names = accounts.map((account) => `${pool(account.plans[0]!)}\n${planLabel(account.plans[0]!)}`);
+  const nameOf = (index: number) => {
+    const label = planLabel(accounts[index]!.plans[0]!);
+    const same = names.filter((name) => name === names[index]).length;
+    return same === 1 ? label : `${label} (${names.slice(0, index + 1).filter((name) => name === names[index]).length})`;
+  };
+  const shared = accounts.filter((account) => account.plans.some((plan) => ticked.has(plan.id)));
+  const updating = current !== null;
   return pane(approvalFlow(approval, authorize), {
-    title: current === null ? `Connect ${authorize.app.name}` : `Manage ${authorize.app.name}`,
+    title: updating ? `Manage ${authorize.app.name}` : `Connect ${authorize.app.name}`,
     step: "choose_plans",
     error,
-    body: `<h1>${current === null ? `Share With ${app}` : `Manage ${app}`}</h1>
-<input type="hidden" name="csrf" value="${session.csrf}">
-<!-- First in the form, so Enter in a limit field allows rather than pressing Connect Another. -->
+    body: `<input type="hidden" name="csrf" value="${session.csrf}">
+<!-- First in the form, so Enter on the last step allows rather than pressing another button. -->
 <button type="submit" name="decision" value="approve" tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px"></button>
-${rows.join("\n")}
-<div class="quiet"><button type="submit" name="decision" value="select" formnovalidate>${ICONS.plus}Connect Another</button>${session.account ? `<button type="submit" name="decision" value="sign_out" formnovalidate>Sign Out</button>` : ""}</div>`,
-    footer: current === null
-      ? `<button class="btn primary" type="submit" name="decision" value="approve">Allow</button>
-<p class="fine">${app} keeps access until either of you disconnects. It pauses while a plan is at its limit or yours.</p>`
-      : `<button class="btn primary" type="submit" name="decision" value="approve">Save</button>
-<button class="link-alt" type="submit" name="decision" value="disconnect" formnovalidate>Disconnect ${app}</button>`,
+<button class="nav back" type="button" data-prev hidden aria-label="Back">${ICONS.back}</button>
+<div data-steps${refused?.step ? ` data-start="${refused.step}"` : ""}>
+<div data-step="0"><div class="dots" aria-hidden="true"><i class="on"></i><i></i><i></i></div>
+<h1>What Can ${app} Use?</h1>
+<div class="list">${accounts.map((account, index) => accountRow(authorize, account, nameOf(index), shared.includes(account))).join("")}</div>
+<div class="quiet"><button type="submit" name="decision" value="select" formnovalidate>${ICONS.plus}Connect Another</button>${session.account ? `<button type="submit" name="decision" value="sign_out" formnovalidate>Sign Out</button>` : ""}</div></div>
+<div data-step="1" hidden><div class="dots" aria-hidden="true"><i class="past"></i><i class="on"></i><i></i></div>
+<h1>Set Limits</h1>
+<p class="lede">Optional. ${app} stops at a limit; change it any time.</p>
+${accounts.map((account, index) => accountLimit(account, nameOf(index), limitText(account), spent)).join("")}</div>
+<div data-step="2" hidden><div class="dots" aria-hidden="true"><i class="past"></i><i class="past"></i><i class="on"></i></div>
+<div class="pair sm"><span class="tile">${escapeHtml(authorize.app.name.trim().charAt(0).toUpperCase())}</span><span class="join"></span>${DARI_MARK}</div>
+<h1 class="mid">${updating ? `Save Changes To ${app}?` : `Allow ${app}?`}</h1>
+<div class="sum">${accounts.map((account, index) => accountSummary(account, nameOf(index), limitText(account))).join("")}</div></div>
+</div>`,
+    footer: `<div data-step-foot="0"><button class="btn primary" type="button" data-next>Continue</button>
+${updating
+    ? `<button class="link-alt" type="submit" name="decision" value="disconnect" formnovalidate>Disconnect ${app}</button>`
+    : `<p class="fine"><span data-count>${shared.length}</span> selected</p>`}</div>
+<div data-step-foot="1" hidden><button class="btn primary" type="button" data-next>Continue</button><button class="link-alt" type="button" data-next>Skip</button></div>
+<div data-step-foot="2" hidden><button class="btn primary" type="submit" name="decision" value="approve">${updating ? "Save" : "Allow"}</button>
+<p class="fine">${app} uses only these, until either of you disconnects. It pauses while one is at its limit or yours.</p></div>`,
   });
 }
 
@@ -3294,27 +3335,15 @@ function pool(subscription: LinkSubscription): string {
   return subscription.apiKeyProvider === undefined ? subscription.provider : `api_key:${subscription.apiKeyProvider}`;
 }
 
-// A plan or key to tick, on one line with its limit: how much of a plan's
-// quota may be used before the app stops, or what the app may spend on a key
-// in a month. The limit opens the amounts to pick from underneath, one plan's
-// at a time so the list stays short.
-function planOption(authorize: AuthorizeRequest, subscription: LinkSubscription, ticked: boolean, limit: number | undefined, spentUsd: number): string {
-  const label = escapeHtml(subscription.name);
-  return `<div class="plan">${planRow(authorize, subscription, ticked, spentUsd)}
-${limitControl(label, `usd_${escapeHtml(subscription.id)}`, limit, true)}
-<button class="nav drop" type="submit" name="remove_id" value="${escapeHtml(subscription.id)}" formnovalidate aria-label="Remove ${label} From Dari">${ICONS.trash}</button></div>`;
-}
-
-// A limit to pick: a share of a plan, or dollars a month of a key. `label`
-// and `name` are escaped.
-function limitControl(label: string, name: string, limit: number | undefined, key: boolean): string {
-  const amount = (value: number) => key ? `$${value}` : `${value}%`;
-  const presets = key ? [10, 25, 50] : [50, 75, 90];
+// A limit to pick: a share of a plan, or dollars a month of a key, as
+// presets or typed. `label` and `name` are escaped.
+function limitPicker(label: string, name: string, limit: string | undefined, key: boolean): string {
+  const amount = (value: string) => key ? `$${value}` : `${value}%`;
+  const presets = key ? ["10", "25", "50"] : ["50", "75", "90"];
   const custom = limit !== undefined && !presets.includes(limit);
-  const preset = (value: number | undefined) =>
+  const preset = (value: string | undefined) =>
     `<label><input type="radio" name="${name}" value="${value ?? ""}"${!custom && value === limit ? " checked" : ""}><span>${value === undefined ? "None" : amount(value)}</span></label>`;
-  return `<details class="cap" name="limit"><summary aria-label="${label} Limit"><span class="v${limit === undefined ? " none" : ""}">${limit === undefined ? "Limit" : amount(limit)}</span>${ICONS.chevron}</summary>
-<div class="seg" role="radiogroup" aria-label="${label} Limit">${[undefined, ...presets].map(preset).join("")}<input type="text" inputmode="decimal" name="${name}" value="${custom ? limit : ""}" placeholder="Custom" aria-label="${label} ${key ? "Monthly Limit ($)" : "Most Of Plan (%)"}" autocomplete="off"></div></details>`;
+  return `<div class="seg cap" role="radiogroup" aria-label="${label} Limit">${[undefined, ...presets].map(preset).join("")}<input type="text" inputmode="decimal" name="${name}" value="${custom ? escapeHtml(limit) : ""}" placeholder="Custom" aria-label="${label} ${key ? "Monthly Limit ($)" : "Most Of Plan (%)"}" autocomplete="off"></div>`;
 }
 
 /**
@@ -3340,74 +3369,90 @@ function accountsById(plans: readonly LinkSubscription[]): Map<string, PlanAccou
   return byId;
 }
 
-/**
- * One kind of plan, such as ChatGPT, on one card: a pill for each account
- * that shows its computers, each ticked to share the account through it,
- * with whether it is online, and the account's one limit. Its computers share
- * one quota, so the limit holds for all of them, and the app is served by
- * whichever ticked computer is online.
- */
-function kindCard(
-  authorize: AuthorizeRequest,
-  kind: SubscriptionKind,
-  accounts: readonly PlanAccount[],
-  ticked: ReadonlySet<string>,
-  limitOf: (id: string) => LinkLimit | undefined,
-  added: string | undefined,
-): string {
-  const kindName = KINDS[kind].name;
-  const pooled = authorize.allowPooling ? "" : ` data-pool="${escapeHtml(kind)}"`;
-  const names = accounts.map((account) => planLabel(account.plans[0]!));
-  // Two accounts of one name, such as one email's personal and work plans, are told apart by number.
-  const nameOf = (index: number) => names.indexOf(names[index]!) === index && names.lastIndexOf(names[index]!) === index
-    ? names[index]!
-    : `${names[index]} (${names.slice(0, index + 1).filter((name) => name === names[index]).length})`;
-  const shared = (account: PlanAccount) => account.plans.some((plan) => ticked.has(plan.id));
-  // The account shown first: the one just connected, else the first shared.
-  const open = accounts.find((account) => account.plans.some((plan) => plan.id === added)) ?? accounts.find(shared) ?? accounts[0]!;
-  const purpose = authorize.purpose === undefined ? "" : ` title="${escapeHtml(authorize.purpose)}"`;
-  const group = `view_${escapeHtml(kind)}`;
-  const pills = accounts.map((account, index) => {
-    const name = escapeHtml(nameOf(index));
-    const machines = account.plans.map((plan) => {
-      const place = keptLabel(plan, authorize.app.name);
-      const status = plan.device === undefined
-        ? (plan.needsReconnect ? `<span class="st"><i aria-hidden="true"></i>Needs Reconnect</span>` : "")
-        : `<span class="st${plan.device.online ? " on" : ""}"><i aria-hidden="true"></i>${plan.device.online ? "Online" : "Offline"}</span>`;
-      return `<div class="mrow"><label class="grow"><input type="checkbox"${pooled} data-account="${escapeHtml(account.id)}" name="credential_id" value="${escapeHtml(plan.id)}"${ticked.has(plan.id) ? " checked" : ""} aria-label="Share ${name} (${escapeHtml(place)})"><span title="${escapeHtml(place)}">${escapeHtml(place)}</span></label>${status}
-<button class="nav drop" type="submit" name="remove_id" value="${escapeHtml(plan.id)}" formnovalidate aria-label="Remove ${name} (${escapeHtml(place)}) From Dari">${ICONS.trash}</button></div>`;
-    }).join("\n");
-    // Its computers report one quota; the latest reading speaks for it.
-    const latest = account.plans.reduce((best, plan) => (plan.usageObservedAt ?? "") > (best.usageObservedAt ?? "") ? plan : best);
-    // The tightest share any of its computers has, so saving never loosens one.
-    const shares = account.plans.flatMap((plan) => {
-      const share = limitOf(plan.id)?.maxPercent;
-      return typeof share === "number" ? [share] : [];
-    });
-    const limit = shares.length === 0 ? undefined : Math.min(...shares);
-    const devicesCount = account.plans.filter((plan) => plan.keptBy === "device").length;
-    // One place that is not a computer is already named on its row below.
-    const summary = devicesCount === account.plans.length
-      ? (account.plans.length === 1 ? "1 computer" : `${account.plans.length} computers, one quota`)
-      : (account.plans.length === 1 ? null : `${account.plans.length} places, one quota`);
-    const headline = [summary === null ? null : escapeHtml(summary), used(latest)].filter((part) => part !== null).join(" &middot; ");
-    return `<div class="acct"><label class="pill${shared(account) ? " in" : ""}" data-pill="${escapeHtml(account.id)}"><input type="radio" name="${group}" value="${escapeHtml(account.id)}"${account === open ? " checked" : ""}>${ICONS.check}<span>${name}</span></label>
-<div class="mach"><small class="aline">${headline}</small>
-${limitControl(`${escapeHtml(kindName)} ${name}`, `pct_${escapeHtml(account.id)}`, limit, false)}
-${machines}</div></div>`;
-  }).join("\n");
-  return `<div class="kind"${purpose}><div class="khead">${logo(kind, kindName)}<strong>${escapeHtml(kindName)}</strong></div>
-<div class="pills" role="radiogroup" aria-label="${escapeHtml(kindName)} Accounts">${pills}</div></div>`;
+// An account's name and mark: "ChatGPT", or "OpenRouter API Key".
+function accountHead(account: PlanAccount, name: string, detail: string): string {
+  const first = account.plans[0]!;
+  return `${logo(first.apiKeyProvider ?? first.provider, planName(first))}<span class="grow"><strong>${escapeHtml(planName(first))}</strong><small>${detail}</small></span>`;
 }
 
-// A key's row to tick, with room on its right for the limit laid over it.
-function planRow(authorize: AuthorizeRequest, key: LinkSubscription, ticked: boolean, spentUsd: number): string {
-  // Without pooling, ticking one of a pool unticks the rest (see `page`).
-  const pooled = authorize.allowPooling ? "" : ` data-pool="${escapeHtml(pool(key))}"`;
-  const box = `<span class="room"></span><input type="checkbox"${pooled} data-account="${escapeHtml(key.id)}" name="credential_id" value="${escapeHtml(key.id)}"${ticked ? " checked" : ""}>`;
-  // What the app says it does with the key, on hover.
+// What an account is called under its name: the account, or a key's ending.
+function accountName(account: PlanAccount, name: string): string {
+  const first = account.plans[0]!;
+  return escapeHtml(first.apiKeyProvider === undefined ? name : redacted(first));
+}
+
+/**
+ * Where an account serves from, in one line: how many of its computers are
+ * on, and whether Dari or this app keeps a sign-in for it. Sharing an account
+ * shares it from all of them; the app is served by whichever can.
+ */
+function accountWhere(account: PlanAccount): string {
+  const part = (on: boolean, text: string) => `<span class="wi${on ? " on" : ""}"><i aria-hidden="true"></i>${text}</span>`;
+  const computers = account.plans.filter((plan) => plan.keptBy === "device");
+  const online = computers.filter((plan) => plan.device?.online === true).length;
+  const parts: string[] = [];
+  if (computers.length === 1) {
+    const device = computers[0]!.device;
+    parts.push(part(online > 0, device === undefined ? "Your Computer" : `${escapeHtml(device.name)}${online > 0 ? "" : " &middot; Offline"}`));
+  } else if (computers.length > 1) {
+    parts.push(part(online > 0, `${online} of ${computers.length} Computers On`));
+  }
+  for (const keptBy of ["dari", "app"] as const) {
+    const kept = account.plans.find((plan) => plan.keptBy === keptBy);
+    if (kept === undefined) continue;
+    parts.push(kept.needsReconnect ? part(false, "Needs Reconnect") : part(true, keptBy === "dari" ? "Kept By Dari" : "Kept By This App"));
+  }
+  return `<span class="where">${parts.join("")}</span>`;
+}
+
+// An account to tick on the first step. Without pooling, ticking one of a
+// provider's accounts unticks the rest (see `page`).
+function accountRow(authorize: AuthorizeRequest, account: PlanAccount, name: string, ticked: boolean): string {
+  const first = account.plans[0]!;
+  const pooled = authorize.allowPooling ? "" : ` data-pool="${escapeHtml(pool(first))}"`;
+  // What the app says it does with it, on hover.
   const purpose = authorize.purpose === undefined ? "" : ` title="${escapeHtml(authorize.purpose)}"`;
-  return `<label class="option pick"${purpose}>${logo(key.apiKeyProvider!, key.name)}<span class="grow"><strong>${escapeHtml(key.name)}</strong><small>${escapeHtml(redacted(key))} &middot; ${dollars(spentUsd)} used &middot; ${escapeHtml(keptLabel(key, authorize.app.name))}</small></span>${box}</label>`;
+  // One kept in one place can be removed from Dari here, while unticked; one
+  // in several places is removed place by place from the connections page.
+  const remove = account.plans.length === 1
+    ? `<button class="nav drop" type="submit" name="remove_id" value="${escapeHtml(first.id)}" formnovalidate aria-label="Remove ${escapeHtml(planName(first))} ${accountName(account, name)} From Dari">${ICONS.trash}</button>`
+    : "";
+  return `<label class="nrow"${purpose}>${accountHead(account, name, `${accountName(account, name)}</small><small>${accountWhere(account)}`)}${remove}<input class="box" type="checkbox"${pooled} data-account="${escapeHtml(account.id)}" aria-label="Share ${escapeHtml(planName(first))} ${accountName(account, name)}" name="credential_id" value="${escapeHtml(account.id)}"${ticked ? " checked" : ""}></label>`;
+}
+
+// The field an account's limit posts as: one share for a plan's account, so
+// its computers share one quota; dollars a month for a key.
+function limitField(account: PlanAccount): string {
+  const first = account.plans[0]!;
+  return `${first.apiKeyProvider === undefined ? "pct_" : "usd_"}${account.id}`;
+}
+
+// The tightest limit any of the account's plans has, so saving never loosens one.
+function accountLimitValue(account: PlanAccount, limitOf: (id: string) => LinkLimit | undefined): number | undefined {
+  const key = account.plans[0]!.apiKeyProvider !== undefined;
+  const values = account.plans.flatMap((plan) => {
+    const value = key ? limitOf(plan.id)?.monthlyUsd : limitOf(plan.id)?.maxPercent;
+    return typeof value === "number" ? [value] : [];
+  });
+  return values.length === 0 ? undefined : Math.min(...values);
+}
+
+// An account's limit on the second step, shown only while it is ticked.
+function accountLimit(account: PlanAccount, name: string, limit: string | undefined, spent: ReadonlyMap<string, number>): string {
+  const first = account.plans[0]!;
+  const key = first.apiKeyProvider !== undefined;
+  // Its computers report one quota; the latest reading speaks for it.
+  const latest = account.plans.reduce((best, plan) => (plan.usageObservedAt ?? "") > (best.usageObservedAt ?? "") ? plan : best);
+  const detail = key ? `${dollars(spent.get(first.id) ?? 0)} used this month` : used(latest) ?? accountName(account, name);
+  return `<div class="limit" data-show="${escapeHtml(account.id)}" hidden><div class="lhead">${accountHead(account, name, detail)}</div>
+${limitPicker(`${escapeHtml(planName(first))} ${accountName(account, name)}`, limitField(account), limit, key)}</div>`;
+}
+
+// An account on the last step, with the limit picked for it.
+function accountSummary(account: PlanAccount, name: string, limit: string | undefined): string {
+  const key = account.plans[0]!.apiKeyProvider !== undefined;
+  const stated = limit === undefined ? "No Limit" : key ? `Up To $${escapeHtml(limit)}/Month` : `Up To ${escapeHtml(limit)}%`;
+  return `<div class="nrow" data-show="${escapeHtml(account.id)}" hidden>${accountHead(account, name, accountName(account, name))}<small data-limit-of="${limitField(account)}">${stated}</small></div>`;
 }
 
 // Where a plan's or key's sign-in is kept, shown on the choose and manage screens.
@@ -3594,8 +3639,7 @@ function page(
   if (!(button instanceof HTMLButtonElement) || button.form?.target) return;
   setTimeout(() => { button.disabled = true; button.setAttribute("aria-busy", "true"); button.prepend(Object.assign(document.createElement("span"), { className: "spin" })); });
 });
-// Without pooling, sharing one account of a provider unshares its others; the
-// same account on another computer stays. An account's pill marks it shared.
+// Without pooling, sharing one account of a provider unshares its others.
 document.addEventListener("change", (event) => {
   const box = event.target;
   if (!(box instanceof HTMLInputElement) || box.type !== "checkbox") return;
@@ -3604,12 +3648,9 @@ document.addEventListener("change", (event) => {
       if (other.dataset.pool === box.dataset.pool && other.dataset.account !== box.dataset.account) other.checked = false;
     }
   }
-  for (const pill of box.form?.querySelectorAll("[data-pill]") ?? []) {
-    pill.classList.toggle("in", box.form.querySelector('input[data-account="' + CSS.escape(pill.dataset.pill) + '"]:checked') !== null);
-  }
 });
-// A plan's limit is one amount, picked or typed, and the plan's row states it.
-// Only an amount can be typed, so the row states exactly what the form posts.
+// A limit is one amount, picked or typed, and the last step states it. Only
+// an amount can be typed, so it states exactly what the form posts.
 document.addEventListener("input", (event) => {
   const field = event.target;
   const cap = field instanceof HTMLInputElement ? field.closest(".cap") : null;
@@ -3623,10 +3664,44 @@ document.addEventListener("input", (event) => {
   }
   const key = field.name.startsWith("usd_");
   const amount = field.value;
-  const stated = cap.querySelector(".v");
-  stated.textContent = amount === "" ? "Limit" : key ? "$" + amount : amount + "%";
-  stated.classList.toggle("none", amount === "");
+  const stated = document.querySelector('[data-limit-of="' + CSS.escape(field.name) + '"]');
+  if (stated) stated.textContent = amount === "" ? "No Limit" : key ? "Up To $" + amount + "/Month" : "Up To " + amount + "%";
 });
+// Sharing in steps: what to share, then its limits, then a review to allow.
+// The later steps show only the accounts ticked on the first.
+const steps = document.querySelector("[data-steps]");
+if (steps) {
+  const panes = Array.from(steps.querySelectorAll("[data-step]"));
+  const feet = Array.from(document.querySelectorAll("[data-step-foot]"));
+  const back = document.querySelector("[data-prev]");
+  let at = 0;
+  const shared = () => new Set(Array.from(steps.querySelectorAll("[data-step='0'] input[type=checkbox]:checked"), (box) => box.value));
+  const show = (step) => {
+    const on = shared();
+    at = on.size === 0 ? 0 : Math.max(0, Math.min(step, panes.length - 1));
+    panes.forEach((pane, index) => pane.hidden = index !== at);
+    feet.forEach((foot, index) => foot.hidden = index !== at);
+    back.hidden = at === 0;
+    for (const row of steps.querySelectorAll("[data-show]")) row.hidden = !on.has(row.dataset.show);
+    for (const count of document.querySelectorAll("[data-count]")) count.textContent = on.size;
+    for (const next of document.querySelectorAll("[data-step-foot='0'] [data-next]")) next.disabled = on.size === 0;
+  };
+  document.addEventListener("click", (event) => {
+    const button = event.target instanceof Element ? event.target.closest("[data-next],[data-prev]") : null;
+    if (!button) return;
+    show(at + (button.hasAttribute("data-prev") ? -1 : 1));
+    steps.closest(".body").scrollTop = 0;
+  });
+  // After the pooling handler has unticked the provider's other accounts.
+  steps.addEventListener("change", () => setTimeout(() => show(at)));
+  // Enter goes on a step, and allows only on the last.
+  steps.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || at === panes.length - 1 || !(event.target instanceof HTMLInputElement)) return;
+    event.preventDefault();
+    show(at + 1);
+  });
+  show(Number(steps.dataset.start ?? 0));
+}
 // The connections page marks the pane its address opens; with none, the first.
 const marked = () => {
   const links = Array.from(document.querySelectorAll(".side a"));
@@ -3723,10 +3798,7 @@ small{display:block;color:var(--faint);font-size:12px;line-height:1.4;overflow-w
 .points{list-style:none;margin:0;padding:0;border-top:1px solid var(--rule)}
 .points li{display:flex;gap:12px;padding:16px 0;border-bottom:1px solid var(--rule)}
 .points .icon{margin-top:3px;color:var(--faint)}.points p{margin:2px 0 0;font-size:13px}
-.option{display:flex;flex-direction:column;align-items:flex-start;gap:12px;min-width:0;padding:14px 12px 12px;border:1px solid var(--rule);border-radius:6px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:border-color .15s,background-color .15s}
-.option:hover,.option:has(input:checked){border-color:rgba(237,237,237,.4);background:var(--hover)}
-.option strong{display:block;font-size:14px;line-height:1.35}
-.option.pick{flex-direction:row;align-items:center;margin:0 0 8px;padding:12px}.grow{flex:1;min-width:0}
+.grow{flex:1;min-width:0}
 input[type=checkbox]{appearance:none;-webkit-appearance:none;flex:none;display:grid;place-content:center;width:16px;height:16px;margin:0 2px 0 6px;border:1px solid rgba(237,237,237,.3);border-radius:4px;background:transparent;cursor:pointer;transition:background-color .15s,border-color .15s}
 input[type=checkbox]:hover{border-color:rgba(237,237,237,.55)}
 input[type=checkbox]:checked{border-color:#c4c4c8;background:#c4c4c8}
@@ -3769,44 +3841,25 @@ input[type=text]:focus-visible,input[type=password]:focus-visible,input[type=tel
 .quiet button,.quiet a{display:inline-flex;align-items:center;gap:6px;padding:0;border:0;background:none;color:var(--faint);font:inherit;font-size:13px;text-decoration:none;cursor:pointer;transition:color .15s}
 .quiet button:hover,.quiet a:hover{color:var(--ink)}.quiet .icon{width:13px;height:13px}
 .fine{max-width:300px;margin:10px auto 0;color:var(--faint);font-size:11px;line-height:1.45;text-align:center;text-wrap:balance}
-.plan{position:relative;margin:0 0 6px;border:1px solid var(--rule);border-radius:6px;transition:border-color .15s,background-color .15s}
-.plan:hover,.plan:has(input[type=checkbox]:checked){border-color:rgba(237,237,237,.2);background:var(--hover)}
-.plan>.option.pick,.plan>.option.pick:hover{gap:10px;min-height:52px;margin:0;padding:8px 12px;border:0;background:transparent}
-.plan small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-/* The limit lies over the row, in the room it leaves before the tick. */
-.room{flex:none;width:64px}
-.plan:not(:has(input[type=checkbox]:checked)) .cap,.plan:has(input[type=checkbox]:checked)>.drop{display:none}
-/* An unticked plan offers removing it from Dari where its limit would be. */
-.plan:not(:has(input[type=checkbox]:checked)) .room{width:28px}.plan>.nav.drop{position:absolute;top:12px;right:42px;margin:0}
-details.cap{margin:0}summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:none}
-.cap summary{position:absolute;top:12px;right:42px;display:flex;align-items:center;justify-content:space-between;gap:2px;width:64px;height:28px;padding:0 5px 0 8px;border:1px solid transparent;border-radius:6px;color:var(--ink);font-size:12px;font-variant-numeric:tabular-nums;transition:border-color .15s,background-color .15s}
-.cap .v{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cap .v.none{color:var(--faint)}
-.cap summary .icon{width:12px;height:12px;color:var(--faint);transition:transform .15s}.cap[open] summary .icon{transform:rotate(180deg)}
-.cap summary:hover,.cap[open] summary{background:rgba(237,237,237,.07)}.cap summary:has(.v:not(.none)){border-color:var(--edge)}.cap summary:focus-visible{outline:1px solid var(--mint);outline-offset:1px}
-.seg{display:flex;margin:0 12px 10px;overflow:hidden;border:1px solid var(--edge);border-radius:6px;font-size:13px;line-height:18px}
+summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:none}
+.seg{display:flex;margin:0;overflow:hidden;border:1px solid var(--edge);border-radius:6px;font-size:13px;line-height:18px}
 .seg label{flex:1;min-width:0;border-right:1px solid var(--rule);cursor:pointer}.seg input[type=radio]{position:absolute;opacity:0;pointer-events:none}
 .seg span{display:block;padding:4px 0;color:var(--muted);text-align:center;font-variant-numeric:tabular-nums;transition:background-color .15s,color .15s}
 .seg label:hover span{background:rgba(237,237,237,.06);color:var(--ink)}
 .seg :checked+span,.seg label:hover :checked+span,.seg input[type=text]:not(:placeholder-shown){background:rgba(237,237,237,.15);color:var(--ink)}
 .seg input[type=text]{flex:1;min-width:0;width:0;height:auto;padding:4px 0;border:0;border-radius:0;background:transparent;font:450 13px/18px Geist,ui-sans-serif,system-ui,sans-serif;font-variant-numeric:tabular-nums;text-align:center}
 .seg :focus-visible+span,.seg input[type=text]:focus-visible{outline:0;box-shadow:inset 0 0 0 1px var(--mint)}
-/* A kind of plan: a pill per account, and the open account's computers under them. */
-.kind{margin:0 0 6px;padding:12px 12px 4px;border:1px solid var(--rule);border-radius:6px;transition:border-color .15s,background-color .15s}
-.kind:has(input[type=checkbox]:checked){border-color:rgba(237,237,237,.2);background:var(--hover)}
-.khead{display:flex;align-items:center;gap:10px;margin:0 0 10px}.khead strong{font-size:14px}
-.pills{display:flex;flex-wrap:wrap;gap:6px}.acct{display:contents}
-.pill{position:relative;display:inline-flex;align-items:center;gap:5px;max-width:100%;height:26px;padding:0 10px;border:1px solid var(--edge);border-radius:999px;color:var(--muted);font-size:12px;cursor:pointer;transition:border-color .15s,background-color .15s,color .15s}
-.pill span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pill input{position:absolute;opacity:0;pointer-events:none}
-.pill .icon{display:none;width:12px;height:12px;margin-left:-2px;color:var(--mint)}.pill.in .icon{display:block}
-.pill:hover{color:var(--ink)}.pill:has(input:checked){border-color:rgba(237,237,237,.45);background:rgba(237,237,237,.08);color:var(--ink)}
-.pill:has(input:focus-visible){outline:1px solid var(--mint);outline-offset:1px}
-.mach{position:relative;display:none;order:1;flex-basis:100%;margin:6px 0 0}.acct:has(>.pill input:checked)>.mach{display:block}
-.aline{min-height:28px;padding:6px 72px 0 0}.mach>.cap summary{top:0;right:0}.mach>.cap .seg{margin:4px 0 8px}
-.mrow{display:flex;align-items:center;gap:8px;min-height:38px;border-top:1px solid var(--rule)}.mrow:first-of-type{margin-top:6px}
-.mrow label{display:flex;align-items:center;gap:10px;color:var(--ink);font-size:13px;cursor:pointer}.mrow input[type=checkbox]{margin:0}
-.mrow label span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.st{flex:none;display:inline-flex;align-items:center;gap:6px;color:var(--faint);font-size:12px}.st i{width:6px;height:6px;border-radius:50%;background:#e5484d}.st.on{color:var(--muted)}.st.on i{background:var(--mint)}
-.mrow>.nav.drop{margin:0 -4px 0 0}.mrow:has(input:checked)>.drop{display:none}
+[hidden]{display:none!important}
+/* Sharing in steps: a mark per step, accounts as rows, then limits, then a review. */
+.dots{display:flex;gap:6px;margin:0 0 16px}.dots i{width:18px;height:3px;border-radius:2px;background:var(--rule)}.dots .past{background:var(--faint)}.dots .on{background:var(--ink)}
+.lede{margin:-12px 0 20px;font-size:13px}h1.mid{text-align:center}
+label.nrow{cursor:pointer}label.nrow:has(.box:checked)>.drop{display:none}.nrow small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.nrow .box{margin:0 2px 0 0}
+.where{display:flex;flex-wrap:wrap;column-gap:12px;color:var(--faint);white-space:normal}.wi{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.wi i{width:6px;height:6px;border-radius:50%;background:var(--faint)}.wi.on i{background:var(--mint)}
+.limit{display:flex;flex-direction:column;gap:10px;padding:0 0 14px}.limit:not([hidden])~.limit:not([hidden]){padding-top:14px;border-top:1px solid var(--rule)}
+.lhead{display:flex;align-items:center;gap:12px}.limit .seg{margin-left:32px}
+.pair.sm{margin:0 0 16px}.pair.sm .tile,.pair.sm .mark{width:40px;height:40px}.pair.sm .tile{font-size:17px}
+.sum>.nrow{padding:10px 2px;border-bottom:1px solid var(--rule);cursor:default}.sum>.nrow:hover{background:none}.sum>.nrow>small{color:var(--muted)}
 .ub{display:inline-flex;align-items:center;gap:3px;height:28px;padding:0 9px;border:1px solid var(--edge);border-radius:6px;background:var(--page);color:var(--faint);transition:border-color .15s}.ub i{font-style:normal}
 .ub:hover{border-color:rgba(237,237,237,.4)}.ub:focus-within{border-color:var(--mint);outline:1px solid var(--mint)}
 .ub input[type=text]{width:3ch;height:auto;padding:0;border:0;background:transparent;font:450 13px Geist,ui-sans-serif,system-ui,sans-serif;font-variant-numeric:tabular-nums;text-align:right}.ub input[type=text]:focus-visible{outline:0}

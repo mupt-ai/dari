@@ -155,7 +155,7 @@ test("a new user adds a key, then allows the app", async () => {
 
   // The key is there, ticked, and another can be added too.
   const first = await browser.page();
-  expect(first).toContain("Share With Notes App");
+  expect(first).toContain("What Can Notes App Use?");
   // Without accounts the cookie is who they are: there is nothing to sign out of.
   expect(first).not.toContain('value="sign_out"');
   expect(first).toMatch(/name="credential_id" value="key_[0-9a-f]+" checked/);
@@ -486,8 +486,9 @@ test("a user who signs in with their account finds the plans it has", async () =
   expect(signedIn.headers.getSetCookie().find((cookie) => cookie.startsWith("dari_link_user="))).toContain(`Max-Age=${30 * 24 * 60 * 60};`);
   expect(browser.cookies.has("dari_link_sign_in")).toBe(false);
   const choose = await browser.page();
-  expect(choose).toContain("Share With Notes App");
-  expect(choose).toContain("\u2022\u2022\u2022\u2022mine &middot; $0.00 used");
+  expect(choose).toContain("What Can Notes App Use?");
+  expect(choose).toContain("<small>\u2022\u2022\u2022\u2022mine</small>");
+  expect(choose).toContain("$0.00 used this month");
 
   // They can sign out, from the approval page or the connections page. The
   // platform ends its own sign-in too, then returns them to the page, so they
@@ -569,7 +570,7 @@ test("a user signs in with a code texted to their phone, on the same card", asyn
   expect(signedIn.status).toBe(303);
   expect(browser.cookies.has("dari_link_user")).toBe(true);
   const choose = await browser.page();
-  expect(choose).toContain("Share With Notes App");
+  expect(choose).toContain("What Can Notes App Use?");
   expect(choose).toContain("\u2022\u2022\u2022\u2022hone");
 
   // "Use Another Way" is the platform's own sign-in.
@@ -722,10 +723,10 @@ test("a plan on the user's computer waits for Dari there, then signs in on it", 
   state.connected = { subject: "usr_ada", credentialId: "ldp_chatgpt" };
   const choose = await browser.page();
   expect(state.completions).toEqual(["", ""]);
-  expect(choose).toContain("Share With Notes App");
+  expect(choose).toContain("What Can Notes App Use?");
   expect(choose).toContain('name="credential_id" value="ldp_chatgpt" checked');
-  expect(choose).toContain("<span>ada@example.com</span>");
-  expect(choose).toContain('<span title="Kept On Ada&#39;s MacBook">Kept On Ada&#39;s MacBook</span>');
+  expect(choose).toContain("<small>ada@example.com</small>");
+  expect(choose).toContain('<span class="wi on"><i aria-hidden="true"></i>Ada&#39;s MacBook</span>');
   expect(browser.events.filter((event) => event.name.startsWith("link.plan_connect")).map((event) => event.name))
     .toEqual(["link.plan_connect_started", "link.plan_connected"]);
 });
@@ -806,7 +807,7 @@ test("the pages name each plan's computer, mark an offline one, and remove a com
   state.computers = [off];
   state.plans = [claudeOnMacbook(off)];
   const choose = await browser.page();
-  expect(choose).toContain('<span title="Kept On Ada&#39;s MacBook">Kept On Ada&#39;s MacBook</span></label><span class="st"><i aria-hidden="true"></i>Offline</span>');
+  expect(choose).toContain('<span class="wi"><i aria-hidden="true"></i>Ada&#39;s MacBook &middot; Offline</span>');
   expect(choose).toContain('name="credential_id" value="ldp_claude" checked');
 
   const connections = await browser.connections();
@@ -868,29 +869,25 @@ function accountsPlatform(grant?: { credentialIds: string[]; limits?: LinkLimit[
   return { browser, state, csrf, ticked };
 }
 
-// One ChatGPT row: a pill per account, each account's computers under it with
-// whether they are online. Plans join one account only by the provider's own
-// account id: one email with two ids is two accounts, and a plan without one
-// is its own. The app gets one account, on every computer it is on, with one limit.
-test("one account on two computers is one pill, its computers ticked together under one limit", async () => {
+// One row per account, however many computers it is on. Plans join one
+// account only by the provider's own account id: one email with two ids is two
+// accounts, and a plan without one is its own. Sharing an account shares it
+// from every computer it is on, under one limit.
+test("one account on two computers is one row, shared from both under one limit", async () => {
   const { browser, state, csrf, ticked } = accountsPlatform();
   const page = await browser.page();
-  expect(page.match(/class="kind"/g)).toHaveLength(1);
-  expect(page).toContain('aria-label="ChatGPT Accounts"');
+  expect(page.match(/name="credential_id"/g)).toHaveLength(3);
   // Three accounts, told apart by number since they share an email.
-  expect(page).toContain("<span>ada@example.com (1)</span>");
-  expect(page).toContain("<span>ada@example.com (2)</span>");
-  expect(page).toContain("<span>ada@example.com (3)</span>");
-  expect(page.match(/data-account="ldp_mini_personal"/g)).toHaveLength(2);
-  expect(page).toContain("2 computers, one quota");
-  expect(page).toContain('Ada&#39;s Mac mini</span></label><span class="st on"><i aria-hidden="true"></i>Online</span>');
-  expect(page).toContain('Ada&#39;s MacBook Pro</span></label><span class="st"><i aria-hidden="true"></i>Offline</span>');
-  // Without pooling, a new connection shares the first account, on both computers.
-  expect(ticked(page)).toEqual(["ldp_mini_personal", "ldp_mac_personal"]);
+  expect(page).toContain("<small>ada@example.com (1)</small>");
+  expect(page).toContain("<small>ada@example.com (2)</small>");
+  expect(page).toContain("<small>ada@example.com (3)</small>");
+  expect(page).toContain('<span class="wi on"><i aria-hidden="true"></i>1 of 2 Computers On</span>');
+  // Without pooling, a new connection shares the first account.
+  expect(ticked(page)).toEqual(["ldp_mini_personal"]);
 
   const form = (ids: string[], extra: Array<[string, string]> = []): Array<[string, string]> =>
     [["decision", "approve"], ["csrf", csrf(page)], ...ids.map((id): [string, string] => ["credential_id", id]), ...extra];
-  const allowed = await browser.submit(form(["ldp_mini_personal", "ldp_mac_personal"], [["pct_ldp_mini_personal", ""], ["pct_ldp_mini_personal", "50"]]));
+  const allowed = await browser.submit(form(["ldp_mini_personal"], [["pct_ldp_mini_personal", ""], ["pct_ldp_mini_personal", "50"]]));
   expect(allowed.status).toBe(303);
   expect(state.approved[0]!.credentialIds).toEqual(["ldp_mini_personal", "ldp_mac_personal"]);
   expect(state.approved[0]!.limits).toEqual([
@@ -906,21 +903,41 @@ test("one account on two computers is one pill, its computers ticked together un
   expect(state.approved).toHaveLength(1);
 });
 
-// Managing an app keeps the computers it uses: one the account is new on is
-// offered unticked, never shared until the user ticks it, and the account's
-// limit shows as set.
-test("managing an app offers a computer its account is new on unticked", async () => {
+// A refused limit reopens on the limits step with the accounts and limits
+// just posted, so allowing after the fix shares what the user chose.
+test("a refused limit reopens on the limits step with what was posted", async () => {
+  const { browser, state, csrf, ticked } = accountsPlatform();
+  const page = await browser.page();
+  const refused = await (await browser.submit([["decision", "approve"], ["csrf", csrf(page)], ["credential_id", "ldp_mac_work"], ["pct_ldp_mac_work", "150"]])).text();
+  expect(refused).toContain("Each plan limit is a percent");
+  expect(refused).toContain('<div data-steps data-start="1">');
+  expect(ticked(refused)).toEqual(["ldp_mac_work"]);
+  expect(refused).toContain('name="pct_ldp_mac_work" value="150"');
+  // Restored as typed, never read as another amount or as none.
+  for (const typed of ["5.", "lots"]) {
+    const again = await (await browser.submit([["decision", "approve"], ["csrf", csrf(page)], ["credential_id", "ldp_mac_work"], ["pct_ldp_mac_work", typed]])).text();
+    expect(again).toContain(`name="pct_ldp_mac_work" value="${typed}"`);
+    expect(again).toContain(`<small data-limit-of="pct_ldp_mac_work">Up To ${typed}%</small>`);
+  }
+  expect(state.approved).toEqual([]);
+});
+
+// Managing an app shares its account from a computer the account is new on,
+// under the account's limit.
+test("managing an app shares its account from a computer it is new on", async () => {
   const { browser, state, csrf, ticked } = accountsPlatform({ credentialIds: ["ldp_mini_personal"], limits: [{ credentialId: "ldp_mini_personal", maxPercent: 75 }] });
   const page = await browser.page();
   expect(page).toContain("Manage Notes App");
   expect(ticked(page)).toEqual(["ldp_mini_personal"]);
   expect(page).toContain('<input type="radio" name="pct_ldp_mini_personal" value="75" checked>');
-  // Its pill shows it shared; the others do not.
-  expect(page).toContain('<label class="pill in" data-pill="ldp_mini_personal">');
-  expect(page).toContain('<label class="pill" data-pill="ldp_mac_work">');
+  expect(page).toContain('<small data-limit-of="pct_ldp_mini_personal">Up To 75%</small>');
 
   expect((await browser.submit([["decision", "approve"], ["csrf", csrf(page)], ["credential_id", "ldp_mini_personal"], ["pct_ldp_mini_personal", "75"]])).status).toBe(303);
-  expect(state.approved[0]).toMatchObject({ grantId: "lgr_1", credentialIds: ["ldp_mini_personal"], limits: [{ credentialId: "ldp_mini_personal", maxPercent: 75 }] });
+  expect(state.approved[0]).toMatchObject({
+    grantId: "lgr_1",
+    credentialIds: ["ldp_mini_personal", "ldp_mac_personal"],
+    limits: [{ credentialId: "ldp_mini_personal", maxPercent: 75 }, { credentialId: "ldp_mac_personal", maxPercent: 75 }],
+  });
 });
 
 // Saving an account's one limit never loosens a computer's: the page shows
@@ -946,9 +963,10 @@ test("an account's limit is its computers' tightest share, and a dollar limit is
   expect(page).not.toContain('value="20" checked');
   const save = (share: string) => browser.submit([["decision", "approve"], ["csrf", csrf(page)], ["credential_id", "ldp_mini_personal"], ["pct_ldp_mini_personal", share]]);
   await save("");
-  expect(state.approved[0]!.limits).toEqual([{ credentialId: "ldp_mini_personal", monthlyUsd: 20 }]);
+  // The account's other computer takes the same dollars.
+  expect(state.approved[0]!.limits).toEqual([{ credentialId: "ldp_mini_personal", monthlyUsd: 20 }, { credentialId: "ldp_mac_personal", monthlyUsd: 20 }]);
   await save("60");
-  expect(state.approved[1]!.limits).toEqual([{ credentialId: "ldp_mini_personal", maxPercent: 60 }]);
+  expect(state.approved[1]!.limits).toEqual([{ credentialId: "ldp_mini_personal", maxPercent: 60 }, { credentialId: "ldp_mac_personal", maxPercent: 60 }]);
 });
 
 // Dari on the user's computer opens this page to add a plan there, for no app
@@ -1087,9 +1105,9 @@ test("self-hosted keep=app runs in-popup, isolates plans to their app, and hands
   const state = /state=([A-Za-z0-9_-]+)/.exec(signInPage)![1]!;
   expect((await browser.submit({ decision: "complete", authorization_response: `auth-code#${state}` })).status).toBe(303);
 
-  // Choose page shows the newly connected app-kept plan with "Kept By Notes App".
+  // Choose page shows the newly connected app-kept plan as kept by this app.
   const choose = await browser.page();
-  expect(choose).toContain("Kept By Notes App");
+  expect(choose).toContain("Kept By This App");
   const planId = /name="credential_id" value="([^"]+)"/.exec(choose)![1]!;
   // Plan secret is NOT stored in SubscriptionStore.
   expect(browser.subscriptions.list("anthropic_claude_code")).toEqual([]);
@@ -1097,7 +1115,7 @@ test("self-hosted keep=app runs in-popup, isolates plans to their app, and hands
   // Also add an app-kept OpenAI API key.
   expect((await browser.submit({ decision: "add_key", key_provider: "openai", api_key: "sk-app-key-9999" })).status).toBe(303);
   const chooseWithKey = await browser.page();
-  expect(chooseWithKey).toContain("Kept By Notes App");
+  expect(chooseWithKey.match(/Kept By This App/g)).toHaveLength(2);
   expect(browser.links.allKeys()).toEqual([]);
 
   const allAppCreds = browser.links.appCredentialsWithIds(new Set([planId]));
@@ -1259,11 +1277,10 @@ test("hosted update mode keeps grant_id across sign-in and single dari-kept plan
   const toSignIn = new URL(started.headers.get("location")!);
   expect(toSignIn.searchParams.get("next")).toContain("grant_id=lgr_existing");
 
-  // Completing sign-in returns to Manage mode, and the single dari-kept plan does not repeat "Kept By Dari".
+  // Completing sign-in returns to Manage mode, and the single dari-kept plan says "Kept by Dari" once.
   tickets.set("tkt_1", { subject: "usr_ada", state: toSignIn.searchParams.get("state")!, issuedAt: Date.now() });
   const returned = await browser.get(`/v1/link/session?${new URLSearchParams({ ticket: "tkt_1", next: toSignIn.searchParams.get("next")! })}`);
   const choose = await (await browser.get(returned.headers.get("location")!)).text();
   expect(choose).toContain("<title>Manage ");
-  expect(choose).toContain('<small class="aline"></small>');
-  expect(choose).toContain('<span title="Kept By Dari">Kept By Dari</span>');
+  expect(choose.match(/Kept By Dari/g)).toHaveLength(1);
 });

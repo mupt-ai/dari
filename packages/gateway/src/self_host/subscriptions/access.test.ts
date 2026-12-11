@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 
 import { HttpError } from "../../http/errors.js";
 import { freshAccessToken } from "./access.js";
-import { SubscriptionStore } from "./store.js";
+import { isHeld, SubscriptionStore } from "./store.js";
 import { codexAccessToken, fakeFetch, jsonResponse, tokens } from "./test_support.js";
 
 const now = new Date("2026-10-20T12:00:00Z");
@@ -78,8 +78,55 @@ test("a refresh the provider refused holds the plan and asks to sign in again", 
     expect(store.get(credential.id)).toMatchObject({
       unavailableUntil: new Date(now.getTime() + 10 * 60_000),
       unavailableReason: "This Claude Pro/Max/Ultra plan's sign-in no longer works. Sign in to it again.",
+      signInRefused: "This Claude Pro/Max/Ultra plan's sign-in no longer works. Sign in to it again.",
     });
   }
+});
+
+test("a refused sign-in outlasts its hold, until the plan signs in again or a refresh works", async () => {
+  const afterHold = new Date(now.getTime() + 11 * 60_000);
+  const refused = () => {
+    const { store, credential } = storeWithCredential(0);
+    store.markSignInRefused(credential.id, new Date(now.getTime() + 10 * 60_000), "Sign in again.", now);
+    return { store, credential };
+  };
+
+  const { store, credential } = refused();
+  expect(isHeld(store.get(credential.id)!, afterHold)).toBe(false);
+  expect(store.get(credential.id)!.signInRefused).toBe("Sign in again.");
+
+  // Signing in again to the same account ends the hold with the refusal.
+  store.connect(tokens({ accessToken: "fresh" }), credential.name, afterHold);
+  expect(store.get(credential.id)).toMatchObject({ signInRefused: null, unavailableUntil: null, unavailableReason: null });
+
+  // A refresh that works means the sign-in is not gone.
+  const worked = refused();
+  const fetch = fakeFetch([jsonResponse({ access_token: "again", refresh_token: "rotated", expires_in: 3600 })]);
+  expect(await freshAccessToken(worked.store, worked.store.get(worked.credential.id)!, { fetch, now: afterHold })).toBe("again");
+  expect(worked.store.get(worked.credential.id)!.signInRefused).toBeNull();
+
+  // Clearing usage-limit holds leaves a refused sign-in refused.
+  const cleared = refused();
+  cleared.store.markAvailable(cleared.credential.name, afterHold);
+  expect(cleared.store.get(cleared.credential.id)).toMatchObject({ signInRefused: "Sign in again.", unavailableUntil: null });
+
+  // A usage-limit hold is no refused sign-in, and reconnecting the same account keeps it.
+  const limited = storeWithCredential(60);
+  limited.store.markUnavailable(limited.credential.id, new Date(now.getTime() + 3_600_000), "Usage limit.", now);
+  limited.store.connect(tokens({ accessToken: "fresh" }), limited.credential.name, now);
+  expect(limited.store.get(limited.credential.id)).toMatchObject({ signInRefused: null, unavailableReason: "Usage limit." });
+
+  // A usage limit longer than the refusal's hold survives signing in again.
+  const both = storeWithCredential(60);
+  both.store.markUnavailable(both.credential.id, new Date(now.getTime() + 3_600_000), "Usage limit.", now);
+  both.store.markSignInRefused(both.credential.id, new Date(now.getTime() + 600_000), "Sign in again.", now);
+  expect(both.store.get(both.credential.id)).toMatchObject({ signInRefused: "Sign in again.", unavailableReason: "Usage limit." });
+  both.store.connect(tokens({ accessToken: "fresh" }), both.credential.name, now);
+  expect(both.store.get(both.credential.id)).toMatchObject({
+    signInRefused: null,
+    unavailableUntil: new Date(now.getTime() + 3_600_000),
+    unavailableReason: "Usage limit.",
+  });
 });
 
 test("a ChatGPT plan signed in with Codex's sign-in refreshes on the Codex client", async () => {

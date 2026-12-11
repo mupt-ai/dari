@@ -66,6 +66,7 @@ describe("a computer on the relay", () => {
       account_email: "ada@example.com",
       account_id: null,
       unavailable_until: null,
+      needs_reconnect: false,
       usage: [],
       usage_observed_at: null,
       last_used_at: null,
@@ -107,6 +108,16 @@ describe("a computer on the relay", () => {
       usage: [{ minutes: 300, utilization: 0.4, resets_at: resetsAt.toISOString() }],
       usage_observed_at: observedAt.toISOString(),
     });
+  });
+
+  test("reports a plan whose sign-in the provider refused as needing to reconnect", async () => {
+    const { relay, plan, subscriptions } = computer();
+    await relay.until(() => relay.plans());
+    expect(relay.plans()?.[0]).toMatchObject({ needs_reconnect: false });
+
+    subscriptions.markSignInRefused(plan.id, new Date(Date.now() + 600_000), "Sign in again.");
+    await relay.until(() => relay.plans()?.[0]?.needs_reconnect === true);
+    expect(relay.plans()?.[0]).toMatchObject({ needs_reconnect: true, unavailable_until: expect.any(String) });
   });
 
   test("reconnects with the same credential after the relay drops it, and stops when it is revoked", async () => {
@@ -161,6 +172,7 @@ describe("a computer on the relay", () => {
         account_email: "ada@example.com",
         account_id: null,
         unavailable_until: null,
+        needs_reconnect: false,
         usage: [],
         usage_observed_at: null,
         last_used_at: null,

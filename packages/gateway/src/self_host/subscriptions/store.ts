@@ -58,6 +58,10 @@ export type SubscriptionCredential = {
   tokenVersion: number;
   unavailableUntil: Date | null;
   unavailableReason: string | null;
+  // The provider refused the refresh token: the sign-in is gone until the
+  // user signs in again, which a hold does not say, since it ends on its own.
+  // The reason the refusal's hold gave, to tell that hold from a usage limit's.
+  signInRefused: string | null;
   // Models at their own usage limit on this plan, including expired holds.
   modelHolds: SubscriptionModelHold[];
   // The last usage a response reported, and when.
@@ -166,6 +170,7 @@ type CredentialRow = {
   expires_at: number;
   unavailable_until: number | null;
   unavailable_reason: string | null;
+  sign_in_refused: string | null;
   usage_utilization: number | null;
   usage_resets_at: number | null;
   usage_observed_at: number | null;
@@ -181,6 +186,7 @@ type CredentialRow = {
 // Columns added after the table first shipped; existing databases gain them
 // on open.
 const ADDED_COLUMNS = {
+  sign_in_refused: "TEXT",
   usage_utilization: "REAL",
   usage_resets_at: "INTEGER",
   usage_observed_at: "INTEGER",
@@ -564,9 +570,10 @@ export class SubscriptionStore {
         const sameAccount = sameConnectedAccount(existing, tokens);
         if (!sameAccount) this.refuseSecondCopy(tokens, owner ?? null, existing.id);
         const usage = sameAccount ? existing.usage : null;
+        const refusalHold = existing.signInRefused !== null && existing.unavailableReason === existing.signInRefused;
         this.db.run(
           `UPDATE subscription_credentials SET access_token = ?, refresh_token = ?, expires_at = ?,
-             account_id = ?, account_email = ?, unavailable_until = ?, unavailable_reason = ?,
+             account_id = ?, account_email = ?, unavailable_until = ?, unavailable_reason = ?, sign_in_refused = NULL,
              usage_utilization = ?, usage_resets_at = ?, usage_observed_at = ?, usage_windows = ?, model_holds = ?,
              updated_at = ?, token_version = token_version + 1
            WHERE id = ?`,
@@ -576,8 +583,9 @@ export class SubscriptionStore {
             tokens.expiresAt.getTime(),
             tokens.accountId,
             tokens.accountEmail,
-            sameAccount ? existing.unavailableUntil?.getTime() ?? null : null,
-            sameAccount ? existing.unavailableReason : null,
+            // Signing in again ends a refused sign-in's hold, but not a usage limit's.
+            sameAccount && !refusalHold ? existing.unavailableUntil?.getTime() ?? null : null,
+            sameAccount && !refusalHold ? existing.unavailableReason : null,
             usage?.utilization ?? null,
             usage?.resetsAt.getTime() ?? null,
             usage?.observedAt.getTime() ?? null,
@@ -637,7 +645,7 @@ export class SubscriptionStore {
   async updateTokens(id: string, tokens: OAuthTokens, now = new Date()): Promise<void> {
     this.db.run(
       `UPDATE subscription_credentials SET access_token = ?, refresh_token = ?, expires_at = ?,
-         account_id = COALESCE(?, account_id), updated_at = ?, token_version = token_version + 1 WHERE id = ?`,
+         account_id = COALESCE(?, account_id), sign_in_refused = NULL, updated_at = ?, token_version = token_version + 1 WHERE id = ?`,
       [
         this.seal(tokens.accessToken, tokenPlace(id, "access_token")),
         this.seal(tokens.refreshToken, tokenPlace(id, "refresh_token")),
@@ -665,7 +673,7 @@ export class SubscriptionStore {
     const changed = this.db.run(
       `UPDATE subscription_credentials
        SET access_token = ?, refresh_token = ?, expires_at = ?,
-           account_id = COALESCE(?, account_id), updated_at = ?,
+           account_id = COALESCE(?, account_id), sign_in_refused = NULL, updated_at = ?,
            token_version = token_version + 1
        WHERE id = ? AND token_version = ?`,
       [
@@ -736,6 +744,17 @@ export class SubscriptionStore {
       );
     }
     return this.activeCredential(credential.provider, now) !== null;
+  }
+
+  /**
+   * The provider refused this subscription's refresh token: hold it as
+   * `markUnavailable` does, and remember that its sign-in is gone. That lasts
+   * past the hold, until the plan is signed in again or a refresh works.
+   */
+  markSignInRefused(id: string, until: Date, reason: string, now = new Date()): boolean {
+    const available = this.markUnavailable(id, until, reason, now);
+    this.db.run("UPDATE subscription_credentials SET sign_in_refused = ? WHERE id = ?", [reason, id]);
+    return available;
   }
 
   /**
@@ -922,6 +941,7 @@ function credentialFromRow(row: CredentialRow): SubscriptionCredential {
     tokenVersion: row.token_version ?? 1,
     unavailableUntil: row.unavailable_until === null ? null : new Date(row.unavailable_until),
     unavailableReason: row.unavailable_reason,
+    signInRefused: row.sign_in_refused,
     usage: row.usage_utilization === null || row.usage_resets_at === null || row.usage_observed_at === null
       ? null
       : {

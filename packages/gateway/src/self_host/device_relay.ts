@@ -84,6 +84,9 @@ type DevicePlan = {
   // ChatGPT account id): the same id on two computers is one account.
   account_id: string | null;
   unavailable_until: string | null;
+  // The provider refused the plan's refresh token: its sign-in is gone until
+  // the user signs in to it again, which a hold that ends does not say.
+  needs_reconnect: boolean;
   usage: Array<{ model_family?: string; minutes: number; utilization: number; resets_at: string }>;
   // When `usage` was read; null when it is empty.
   usage_observed_at: string | null;
@@ -420,6 +423,7 @@ function devicePlan(credential: SubscriptionCredential): DevicePlan {
     unavailable_until: credential.unavailableUntil !== null && credential.unavailableUntil > now
       ? credential.unavailableUntil.toISOString()
       : null,
+    needs_reconnect: credential.signInRefused !== null,
     usage: windows.map((window) => ({
       ...("modelFamily" in window && window.modelFamily !== undefined ? { model_family: window.modelFamily } : {}),
       minutes: window.minutes,

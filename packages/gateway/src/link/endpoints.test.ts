@@ -79,6 +79,47 @@ test("the plans listing gives each plan's computer, quota windows, and when they
   expect(key_providers).toEqual([{ id: "openrouter", name: "OpenRouter" }]);
 });
 
+// One provider account on two computers is one account: the listing groups
+// its plans under an opaque key, never the provider's account id or email.
+test("the plans listing groups one account's plans by an opaque key", async () => {
+  const chatgpt = (id: string, accountId: string | undefined, accountEmail: string) => ({
+    id,
+    provider: "openai_codex",
+    name: "ChatGPT",
+    label: null,
+    accountEmail,
+    ...(accountId === undefined ? {} : { accountId }),
+    unavailableUntil: null,
+    usage: [],
+    lastUsedAt: null,
+    keptBy: "device",
+  });
+  const link = {
+    plans: async () => [
+      chatgpt("cred_a1", "acct-personal", "ada@example.test"),
+      chatgpt("cred_b", "acct-team", "ada@example.test"),
+      chatgpt("cred_a2", "acct-personal", "ada@example.test"),
+      chatgpt("cred_old", undefined, "ada@example.test"),
+    ],
+    approval: { keyProviders: [] },
+  };
+  const response = await handleLinkRequest(
+    new Request("http://gateway.test/v1/link/plans", { headers: { authorization: "Bearer key" } }),
+    { link } as unknown as GatewayPlatform,
+  );
+  const text = await response.text();
+  const { plans } = JSON.parse(text) as { plans: Array<{ id: string; account: string }> };
+  expect(plans.map((plan) => [plan.id, plan.account])).toEqual([
+    ["cred_a1", "cred_a1"],
+    // Same email, another account: its own.
+    ["cred_b", "cred_b"],
+    ["cred_a2", "cred_a1"],
+    // A computer that names no account is its own.
+    ["cred_old", "cred_old"],
+  ]);
+  expect(text).not.toContain("acct-");
+});
+
 test("the user adds an API key, which comes back as their plans list it", async () => {
   const added: unknown[] = [];
   const link = {

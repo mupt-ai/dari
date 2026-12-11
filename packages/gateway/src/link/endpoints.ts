@@ -445,8 +445,13 @@ async function manage(link: LinkPlatform, request: Request, pathname: string): P
       return Response.json({ grants: (await link.grants(apiKey)).map(managedGrantBody) });
     }
     if (pathname === "/v1/link/plans" && request.method === "GET") {
+      const plans = await link.plans(apiKey);
+      // Plans with the same `account` are one provider account, such as one
+      // ChatGPT account on two computers. It is the id of that account's first
+      // plan, never the provider's own account id.
+      const accountOf = accountsById(plans);
       return Response.json({
-        plans: (await link.plans(apiKey)).map(planBody),
+        plans: plans.map((plan) => ({ ...planBody(plan), account: accountOf.get(plan.id)!.id })),
         // Whose API key the user can add.
         key_providers: link.approval.keyProviders,
       });

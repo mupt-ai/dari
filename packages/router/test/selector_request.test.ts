@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { CUSTOM_RULES_PROMPT, SELECTOR_SYSTEM_PROMPT } from "../src/prompts.js";
 import { buildSelectorRequest, buildSizedSelectorRequest } from "../src/selector_request.js";
 import { selectorSafeMessages } from "../src/selector_input.js";
-import type { ChatMessage, RoutingCandidate } from "../src/types.js";
+import type { ChatMessage, RouterEval, RoutingCandidate } from "../src/types.js";
 
 const CANDIDATES: RoutingCandidate[] = [
   { model: "openai/gpt-4.1-mini", reasoningEffort: "medium" },
@@ -130,4 +130,103 @@ test("custom rules append the rules addendum to the shared selector prompt", () 
     custom_rules: [{ when: "planning", use: "openai/gpt-4.1-mini", thinking_level: null }],
     default_target: null,
   });
+});
+
+// A Link grant that serves every maker's models routes among hundreds of
+// candidates, and each eval card scores each one.
+const ROSTER: RoutingCandidate[] = Array.from({ length: 60 }, (_, model) =>
+  (["low", "medium", "high"] as const).map((reasoningEffort) => ({
+    model: `maker/model-${model}`,
+    reasoningEffort,
+  }))).flat();
+
+function rosterCard(index: number): RouterEval {
+  return {
+    id: `card-${index}`,
+    name: `Benchmark ${index}`,
+    min_score: 0,
+    max_score: 100,
+    scores: ROSTER.map((candidate, rank) => ({
+      model_id: candidate.model,
+      thinking_level: candidate.reasoningEffort,
+      score: 100 - (rank % 97),
+    })),
+  };
+}
+
+test("a large roster sheds eval cards instead of failing the request", () => {
+  const evals = Array.from({ length: 12 }, (_, index) => rosterCard(index));
+  const window = 100_000;
+  const unsized = buildSelectorRequest({
+    candidates: ROSTER,
+    evals,
+    selectorModel: "selector/model",
+    messages: [{ role: "user", content: "fix the failing test" }],
+  });
+  expect(JSON.stringify(unsized.selectorRequest.messages).length).toBeGreaterThan(window);
+
+  const built = buildSizedSelectorRequest({
+    candidates: ROSTER,
+    evals,
+    selectorModel: "selector/model",
+    contextWindowChars: window,
+    messages: [{ role: "user", content: "fix the failing test" }],
+  });
+  const kept = built.selectorInput.imported_evals.map((card) => card["id"]);
+  expect(JSON.stringify(built.selectorRequest.messages).length).toBeLessThanOrEqual(window);
+  expect(kept.length).toBeGreaterThan(0);
+  expect(kept.length).toBeLessThan(evals.length);
+  expect(kept).toEqual(evals.slice(0, kept.length).map((card) => card.id));
+  expect(built.selectorInput.candidate_pairs).toHaveLength(ROSTER.length);
+  expect(JSON.stringify(built.selectorInput.messages)).toContain("fix the failing test");
+});
+
+test("a large roster keeps room for the conversation", () => {
+  const window = 100_000;
+  const built = buildSizedSelectorRequest({
+    candidates: ROSTER,
+    evals: Array.from({ length: 12 }, (_, index) => rosterCard(index)),
+    selectorModel: "selector/model",
+    contextWindowChars: window,
+    messages: [
+      { role: "user", content: "start" },
+      { role: "assistant", content: "z".repeat(60_000) },
+      { role: "user", content: "the question that matters" },
+    ],
+  });
+  expect(JSON.stringify(built.selectorRequest.messages).length).toBeLessThanOrEqual(window);
+  expect(JSON.stringify(built.selectorInput.messages)).toContain("the question that matters");
+});
+
+test("evals that fit are all kept", () => {
+  const evals = [rosterCard(0), rosterCard(1)];
+  const built = buildSizedSelectorRequest({
+    candidates: ROSTER,
+    evals,
+    selectorModel: "selector/model",
+    contextWindowChars: 1_000_000,
+    messages: [{ role: "user", content: "hello" }],
+  });
+  expect(built.selectorInput.imported_evals.map((card) => card["id"])).toEqual(["card-0", "card-1"]);
+});
+
+test("a roster that imputes still fits, with public cards in both lists", () => {
+  const window = 100_000;
+  const cards = Array.from({ length: 12 }, (_, index) => {
+    const card = rosterCard(index);
+    // Every other candidate pair is unscored, which imputation fills from the other cards.
+    return { ...card, scores: card.scores.filter((_, rank) => rank % 2 === index % 2) };
+  });
+  const built = buildSizedSelectorRequest({
+    candidates: ROSTER,
+    evals: cards,
+    imputeEvalScores: true,
+    imputationReferenceEvals: cards,
+    selectorModel: "selector/model",
+    contextWindowChars: window,
+    messages: [{ role: "user", content: "fix the failing test" }],
+  });
+  expect(JSON.stringify(built.selectorRequest.messages).length).toBeLessThanOrEqual(window);
+  expect(built.selectorInput.imported_evals.length).toBeGreaterThan(0);
+  expect(built.selectorInput.imported_evals.length).toBeLessThan(cards.length);
 });

@@ -43,12 +43,17 @@ export type SelectorRequestArgs = {
   imputationReferenceEvals?: RouterEval[];
 };
 
+// The share of the window the candidates and eval evidence may take. The rest
+// is left for the conversation, so a large roster cannot crowd the request out.
+const EVIDENCE_WINDOW_SHARE = 0.75;
+
 // Builds the selector request, trimming old conversation history first and the
 // latest turn only when necessary. The window size is an explicit input (in
 // characters) so the core stays free of model-registry lookups.
 export function buildSizedSelectorRequest(
-  args: SelectorRequestArgs & { contextWindowChars: number },
+  sized: SelectorRequestArgs & { contextWindowChars: number },
 ): BuiltSelectorRequest {
+  const args = fitEvals(sized);
   let messages = args.messages;
   let built = buildSelectorRequest({ ...args, messages });
 
@@ -85,6 +90,48 @@ export function buildSizedSelectorRequest(
       "configuration_error"
     );
   }
+}
+
+// Eval cards are evidence, not requirements, and every card carries one score
+// per candidate: a large roster times a few dozen cards outgrows any window.
+// Keep the leading cards that fit beside the candidates and cost estimates.
+// A dropped card still calibrates imputation for the kept ones, so every size
+// below is measured with the references the final request will carry.
+function fitEvals<T extends SelectorRequestArgs & { contextWindowChars: number }>(args: T): T {
+  const budget = Math.floor(args.contextWindowChars * EVIDENCE_WINDOW_SHARE);
+  const evals = args.evals ?? [];
+  const references = args.imputationReferenceEvals ?? [];
+  const referenceIds = new Set(references.map((card) => card.id));
+  const without = (kept: RouterEval[]): T => {
+    const keptIds = new Set(kept.map((card) => card.id));
+    return {
+      ...args,
+      evals: kept,
+      imputationReferenceEvals: [
+        ...references,
+        ...evals.filter((card) => !keptIds.has(card.id) && !referenceIds.has(card.id)),
+      ],
+    };
+  };
+  const sizeWith = (kept: RouterEval[]) =>
+    selectorRequestInputChars(buildSelectorRequest({ ...without(kept), messages: [] }).selectorRequest);
+  if (evals.length === 0 || sizeWith(evals) <= budget) return args;
+
+  // Only cards that score a candidate reach the selector; the rest cost nothing.
+  const sent = new Set(
+    buildSelectorRequest({ ...args, messages: [] }).selectorInput.imported_evals.map((card) => card["id"]),
+  );
+  const scoring = evals.filter((card) => sent.has(card.id));
+  let low = 0;
+  let high = scoring.length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (sizeWith(scoring.slice(0, middle)) <= budget) low = middle;
+    else high = middle - 1;
+  }
+  // Imputation can make the sizes uneven; never settle on a prefix that does not fit.
+  while (low > 0 && sizeWith(scoring.slice(0, low)) > budget) low -= 1;
+  return without(scoring.slice(0, low));
 }
 
 function selectorRequestInputChars(request: ChatCompletionRequest): number {

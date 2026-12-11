@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 // Copies the canonical models from the monorepo's router model catalog into
 // src/models/canonical_models.json, the list the local model picker shows:
-// each model's id, display name, maker, its default provider's thinking
-// levels and context limits, and the providers whose API keys serve it when a
+// each model's id, display name, maker, whether it is deprecated, its default
+// provider's thinking levels and context limits, and the providers whose API keys serve it when a
 // router spec names none.
 // Also writes src/models/provider_models.json: each other provider or gateway
 // a self-hosted gateway can serve a model through (a router spec's
@@ -12,7 +12,7 @@ import { join, resolve } from "node:path";
 
 import { gatewayFor } from "../src/models/gateways.ts";
 
-type CatalogModel = { id: string; display_name: string; default_provider: string };
+type CatalogModel = { id: string; display_name: string; default_provider: string; deprecated?: boolean };
 type ContextLimits = { context_window?: number | null; standard_context_limit?: number | null };
 type ProviderMapping = ContextLimits & {
   model_id: string;
@@ -99,6 +99,7 @@ const models = catalog.models.map((model) => {
     id: model.id,
     name: model.display_name,
     maker,
+    deprecated: model.deprecated ?? false,
     thinking_levels: mapping.supported_thinking_levels ?? [],
     ...contextLimits(mapping),
     providers: model.default_provider === own ? [own] : [model.default_provider, ...others],

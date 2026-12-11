@@ -138,7 +138,8 @@ import type {
 } from "../platform/platform.js";
 import { DEFAULT_ROUTER_ALIAS } from "../platform/routing_contract.js";
 import { CANONICAL_ROUTER_MODEL, explicitModelId, explicitModelSlug } from "../protocol/input/router_model.js";
-import { CANONICAL_MODELS, canonicalModelName } from "../models/canonical.js";
+import { CANONICAL_MODELS, canonicalModelDeprecated, canonicalModelName } from "../models/canonical.js";
+import { listedContextWindow } from "../models/context_limits.js";
 import { gatewayFor, isGatewayModel } from "../models/gateways.js";
 import { budgetBody, limitsBody, nextMonthStart, spendBody, validBudget, validLimits } from "./budget.js";
 import { catalogModelFor } from "./grant_access.js";
@@ -1251,10 +1252,9 @@ async function grantBody(
   const servedModels = served?.link_models ?? served?.enabled_models ?? [];
   // What each client the grant's own-client plans serve is served now.
   const clients = grantClients(detail);
-  const clientModels = new Map<ClientHarness, string[]>();
+  const clientRouters = new Map<ClientHarness, ResolvedRouter | null>();
   for (const client of clients) {
-    const router = await servedRouter(platform, accessToken, client, linkCredentials);
-    clientModels.set(client, router?.link_models ?? router?.enabled_models ?? []);
+    clientRouters.set(client, await servedRouter(platform, accessToken, client, linkCredentials));
   }
   // One at a time: each is a resolve, which holds a pooled connection.
   const routers = [];
@@ -1266,6 +1266,8 @@ async function grantBody(
       endpoint: `${publicOrigin(request)}/${encodeURIComponent(router.id)}/v1`,
       // The model an app names there; the router chooses among its models.
       model: CANONICAL_ROUTER_MODEL,
+      // The largest standard-price prompt its models take, to compact against.
+      context_window: listedContextWindow(routerServed ?? {}, routerServed?.enabled_models ?? []),
       // False when none of the router's models is one the grant's plans and
       // keys serve now, or the user's plan refuses routing.
       serves: routerServed !== null && linkRoutes(routerServed),
@@ -1278,6 +1280,7 @@ async function grantBody(
     const client = keyFor === undefined ? subscriptionClient(kind) ?? null : null;
     const spend = detail.spend.find((entry) => entry.credentialId === subscription.id);
     const monthlyUsd = spend?.monthlyUsd ?? null;
+    const router = client === null ? served : clientRouters.get(client) ?? null;
     return {
       ...planState(subscription, spend, keeps, now, linkCredentials),
       id: subscription.id,
@@ -1303,9 +1306,9 @@ async function grantBody(
       limit_resets_at: monthlyUsd === null ? null : nextMonthStart(new Date(now)).toISOString(),
       // A key's provider's models; a plan's are the ones it has an offering
       // of, whoever makes them (every Vercel Token Pass model is another maker's).
-      models: (client === null ? servedModels : clientModels.get(client) ?? [])
+      models: (router?.link_models ?? router?.enabled_models ?? [])
         .filter((model) => keyFor === undefined ? modelSubscriptions(model).includes(kind) : providerForModel(model) === keyFor)
-        .map((model) => namedModel(model, client)),
+        .map((model) => namedModel(model, client, router)),
     };
   });
   return {
@@ -1328,9 +1331,11 @@ async function grantBody(
     plans,
     // What any app can name now. A model only one client is served (a Claude
     // plan's) is listed under its plan, so an app's model picker never offers it.
-    models: servedModels.map((model) => namedModel(model, null)),
+    models: servedModels.map((model) => namedModel(model, null, served)),
     // False too when the user's plan refuses `dari/routing` (the 402).
     routes: served !== null && linkRoutes(served),
+    // The largest standard-price prompt `dari/routing` takes, to compact against.
+    routing_context_window: listedContextWindow(served ?? {}, served?.enabled_models ?? []),
     // The user's own routers the grant is served on besides `dari/routing`:
     // an app sends the same request to `endpoint`, with the model it names
     // there, and gets that router's settings over this grant's plans and keys.
@@ -1407,10 +1412,18 @@ function earliest(times: readonly string[]): string | null {
   return times.reduce<string | null>((first, time) => first === null || Date.parse(time) < Date.parse(first) ? time : first, null);
 }
 
-// A model as a request names it, with its catalog display name, and the one
-// client it is served to (null for any app).
-function namedModel(model: string, client: ClientHarness | null): { id: string; name: string; client: ClientHarness | null } {
-  return { id: explicitModelSlug(model), name: canonicalModelName(model), client };
+// A model as a request names it, with its catalog display name, the one
+// client it is served to (null for any app), whether it is deprecated (still
+// served, so an app keeps it for whoever chose it, but no longer offered), and
+// the largest prompt it takes at standard price, which coding agents compact against.
+function namedModel(model: string, client: ClientHarness | null, router: ResolvedRouter | null) {
+  return {
+    id: explicitModelSlug(model),
+    name: canonicalModelName(model),
+    client,
+    deprecated: canonicalModelDeprecated(model),
+    context_window: listedContextWindow(router ?? {}, [model]),
+  };
 }
 
 // The clients the grant's plans are limited to: Claude Code for a Claude

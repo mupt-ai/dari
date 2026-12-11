@@ -10,6 +10,8 @@ export type CanonicalModel = {
   // Who made it, which model pickers group by: "Moonshot AI", not the
   // provider serving it.
   maker: string;
+  // Still served, but no longer offered in a model picker.
+  deprecated: boolean;
   // The default provider's accepted thinking levels.
   thinking_levels: string[];
   // The default provider's context limits.
@@ -27,6 +29,11 @@ export const CANONICAL_MODELS: readonly CanonicalModel[] = canonicalModels;
 /** A model's catalog name; a model the catalog does not list keeps its id. */
 export function canonicalModelName(id: string): string {
   return CANONICAL_MODELS.find((model) => model.id === id)?.name ?? id;
+}
+
+/** Whether the catalog deprecates a model; one it does not list is not. */
+export function canonicalModelDeprecated(id: string): boolean {
+  return CANONICAL_MODELS.find((model) => model.id === id)?.deprecated ?? false;
 }
 
 /**

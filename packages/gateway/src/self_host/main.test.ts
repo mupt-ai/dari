@@ -454,6 +454,7 @@ test("the canonical models are listed for the model picker", async () => {
       id: expect.stringMatching(/^[a-z0-9.-]+\/\S+$/),
       name: expect.any(String),
       maker: expect.any(String),
+      deprecated: expect.any(Boolean),
       thinking_levels: expect.any(Array),
       providers: expect.any(Array),
     });

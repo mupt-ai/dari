@@ -340,11 +340,64 @@ test("a grant lists the user's routers, each with its endpoint and whether it se
   const body = (await response.json()) as { routers: unknown[]; routes: boolean };
   expect(body.routes).toBe(true);
   expect(body.routers).toEqual([
-    { id: "rtr_a", name: "Research", endpoint: "https://gateway.test/rtr_a/v1", model: "dari/routing", serves: true },
-    { id: "rtr_b", name: "Empty", endpoint: "https://gateway.test/rtr_b/v1", model: "dari/routing", serves: false },
-    { id: "rtr_gone", name: "Gone", endpoint: "https://gateway.test/rtr_gone/v1", model: "dari/routing", serves: false },
+    { id: "rtr_a", name: "Research", endpoint: "https://gateway.test/rtr_a/v1", model: "dari/routing", context_window: 1_048_576, serves: true },
+    { id: "rtr_b", name: "Empty", endpoint: "https://gateway.test/rtr_b/v1", model: "dari/routing", context_window: 128_000, serves: false },
+    { id: "rtr_gone", name: "Gone", endpoint: "https://gateway.test/rtr_gone/v1", model: "dari/routing", context_window: 128_000, serves: false },
   ]);
   expect(asked).toEqual(["default", "rtr_a", "rtr_b", "rtr_gone"]);
+});
+
+// An app hides a deprecated model from its picker but keeps it for whoever
+// already chose it, so the grant still lists it, marked. Each model, and
+// `dari/routing`, states the largest prompt it takes at standard price, which
+// a coding agent compacts against.
+test("a grant's models say whether they are deprecated and their standard-price context window", async () => {
+  const CURRENT = "openai/gpt-6.3-astra";
+  const DEPRECATED = "openai/gpt-6.2-astra";
+  const link = {
+    grant: async () => ({
+      id: "lgr_1",
+      clientId: "lnk_1",
+      appName: "Agents",
+      endpoint: false,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      budget: [],
+      spend: [],
+      subscriptions: [{
+        id: "key_openai",
+        provider: "openai",
+        apiKeyProvider: "openai",
+        name: "OpenAI",
+        label: null,
+        accountEmail: null,
+        unavailableUntil: null,
+        usage: [],
+      }],
+    }),
+  } as unknown as LinkPlatform;
+  const models = [CURRENT, DEPRECATED];
+  const limits = { context_window: 1_050_000, standard_context_limit: 272_000 };
+  const platform = {
+    link,
+    resolveRouter: async () => ({
+      link_models: models,
+      enabled_models: models,
+      model_configs: { [CURRENT]: limits, [DEPRECATED]: limits },
+    }),
+  } as unknown as GatewayPlatform;
+  const response = await handleLinkRequest(
+    new Request("http://gateway.test/v1/link/grant", { headers: { authorization: "Bearer dlk_at_test" } }),
+    platform,
+  );
+  expect(response.status).toBe(200);
+  const body = (await response.json()) as { models: unknown[]; plans: Array<{ models: unknown[] }>; routing_context_window: number };
+  const expected = [
+    { id: `dari/model/${CURRENT}`, name: "GPT-6.3 Astra", client: null, deprecated: false, context_window: 272_000 },
+    { id: `dari/model/${DEPRECATED}`, name: "GPT-6.2 Astra", client: null, deprecated: true, context_window: 272_000 },
+  ];
+  expect(body.models).toEqual(expected);
+  expect(body.plans[0]!.models).toEqual(expected);
+  expect(body.routing_context_window).toBe(272_000);
 });
 
 // A plan and the grant say whether a request sent now would be served, and
@@ -525,13 +578,13 @@ test("a Claude plan's models are listed as Claude Code's, and a child token can 
   const body = (await response.json()) as {
     state: string;
     plans: Array<{ id: string; client: string | null; models: Array<{ id: string; client: string | null }> }>;
-    models: Array<{ id: string; name: string; client: string | null }>;
+    models: unknown[];
   };
   const plan = (id: string) => body.plans.find((entry) => entry.id === id)!;
   expect(plan("sub_claude")).toMatchObject({ client: "claude_code", models: [{ id: `dari/model/${SONNET}`, client: "claude_code" }] });
   expect(plan("sub_pass")).toMatchObject({ client: null, models: [{ id: `dari/model/${GLM}`, client: null }] });
   // The top level is what any app can name: Sonnet only under its plan.
-  expect(body.models).toEqual([{ id: `dari/model/${GLM}`, name: expect.any(String), client: null }]);
+  expect(body.models).toEqual([{ id: `dari/model/${GLM}`, name: "GLM 5.3", client: null, deprecated: false, context_window: 1_048_576 }]);
 
   const mint = async (...models: string[]) => await handleLinkRequest(
     new Request("http://gateway.test/v1/link/token", {

@@ -15,6 +15,7 @@ import {
   refresh as refreshTokens,
   revoke as revokeToken,
   usage as linkUsage,
+  type LinkModel,
   type LinkTokenSet,
 } from "./client.js";
 import { startStubGateway, type StubGateway, type StubLinkApp } from "../self_host/stub_gateway.js";
@@ -169,9 +170,10 @@ test("an OpenAI key serves a plain chat/completions app on its grant", async () 
     }],
   });
   // Every catalog model the key serves, apart from any router, each by the
-  // name a request uses, with the catalog's display name.
-  const named = tokens.models as unknown as Array<{ id: string; name: string; client: string | null }>;
-  expect(named).toContainEqual({ id: GLM, name: "GPT-6.3 Astra", client: null });
+  // name a request uses, with the catalog's display name, whether the catalog
+  // deprecates it, and its standard-price context window from the catalog.
+  const named = tokens.models as unknown as LinkModel[];
+  expect(named).toContainEqual({ id: GLM, name: "GPT-6.3 Astra", client: null, deprecated: false, context_window: 272_000 });
   const models = named.map((model) => model.id);
   expect(models).toContain("dari/model/openai/gpt-6.1-sol");
   expect(models.every((model) => model.startsWith("dari/model/openai/"))).toBe(true);
@@ -599,6 +601,7 @@ test("an app reads back its grant's usage by tag, in one shape for every protoco
     plans: [],
     models: [],
     routes: true,
+    routingContextWindow: 128_000,
     routers: [],
     manageUrl: "",
   };

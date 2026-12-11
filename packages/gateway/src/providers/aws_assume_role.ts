@@ -94,7 +94,7 @@ function cacheKey(auth: AwsAssumeRoleProviderAuth): string {
   return `${auth.role_arn}\n${auth.external_id}\n${auth.region}`;
 }
 
-async function stsAssumeRole(
+export async function stsAssumeRole(
   auth: AwsAssumeRoleProviderAuth,
 ): Promise<AssumedRoleCredentials> {
   const accessKeyId = process.env.DARI_AWS_ASSUME_ROLE_ACCESS_KEY_ID?.trim();
@@ -121,7 +121,7 @@ async function stsAssumeRole(
     );
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`AWS AssumeRole for ${auth.role_arn} failed: ${reason}`);
+    throw new Error(`AWS AssumeRole for ${auth.role_arn} failed: ${reason}`, { cause: error });
   } finally {
     client.destroy();
   }

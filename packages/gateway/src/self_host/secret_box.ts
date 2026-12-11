@@ -2,8 +2,8 @@
  * Encryption at rest for the secrets the gateway's database holds:
  * subscription tokens, pending sign-ins, and the API keys Dari Link users add.
  *
- * `DARI_GATEWAY_ENCRYPTION_KEY` holds one or more 32-byte keys, base64 or
- * base64url, comma-separated. The first encrypts; any of them decrypts, so a
+ * `DARI_GATEWAY_ENCRYPTION_KEY` holds one or more 32-byte keys, base64,
+ * base64url, or hex, comma-separated. The first encrypts; any of them decrypts, so a
  * key is rotated by putting the new one first and keeping the old one until
  * the gateway has started once (startup re-encrypts every stored secret under
  * the first key).
@@ -24,11 +24,15 @@ const PREFIX = "enc:v1:";
 const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
 
+/** A stored secret that does not open: altered, moved, or sealed under a key the box does not hold. */
+export class SecretBoxError extends Error {}
+
 export class SecretBox {
   private readonly keys: Map<string, Buffer>;
   private readonly currentId: string;
 
-  constructor(keys: readonly Buffer[]) {
+  // `name` is what error messages call the keys: the setting that holds them.
+  constructor(keys: readonly Buffer[], private readonly name = "DARI_GATEWAY_ENCRYPTION_KEY") {
     if (keys.length === 0 || keys.some((key) => key.length !== 32)) {
       throw new Error("Each encryption key must be 32 bytes.");
     }
@@ -51,14 +55,14 @@ export class SecretBox {
    * altered, or needs a key this box does not hold.
    */
   open(stored: string, where: string): string {
-    if (!isSealed(stored)) throw new Error(`A stored secret (${where}) is not encrypted.`);
+    if (!isSealed(stored)) throw new SecretBoxError(`A stored secret (${where}) is not encrypted.`);
     const [id, body] = stored.slice(PREFIX.length).split(":");
     const key = this.keys.get(id ?? "");
     if (key === undefined || body === undefined) {
-      throw new Error(`A stored secret needs an encryption key (${id}) that DARI_GATEWAY_ENCRYPTION_KEY does not list.`);
+      throw new SecretBoxError(`A stored secret needs an encryption key (${id}) that ${this.name} does not list.`);
     }
     const sealed = Buffer.from(body, "base64url");
-    if (sealed.length < NONCE_BYTES + TAG_BYTES) throw new Error(`A stored secret (${where}) does not open: it was altered or moved.`);
+    if (sealed.length < NONCE_BYTES + TAG_BYTES) throw new SecretBoxError(`A stored secret (${where}) does not open: it was altered or moved.`);
     const decipher = createDecipheriv("aes-256-gcm", key, sealed.subarray(0, NONCE_BYTES), { authTagLength: TAG_BYTES });
     decipher.setAAD(Buffer.from(where));
     decipher.setAuthTag(sealed.subarray(sealed.length - TAG_BYTES));
@@ -66,7 +70,7 @@ export class SecretBox {
       return Buffer.concat([decipher.update(sealed.subarray(NONCE_BYTES, sealed.length - TAG_BYTES)), decipher.final()])
         .toString("utf8");
     } catch {
-      throw new Error(`A stored secret (${where}) does not open: it was altered or moved.`);
+      throw new SecretBoxError(`A stored secret (${where}) does not open: it was altered or moved.`);
     }
   }
 
@@ -95,16 +99,18 @@ export function openWithoutKey(stored: string): string {
 }
 
 /** The box for `DARI_GATEWAY_ENCRYPTION_KEY`, or null when it is unset. */
-export function secretBoxFromEnv(value: string | undefined): SecretBox | null {
+export function secretBoxFromEnv(value: string | undefined, name = "DARI_GATEWAY_ENCRYPTION_KEY"): SecretBox | null {
   const keys = (value ?? "").split(",").map((key) => key.trim()).filter(Boolean);
   if (keys.length === 0) return null;
   return new SecretBox(keys.map((key) => {
-    const bytes = Buffer.from(key, key.includes("-") || key.includes("_") ? "base64url" : "base64");
+    const bytes = /^[0-9a-f]{64}$/i.test(key)
+      ? Buffer.from(key, "hex")
+      : Buffer.from(key, key.includes("-") || key.includes("_") ? "base64url" : "base64");
     if (bytes.length !== 32) {
-      throw new Error("DARI_GATEWAY_ENCRYPTION_KEY must be 32-byte keys in base64, such as `openssl rand -base64 32` prints.");
+      throw new Error(`${name} must be 32-byte keys in base64 or hex, such as \`openssl rand -base64 32\` prints.`);
     }
     return bytes;
-  }));
+  }), name);
 }
 
 function keyId(key: Buffer): string {

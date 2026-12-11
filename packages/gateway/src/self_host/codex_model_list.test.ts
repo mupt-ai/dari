@@ -100,13 +100,13 @@ test("the catalog lists each model's context window, not a default", async () =>
   const gateway = await startStubGateway({
     plans: ["openai_codex"],
     keys: ["anthropic"],
-    models: ["anthropic/claude-sonnet-5-5", "openai/gpt-6.2-astra"],
+    models: ["anthropic/claude-sonnet-5-5", "openai/gpt-6.3-astra"],
   });
   stop = gateway.stop;
   const response = await fetch(`${gateway.baseUrl}/v1/models`, { headers: { authorization: `Bearer ${gateway.gatewayKey}` } });
   const { models } = (await response.json()) as { models: Array<{ slug: string; context_window: number }> };
   expect(Object.fromEntries(models.map((model) => [model.slug, model.context_window]))).toEqual({
     "dari/model/anthropic/claude-sonnet-5-5": 1_000_000,
-    "dari/model/openai/gpt-6.2-astra": 272_000,
+    "dari/model/openai/gpt-6.3-astra": 272_000,
   });
 });

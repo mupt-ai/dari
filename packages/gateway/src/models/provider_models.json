@@ -189,6 +189,15 @@
     "standard_context_limit": null
   },
   {
+    "model_id": "openai/gpt-6.3-astra",
+    "provider": "openrouter",
+    "native_model_id": "openai/gpt-6.3-astra",
+    "api": "openai-completions",
+    "base_url": "https://openrouter.ai/api/v1",
+    "context_window": 1050000,
+    "standard_context_limit": 272000
+  },
+  {
     "model_id": "openai/gpt-6.2-astra",
     "provider": "openrouter",
     "native_model_id": "openai/gpt-6.2-astra",
@@ -457,6 +466,15 @@
     "base_url": "https://openrouter.ai/api/v1",
     "context_window": 1048576,
     "standard_context_limit": null
+  },
+  {
+    "model_id": "openai/gpt-6.3-astra",
+    "provider": "vercel-ai-gateway",
+    "native_model_id": "openai/gpt-6.3-astra",
+    "api": "openai-completions",
+    "base_url": "https://ai-gateway.vercel.sh/v1",
+    "context_window": 1050000,
+    "standard_context_limit": 272000
   },
   {
     "model_id": "openai/gpt-6.2-astra",

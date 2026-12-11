@@ -18,7 +18,7 @@ import { writeRouterSpecs } from "./routers_test_support.js";
 const HOSTED_KEY = "dari-user-key";
 const SESSION_ID = crypto.randomUUID();
 const SONNET = "anthropic/claude-sonnet-5-5";
-const GPT = "openai/gpt-6.2-astra";
+const GPT = "openai/gpt-6.3-astra";
 const OPUS = "anthropic/claude-opus-5-5";
 const SOL = "openai/gpt-6.1-sol";
 type HostedCall = {
@@ -67,7 +67,7 @@ beforeAll(async () => {
       }
       if (pathname === "/chatgpt/responses") {
         providerTokens.push((request.headers.get("authorization") ?? "").replace(/^Bearer /, ""));
-        return codexReply("gpt-6.2-astra");
+        return codexReply("gpt-6.3-astra");
       }
       hostedCalls.push({
         method: request.method,
@@ -472,7 +472,7 @@ test("applies the hosted router's settings: ZDR, session pinning, retries, roles
 
 test("forwards nothing for a caller without the gateway key", async () => {
   const before = hostedCalls.length;
-  const response = await claudeCode("dari/model/openai/gpt-6.2-astra", "wrong");
+  const response = await claudeCode("dari/model/openai/gpt-6.3-astra", "wrong");
   expect(response.status).toBe(401);
   // Claude Code reads the error in Anthropic's shape.
   expect(await response.json()).toMatchObject({ type: "error", error: { type: "authentication_error" } });

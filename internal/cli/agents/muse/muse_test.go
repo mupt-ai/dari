@@ -36,7 +36,7 @@ func TestConfigurePassesTheRoutingKeyAndDefaultModel(t *testing.T) {
 
 // Muse Code refuses a second --model, so the user's is the only one.
 func TestConfigureKeepsTheUsersModel(t *testing.T) {
-	for _, args := range [][]string{{"exec", "--model", "dari/model/openai/gpt-6.2-astra", "hi"}, {"exec", "--model=dari/routing", "hi"}} {
+	for _, args := range [][]string{{"exec", "--model", "dari/model/openai/gpt-6.3-astra", "hi"}, {"exec", "--model=dari/routing", "hi"}} {
 		command := agents.Command{Args: args}
 		Configure(&command, "dak_routing", agents.Models{Enabled: []string{"meta/muse-spark-1.3"}})
 		if !slices.Equal(command.Args, args) {

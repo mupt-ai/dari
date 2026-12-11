@@ -42,7 +42,7 @@ import { startModel, type ModelCall } from "./model.ts";
 export const ON_PLAN_CLAUDE = "anthropic/claude-sonnet-5-5";
 // Served by the ChatGPT plan on this computer, and by hosted Dari when the
 // plan cannot.
-export const ON_PLAN_GPT = "openai/gpt-6.2-astra";
+export const ON_PLAN_GPT = "openai/gpt-6.3-astra";
 // Served only by hosted Dari, which this computer reaches over Anthropic's API.
 export const ON_DARI_CLAUDE = "anthropic/claude-opus-5-5";
 // Served only by hosted Dari, which this computer reaches over OpenAI's Responses API.

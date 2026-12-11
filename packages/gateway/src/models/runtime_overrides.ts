@@ -62,6 +62,9 @@ const MODEL_COMPAT_OVERRIDES: Record<string, Record<string, unknown>> = {
   "openai/gpt-6-astra": {
     supportsTemperature: false,
   },
+  "openai/gpt-6.3-astra": {
+    supportsTemperature: false,
+  },
   "openai/gpt-6.2-astra": {
     supportsTemperature: false,
   },
@@ -178,6 +181,7 @@ const MODEL_INPUT_OVERRIDES: Record<string, string[]> = {
   "openai/gpt-5.6-luna": ["text", "image"],
   "openai/gpt-5.6-sol": ["text", "image"],
   "openai/gpt-5.6-terra": ["text", "image"],
+  "openai/gpt-6.3-astra": ["text", "image"],
   "openai/gpt-6.2-astra": ["text", "image"],
   "openai/gpt-6-astra": ["text", "image"],
   "moonshotai/Kimi-K3": ["text", "image"],

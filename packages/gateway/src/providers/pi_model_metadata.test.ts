@@ -176,6 +176,37 @@ test("builds GPT-6 Astra from resolved catalog metadata without Pi registry supp
   });
 });
 
+test("builds GPT-6.3 Astra from its catalog config while Pi's registry does not list it", () => {
+  expect(pi.getModel?.("openai", "gpt-6.3-astra")).toBeUndefined();
+  const config: ResolvedRouterModelConfig = {
+    provider: "openai",
+    native_model_id: "gpt-6.3-astra",
+    api: "openai-responses",
+    base_url: "https://api.openai.com/v1",
+    context_window: 1_050_000,
+    max_output_tokens: 128_000,
+    supported_thinking_levels: ["low", "medium", "high", "xhigh", "max"],
+    default_thinking_level: "medium",
+    supports_managed_key: true,
+    fast_mode: true,
+    fast_mode_cost: { input: 16, output: 80, cached_input: 0.8, cache_write: 20 },
+    cost: { input: 8, output: 40, cached_input: 0.4, cache_write: 10 },
+  };
+
+  const model = buildModel(pi, "openai/gpt-6.3-astra", null, config);
+
+  expect(model).toMatchObject({
+    id: "gpt-6.3-astra",
+    api: "openai-responses",
+    input: ["text", "image"],
+    contextWindow: 1_050_000,
+    maxTokens: 128_000,
+    supportedThinkingLevels: ["low", "medium", "high", "xhigh", "max"],
+    cost: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
+    fastMode: true,
+  });
+});
+
 test("builds GPT-6 Sol variants and Luna with cache-safe Responses metadata before Pi registry support", () => {
   const models = [
     { id: "openai/gpt-6.2-sol", nativeId: "gpt-6.2-sol", input: 2, output: 10 },

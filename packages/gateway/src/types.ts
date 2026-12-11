@@ -41,6 +41,15 @@ export type AwsAssumeRoleProviderAuth = {
   region: string;
 };
 
+// This machine's own AWS identity (an EKS service account or Pod Identity, an
+// instance or task role, AWS_PROFILE), for a gateway an operator runs in their
+// own AWS account. Serves only where the operator set
+// DARI_GATEWAY_AWS_AMBIENT_AUTH=true; hosted Dari never does.
+export type AwsAmbientProviderAuth = {
+  type: "aws_ambient";
+  region: string;
+};
+
 // Authentication a provider call can use directly.
 export type ResolvedProviderAuth = BearerProviderAuth | AwsSigV4ProviderAuth;
 
@@ -87,9 +96,9 @@ export type ProviderCredential = {
   managed?: true;
 };
 
-export type ProviderAuth = ResolvedProviderAuth | AwsAssumeRoleProviderAuth;
+export type ProviderAuth = ResolvedProviderAuth | AwsAssumeRoleProviderAuth | AwsAmbientProviderAuth;
 
-export type AwsProviderAuth = AwsSigV4ProviderAuth | AwsAssumeRoleProviderAuth;
+export type AwsProviderAuth = AwsSigV4ProviderAuth | AwsAssumeRoleProviderAuth | AwsAmbientProviderAuth;
 
 export type PublicEvalCatalogScore = RouterEvalScore & {
   source_row_name?: string | null;

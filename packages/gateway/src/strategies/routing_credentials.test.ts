@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 
 import type {
+  AwsAmbientProviderAuth,
   AwsAssumeRoleProviderAuth,
   AwsProviderAuth,
   AwsSigV4ProviderAuth,
@@ -99,6 +100,32 @@ test("uses AssumeRole authentication for Amazon Bedrock", () => {
         provider_auth: {
           "amazon-bedrock": { ...auth, external_id: " " },
         },
+      },
+    }),
+  ).toThrow("Invalid Amazon Bedrock provider authentication");
+});
+
+test("uses the machine's own AWS identity for Amazon Bedrock", () => {
+  const auth: AwsAmbientProviderAuth = { type: "aws_ambient", region: "us-west-2" };
+  const bedrockCredentials = credentials(
+    "anthropic/claude-sonnet-4-6",
+    {},
+    { "amazon-bedrock": "user" },
+    { "amazon-bedrock": auth },
+    "amazon-bedrock",
+  );
+  expect(
+    providerAuthForSelectedModel({
+      selectedModel: "anthropic/claude-sonnet-4-6",
+      credentials: bedrockCredentials,
+    }),
+  ).toEqual(auth);
+  expect(() =>
+    providerAuthForSelectedModel({
+      selectedModel: "anthropic/claude-sonnet-4-6",
+      credentials: {
+        ...bedrockCredentials,
+        provider_auth: { "amazon-bedrock": { ...auth, region: "" } },
       },
     }),
   ).toThrow("Invalid Amazon Bedrock provider authentication");

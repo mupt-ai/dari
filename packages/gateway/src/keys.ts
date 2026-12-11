@@ -68,7 +68,8 @@ export type KeyEndpoint = { baseUrl: string; api?: string };
  * an IAM access key pair; or a role in the user's account that your app
  * assumes with the external ID you give them (your gateway's own AWS
  * credentials, `DARI_AWS_ASSUME_ROLE_ACCESS_KEY_ID` and
- * `DARI_AWS_ASSUME_ROLE_SECRET_ACCESS_KEY`, assume it). Seal it as JSON.
+ * `DARI_AWS_ASSUME_ROLE_SECRET_ACCESS_KEY`, or its own AWS identity when
+ * `DARI_GATEWAY_AWS_AMBIENT_AUTH=true`, assume it). Seal it as JSON.
  */
 export type BedrockKey = { region: string } & (
   | { apiKey: string }

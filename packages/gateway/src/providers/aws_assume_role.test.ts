@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 
 import {
+  awsRoleCredentials,
   createAwsRoleCredentials,
   type AssumedRoleCredentials,
 } from "./aws_assume_role.js";
@@ -12,6 +13,8 @@ const roleAuth: AwsAssumeRoleProviderAuth = {
   external_id: "org_123",
   region: "us-east-1",
 };
+
+const noMachine = () => Promise.reject(new Error("must not read the machine"));
 
 function issued(suffix: string, expiresAt: number): AssumedRoleCredentials {
   return {
@@ -27,6 +30,7 @@ function issued(suffix: string, expiresAt: number): AssumedRoleCredentials {
 test("passes bearer and SigV4 authentication through untouched", async () => {
   const credentials = createAwsRoleCredentials({
     assumeRole: () => Promise.reject(new Error("must not assume")),
+    machineCredentials: () => Promise.reject(new Error("must not read the machine")),
   });
   const bearer = { type: "bearer" as const, apiKey: "key" };
   const sigv4 = {
@@ -48,6 +52,7 @@ test("assumes the role once and reuses credentials until near expiry", async () 
       calls += 1;
       return issued(String(calls), clock + 60 * 60_000);
     },
+    machineCredentials: noMachine,
   });
 
   expect(await credentials.resolve(roleAuth)).toEqual({
@@ -94,6 +99,7 @@ test("caches per role, external ID, and region", async () => {
       seen.push(`${auth.role_arn}|${auth.external_id}|${auth.region}`);
       return issued(String(seen.length), Date.now() + 60 * 60_000);
     },
+    machineCredentials: noMachine,
   });
   await credentials.resolve(roleAuth);
   await credentials.resolve({ ...roleAuth, external_id: "org_other" });
@@ -116,6 +122,7 @@ test("shares one in-flight AssumeRole call and retries after failure", async () 
       if (fail) throw new Error("AccessDenied");
       return issued(String(calls), Date.now() + 60 * 60_000);
     },
+    machineCredentials: noMachine,
   });
 
   const attempts = await Promise.allSettled([
@@ -133,6 +140,103 @@ test("shares one in-flight AssumeRole call and retries after failure", async () 
   const resolved = await credentials.resolve(roleAuth);
   expect(calls).toBe(2);
   expect(resolved.type).toBe("aws_sigv4");
+});
+
+test("signs ambient auth with the machine's credentials and scrubs the last two sets", async () => {
+  let calls = 0;
+  const credentials = createAwsRoleCredentials({
+    assumeRole: () => Promise.reject(new Error("must not assume")),
+    machineCredentials: async () => {
+      calls += 1;
+      return calls < 3
+        ? { accessKeyId: "ASIAPOD1", secretAccessKey: "pod-secret-1", sessionToken: "pod-session-1" }
+        : { accessKeyId: `ASIAPOD${calls - 1}`, secretAccessKey: `pod-secret-${calls - 1}` };
+    },
+  });
+  const ambient = { type: "aws_ambient" as const, region: "us-west-2" };
+
+  expect(await credentials.resolve(ambient)).toEqual({
+    type: "aws_sigv4",
+    access_key_id: "ASIAPOD1",
+    secret_access_key: "pod-secret-1",
+    session_token: "pod-session-1",
+    region: "us-west-2",
+  });
+  await credentials.resolve(ambient);
+  expect(credentials.secrets(ambient)).toEqual(["ASIAPOD1", "pod-secret-1", "pod-session-1"]);
+
+  // The chain refreshed: both sets stay scrubbable, then the oldest drops.
+  expect((await credentials.resolve(ambient)).type).toBe("aws_sigv4");
+  expect(credentials.secrets(ambient)).toEqual([
+    "ASIAPOD2",
+    "pod-secret-2",
+    "ASIAPOD1",
+    "pod-secret-1",
+    "pod-session-1",
+  ]);
+  await credentials.resolve(ambient);
+  expect(credentials.secrets(ambient)).toEqual(["ASIAPOD3", "pod-secret-3", "ASIAPOD2", "pod-secret-2"]);
+});
+
+async function withEnv(vars: Record<string, string | undefined>, run: () => Promise<void>) {
+  const saved = Object.fromEntries(Object.keys(vars).map((name) => [name, process.env[name]]));
+  const apply = (values: Record<string, string | undefined>) => {
+    for (const [name, value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  };
+  apply(vars);
+  try {
+    await run();
+  } finally {
+    apply(saved);
+  }
+}
+
+test("ambient auth and role assumption without keys refuse until the operator opts in", async () => {
+  await withEnv({
+    DARI_GATEWAY_AWS_AMBIENT_AUTH: undefined,
+    DARI_AWS_ASSUME_ROLE_ACCESS_KEY_ID: undefined,
+    DARI_AWS_ASSUME_ROLE_SECRET_ACCESS_KEY: undefined,
+  }, async () => {
+    await expect(awsRoleCredentials.resolve({ type: "aws_ambient", region: "us-east-1" }))
+      .rejects.toThrow("Set DARI_GATEWAY_AWS_AMBIENT_AUTH=true");
+    await expect(awsRoleCredentials.resolve(roleAuth))
+      .rejects.toThrow("DARI_GATEWAY_AWS_AMBIENT_AUTH is not \"true\"");
+  });
+});
+
+test("one AssumeRole key without the other refuses instead of using the machine", async () => {
+  await withEnv({
+    DARI_GATEWAY_AWS_AMBIENT_AUTH: "true",
+    DARI_AWS_ASSUME_ROLE_ACCESS_KEY_ID: "AKIAONLY",
+    DARI_AWS_ASSUME_ROLE_SECRET_ACCESS_KEY: undefined,
+  }, async () => {
+    await expect(awsRoleCredentials.resolve(roleAuth))
+      .rejects.toMatchObject({ code: "configuration_error" });
+  });
+});
+
+test("role assumption on a machine without AWS credentials stays a configuration error", async () => {
+  await withEnv({
+    DARI_GATEWAY_AWS_AMBIENT_AUTH: "true",
+    DARI_AWS_ASSUME_ROLE_ACCESS_KEY_ID: undefined,
+    DARI_AWS_ASSUME_ROLE_SECRET_ACCESS_KEY: undefined,
+    AWS_ACCESS_KEY_ID: undefined,
+    AWS_SECRET_ACCESS_KEY: undefined,
+    AWS_SESSION_TOKEN: undefined,
+    AWS_WEB_IDENTITY_TOKEN_FILE: undefined,
+    AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: undefined,
+    AWS_CONTAINER_CREDENTIALS_FULL_URI: undefined,
+    AWS_PROFILE: "dari-test-missing-profile",
+    AWS_CONFIG_FILE: "/nonexistent/dari-aws-config",
+    AWS_SHARED_CREDENTIALS_FILE: "/nonexistent/dari-aws-credentials",
+    AWS_EC2_METADATA_DISABLED: "true",
+  }, async () => {
+    await expect(awsRoleCredentials.resolve(roleAuth))
+      .rejects.toMatchObject({ code: "configuration_error" });
+  });
 });
 
 test("the pinned STS client loads and builds an AssumeRole command under Bun", async () => {

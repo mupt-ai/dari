@@ -479,7 +479,7 @@ async function closeAsyncIterator(
 
 export function providerSecrets(auth: ProviderAuth): string[] {
   if (auth.type === "bearer") return [auth.apiKey];
-  if (auth.type === "aws_assume_role") return awsRoleCredentials.secrets(auth);
+  if (auth.type === "aws_assume_role" || auth.type === "aws_ambient") return awsRoleCredentials.secrets(auth);
   return [
     auth.access_key_id,
     auth.secret_access_key,

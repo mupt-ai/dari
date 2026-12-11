@@ -29,6 +29,7 @@ import { gatewayPlatform, type ResolveRouterRequest } from "../platform/platform
 import { isBedrockApi } from "../providers/model_capabilities.js";
 import { completeInteractionModel, modelContextWindow } from "../providers/pi.js";
 import type {
+  AwsAmbientProviderAuth,
   AwsAssumeRoleProviderAuth,
   AwsSigV4ProviderAuth,
   ProviderAuth,
@@ -303,7 +304,11 @@ export function providerAuthForSelectedModel(args: {
     if (
       key
       || (provider !== "amazon-bedrock" && !isBedrockApi(config?.api))
-      || !(isAwsSigV4ProviderAuth(structured) || isAwsAssumeRoleProviderAuth(structured))
+      || !(
+        isAwsSigV4ProviderAuth(structured)
+        || isAwsAssumeRoleProviderAuth(structured)
+        || isAwsAmbientProviderAuth(structured)
+      )
     ) {
       throw new HttpError(
         500,
@@ -331,6 +336,17 @@ function isAwsAssumeRoleProviderAuth(
     && Boolean(value.role_arn.trim())
     && typeof value.external_id === "string"
     && Boolean(value.external_id.trim())
+    && typeof value.region === "string"
+    && Boolean(value.region.trim())
+  );
+}
+
+function isAwsAmbientProviderAuth(
+  value: unknown,
+): value is AwsAmbientProviderAuth {
+  return (
+    isRecord(value)
+    && value.type === "aws_ambient"
     && typeof value.region === "string"
     && Boolean(value.region.trim())
   );

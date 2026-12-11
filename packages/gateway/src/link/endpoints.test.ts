@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 
+import { HttpError } from "../http/errors.js";
 import type { GatewayPlatform, LinkPlatform } from "../platform/platform.js";
 import { handleLinkRequest } from "./endpoints.js";
 
@@ -302,6 +303,48 @@ test("a grant routes only when the user's plan allows Autorouting", async () => 
   // One model at one thinking level never selects, so it routes without the plan.
   const one = ["zai-org/GLM-5.3"];
   expect(await routes({ link_models: one, enabled_models: one, model_thinking_levels: { [one[0]!]: ["high"] }, autorouting_enabled: false })).toBe(true);
+});
+
+// The user's own routers are served on the grant's plans: each says where to
+// call it, and whether it serves the grant now.
+test("a grant lists the user's routers, each with its endpoint and whether it serves", async () => {
+  const link = {
+    grant: async () => ({
+      id: "lgr_1",
+      clientId: "lnk_1",
+      appName: "Notes",
+      endpoint: false,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      budget: [],
+      spend: [],
+      subscriptions: [],
+      routers: [{ id: "rtr_a", name: "Research" }, { id: "rtr_b", name: "Empty" }, { id: "rtr_gone", name: "Gone" }],
+    }),
+  } as unknown as LinkPlatform;
+  const asked: string[] = [];
+  const models = ["zai-org/GLM-5.3"];
+  const platform = {
+    link,
+    resolveRouter: async ({ routerId }: { routerId: string }) => {
+      asked.push(routerId);
+      if (routerId === "rtr_b") throw new HttpError(424, "serves nothing", "link_grant_unserved");
+      if (routerId === "rtr_gone") throw new HttpError(404, "no such router", "router_not_found");
+      return { link_models: models, enabled_models: models, autorouting_enabled: true };
+    },
+  } as unknown as GatewayPlatform;
+  const response = await handleLinkRequest(
+    new Request("https://gateway.test/v1/link/grant", { headers: { authorization: "Bearer dlk_at_test" } }),
+    platform,
+  );
+  expect(response.status).toBe(200);
+  const body = (await response.json()) as { routers: unknown[]; routes: boolean };
+  expect(body.routes).toBe(true);
+  expect(body.routers).toEqual([
+    { id: "rtr_a", name: "Research", endpoint: "https://gateway.test/rtr_a/v1", model: "dari/routing", serves: true },
+    { id: "rtr_b", name: "Empty", endpoint: "https://gateway.test/rtr_b/v1", model: "dari/routing", serves: false },
+    { id: "rtr_gone", name: "Gone", endpoint: "https://gateway.test/rtr_gone/v1", model: "dari/routing", serves: false },
+  ]);
+  expect(asked).toEqual(["default", "rtr_a", "rtr_b", "rtr_gone"]);
 });
 
 // A plan and the grant say whether a request sent now would be served, and

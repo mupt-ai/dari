@@ -124,6 +124,12 @@ export type LinkPlan = {
 // only a plan limited to that client serves it; null when any app can name it.
 export type LinkModel = { id: string; name: string; client: string | null };
 
+// One of the user's own routers the grant is served on besides `dari/routing`:
+// send the same request to `endpoint` (its base URL, such as `.../<id>/v1`)
+// naming `model`. `serves` is false while none of its models is one the
+// grant's plans and keys serve.
+export type LinkRouter = { id: string; name: string; endpoint: string; model: string; serves: boolean };
+
 export type LinkState = "ready" | "unavailable";
 
 // The error code a request gets while a plan, or the connection, is unavailable.
@@ -161,6 +167,9 @@ export type LinkGrant = {
   manageUrl: string;
   // Whether `dari/routing` serves the app now.
   routes: boolean;
+  // The user's own routers, served on this grant's plans and keys only; empty
+  // for a user with none.
+  routers: LinkRouter[];
 };
 
 export type LinkTokenSet = LinkGrant & {
@@ -1115,6 +1124,7 @@ function grantOf(payload: Record<string, unknown>): LinkGrant {
     plans: Array.isArray(payload.plans) ? payload.plans as LinkPlan[] : [],
     models: Array.isArray(payload.models) ? payload.models as LinkModel[] : [],
     routes: payload.routes === true,
+    routers: Array.isArray(payload.routers) ? payload.routers as LinkRouter[] : [],
     manageUrl: String(payload.manage_url),
   };
 }

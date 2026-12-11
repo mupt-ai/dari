@@ -599,6 +599,7 @@ test("an app reads back its grant's usage by tag, in one shape for every protoco
     plans: [],
     models: [],
     routes: true,
+    routers: [],
     manageUrl: "",
   };
   const storage = { gatewayUrl: gateway.baseUrl, clientId, loadTokens: () => stored, saveTokens: (next: LinkTokenSet) => { stored = next; } };

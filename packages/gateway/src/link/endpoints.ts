@@ -137,7 +137,7 @@ import type {
   LinkTokens,
 } from "../platform/platform.js";
 import { DEFAULT_ROUTER_ALIAS } from "../platform/routing_contract.js";
-import { explicitModelId, explicitModelSlug } from "../protocol/input/router_model.js";
+import { CANONICAL_ROUTER_MODEL, explicitModelId, explicitModelSlug } from "../protocol/input/router_model.js";
 import { CANONICAL_MODELS, canonicalModelName } from "../models/canonical.js";
 import { gatewayFor, isGatewayModel } from "../models/gateways.js";
 import { budgetBody, limitsBody, nextMonthStart, spendBody, validBudget, validLimits } from "./budget.js";
@@ -1256,6 +1256,21 @@ async function grantBody(
     const router = await servedRouter(platform, accessToken, client, linkCredentials);
     clientModels.set(client, router?.link_models ?? router?.enabled_models ?? []);
   }
+  // One at a time: each is a resolve, which holds a pooled connection.
+  const routers = [];
+  for (const router of detail.routers ?? []) {
+    const routerServed = await servedRouter(platform, accessToken, undefined, linkCredentials, router.id);
+    routers.push({
+      id: router.id,
+      name: router.name,
+      endpoint: `${publicOrigin(request)}/${encodeURIComponent(router.id)}/v1`,
+      // The model an app names there; the router chooses among its models.
+      model: CANONICAL_ROUTER_MODEL,
+      // False when none of the router's models is one the grant's plans and
+      // keys serve now, or the user's plan refuses routing.
+      serves: routerServed !== null && linkRoutes(routerServed),
+    });
+  }
   const plans = detail.subscriptions.map((subscription) => {
     // An API key serves its provider's models to any app.
     const keyFor = subscription.apiKeyProvider;
@@ -1316,6 +1331,10 @@ async function grantBody(
     models: servedModels.map((model) => namedModel(model, null)),
     // False too when the user's plan refuses `dari/routing` (the 402).
     routes: served !== null && linkRoutes(served),
+    // The user's own routers the grant is served on besides `dari/routing`:
+    // an app sends the same request to `endpoint`, with the model it names
+    // there, and gets that router's settings over this grant's plans and keys.
+    routers,
   };
 }
 
@@ -1417,8 +1436,9 @@ async function servedRouter(
   accessToken: string,
   clientHarness?: ClientHarness,
   linkCredentials?: LinkRequestCredentialMap,
+  routerId = DEFAULT_ROUTER_ALIAS,
 ): Promise<ResolvedRouter | null> {
-  const served = await servedRouterOrRefusal(platform, accessToken, clientHarness, linkCredentials);
+  const served = await servedRouterOrRefusal(platform, accessToken, clientHarness, linkCredentials, routerId);
   return served instanceof HttpError ? null : served;
 }
 
@@ -1428,17 +1448,18 @@ async function servedRouterOrRefusal(
   accessToken: string,
   clientHarness?: ClientHarness,
   linkCredentials?: LinkRequestCredentialMap,
+  routerId = DEFAULT_ROUTER_ALIAS,
 ): Promise<ResolvedRouter | HttpError> {
   try {
     return await platform.resolveRouter({
-      routerId: DEFAULT_ROUTER_ALIAS,
+      routerId,
       apiKey: accessToken,
       provisional: true,
       ...(clientHarness === undefined ? {} : { clientHarness }),
       ...(linkCredentials === undefined ? {} : { linkCredentials }),
     });
   } catch (error) {
-    if (error instanceof HttpError && (error.status === 424 || error.code === "credentials_expired")) return error;
+    if (error instanceof HttpError && (error.status === 424 || error.code === "credentials_expired" || error.code === "router_not_found")) return error;
     throw error;
   }
 }

@@ -29,6 +29,7 @@ import type {
   LinkManagedGrant,
   LinkPlanAdded,
   LinkPlatform,
+  LinkRouter,
   LinkSignIn,
   LinkSpend,
   LinkSubscription,
@@ -164,6 +165,8 @@ export type LinkUsers = {
   plans(subject: string): Promise<LinkSubscription[]>;
   /** The plans and API keys with these ids, whoever added them. */
   plansWithIds(ids: readonly string[]): Promise<LinkSubscription[]>;
+  /** The user's routers a grant is served on besides the default; absent on a platform with none. */
+  routers?(grantId: string): Promise<LinkRouter[]>;
   /** See `LinkApprovalPage.addKey`; the provider is one of `keyProviders`. */
   addKey(
     subject: string | null,
@@ -557,6 +560,7 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
         createdAt: grant.createdAt,
         ...(await standings(grant)),
         subscriptions: await users.plansWithIds(grant.credentialIds),
+        routers: await users.routers?.(grant.id) ?? [],
       };
     },
     async takePendingCredentials(clientId, credentialIds) {
@@ -584,6 +588,7 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
         createdAt: grant.createdAt,
         ...(await standings(grant)),
         subscriptions: await users.plansWithIds(grant.credentialIds),
+        routers: await users.routers?.(grant.id) ?? [],
       };
     },
     async usage({ accessToken, ...query }) {

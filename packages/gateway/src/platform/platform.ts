@@ -694,10 +694,15 @@ export type LinkUsage = LinkUsageTotals & {
   completeThrough: string | null;
 };
 
+/** One of the user's routers a grant is served on, at `/<id>/v1`. */
+export type LinkRouter = { id: string; name: string };
+
 export type LinkGrantDetail = Omit<LinkGrant, "credentialIds" | "budget" | "limits"> & {
   budget: LinkBudgetStanding[];
   spend: LinkSpend[];
   subscriptions: LinkSubscription[];
+  /** The user's routers the grant is served on besides the default; none on a platform with no user routers. */
+  routers?: LinkRouter[];
 };
 
 export type ResolveRouterRequest = {

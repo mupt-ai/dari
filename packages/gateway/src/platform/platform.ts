@@ -287,7 +287,7 @@ export type LinkEvent = {
 export type LinkEventName =
   // The approval page shown: `page` is intro, choose, or provider.
   | "link.page_viewed"
-  // Sign-in begun and done: `method` is dari or phone.
+  // Sign-in begun and done: `method` is dari.
   | "link.sign_in_started"
   | "link.signed_in"
   // Connecting one plan (`plan`) or API key (`key_provider`) begun, done, or refused (`reason`).
@@ -356,6 +356,12 @@ export type LinkApprovalPage = {
   startConnect(kind: SubscriptionKind, subject: string | null, clientId: string | null, keep?: LinkKeep): Promise<LinkConnect>;
   /** The user's paired computers; absent on a platform with none. */
   devices?(subject: string): Promise<LinkDevice[]>;
+  /**
+   * The email or phone number of the account `subject` signed in with, which
+   * the page shows a user whose account has nothing on it; null when it has
+   * none. Absent on a platform without accounts.
+   */
+  accountName?(subject: string): Promise<string | null>;
   /** Start pairing a computer to this user; absent on a platform with none. */
   pairDevice?(subject: string): Promise<LinkDevicePairing>;
   /**
@@ -415,23 +421,6 @@ export type LinkSignIn = {
   signOutUrl(): string;
   /** Who a ticket signed in, for which state, and when (epoch ms); null for no ticket. */
   redeem(ticket: string): Promise<{ subject: string; state: string; issuedAt: number } | null>;
-  /** Sign-in by text message on the page itself; the page offers it only when present. */
-  phone?: LinkPhoneSignIn;
-};
-
-/**
- * Sign-in by a code the platform texts to an E.164 number. Each throws
- * HttpError 400 (wrong or expired code, a number it cannot text) or 429 with a
- * message the page shows the user.
- */
-export type LinkPhoneSignIn = {
-  /** The Cloudflare Turnstile site key the page shows a challenge for; null for none. */
-  captchaSiteKey(): string | null;
-  /** The caller's address as the platform's proxy saw it, to limit texts per caller; null when unknown. */
-  callerAddress(request: Request): string | null;
-  sendCode(phone: string, captchaToken?: string): Promise<void>;
-  /** The Link subject of the number's user, made on their first sign-in. */
-  verifyCode(phone: string, code: string): Promise<string>;
 };
 
 /** A plan or API key the user added, and who they are now. */

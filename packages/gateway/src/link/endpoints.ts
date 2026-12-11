@@ -130,7 +130,6 @@ import type {
   LinkUsageTotals,
   LinkUsageWindow,
   LinkPlatform,
-  LinkPhoneSignIn,
   LinkSignIn,
   LinkBudget,
   LinkBudgetStanding,
@@ -184,6 +183,10 @@ const CONNECT_SECONDS = 15 * 60;
 // A sign-in at the platform under way: the state its ticket must carry.
 const SIGN_IN_COOKIE = "dari_link_sign_in";
 const SIGN_IN_SECONDS = 15 * 60;
+// Marks a page the platform's sign-in returned to. Still signed out there, the
+// browser did not keep the cookie, and the page says so rather than sending
+// it to sign in again, which would go round forever.
+const SIGNED_IN_PARAM = "signed_in";
 // How long after the platform signed the user in its ticket is good.
 const TICKET_MS = 2 * 60 * 1000;
 const SESSION_PATH = "/v1/link/session";
@@ -1745,9 +1748,15 @@ async function authorizePage(link: LinkPlatform, request: Request, params: URLSe
   if (authorize instanceof Response) return authorize;
   const approval = link.approval;
   const session = sessionFrom(request, approval);
-  // On a platform with accounts, only a signed-in user has a provider sign-in under way.
+  // On a platform with accounts, a browser no one signed in to goes to the
+  // platform's sign-in first, which sends a user already signed in there
+  // straight back. A form here would make them a second account.
+  if (session === null && approval.signIn !== undefined) {
+    approvalTrack(approval, authorize, null)("link.sign_in_started", { method: "dari" });
+    return signInOnce(request, approval, approval.signIn, params, `${AUTHORIZE_PATH}?${authorizeQuery(authorize)}`);
+  }
   // A fresh `link_token` opens a new Link flow and should not resume an abandoned connect cookie.
-  const under = params.has("link_token") || (session === null && approval.signIn !== undefined)
+  const under = params.has("link_token")
     ? null
     : await connectUnderWay(approval, request, approvalFlow(approval, authorize), approvalSteps(approval, request, authorize, session));
   return under ?? await homePage(approval, authorize, session, params.get("added") ?? undefined);
@@ -1761,7 +1770,7 @@ async function homePage(approval: LinkApprovalPage, authorize: AuthorizeRequest,
   const track = approvalTrack(approval, authorize, session?.subject ?? null);
   if (session === null) {
     track("link.page_viewed", { page: "intro", signed_in: false });
-    return introPage(approval, authorize, approval.signIn?.phone === undefined ? undefined : {});
+    return introPage(approval, authorize);
   }
   const subscriptions = await approval.subscriptions(session.subject);
   const moved = movedPlans(approval, current, subscriptions);
@@ -1769,7 +1778,10 @@ async function homePage(approval: LinkApprovalPage, authorize: AuthorizeRequest,
   track("link.page_viewed", { page: choosing ? "choose" : "intro", signed_in: true, plan_count: subscriptions.length });
   if (choosing) return await choosePage(approval, authorize, session, subscriptions, current, movedNotice(moved), added);
   if (moved.length > 0) return selectPage(approvalFlow(approval, authorize), movedNotice(moved));
-  return introPage(approval, authorize);
+  // Signed in to an account with nothing on it, the user may have meant
+  // another one: the page says which, before it asks them to install Dari.
+  const empty = session.account && subscriptions.length === 0 && (await approval.devices?.(session.subject) ?? []).length === 0;
+  return introPage(approval, authorize, empty ? { account: await approval.accountName?.(session.subject) ?? null } : undefined);
 }
 
 // Plans on an existing grant whose custody mode is no longer allowed by the platform.
@@ -1825,8 +1837,6 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
   const session = sessionFrom(request, approval);
   const track = approvalTrack(approval, authorize, session?.subject ?? null);
   if (session === null && approval.signIn !== undefined && !["deny", "sign_out"].includes(form.get("decision") ?? "")) {
-    const phone = approval.signIn.phone;
-    if (phone !== undefined && form.get("decision") !== "sign_in") return await phoneSignIn(request, approval, phone, authorize, form);
     track("link.sign_in_started", { method: "dari" });
     return signIn(request, approval.signIn, secret, `${AUTHORIZE_PATH}?${authorizeQuery(authorize)}`);
   }
@@ -2309,7 +2319,7 @@ async function connectDevice(approval: LinkApprovalPage, request: Request, param
   const session = sessionFrom(request, approval);
   if (session === null) {
     if (approval.signIn === undefined) return seeOther(CONNECTIONS_PATH);
-    return signIn(request, approval.signIn, approval.sessionSecret(), `${DEVICE_CONNECT_PATH}?${new URLSearchParams({ state })}`);
+    return signInOnce(request, approval, approval.signIn, params, `${DEVICE_CONNECT_PATH}?${new URLSearchParams({ state })}`);
   }
   const pairing = await approval.pairDevice(session.subject);
   const appUrl = new URL(pairing.appUrl);
@@ -2339,7 +2349,10 @@ async function addPlan(approval: LinkApprovalPage, request: Request, form: URLSe
   }
   const session = sessionFrom(request, approval);
   if (session === null) {
-    return approval.signIn === undefined ? seeOther(CONNECTIONS_PATH) : signIn(request, approval.signIn, approval.sessionSecret(), ADD_PATH);
+    if (approval.signIn === undefined) return seeOther(CONNECTIONS_PATH);
+    return form === null
+      ? signInOnce(request, approval, approval.signIn, new URL(request.url).searchParams, ADD_PATH)
+      : signIn(request, approval.signIn, approval.sessionSecret(), ADD_PATH);
   }
   const done = seeOther(`${CONNECTIONS_PATH}#${PLANS_PANE}`, [clearCookie(request, CONNECT_COOKIE)]);
   if (form !== null && !sameText(form.get("csrf") ?? "", session.csrf)) return done;
@@ -2700,8 +2713,16 @@ function signIn(request: Request, platform: LinkSignIn, secret: string, next: st
   return new Response(null, { status: 303, headers });
 }
 
+// A page no one is signed in to sends the browser to the platform's sign-in
+// once; back with SIGNED_IN_PARAM and still no one, it says why it stopped.
+function signInOnce(request: Request, approval: LinkApprovalPage, platform: LinkSignIn, params: URLSearchParams, next: string): Response {
+  if (!params.has(SIGNED_IN_PARAM)) return signIn(request, platform, approval.sessionSecret(), next);
+  return page("Sign-In Didn't Finish", `<div class="body"><h1>Sign-In Didn't Finish</h1><p>This browser didn't keep your Dari sign-in. Allow cookies for this site, then try again.</p></div>
+<div class="foot"><a class="btn primary" href="${escapeHtml(next)}">Try Again</a></div>`);
+}
+
 // The platform's sign-in returns here: a fresh ticket for this browser's state
-// makes the browser that user's, and the user goes on to `next`.
+// makes the browser that user's, and the user goes on to `next`, marked.
 async function signedIn(approval: LinkApprovalPage, request: Request, params: URLSearchParams): Promise<Response> {
   const secret = approval.sessionSecret();
   const state = readSigned(request, secret, SIGN_IN_COOKIE)?.state;
@@ -2713,16 +2734,17 @@ async function signedIn(approval: LinkApprovalPage, request: Request, params: UR
   if (signed === null || signed.state !== state || Date.now() - signed.issuedAt > TICKET_MS) {
     return page("Sign-In Expired", `<div class="body"><h1>Sign-In Expired</h1><p>Open Dari Link from the app again.</p></div>`, { status: 400 });
   }
-  const back = new URL(next, "http://link.invalid").searchParams;
-  const challenge = back.get("code_challenge");
+  const back = new URL(next, "http://link.invalid");
+  const challenge = back.searchParams.get("code_challenge");
   approval.track({
     name: "link.signed_in",
     subject: signed.subject,
-    clientId: back.get("client_id"),
-    session: challenge === null ? null : linkSession(challenge, back.get("state")),
+    clientId: back.searchParams.get("client_id"),
+    session: challenge === null ? null : linkSession(challenge, back.searchParams.get("state")),
     properties: { method: "dari" },
   });
-  const headers = new Headers({ Location: next, "Cache-Control": "no-store" });
+  back.searchParams.set(SIGNED_IN_PARAM, "1");
+  const headers = new Headers({ Location: `${back.pathname}${back.search}${back.hash}`, "Cache-Control": "no-store" });
   headers.append("Set-Cookie", userCookie(request, approval, signed.subject));
   headers.append("Set-Cookie", clearCookie(request, SIGN_IN_COOKIE));
   return new Response(null, { status: 303, headers });
@@ -2890,99 +2912,12 @@ const KINDS: Record<SubscriptionKind, { name: string; plan: string; at: string; 
 };
 
 // The first page a new user sees: what connecting means, and one button.
-// Signing in by text message, on the intro card: a number, then the code
-// sent to it. A right code makes the browser that number's user.
-async function phoneSignIn(
-  request: Request,
-  approval: LinkApprovalPage,
-  phone: LinkPhoneSignIn,
-  authorize: AuthorizeRequest,
-  form: URLSearchParams,
-): Promise<Response> {
-  const decision = form.get("decision");
-  const number = phoneNumber(form);
-  if (decision === "send_code" || decision === "resend") {
-    if (number === null) return introPage(approval, authorize, { error: "Enter your phone number with its country code." });
-    const keys = [`n:${number}`, ...[phone.callerAddress(request)].filter((a) => a !== null).map((a) => `a:${a}`)];
-    const throttled = phoneThrottle.take(keys);
-    if (throttled !== null) return introPage(approval, authorize, decision === "resend" ? { number, error: throttled } : { error: throttled });
-    try {
-      await phone.sendCode(number, form.get("cf-turnstile-response") || undefined);
-    } catch (error) {
-      phoneThrottle.release(keys);
-      if (!userFacing(error)) throw error;
-      return introPage(approval, authorize, decision === "resend" ? { number, error: error.message } : { error: error.message });
-    }
-    if (decision === "send_code") approvalTrack(approval, authorize, null)("link.sign_in_started", { method: "phone" });
-    return introPage(approval, authorize, { number });
-  }
-  if (decision === "verify_code" && number !== null) {
-    const code = form.get("code")?.replace(/\s/g, "") ?? "";
-    if (!/^\d{6}$/.test(code)) return introPage(approval, authorize, { number, error: "Enter the 6-digit code we sent you." });
-    let subject: string;
-    try {
-      subject = await phone.verifyCode(number, code);
-    } catch (error) {
-      if (!userFacing(error)) throw error;
-      return introPage(approval, authorize, { number, error: error.message });
-    }
-    approvalTrack(approval, authorize, subject)("link.signed_in", { method: "phone" });
-    return seeAuthorize(authorize, [userCookie(request, approval, subject)]);
-  }
-  return introPage(approval, authorize, {});
-}
-
-// The number as E.164: the country code and the number typed, or a whole
-// number posted back from the code step.
-function phoneNumber(form: URLSearchParams): string | null {
-  const digits = (value: string | null) => (value ?? "").replace(/[\s().-]/g, "");
-  const whole = form.get("phone") !== null
-    ? digits(form.get("phone"))
-    : `+${digits(form.get("country")).replace(/^\+/, "")}${digits(form.get("number"))}`;
-  return /^\+[1-9]\d{6,14}$/.test(whole) ? whole : null;
-}
-
-function userFacing(error: unknown): error is HttpError {
-  return error instanceof HttpError && (error.status === 400 || error.status === 429);
-}
-
-// Texts cost money and can harass a number, so a number gets five codes an
-// hour and one a minute, and a caller ten an hour. A text is counted before it
-// goes, so parallel requests cannot burst past, and given back if it fails.
-// Per instance, in memory.
-class PhoneThrottle {
-  private readonly times = new Map<string, number[]>();
-
-  take(keys: string[], now = Date.now()): string | null {
-    const [number, ...callers] = keys.map((key) => this.recent(key, now));
-    if (number!.some((at) => now - at < 60 * 1000)) return "We just sent a code. Wait a minute before asking for another.";
-    if (number!.length >= 5 || callers.some((times) => times.length >= 10)) return "Too many codes requested. Try again later.";
-    if (this.times.size > 10_000) {
-      for (const [key, times] of this.times) if (times.every((at) => now - at >= 60 * 60 * 1000)) this.times.delete(key);
-    }
-    for (const key of keys) this.times.set(key, [...this.recent(key, now), now]);
-    return null;
-  }
-
-  release(keys: string[]): void {
-    for (const key of keys) this.times.set(key, (this.times.get(key) ?? []).slice(0, -1));
-  }
-
-  private recent(key: string, now: number): number[] {
-    return (this.times.get(key) ?? []).filter((at) => now - at < 60 * 60 * 1000);
-  }
-}
-
-const phoneThrottle = new PhoneThrottle();
-
-const TURNSTILE_SCRIPT = "https://challenges.cloudflare.com/turnstile/v0/api.js";
-
-// The intro card. On a platform with phone sign-in, a signed-out user enters
-// their number here (`phone` without `number`), then the code texted to it.
+// `empty`: signed in to an account with no computers or plans, which says
+// whose it is and offers another, as the user may have meant that one.
 function introPage(
   approval: LinkApprovalPage,
   authorize: AuthorizeRequest,
-  phone?: { number?: string; error?: string },
+  empty?: { account: string | null },
 ): Response {
   const app = escapeHtml(authorize.app.name);
   const kinds = connectKinds(approval, authorize);
@@ -2996,45 +2931,6 @@ function introPage(
   }
   const names = [...kinds.map((kind) => KINDS[kind].name), ...(keys.length > 0 ? ["an API key"] : [])];
   const ways = names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names.at(-1)}` : names[0]!;
-  const pair = `<div class="pair"><span class="tile">${escapeHtml(authorize.app.name.trim().charAt(0).toUpperCase())}</span><span class="join"></span>${DARI_MARK}</div>`;
-  const sms = approval.signIn?.phone;
-  if (phone !== undefined && sms !== undefined) {
-    const siteKey = sms.captchaSiteKey();
-    const captcha = siteKey === null ? "" : `<div class="cf-turnstile" data-sitekey="${escapeHtml(siteKey)}" data-theme="dark" data-size="flexible"></div>`;
-    if (phone.number !== undefined) {
-      return pane(approvalFlow(approval, authorize), {
-        title: `Connect ${authorize.app.name}`,
-        step: "connect_subscription",
-        error: phone.error,
-        captcha: siteKey !== null,
-        body: `${pair}
-<h1 class="lead">Enter Your Code</h1>
-<p class="returns">Sent to ${escapeHtml(phone.number)}</p>
-<input type="hidden" name="phone" value="${escapeHtml(phone.number)}">
-<label class="field" for="code">Code</label>
-<input id="code" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="123456" required autofocus>
-${captcha}`,
-        // The main button comes first, so Enter submits it.
-        footer: `<button class="btn primary" type="submit" name="decision" value="verify_code">Continue</button>
-<div class="actions"><button class="btn ghost" type="submit" name="decision" value="resend" formnovalidate>Resend Code</button><button class="btn ghost" type="submit" name="decision" value="change_number" formnovalidate>Change Number</button></div>`,
-      });
-    }
-    return pane(approvalFlow(approval, authorize), {
-      title: `Connect ${authorize.app.name}`,
-      step: "connect_subscription",
-      error: phone.error,
-      captcha: siteKey !== null,
-      body: `${pair}
-<h1 class="lead">${app} Uses Dari To Connect Your AI ${kinds.length > 0 ? "Subscriptions" : "API Keys"}</h1>
-<p class="returns">Returns to ${escapeHtml(new URL(authorize.redirectUri).host)}</p>
-<label class="field" for="number">Phone Number</label>
-<div class="phone"><input id="country" type="tel" name="country" aria-label="Country Code" inputmode="tel" value="+1" maxlength="5" required><input id="number" name="number" type="tel" inputmode="tel" autocomplete="tel-national" placeholder="Phone Number" required autofocus></div>
-<p class="hint">We text you a code to sign in. Message and data rates may apply.</p>
-${captcha}`,
-      footer: `<button class="btn primary" type="submit" name="decision" value="send_code">Continue</button>
-<button class="link-alt" type="submit" name="decision" value="sign_in" formnovalidate>Use Another Way</button>`,
-    });
-  }
   const flow = approvalFlow(approval, authorize);
   const allAppKept = [...kinds, ...(keys.length > 0 ? [API_KEY as LinkKind] : [])]
     .every((kind) => flow.keepFor(kind) === "app");
@@ -3050,8 +2946,9 @@ ${captcha}`,
 <ul class="points">
 <li>${ICONS.zap}<div><strong>Connect In Seconds</strong><p>${kinds.length > 0 ? `Use what you already pay for: ${escapeHtml(ways)}.` : "Add the API key you already have."}</p></div></li>
 <li>${ICONS.shield}<div><strong>You Stay In Control</strong><p>${controlCopy}</p></div></li>
-</ul>`,
-    footer: `<button class="btn primary" type="submit" name="decision" value="select">Continue</button>`,
+</ul>${empty === undefined ? "" : `<p class="notice">You're signed in ${empty.account === null ? "to a Dari account" : `as <strong>${escapeHtml(empty.account)}</strong>, an account`} with no computers or plans yet. If you set up Dari with another account, use that one.</p>`}`,
+    footer: `<button class="btn primary" type="submit" name="decision" value="select">Continue</button>${empty === undefined ? "" : `
+<button class="link-alt" type="submit" name="decision" value="sign_out" formnovalidate>Use Another Account</button>`}`,
   });
 }
 
@@ -3601,8 +3498,6 @@ function pane(
     cookies?: string[];
     refresh?: number;
     poll?: number;
-    // The page shows a Cloudflare Turnstile challenge.
-    captcha?: boolean;
   },
 ): Response {
   return page(
@@ -3617,7 +3512,7 @@ ${options.footer === undefined ? "" : `<div class="foot">${options.footer}</div>
 ${options.back === undefined ? "" : `<button class="nav back" type="submit" name="decision" value="${options.back}" formnovalidate aria-label="Back">${ICONS.back}</button>`}
 <button class="nav close" type="submit" name="decision" value="deny" formnovalidate aria-label="Close">${ICONS.close}</button>
 </form>`,
-    { cookies: options.cookies, event: flow.event?.(options.step), refresh: options.refresh, poll: options.poll, captcha: options.captcha },
+    { cookies: options.cookies, event: flow.event?.(options.step), refresh: options.refresh, poll: options.poll },
   );
 }
 
@@ -3628,7 +3523,7 @@ function page(
   // the page waits on something elsewhere, and every so many seconds asks for
   // itself again and goes on to what it gets once that differs. Unlike
   // `refresh` it keeps what the user typed and never reloads under a click.
-  options: { status?: number; cookies?: string[]; scriptNonce?: string; event?: PageEvent; refresh?: number; poll?: number; captcha?: boolean; wide?: boolean } = {},
+  options: { status?: number; cookies?: string[]; scriptNonce?: string; event?: PageEvent; refresh?: number; poll?: number; wide?: boolean } = {},
 ): Response {
   // What the page shows, before the scripts and their nonces.
   const mark = options.poll === undefined ? undefined : createHash("sha256").update(body).digest("base64url").slice(0, 16);
@@ -3739,8 +3634,6 @@ ask();</script>`;
 if (window.opener) window.opener.postMessage(event, eventOrigin);</script>`;
     options = { ...options, scriptNonce: nonce };
   }
-  if (options.captcha) body += `\n<script nonce="${options.scriptNonce}" src="${TURNSTILE_SCRIPT}" async defer></script>`;
-  const captchaOrigin = new URL(TURNSTILE_SCRIPT).origin;
   const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 ${options.refresh === undefined ? "" : `<meta http-equiv="refresh" content="${options.refresh}">\n`}<title>${escapeHtml(title)}</title>
@@ -3751,7 +3644,7 @@ ${body}
   const headers = new Headers({
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": "no-store",
-    "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; ${options.scriptNonce ? `script-src 'nonce-${options.scriptNonce}'${options.captcha ? ` ${captchaOrigin}` : ""}; ` : ""}${options.captcha ? `frame-src ${captchaOrigin}; connect-src ${captchaOrigin}; ` : ""}${mark === undefined ? "" : "connect-src 'self'; "}frame-ancestors 'none'`,
+    "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; ${options.scriptNonce ? `script-src 'nonce-${options.scriptNonce}'; ` : ""}${mark === undefined ? "" : "connect-src 'self'; "}frame-ancestors 'none'`,
     "X-Frame-Options": "DENY",
     // No other site sees these pages' URLs. Not no-referrer: under it a form
     // posts Origin: null, which an http gateway (sent no Sec-Fetch-Site) refuses.
@@ -3819,8 +3712,7 @@ input[type=text],input[type=password],input[type=tel]{display:block;width:100%;h
 input::placeholder{color:var(--faint);font-family:Geist,ui-sans-serif,system-ui,sans-serif}
 input[type=text]:focus-visible,input[type=password]:focus-visible,input[type=tel]:focus-visible{outline:1px solid var(--mint);border-color:var(--mint)}
 .hint{color:var(--faint);font-size:12px;margin:10px 0 0}
-.phone{display:flex;gap:8px}.phone input:first-child{flex:none;width:72px}.phone input:last-child{flex:1;min-width:0}
-.cf-turnstile{margin:16px 0 0}
+.notice{margin:16px 0 0;padding:10px 12px;border:1px solid var(--edge);border-radius:6px;color:var(--muted);font-size:13px}.notice strong{color:var(--ink);font-weight:550}
 .code{margin:0 0 16px;padding:18px 12px;border:1px solid var(--rule);border-radius:8px;background:rgba(237,237,237,.03);color:var(--ink);font:550 20px "Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.1em;text-align:center;user-select:all}
 .wait{display:flex;align-items:center;gap:10px;font-size:13px}
 .spin{flex:none;width:14px;height:14px;border:2px solid var(--edge);border-top-color:var(--ink);border-radius:50%;animation:spin .8s linear infinite}

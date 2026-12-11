@@ -88,6 +88,8 @@ function gateway(
   };
   return {
     clientId: app.clientId,
+    // The approval page as the app opens it, without following a redirect.
+    open: async () => await send(new Request(`${BASE}/v1/link/authorize?${new URLSearchParams(params)}`)),
     subscriptions,
     links,
     cookies,
@@ -448,147 +450,246 @@ test("the connections page shares more with an app the user connected", async ()
   expect(browser.links.grant(grant!.id)!.credentialIds).toHaveLength(2);
 });
 
-test("a user who signs in with their account finds the plans it has", async () => {
+// A platform with accounts, as hosted Dari: its sign-in (link.dari.dev) hands
+// back a ticket for the state it was sent with, for whoever is signed in there.
+function accountSignIn() {
   const tickets = new Map<string, { subject: string; state: string; issuedAt: number }>();
-  const browser = gateway([], {
-    url: () => "https://app.test/link/sign-in",
-    signOutUrl: () => "https://app.test/link/sign-out",
+  const signIn: LinkSignIn = {
+    url: () => "https://link.dari.test/link/sign-in",
+    signOutUrl: () => "https://link.dari.test/link/sign-out",
     redeem: async (ticket) => tickets.get(ticket) ?? null,
-  });
+  };
+  // The platform's sign-in page, for a browser signed in there as `subject`
+  // (already, or once they sign in): back to the Link pages with a ticket.
+  const signedInThere = (sentTo: Response, subject: string, issuedAt = Date.now()): string => {
+    const at = new URL(sentTo.headers.get("location")!);
+    expect(`${at.origin}${at.pathname}`).toBe("https://link.dari.test/link/sign-in");
+    const ticket = `tkt_${tickets.size}`;
+    tickets.set(ticket, { subject, state: at.searchParams.get("state")!, issuedAt });
+    return `/v1/link/session?${new URLSearchParams({ ticket, next: at.searchParams.get("next")! })}`;
+  };
+  return { signIn, tickets, signedInThere };
+}
+
+// A browser signed in at the platform is never asked to sign in here: the
+// page sends it to the platform's sign-in, which sends it straight back.
+test("a browser already signed in at the platform comes back signed in, with no form to fill", async () => {
+  const { signIn, signedInThere } = accountSignIn();
+  const browser = gateway([], signIn);
   browser.links.addKey("usr_me", "openrouter", "sk-or-mine");
 
-  // Nothing happens before they sign in: every step goes to the sign-in.
-  expect(await browser.page()).toContain("Notes App Uses Dari To Connect Your AI API Keys");
-  const sent = await browser.submit({ decision: "select" });
-  expect(sent.status).toBe(303);
-  const at = new URL(sent.headers.get("location")!);
-  expect(`${at.origin}${at.pathname}`).toBe("https://app.test/link/sign-in");
-  const state = at.searchParams.get("state")!;
+  const opened = await browser.open();
+  expect(opened.status).toBe(303);
+  expect(await opened.text()).toBe("");
+  const at = new URL(opened.headers.get("location")!);
   const next = at.searchParams.get("next")!;
   expect(next).toStartWith("/v1/link/authorize?");
+  expect(new URLSearchParams(next.split("?")[1]).get("client_id")).toBe(browser.clientId);
   expect(browser.cookies.has("dari_link_sign_in")).toBe(true);
+  expect(browser.events.map((event) => [event.name, event.properties.method])).toEqual([["link.sign_in_started", "dari"]]);
 
-  // A ticket for another browser's state, a stale one, or a `next` off the
-  // Link pages signs no one in.
+  const back = await browser.get(signedInThere(opened, "usr_me"));
+  expect(back.status).toBe(303);
+  // Back where it started, marked as come back from the sign-in.
+  expect(back.headers.get("location")).toBe(`${next}&signed_in=1`);
+  // Signed in for a month; the platform's sign-in is a click away after that.
+  expect(back.headers.getSetCookie().find((cookie) => cookie.startsWith("dari_link_user="))).toContain(`Max-Age=${30 * 24 * 60 * 60};`);
+  expect(browser.cookies.has("dari_link_sign_in")).toBe(false);
+  const choose = await (await browser.get(back.headers.get("location")!)).text();
+  expect(choose).toContain("What Can Notes App Use?");
+  expect(choose).toContain("<small>••••mine</small>");
+  expect(browser.events.find((event) => event.name === "link.signed_in")).toMatchObject({ subject: "usr_me", clientId: browser.clientId });
+
+  // The next app that asks finds them signed in, without going anywhere.
+  expect(await browser.page()).toContain("What Can Notes App Use?");
+});
+
+test("a browser signed out at the platform signs in there, and only a fresh ticket for its own state signs it in here", async () => {
+  const { signIn, tickets } = accountSignIn();
+  const browser = gateway([], signIn);
+  browser.links.addKey("usr_me", "openrouter", "sk-or-mine");
+
+  // Every step goes to the platform's sign-in first, including a number
+  // posted from an older page's phone form: nothing is texted here.
+  const opened = await browser.open();
+  for (const decision of ["select", "send_code", "approve"]) {
+    const sent = await browser.submit({ decision, country: "+1", number: "4155550100" });
+    expect(sent.status).toBe(303);
+    expect(new URL(sent.headers.get("location")!).pathname).toBe("/link/sign-in");
+  }
+  const at = new URL((await browser.open()).headers.get("location")!);
+  const next = at.searchParams.get("next")!;
+  const state = at.searchParams.get("state")!;
+  // Each trip there has a state of its own; the earlier one no longer holds.
+  expect(new URL(opened.headers.get("location")!).searchParams.get("state")).not.toBe(state);
+
+  // Signing in there can take a while (signing up, a texted code); the ticket
+  // is fresh when they finish.
   const session = (ticket: string, to = next) => browser.get(`/v1/link/session?${new URLSearchParams({ ticket, next: to })}`);
+  tickets.set("earlier", { subject: "usr_me", state: new URL(opened.headers.get("location")!).searchParams.get("state")!, issuedAt: Date.now() });
   tickets.set("other", { subject: "usr_me", state: "someone-elses", issuedAt: Date.now() });
   tickets.set("stale", { subject: "usr_me", state, issuedAt: Date.now() - 10 * 60 * 1000 });
   tickets.set("good", { subject: "usr_me", state, issuedAt: Date.now() });
-  for (const refused of [await session("other"), await session("stale"), await session("good", "https://evil.test/")]) {
+  // A ticket for another trip's or another browser's state, a stale one, none,
+  // or a `next` off the Link pages signs no one in and sends the browser nowhere.
+  for (const refused of [
+    await session("earlier"),
+    await session("other"),
+    await session("stale"),
+    await session("unknown"),
+    await session(""),
+    await session("good", "https://evil.test/v1/link/authorize"),
+    await session("good", "//evil.test/v1/link/authorize"),
+    await session("good", "/v1/linkevil"),
+    await session("good", ""),
+  ]) {
     expect(refused.status).toBe(400);
+    expect(refused.headers.get("location")).toBeNull();
+    expect(await refused.text()).toContain("Sign-In Expired");
   }
   expect(browser.cookies.has("dari_link_user")).toBe(false);
 
   const signedIn = await session("good");
   expect(signedIn.status).toBe(303);
-  expect(signedIn.headers.get("location")).toBe(next);
-  // Signed in for a month; the platform's sign-in is a click away after that.
-  expect(signedIn.headers.getSetCookie().find((cookie) => cookie.startsWith("dari_link_user="))).toContain(`Max-Age=${30 * 24 * 60 * 60};`);
-  expect(browser.cookies.has("dari_link_sign_in")).toBe(false);
-  const choose = await browser.page();
-  expect(choose).toContain("What Can Notes App Use?");
-  expect(choose).toContain("<small>\u2022\u2022\u2022\u2022mine</small>");
-  expect(choose).toContain("$0.00 used this month");
+  expect(signedIn.headers.get("location")).toBe(`${next}&signed_in=1`);
+  expect(await (await browser.get(signedIn.headers.get("location")!)).text()).toContain("What Can Notes App Use?");
+  // The ticket is good once: its state left with it.
+  browser.cookies.delete("dari_link_user");
+  expect((await session("good")).status).toBe(400);
+});
 
-  // They can sign out, from the approval page or the connections page. The
-  // platform ends its own sign-in too, then returns them to the page, so they
-  // can sign in as another account.
+// Back from the platform's sign-in still signed out, the browser did not keep
+// the cookie: the page says so instead of sending it round again.
+test("a browser that does not keep the sign-in stops after one trip to the platform", async () => {
+  const { signIn, signedInThere } = accountSignIn();
+  const browser = gateway([], signIn);
+  browser.links.addKey("usr_me", "openrouter", "sk-or-mine");
+
+  // Cookies blocked outright: the ticket has no state to match, and the page
+  // that says so sends nowhere.
+  const opened = await browser.open();
+  const back = signedInThere(opened, "usr_me");
+  browser.cookies.clear();
+  const blocked = await browser.get(back);
+  expect(blocked.status).toBe(400);
+  expect(blocked.headers.get("location")).toBeNull();
+
+  // The sign-in cookie kept, but not who the user is (or it no longer holds):
+  // the marked page stops there.
+  const kept = await browser.get(signedInThere(await browser.open(), "usr_me"));
+  const marked = kept.headers.get("location")!;
+  browser.cookies.delete("dari_link_user");
+  const stuck = await browser.get(marked);
+  expect(stuck.status).toBe(200);
+  expect(stuck.headers.get("location")).toBeNull();
+  expect(stuck.headers.getSetCookie()).toEqual([]);
+  const html = await stuck.text();
+  expect(html).toContain("Sign-In Didn't Finish");
+  expect(html).toContain("Allow cookies for this site");
+  // Trying again is the user's click, from the page as it was before the trip.
+  const retry = /<a class="btn primary" href="([^"]+)">Try Again<\/a>/.exec(html)![1]!.replaceAll("&amp;", "&");
+  expect(retry).toStartWith("/v1/link/authorize?");
+  expect(retry).not.toContain("signed_in");
+  expect((await browser.get(retry)).status).toBe(303);
+  // A cookie that does not hold is no one, marked or not.
+  browser.cookies.set("dari_link_user", "forged.value");
+  expect((await browser.get(marked)).status).toBe(200);
+  expect((await browser.open()).status).toBe(303);
+
+  // So do the other pages that send a browser to sign in by themselves.
+  browser.cookies.clear();
+  expect((await browser.get("/v1/link/connections/add")).status).toBe(303);
+  expect(await (await browser.get("/v1/link/connections/add?signed_in=1")).text()).toContain("Sign-In Didn't Finish");
+});
+
+// An account with no computers and no plans may not be the one the user set
+// Dari up with: the page says whose it is, before it asks them to install
+// Dari, and offers another.
+test("a sign-in that lands in an empty account says so and offers another account", async () => {
+  const { signIn, signedInThere } = accountSignIn();
+  const computers: LinkDevice[] = [];
+  const names: Record<string, string | null> = { usr_new: "+14155550100", usr_mine: "ada@example.com", usr_unnamed: null, usr_odd: "<b>odd</b>" };
+  const browser = gateway([], signIn, {}, {
+    devices: async () => computers,
+    accountName: async (subject: string) => names[subject] ?? null,
+  });
+  browser.links.addKey("usr_mine", "openrouter", "sk-or-mine");
+  const signInAt = async (subject: string) => {
+    const back = await browser.get(signedInThere(await browser.open(), subject));
+    return await (await browser.get(back.headers.get("location")!)).text();
+  };
+
+  const intro = await signInAt("usr_new");
+  expect(intro).toContain("Notes App Uses Dari To Connect Your AI API Keys");
+  expect(intro).toContain("You're signed in as <strong>+14155550100</strong>, an account with no computers or plans yet.");
+  expect(intro).toContain('<button class="link-alt" type="submit" name="decision" value="sign_out" formnovalidate>Use Another Account</button>');
+
+  // Another account: signed out here and at the platform, then back to this
+  // page, which sends the browser to the platform's sign-in again.
+  const out = await browser.submit({ decision: "sign_out" });
+  const signOut = new URL(out.headers.get("location")!);
+  expect(`${signOut.origin}${signOut.pathname}`).toBe("https://link.dari.test/link/sign-out");
+  expect(signOut.searchParams.get("next")).toStartWith("/v1/link/authorize?");
+  expect(browser.cookies.has("dari_link_user")).toBe(false);
+  const again = await browser.get(signOut.searchParams.get("next")!);
+  expect(new URL(again.headers.get("location")!).pathname).toBe("/link/sign-in");
+  const theirs = await browser.get(signedInThere(again, "usr_mine"));
+  const choose = await (await browser.get(theirs.headers.get("location")!)).text();
+  expect(choose).toContain("What Can Notes App Use?");
+  expect(choose).not.toContain("no computers or plans");
+
+  // Without a name the account is still called empty; a name is escaped.
+  await browser.submit({ decision: "sign_out" });
+  expect(await signInAt("usr_unnamed")).toContain("You're signed in to a Dari account with no computers or plans yet.");
+  await browser.submit({ decision: "sign_out" });
+  expect(await signInAt("usr_odd")).toContain("<strong>&lt;b&gt;odd&lt;/b&gt;</strong>");
+
+  // An account with a computer has something on it.
+  computers.push({ id: "gw_mac", name: "Ada's MacBook", online: true });
+  await browser.submit({ decision: "sign_out" });
+  const withComputer = await signInAt("usr_new");
+  expect(withComputer).toContain("Notes App Uses Dari To Connect Your AI API Keys");
+  expect(withComputer).not.toContain("no computers or plans");
+  expect(withComputer).not.toContain("Use Another Account");
+});
+
+test("signing out ends the platform's sign-in too, from the approval page or the connections page", async () => {
+  const { signIn, signedInThere } = accountSignIn();
+  const browser = gateway([], signIn);
+  browser.links.addKey("usr_me", "openrouter", "sk-or-mine");
+  await browser.get(signedInThere(await browser.open(), "usr_me"));
+
   const signedOut = await browser.submit({ decision: "sign_out" });
   expect(signedOut.status).toBe(303);
   const out = new URL(signedOut.headers.get("location")!);
-  expect(`${out.origin}${out.pathname}`).toBe("https://app.test/link/sign-out");
+  expect(`${out.origin}${out.pathname}`).toBe("https://link.dari.test/link/sign-out");
   expect(out.searchParams.get("next")).toStartWith("/v1/link/authorize?");
   expect(browser.cookies.has("dari_link_user")).toBe(false);
-  expect(await browser.page()).toContain("Notes App Uses Dari To Connect Your AI API Keys");
-  // The ticket that signed them in does not sign them back in.
-  expect((await session("good")).status).toBe(400);
-  const again = new URL((await browser.submit({ decision: "select" })).headers.get("location")!).searchParams.get("state")!;
-  tickets.set("again", { subject: "usr_me", state: again, issuedAt: Date.now() });
-  expect((await session("again")).status).toBe(303);
+
+  await browser.get(signedInThere(await browser.open(), "usr_me"));
   const connections = await browser.connections();
   expect(connections).toContain('value="sign_out"');
   const csrf = /name="csrf" value="([^"]+)"/.exec(connections)![1]!;
   const managedOut = await browser.manage({ decision: "sign_out", csrf });
-  expect(managedOut.status).toBe(303);
-  expect(managedOut.headers.get("location")).toBe(`https://app.test/link/sign-out?${new URLSearchParams({ next: "/v1/link/connections" })}`);
+  expect(managedOut.headers.get("location")).toBe(`https://link.dari.test/link/sign-out?${new URLSearchParams({ next: "/v1/link/connections" })}`);
   expect(browser.cookies.has("dari_link_user")).toBe(false);
 
   // The connections page asks a browser with no one signed in to sign in.
-  browser.cookies.clear();
-  expect(await (await browser.get("/v1/link/connections")).text()).toContain('value="sign_in"');
+  expect(await browser.connections()).toContain('value="sign_in"');
   const fromConnections = await browser.manage({ decision: "sign_in" });
   expect(new URL(fromConnections.headers.get("location")!).searchParams.get("next")).toBe("/v1/link/connections");
 });
 
-// With phone sign-in the intro card takes a number, then the texted code,
-// and the user is signed in without leaving the page.
-test("a user signs in with a code texted to their phone, on the same card", async () => {
-  const sent: Array<[string, string | undefined]> = [];
-  const browser = gateway([], {
-    url: () => "https://app.test/link/sign-in",
-    signOutUrl: () => "https://app.test/link/sign-out",
-    redeem: async () => null,
-    phone: {
-      captchaSiteKey: () => "site-key-1",
-      callerAddress: () => null,
-      sendCode: async (phone, captchaToken) => {
-        if (phone === "+15550000000") throw new HttpError(429, "Too many texts to this number.");
-        sent.push([phone, captchaToken]);
-      },
-      verifyCode: async (phone, code) => {
-        if (code !== "123456") throw new HttpError(400, "That code is wrong or expired.");
-        return `usr_${phone.slice(1)}`;
-      },
-    },
-  });
-  browser.links.addKey("usr_14155550100", "openrouter", "sk-or-phone");
-
-  const intro = await browser.page();
-  expect(intro).toContain('name="number"');
-  expect(intro).toContain('data-sitekey="site-key-1"');
-  expect(intro).toContain('value="sign_in"');
-
-  // A number without enough digits, or one the platform refuses, stays on the card.
-  expect(await (await browser.submit({ decision: "send_code", country: "+1", number: "12" })).text()).toContain("Enter your phone number with its country code.");
-  expect(await (await browser.submit({ decision: "send_code", country: "+1", number: "555 000 0000" })).text()).toContain("Too many texts to this number.");
-
-  const code = await browser.submit({ decision: "send_code", country: "+1", number: "(415) 555-0100", "cf-turnstile-response": "tok" });
-  expect(code.status).toBe(200);
-  const codePage = await code.text();
-  expect(codePage).toContain("Enter Your Code");
-  expect(codePage).toContain('name="phone" value="+14155550100"');
-  expect(sent).toEqual([["+14155550100", "tok"]]);
-  expect(code.headers.get("content-security-policy")).toContain("https://challenges.cloudflare.com");
-
-  // Asking again within a minute is throttled, without texting.
-  expect(await (await browser.submit({ decision: "resend", phone: "+14155550100" })).text()).toContain("Wait a minute");
-  expect(sent).toHaveLength(1);
-
-  expect(await (await browser.submit({ decision: "verify_code", phone: "+14155550100", code: "000000" })).text()).toContain("That code is wrong or expired.");
-  expect(browser.cookies.has("dari_link_user")).toBe(false);
-  const signedIn = await browser.submit({ decision: "verify_code", phone: "+14155550100", code: "123 456" });
-  expect(signedIn.status).toBe(303);
-  expect(browser.cookies.has("dari_link_user")).toBe(true);
-  const choose = await browser.page();
-  expect(choose).toContain("What Can Notes App Use?");
-  expect(choose).toContain("\u2022\u2022\u2022\u2022hone");
-
-  // "Use Another Way" is the platform's own sign-in.
-  browser.cookies.clear();
-  const other = await browser.submit({ decision: "sign_in" });
-  expect(new URL(other.headers.get("location")!).pathname).toBe("/link/sign-in");
-});
-
 test("a browser Link remembered before it had accounts signs in", async () => {
-  const signIn: LinkSignIn = { url: () => "https://app.test/link/sign-in", signOutUrl: () => "https://app.test/link/sign-out", redeem: async () => null };
+  const { signIn } = accountSignIn();
   const browser = gateway([jsonResponse({ data: [] })]);
   await browser.page();
   expect((await browser.submit({ decision: "add_key", key_provider: "openrouter", api_key: "sk-or-before" })).status).toBe(303);
-  expect(await browser.connections()).toContain("\u2022\u2022\u2022\u2022fore");
+  expect(await browser.connections()).toContain("••••fore");
 
   // That user does not carry over.
   browser.setSignIn(signIn);
-  expect(await browser.page()).toContain("Notes App Uses Dari To Connect Your AI API Keys");
+  expect(new URL((await browser.open()).headers.get("location")!).pathname).toBe("/link/sign-in");
   expect(new URL((await browser.submit({ decision: "select" })).headers.get("location")!).pathname).toBe("/link/sign-in");
   expect(await browser.connections()).toContain('value="sign_in"');
 });
@@ -1270,10 +1371,8 @@ test("hosted update mode keeps grant_id across sign-in and single dari-kept plan
       ({ id, clientId: browser.clientId, credentialIds: [dariPlan.id], budget: [], limits: [] }) as unknown as LinkGrant,
   });
 
-  // Before sign-in, the intro form preserves grant_id and passes it through sign-in's `next` URL.
-  const intro = await browser.page();
-  expect(intro).toContain('<input type="hidden" name="grant_id" value="lgr_existing">');
-  const started = await browser.submit({ decision: "select" });
+  // Before sign-in, grant_id goes through the sign-in's `next` URL.
+  const started = await browser.open();
   const toSignIn = new URL(started.headers.get("location")!);
   expect(toSignIn.searchParams.get("next")).toContain("grant_id=lgr_existing");
 

@@ -203,6 +203,8 @@ export type LinkUsers = {
   oauthFetch?: (url: string, init: RequestInit) => Promise<Response>;
   /** See `LinkApprovalPage.devices`. */
   devices?(subject: string): Promise<LinkDevice[]>;
+  /** See `LinkApprovalPage.accountName`. */
+  accountName?(subject: string): Promise<string | null>;
   /** See `LinkApprovalPage.pairDevice`. */
   pairDevice?(subject: string): Promise<LinkDevicePairing>;
   /** See `LinkApprovalPage.removeDevice`. */
@@ -419,6 +421,7 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
         });
       },
       ...(users.devices === undefined ? {} : { devices: users.devices }),
+      ...(users.accountName === undefined ? {} : { accountName: users.accountName }),
       ...(users.pairDevice === undefined ? {} : { pairDevice: users.pairDevice }),
       ...(users.removeDevice === undefined ? {} : { removeDevice: users.removeDevice }),
       completeConnect: async (subject, session, response) => {

@@ -3319,7 +3319,11 @@ function accountRow(authorize: AuthorizeRequest, account: PlanAccount, name: str
   const remove = account.plans.length === 1
     ? `<button class="nav drop" type="submit" name="remove_id" value="${escapeHtml(first.id)}" formnovalidate aria-label="Remove ${escapeHtml(planName(first))} ${accountName(account, name)} From Dari">${ICONS.trash}</button>`
     : "";
-  return `<label class="nrow"${purpose}>${accountHead(account, name, `${accountName(account, name)}</small><small>${accountWhere(account)}`)}${remove}<input class="box" type="checkbox"${pooled} data-account="${escapeHtml(account.id)}" aria-label="Share ${escapeHtml(planName(first))} ${accountName(account, name)}" name="credential_id" value="${escapeHtml(account.id)}"${ticked ? " checked" : ""}></label>`;
+  // The label names the box with `for`, and the remove button sits outside it:
+  // a label clicks its first button or field, so a button inside it would
+  // make clicking the row ask to remove the account.
+  const box = `share_${escapeHtml(account.id)}`;
+  return `<div class="nrow pick"${purpose}><label for="${box}">${accountHead(account, name, `${accountName(account, name)}</small><small>${accountWhere(account)}`)}</label>${remove}<input id="${box}" class="box" type="checkbox"${pooled} data-account="${escapeHtml(account.id)}" aria-label="Share ${escapeHtml(planName(first))} ${accountName(account, name)}" name="credential_id" value="${escapeHtml(account.id)}"${ticked ? " checked" : ""}></div>`;
 }
 
 // The field an account's limit posts as: one share for a plan's account, so
@@ -3750,7 +3754,7 @@ summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:n
 /* Sharing in steps: a mark per step, accounts as rows, then limits, then a review. */
 .dots{display:flex;gap:6px;margin:0 0 16px}.dots i{width:18px;height:3px;border-radius:2px;background:var(--rule)}.dots .past{background:var(--faint)}.dots .on{background:var(--ink)}
 .lede{margin:-12px 0 20px;font-size:13px}h1.mid{text-align:center}
-label.nrow{cursor:pointer}label.nrow:has(.box:checked)>.drop{display:none}.nrow small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.nrow .box{margin:0 2px 0 0}
+.nrow.pick{padding:0 12px 0 0}.pick>label{flex:1;min-width:0;align-self:stretch;display:flex;align-items:center;gap:12px;padding:10px 0 10px 12px;cursor:pointer}.pick:has(>.box:checked)>.drop{display:none}.nrow small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.nrow .box{margin:0 2px 0 0}
 .where{display:flex;flex-wrap:wrap;column-gap:12px;color:var(--faint);white-space:normal}.wi{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .wi i{width:6px;height:6px;border-radius:50%;background:var(--faint)}.wi.on i{background:var(--mint)}
 .limit{display:flex;flex-direction:column;gap:10px;padding:0 0 14px}.limit:not([hidden])~.limit:not([hidden]){padding-top:14px;border-top:1px solid var(--rule)}

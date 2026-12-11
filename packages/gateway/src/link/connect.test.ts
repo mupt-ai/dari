@@ -162,6 +162,12 @@ test("the app's one Link screen removes a key from Dari, adds one ticked, and di
   // A key the app does not share can be removed from Dari, once confirmed.
   const screen = await open();
   expect(screen).toContain(`name="remove_id" value="${b}"`);
+  // Clicking a row ticks it and never asks to remove it: a label clicks the
+  // first button or field inside it, so no label holds a button, and each
+  // row's label names its box.
+  for (const [, inside] of screen.matchAll(/<label[^>]*>([\s\S]*?)<\/label>/g)) expect(inside).not.toContain("<button");
+  expect(screen).toContain(`<label for="share_${b}">`);
+  expect(screen).toContain(`id="share_${b}" class="box" type="checkbox"`);
   const asked = await (await post(screen, { remove_id: b })).text();
   expect(asked).toContain("<title>Remove Anthropic API Key</title>");
   const removed = await post(asked, { decision: "remove_confirmed" });

@@ -26,7 +26,7 @@ afterEach(async () => {
 });
 
 const REDIRECT_URI = "http://127.0.0.1:9999/callback";
-const GLM = "dari/model/openai/gpt-6.2-astra";
+const GLM = "dari/model/openai/gpt-6.3-astra";
 
 type Gateway = { baseUrl: string; planIds: string[]; userCookie: string };
 
@@ -171,7 +171,7 @@ test("an OpenAI key serves a plain chat/completions app on its grant", async () 
   // Every catalog model the key serves, apart from any router, each by the
   // name a request uses, with the catalog's display name.
   const named = tokens.models as unknown as Array<{ id: string; name: string; client: string | null }>;
-  expect(named).toContainEqual({ id: GLM, name: "GPT-6.2 Astra", client: null });
+  expect(named).toContainEqual({ id: GLM, name: "GPT-6.3 Astra", client: null });
   const models = named.map((model) => model.id);
   expect(models).toContain("dari/model/openai/gpt-6.1-sol");
   expect(models.every((model) => model.startsWith("dari/model/openai/"))).toBe(true);
@@ -411,9 +411,9 @@ test("a child token serves its models, each at its pinned level, and nothing els
   // Its model, at its level, whatever level the request names.
   const served = await chat(gateway, child.accessToken, GLM, { reasoning_effort: "low" });
   expect(served.status).toBe(200);
-  expect(served.headers.get("x-dari-selected-model")).toBe("openai/gpt-6.2-astra");
+  expect(served.headers.get("x-dari-selected-model")).toBe("openai/gpt-6.3-astra");
   expect(served.headers.get("x-dari-thinking-level")).toBe("high");
-  expect(gateway.calls.at(-1)).toMatchObject({ model: "gpt-6.2-astra", effort: "high" });
+  expect(gateway.calls.at(-1)).toMatchObject({ model: "gpt-6.3-astra", effort: "high" });
   // Its unpinned model is served at whatever the request asks.
   const unpinned = await chat(gateway, child.accessToken, "dari/model/openai/gpt-6.1-sol", { reasoning_effort: "high" });
   expect(unpinned.status).toBe(200);
@@ -431,7 +431,7 @@ test("a child token serves its models, each at its pinned level, and nothing els
     expect((await errorOf(other)).code).toBe("model_not_granted");
   }
   expect((await fetch(`${gateway.baseUrl}/v1/link/grant`, { headers: { authorization: `Bearer ${child.accessToken}` } })).status).toBe(403);
-  expect(await childToken({ ...client, accessToken: child.accessToken, models: [{ model: "openai/gpt-6.2-astra" }] }).catch((error: unknown) => error))
+  expect(await childToken({ ...client, accessToken: child.accessToken, models: [{ model: "openai/gpt-6.3-astra" }] }).catch((error: unknown) => error))
     .toMatchObject({ code: "invalid_grant" });
   expect(await refreshTokens({ ...client, refreshToken: child.accessToken }).catch((error: unknown) => error))
     .toMatchObject({ code: "invalid_grant" });
@@ -440,7 +440,7 @@ test("a child token serves its models, each at its pinned level, and nothing els
   expect(await childToken({
     ...client,
     accessToken: tokens.access_token!,
-    models: [{ model: "openai/gpt-6.2-astra" }, { model: "anthropic/claude-sonnet-5-5" }],
+    models: [{ model: "openai/gpt-6.3-astra" }, { model: "anthropic/claude-sonnet-5-5" }],
   }).catch((error: unknown) => error)).toMatchObject({
     code: "model_not_granted",
     status: 400,
@@ -451,7 +451,7 @@ test("a child token serves its models, each at its pinned level, and nothing els
     client_id: clientId,
     subject_token: tokens.access_token!,
     subject_token_type: "urn:ietf:params:oauth:token-type:access_token",
-    model: "openai/gpt-6.2-astra",
+    model: "openai/gpt-6.3-astra",
     thinking: "high",
   });
   expect(mismatched.status).toBe(200);
@@ -462,7 +462,7 @@ test("a child token serves its models, each at its pinned level, and nothing els
       ["client_id", clientId],
       ["subject_token", tokens.access_token!],
       ["subject_token_type", "urn:ietf:params:oauth:token-type:access_token"],
-      ["model", "openai/gpt-6.2-astra"],
+      ["model", "openai/gpt-6.3-astra"],
       ["model", "openai/gpt-6.1-sol"],
       ["thinking", "high"],
       ["thinking", "low"],
@@ -490,16 +490,16 @@ test("a link token's named model is served exactly as the client asked", async (
   const unnamed = await chat(gateway, access, GLM);
   expect(unnamed.status).toBe(200);
   expect(unnamed.headers.get("x-dari-thinking-level")).toBe("default");
-  expect(gateway.calls.at(-1)).toMatchObject({ model: "gpt-6.2-astra", effort: null });
+  expect(gateway.calls.at(-1)).toMatchObject({ model: "gpt-6.3-astra", effort: null });
 
   const named = await chat(gateway, access, GLM, { reasoning_effort: "high" });
   expect(named.headers.get("x-dari-thinking-level")).toBe("high");
-  expect(gateway.calls.at(-1)).toMatchObject({ model: "gpt-6.2-astra", effort: "high" });
+  expect(gateway.calls.at(-1)).toMatchObject({ model: "gpt-6.3-astra", effort: "high" });
 
-  // GPT-6.2 Astra offers no off level: refused, not served at another.
+  // GPT-6.3 Astra offers no off level: refused, not served at another.
   const missing = await chat(gateway, access, GLM, { reasoning_effort: "none" });
   expect(missing.status).toBe(400);
-  expect(gateway.calls.at(-1)).toMatchObject({ model: "gpt-6.2-astra" });
+  expect(gateway.calls.at(-1)).toMatchObject({ model: "gpt-6.3-astra" });
 });
 
 // An app reads back what its grant's requests used, in one shape whatever
@@ -555,8 +555,8 @@ test("an app reads back its grant's usage by tag, in one shape for every protoco
     cache_write_tokens: 0,
     complete_through: expect.any(String),
     by_model: [
-      { model: "openai/gpt-6.2-astra", thinking: "default", requests: 6, errors: 0, input_tokens: 84, output_tokens: 12, cache_read_tokens: 0, cache_write_tokens: 0 },
-      { model: "openai/gpt-6.2-astra", thinking: "high", requests: 1, errors: 0, input_tokens: 14, output_tokens: 2, cache_read_tokens: 0, cache_write_tokens: 0 },
+      { model: "openai/gpt-6.3-astra", thinking: "default", requests: 6, errors: 0, input_tokens: 84, output_tokens: 12, cache_read_tokens: 0, cache_write_tokens: 0 },
+      { model: "openai/gpt-6.3-astra", thinking: "high", requests: 1, errors: 0, input_tokens: 14, output_tokens: 2, cache_read_tokens: 0, cache_write_tokens: 0 },
     ],
   });
   // With nothing in flight, every request until moments ago is counted.
@@ -572,9 +572,9 @@ test("an app reads back its grant's usage by tag, in one shape for every protoco
   expect((await filtered("?tag=run%3Dr1")).requests).toBe(6);
   expect(await filtered("?tag=run%3Dr1&tag=trial%3D6")).toMatchObject({
     requests: 1,
-    by_model: [{ model: "openai/gpt-6.2-astra", requests: 1 }],
+    by_model: [{ model: "openai/gpt-6.3-astra", requests: 1 }],
   });
-  expect(await filtered("?tag=run%3Dr2")).toMatchObject({ requests: 1, by_model: [{ model: "openai/gpt-6.2-astra" }] });
+  expect(await filtered("?tag=run%3Dr2")).toMatchObject({ requests: 1, by_model: [{ model: "openai/gpt-6.3-astra" }] });
   expect((await filtered(`?since=${encodeURIComponent(new Date(Date.now() + 60_000).toISOString())}`)).requests).toBe(0);
   expect((await filtered(`?until=${encodeURIComponent(new Date(Date.now() + 60_000).toISOString())}`)).requests).toBe(7);
 
@@ -604,7 +604,7 @@ test("an app reads back its grant's usage by tag, in one shape for every protoco
   };
   const storage = { gatewayUrl: gateway.baseUrl, clientId, loadTokens: () => stored, saveTokens: (next: LinkTokenSet) => { stored = next; } };
   const viaClient = await linkUsage({ ...storage, tags: { run: "r1", trial: "3" } });
-  expect(viaClient).toMatchObject({ requests: 1, inputTokens: 14, byModel: [{ model: "openai/gpt-6.2-astra", thinking: "high", cacheReadTokens: 0 }] });
+  expect(viaClient).toMatchObject({ requests: 1, inputTokens: 14, byModel: [{ model: "openai/gpt-6.3-astra", thinking: "high", cacheReadTokens: 0 }] });
   expect(viaClient.completeThrough).toEqual(expect.any(String));
   // Or through the app's own linkFetch, sharing its refresh.
   const viaFetcher = await linkUsage({ fetcher: linkFetch(storage), groupByTag: "trial", tags: { run: "r2" } });
@@ -818,14 +818,14 @@ test("a server app runs on the refresh token alone", async () => {
   const call = () => linkFetch({ ...client, refreshToken })("/v1/chat/completions", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model: "openai/gpt-6.2-astra", messages: [{ role: "user", content: "hi" }] }),
+    body: JSON.stringify({ model: "openai/gpt-6.3-astra", messages: [{ role: "user", content: "hi" }] }),
   });
   expect((await Promise.all([call(), call()])).map((response) => response.status)).toEqual([200, 200]);
   const held = await linkGrant({ ...client, refreshToken });
   expect(held).toMatchObject({ grantId, state: "ready", plans: [{ id: gateway.keyIds[0], kind: "api_key", state: "ready" }] });
   expect(held.manageUrl).toEndWith(`#${grantId}`);
-  const child = await childToken({ ...client, refreshToken, models: [{ model: "openai/gpt-6.2-astra" }], tags: { trial: "1" } });
-  expect((await chat(gateway, child.accessToken, "openai/gpt-6.2-astra")).status).toBe(200);
+  const child = await childToken({ ...client, refreshToken, models: [{ model: "openai/gpt-6.3-astra" }], tags: { trial: "1" } });
+  expect((await chat(gateway, child.accessToken, "openai/gpt-6.3-astra")).status).toBe(200);
   expect(refreshes).toBe(1);
   // An access token near its expiry is replaced.
   await linkGrant({ ...client, refreshToken, now: () => Date.now() + 2 * 3_600_000 });
@@ -838,7 +838,7 @@ test("a server app runs on the refresh token alone", async () => {
   await revokeToken({ ...client, token: refreshToken });
   const gone = await linkGrant({ ...client, refreshToken }).catch((error: unknown) => error);
   expect(gone).toMatchObject({ code: "grant_revoked", unlinked: true });
-  expect(await childToken({ ...client, refreshToken: `${refreshToken}x`, models: [{ model: "openai/gpt-6.2-astra" }] }).catch((error: unknown) => error))
+  expect(await childToken({ ...client, refreshToken: `${refreshToken}x`, models: [{ model: "openai/gpt-6.3-astra" }] }).catch((error: unknown) => error))
     .toMatchObject({ code: "invalid_grant", unlinked: true });
 });
 
@@ -854,7 +854,7 @@ test("a child token is minted from token storage, by the names a request uses", 
     expiresAt: 0,
   } as LinkTokenSet;
   const storage = { loadTokens: () => stored, saveTokens: (next: LinkTokenSet) => { stored = next; } };
-  const child = await childToken({ ...client, ...storage, models: [{ model: "openai/gpt-6.2-astra" }] });
+  const child = await childToken({ ...client, ...storage, models: [{ model: "openai/gpt-6.3-astra" }] });
   expect(child.models).toEqual([{ model: GLM, thinking: null }]);
   expect(stored!.accessToken).not.toBe(tokens.access_token);
   const listed = await fetch(`${gateway.baseUrl}/v1/models`, { headers: { authorization: `Bearer ${child.accessToken}` } });
@@ -866,11 +866,11 @@ test("a child token is minted from token storage, by the names a request uses", 
     .toMatchObject({ code: "model_not_granted" });
   expect(await childToken({ ...client, ...storage, models: [{ model: "gpt-nonexistent" }] }).catch((error: unknown) => error))
     .toMatchObject({ code: "model_not_granted", message: expect.stringContaining("No catalog model is named 'gpt-nonexistent'.") });
-  expect(await childToken({ ...client, ...storage, models: [{ model: "openai/gpt-6.2-astra", thinking: "off" }] })
+  expect(await childToken({ ...client, ...storage, models: [{ model: "openai/gpt-6.3-astra", thinking: "off" }] })
     .catch((error: unknown) => error)).toMatchObject({ code: "invalid_target" });
 
   stored = null;
-  expect(await childToken({ ...client, ...storage, models: [{ model: "openai/gpt-6.2-astra" }] }).catch((error: unknown) => error))
+  expect(await childToken({ ...client, ...storage, models: [{ model: "openai/gpt-6.3-astra" }] }).catch((error: unknown) => error))
     .toMatchObject({ code: "not_linked" });
 });
 
@@ -1179,7 +1179,7 @@ test("the stub gateway runs as a process and reports the calls it served", async
   const response = await chat({ baseUrl: started.app.gatewayUrl }, tokens.accessToken, GLM);
   expect(response.status).toBe(200);
   const served = (await (await fetch(`${started.controlUrl}/served`)).json()) as { calls: Array<Record<string, unknown>> };
-  expect(served.calls).toEqual([expect.objectContaining({ kind: "api_key", provider: "openai", model: "gpt-6.2-astra", path: "/openai/chat/completions" })]);
+  expect(served.calls).toEqual([expect.objectContaining({ kind: "api_key", provider: "openai", model: "gpt-6.3-astra", path: "/openai/chat/completions" })]);
 });
 
 test("a browser app calls the model endpoints from its own origin", async () => {
@@ -1358,7 +1358,7 @@ test("a model a grant cannot serve says why, at mint and on a request", async ()
 
   // A revoked grant says who ended it.
   await revokeToken({ gatewayUrl: gateway.baseUrl, clientId, token: tokens.refresh_token! });
-  const revoked = await mint("openai/gpt-6.2-astra");
+  const revoked = await mint("openai/gpt-6.3-astra");
   expect(revoked).toMatchObject({ code: "grant_revoked", message: "The app revoked this Dari Link grant. The user must link again." });
   expect((revoked as LinkError).unlinked).toBe(true);
 });

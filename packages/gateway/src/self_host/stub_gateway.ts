@@ -222,7 +222,7 @@ const STUB_USER = "stub-user";
 export async function startStubGateway(options: StubGatewayOptions = {}): Promise<StubGateway> {
   const kinds = options.plans ?? [];
   const linkKinds = options.linkPlans ?? [];
-  const models = (options.models ?? ["moonshotai/Kimi-K3", "anthropic/claude-sonnet-5-5", "openai/gpt-6.2-astra"]).map((model) => model.replace(/^dari\/model\//, ""));
+  const models = (options.models ?? ["moonshotai/Kimi-K3", "anthropic/claude-sonnet-5-5", "openai/gpt-6.3-astra"]).map((model) => model.replace(/^dari\/model\//, ""));
   const unknown = models.filter((model) => !CANONICAL_MODELS.some((entry) => entry.id === model));
   if (unknown.length > 0) {
     throw new Error(

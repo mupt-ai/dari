@@ -28,11 +28,11 @@ async function runStub(args: string[]) {
 
 test("models takes canonical ids, served on a child token, and refuses others with a clear error", async () => {
   await expect(startStubGateway({ models: ["gpt-6.1-sol"] })).rejects.toThrow(/canonical "provider\/model" ids.*gpt-6\.1-sol/);
-  const gateway = await startStubGateway({ models: ["openai/gpt-6.2-astra"] });
+  const gateway = await startStubGateway({ models: ["openai/gpt-6.3-astra"] });
   try {
     const { code, codeVerifier } = await gateway.connect();
     const { refreshToken } = await exchange({ ...gateway.app, code, codeVerifier });
-    const child = await childToken({ ...gateway.app, refreshToken, models: [{ model: "openai/gpt-6.2-astra" }] });
+    const child = await childToken({ ...gateway.app, refreshToken, models: [{ model: "openai/gpt-6.3-astra" }] });
     expect(child.accessToken).toBeString();
   } finally {
     await gateway.stop();
@@ -83,7 +83,7 @@ test("the gateway exits with the process that started it, even one killed outrig
 });
 
 test("stub supports keep: app on API keys end to end (exchange, Dari-Credentials, credentials_missing, childToken)", async () => {
-  const gateway = await startStubGateway({ models: ["openai/gpt-6.2-astra"] });
+  const gateway = await startStubGateway({ models: ["openai/gpt-6.3-astra"] });
   try {
     let saved = null as string | null;
     const credentials: LinkCredentialsStorage = {
@@ -105,7 +105,7 @@ test("stub supports keep: app on API keys end to end (exchange, Dari-Credentials
     const ok = await withCreds("/v1/chat/completions", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "dari/model/openai/gpt-6.2-astra", messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({ model: "dari/model/openai/gpt-6.3-astra", messages: [{ role: "user", content: "hi" }] }),
     });
     expect(ok.status).toBe(200);
     expect(gateway.calls.at(-1)?.token).toBe("stub-key-openai");
@@ -115,7 +115,7 @@ test("stub supports keep: app on API keys end to end (exchange, Dari-Credentials
     const missing = await withoutCreds("/v1/chat/completions", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "dari/model/openai/gpt-6.2-astra", messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({ model: "dari/model/openai/gpt-6.3-astra", messages: [{ role: "user", content: "hi" }] }),
     });
     expect(missing.status).toBe(424);
     expect(((await missing.json()) as { error: { code: string } }).error.code).toBe("credentials_missing");
@@ -125,12 +125,12 @@ test("stub supports keep: app on API keys end to end (exchange, Dari-Credentials
       ...gateway.app,
       refreshToken: tokens.refreshToken,
       credentials,
-      models: [{ model: "dari/model/openai/gpt-6.2-astra" }],
+      models: [{ model: "dari/model/openai/gpt-6.3-astra" }],
     });
     const viaChild = await fetch(`${gateway.baseUrl}/v1/chat/completions`, {
       method: "POST",
       headers: { authorization: `Bearer ${child.accessToken}`, "content-type": "application/json" },
-      body: JSON.stringify({ model: "dari/model/openai/gpt-6.2-astra", messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({ model: "dari/model/openai/gpt-6.3-astra", messages: [{ role: "user", content: "hi" }] }),
     });
     expect(viaChild.status).toBe(200);
   } finally {
@@ -141,7 +141,7 @@ test("stub supports keep: app on API keys end to end (exchange, Dari-Credentials
 test("stub supports keep: app OAuth plans end to end (401 credentials_expired, refresh, 409 refresh_race)", async () => {
   const gateway = await startStubGateway({
     linkPlans: ["openai_codex"],
-    models: ["openai/gpt-6.2-astra"],
+    models: ["openai/gpt-6.3-astra"],
     oauthTokenTtlSeconds: 30,
   });
   try {
@@ -168,7 +168,7 @@ test("stub supports keep: app OAuth plans end to end (401 credentials_expired, r
     const reply = await fetchDari("/v1/chat/completions", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "dari/model/openai/gpt-6.2-astra", messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({ model: "dari/model/openai/gpt-6.3-astra", messages: [{ role: "user", content: "hi" }] }),
     });
     expect(reply.status).toBe(200);
     expect(saved).not.toBe(staleBundle);
@@ -186,7 +186,7 @@ test("stub supports keep: app OAuth plans end to end (401 credentials_expired, r
 test("stub supports keep: device (with deviceOffline) and keep: dari modes on linkPlans", async () => {
   const gateway = await startStubGateway({
     linkPlans: ["openai_codex"],
-    models: ["openai/gpt-6.2-astra"],
+    models: ["openai/gpt-6.3-astra"],
   });
   try {
     // Mode (c): kept by Dari.
@@ -197,7 +197,7 @@ test("stub supports keep: device (with deviceOffline) and keep: dari modes on li
     const dariReply = await dariFetch("/v1/chat/completions", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "dari/model/openai/gpt-6.2-astra", messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({ model: "dari/model/openai/gpt-6.3-astra", messages: [{ role: "user", content: "hi" }] }),
     });
     expect(dariReply.status).toBe(200);
 
@@ -211,7 +211,7 @@ test("stub supports keep: device (with deviceOffline) and keep: dari modes on li
     const onlineReply = await devFetch("/v1/chat/completions", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "dari/model/openai/gpt-6.2-astra", messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({ model: "dari/model/openai/gpt-6.3-astra", messages: [{ role: "user", content: "hi" }] }),
     });
     expect(onlineReply.status).toBe(200);
 
@@ -223,7 +223,7 @@ test("stub supports keep: device (with deviceOffline) and keep: dari modes on li
     const offlineReply = await devFetch("/v1/chat/completions", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "dari/model/openai/gpt-6.2-astra", messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({ model: "dari/model/openai/gpt-6.3-astra", messages: [{ role: "user", content: "hi" }] }),
     });
     expect(offlineReply.status).toBe(424);
     expect(((await offlineReply.json()) as { error: { code: string } }).error.code).toBe("link_device_offline");
@@ -232,7 +232,7 @@ test("stub supports keep: device (with deviceOffline) and keep: dari modes on li
     const backOnline = await devFetch("/v1/chat/completions", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "dari/model/openai/gpt-6.2-astra", messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({ model: "dari/model/openai/gpt-6.3-astra", messages: [{ role: "user", content: "hi" }] }),
     });
     expect(backOnline.status).toBe(200);
   } finally {

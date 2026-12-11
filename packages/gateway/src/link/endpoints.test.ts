@@ -554,7 +554,7 @@ test("a Claude plan's models are listed as Claude Code's, and a child token can 
   });
   expect(minted).toEqual([expect.objectContaining({ models: [{ model: SONNET }, { model: GLM }] })]);
   // A model no client is served still refuses the mint.
-  const refused = await mint("openai/gpt-6.2-astra");
+  const refused = await mint("openai/gpt-6.3-astra");
   expect(refused.status).toBe(400);
   expect(await refused.json()).toMatchObject({ error: "invalid_target", error_code: "model_not_granted" });
   expect(minted).toHaveLength(1);

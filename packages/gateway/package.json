@@ -56,7 +56,7 @@
     "@aws-sdk/client-sts": "3.1063.0",
     "@aws-sdk/credential-provider-node": "3.972.95",
     "@mupt-ai/dari-router": "workspace:*",
-    "@mupt-ai/pi-ai": "1.5.2-mupt.3",
+    "@mupt-ai/pi-ai": "1.5.2-mupt.4",
     "@smithy/signature-v4": "5.7.5"
   },
   "devDependencies": {

@@ -21,7 +21,7 @@ import { linkHash } from "./grants.js";
 import { SqliteLinkStore } from "./sqlite_store.js";
 import { addTestApp, approveTestGrant } from "./test_support.js";
 
-const MODEL = "openai/gpt-6.2-astra";
+const MODEL = "openai/gpt-6.3-astra";
 const REDIRECT_URI = "https://app.example/callback";
 const SESSION_SECRET = "test-session-secret-0123456789abcdef";
 
@@ -130,7 +130,7 @@ test("end-to-end app-kept flow: exchange delivers credentials, header serves & s
           { status: 429, headers: { "retry-after": "300" } },
         );
       }
-      return codexReply("gpt-6.2-astra");
+      return codexReply("gpt-6.3-astra");
     },
   });
 
@@ -496,7 +496,7 @@ test("credentials_expired beats credentials_missing, app-kept API keys serve and
     port: 0,
     async fetch(request) {
       seenOpenAiAuth.push(request.headers.get("authorization"));
-      return chatReply("gpt-6.2-astra");
+      return chatReply("gpt-6.3-astra");
     },
   });
 

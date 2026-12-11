@@ -242,7 +242,7 @@ The gateway refuses a model the grant cannot serve, a plan at its limit, a spent
     "id": "…", "kind": "api_key", "kept_by": "dari", "provider": "openai", "title": "OpenAI", "plan": "OpenAI API Key", "label": "Key ending 4f2a", "account_email": null, "client": null,
     "state": "ready", "reason": null, "available_at": null, "unavailable_until": null,
     "usage": [], "spent_usd": 1.24, "monthly_limit_usd": null, "limit_resets_at": null,
-    "models": [{"id": "dari/model/openai/gpt-6.2-astra", "name": "GPT-6.2 Astra", "client": null}, {"id": "dari/model/openai/gpt-6.1-sol", "name": "GPT-6.1 Sol", "client": null}]
+    "models": [{"id": "dari/model/openai/gpt-6.3-astra", "name": "GPT-6.3 Astra", "client": null}, {"id": "dari/model/openai/gpt-6.1-sol", "name": "GPT-6.1 Sol", "client": null}]
   }, {
     "id": "…", "kind": "anthropic_claude_code", "kept_by": "device", "title": "Claude", "plan": "Claude Pro/Max/Ultra", "label": "ada@example.com", "account_email": "ada@example.com", "client": "claude_code",
     "device": {"id": "…", "name": "Ada's MacBook", "online": true},
@@ -250,7 +250,7 @@ The gateway refuses a model the grant cannot serve, a plan at its limit, a spent
     "usage": [{"window_minutes": 300, "utilization": 0.31, "resets_at": "…"}], "spent_usd": 0, "monthly_limit_usd": null, "limit_resets_at": null,
     "models": [{"id": "dari/model/anthropic/claude-sonnet-5-5", "name": "Claude Sonnet 5.5", "client": "claude_code"}]
   }],
-  "models": [{"id": "dari/model/openai/gpt-6.2-astra", "name": "GPT-6.2 Astra", "client": null}, {"id": "dari/model/openai/gpt-6.1-sol", "name": "GPT-6.1 Sol", "client": null}],
+  "models": [{"id": "dari/model/openai/gpt-6.3-astra", "name": "GPT-6.3 Astra", "client": null}, {"id": "dari/model/openai/gpt-6.1-sol", "name": "GPT-6.1 Sol", "client": null}],
   "routes": true,
   "routers": [{"id": "rtr_…", "name": "Research", "endpoint": "https://routing.dari.dev/rtr_…/v1", "model": "dari/routing", "serves": true}]
 }

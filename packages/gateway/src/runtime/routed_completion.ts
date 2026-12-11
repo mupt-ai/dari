@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { HttpError } from "../http/errors.js";
 import { isBackgroundRequest, type InteractionRequest } from "../interaction/types.js";
 import { parseRequestCredentials } from "../link/kept_credentials.js";
 import { gatewayPlatform } from "../platform/platform.js";
@@ -48,14 +49,14 @@ export async function handleRoutedCompletion(args: {
     headers["x-dari-agent-source-protocol"] = protocol;
     if (protocol !== interaction.sourceProtocol) interaction = { ...interaction, activitySourceProtocol: protocol };
   }
-  const prepared = await Promise.resolve().then(() => {
+  const prepared = await Promise.resolve().then(async () => {
     const approval = gatewayPlatform().link?.approval;
     const linkCredentials = parseRequestCredentials(
       args.request.headers,
       args.apiKey,
       approval?.sessionSecret ? () => approval.sessionSecret() : undefined,
     );
-    return prepareRoutedCompletion({
+    const prepare = () => prepareRoutedCompletion({
       routerId: args.routerId,
       apiKey: args.apiKey,
       interaction,
@@ -71,6 +72,16 @@ export async function handleRoutedCompletion(args: {
       harnessConversationIdentity: args.harnessConversationIdentity,
       ...(linkCredentials === undefined ? {} : { linkCredentials }),
     });
+    try {
+      return await prepare();
+    } catch (error) {
+      // Both offline refusals precede provider dispatch, billing and leases.
+      // The parsed interaction and carried credentials can be prepared again.
+      if (!(error instanceof HttpError) || error.code !== "link_device_offline") throw error;
+      const back = await gatewayPlatform().waitForLinkDevice?.(args.apiKey, args.request.signal).catch(() => false);
+      if (!back || args.request.signal.aborted) throw error;
+      return await prepare();
+    }
   }).catch((error: unknown) => ({ error }));
   if ("error" in prepared) {
     const response = args.errorResponse(withModelMenuHint(prepared.error, args.clientHarness));

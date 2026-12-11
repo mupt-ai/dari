@@ -44,6 +44,8 @@ export type GatewayPlatform = {
    * `prefixHashes`. Throws HttpError(401) for an unknown key.
    */
   resolveRouter(request: ResolveRouterRequest): Promise<ResolvedRouter>;
+  /** Optional. Briefly wait for a recently disconnected computer of this Link key's grant. */
+  waitForLinkDevice?(apiKey: string, signal?: AbortSignal): Promise<boolean>;
   /**
    * Optional. Supply the credential for one enabled model of this request,
    * consulted after `resolveRouter` and before its provider keys (for the

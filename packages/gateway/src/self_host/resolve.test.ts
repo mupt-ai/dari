@@ -608,6 +608,48 @@ test("a provisional resolve neither marks a plan used nor refreshes it", async (
   expect(resolver.subscriptions.get(plan.id)?.lastUsedAt).not.toBeNull();
 });
 
+// A plan whose refresh token the provider refused cannot serve until its
+// owner signs in again. A relayed call says so with a 403, not a 500, and the
+// plan is held, so the computer reports it held and hosted Dari stops
+// sending it calls; on the owner's own gateway the next plan serves.
+test("a plan whose refresh the provider refused is held and answers a 403 to sign in again", async () => {
+  const resolver = deps();
+  const refreshes: string[] = [];
+  resolver.fetch = async (url) => {
+    refreshes.push(url);
+    return Response.json({ error: "invalid_grant" }, { status: 400 });
+  };
+  const expiring = { expiresAt: new Date(Date.now() + 60_000) };
+  const dead = resolver.subscriptions.connect(tokens({ ...expiring, accountEmail: "ada@example.com" }), null)!;
+
+  const relayed = await rejection(resolveSelfHostedRouter({ ...resolver, devicePlan: dead.id }, request({ clientHarness: "claude_code" })));
+  expect(relayed.status).toBe(403);
+  expect(relayed.code).toBe("subscription_sign_in_refused");
+  expect(relayed.message).toBe("This Claude Pro/Max/Ultra plan's sign-in no longer works. Sign in to it again.");
+  expect(resolver.subscriptions.get(dead.id)).toMatchObject({ unavailableReason: relayed.message });
+  expect(resolver.subscriptions.get(dead.id)!.unavailableUntil!.getTime()).toBeGreaterThan(Date.now() + 9 * 60_000);
+  expect(refreshes).toHaveLength(1);
+
+  // Held, it is not refreshed again; the owner's next plan serves.
+  const next = resolver.subscriptions.connect(tokens({ accessToken: "sk-ant-oat01-next", accountEmail: "pat@example.com", expiresAt: FUTURE }), null)!;
+  const resolved = await resolveSelfHostedRouter(resolver, request({ clientHarness: "claude_code" }));
+  expect(resolved.provider_credentials?.["anthropic/claude-sonnet-4-5"]).toMatchObject({ credentialId: next.id, apiKey: "sk-ant-oat01-next" });
+  expect(refreshes).toHaveLength(1);
+});
+
+// A refresh the provider could not answer now (5xx, unreachable) says nothing
+// about the sign-in: the plan is not held.
+test("a plan whose refresh failed transiently is not held", async () => {
+  const resolver = deps();
+  resolver.fetch = async () => Response.json({ error: "server_error" }, { status: 503 });
+  const plan = resolver.subscriptions.connect(tokens({ expiresAt: new Date(Date.now() + 60_000) }), null)!;
+
+  const failed = await resolveSelfHostedRouter(resolver, request({ clientHarness: "claude_code" })).catch((error: unknown) => error);
+  expect(failed).toBeInstanceOf(Error);
+  expect(failed).not.toBeInstanceOf(HttpError);
+  expect(resolver.subscriptions.get(plan.id)!.unavailableUntil).toBeNull();
+});
+
 // A Vercel Token Pass has no models of its own: each one it runs is another
 // maker's. A grant of the plan serves those on the plan, then on a granted key
 // of a provider that runs them. A grant is served only its user's plans of

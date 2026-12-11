@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 
+import { HttpError } from "../../http/errors.js";
 import { freshAccessToken } from "./access.js";
 import { SubscriptionStore } from "./store.js";
 import { codexAccessToken, fakeFetch, jsonResponse, tokens } from "./test_support.js";
@@ -58,12 +59,27 @@ test("concurrent callers share one refresh", async () => {
 test("a failed refresh does not wedge later attempts", async () => {
   const { store, credential } = storeWithCredential(0);
   const fetch = fakeFetch([
-    jsonResponse({ error: "invalid_grant" }, 400),
+    jsonResponse({ error: "server_error" }, 503),
     jsonResponse({ access_token: "second", expires_in: 3600 }),
   ]);
   await expect(freshAccessToken(store, credential, { fetch, now }))
-    .rejects.toThrow("Anthropic subscription token refresh failed with provider status 400.");
+    .rejects.toThrow("Anthropic subscription token refresh failed with provider status 503.");
+  expect(store.get(credential.id)!.unavailableUntil).toBeNull();
   expect(await freshAccessToken(store, credential, { fetch, now })).toBe("second");
+});
+
+test("a refresh the provider refused holds the plan and asks to sign in again", async () => {
+  for (const status of [400, 401]) {
+    const { store, credential } = storeWithCredential(0);
+    const fetch = fakeFetch([jsonResponse({ error: "invalid_grant" }, status)]);
+    const refused = await freshAccessToken(store, credential, { fetch, now }).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(HttpError);
+    expect(refused).toMatchObject({ status: 403, code: "subscription_sign_in_refused" });
+    expect(store.get(credential.id)).toMatchObject({
+      unavailableUntil: new Date(now.getTime() + 10 * 60_000),
+      unavailableReason: "This Claude Pro/Max/Ultra plan's sign-in no longer works. Sign in to it again.",
+    });
+  }
 });
 
 test("a ChatGPT plan signed in with Codex's sign-in refreshes on the Codex client", async () => {

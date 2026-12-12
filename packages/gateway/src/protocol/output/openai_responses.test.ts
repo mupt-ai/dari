@@ -263,3 +263,17 @@ function interactionOutput(overrides: Partial<InteractionOutput>): InteractionOu
     ...overrides,
   };
 }
+
+test("only client search requests receive native search calls", () => {
+  const output = interactionOutput({ items: [{
+    type: "tool_call", kind: "function", callId: "call_1", name: "tool_search", input: { query: "read" },
+  }] });
+  const respond = (clientToolSearch: boolean) => openAIResponsesResponse({
+    id: "test", model: "test", request: { ...REQUEST, clientToolSearch }, output,
+    routing: { selectedModel: "test", reasoningEffort: "off", reason: "test" },
+  }).output;
+  expect(respond(true)).toMatchObject([{
+    type: "tool_search_call", execution: "client", call_id: "call_1", arguments: { query: "read" },
+  }]);
+  expect(respond(false)).toMatchObject([{ type: "function_call", name: "tool_search" }]);
+});

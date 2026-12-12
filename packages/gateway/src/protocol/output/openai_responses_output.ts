@@ -14,19 +14,27 @@ export function openAIResponsesTerminal(output: Pick<InteractionOutput, "stopRea
     : { status: "completed", incomplete_details: null };
 }
 
-export function openAIResponsesOutputItems(output: InteractionOutput): Array<Record<string, unknown>> {
-  return output.items.map((item, index) => openAIResponsesOutputItem(output, item, index));
+export function openAIResponsesOutputItems(output: InteractionOutput, clientToolSearch = false): Array<Record<string, unknown>> {
+  return output.items.map((item, index) => openAIResponsesOutputItem(output, item, index, clientToolSearch));
 }
 
 export function openAIResponsesOutputItem(
   output: InteractionOutput,
   item: InteractionOutput["items"][number],
-  index: number
+  index: number,
+  clientToolSearch = false
 ): Record<string, unknown> {
   if (item.type === "message") return responseMessageItem(output, item, index);
   if (item.type === "reasoning") return responseReasoningItem(output, item, index);
   if (item.type === "hosted_tool_call") return responseHostedToolCallItem(item);
   if (item.type === "compaction") return item.payload;
+  if (clientToolSearch && item.kind === "function" && !item.namespace && item.name === "tool_search") {
+    return {
+      type: "tool_search_call", execution: "client", status: item.status ?? "completed",
+      id: item.id ?? item.callId, call_id: item.callId,
+      arguments: item.input ?? {},
+    };
+  }
   return responseToolCallItem(item);
 }
 

@@ -23,7 +23,7 @@ export function openAIResponsesResponse(args: {
     created_at: Math.floor(args.output.createdAtMs / 1000),
     ...openAIResponsesTerminal(args.output),
     model: args.model,
-    output: openAIResponsesOutputItems(args.output),
+    output: openAIResponsesOutputItems(args.output, args.request.clientToolSearch),
     // As on Chat Completions. Null means unpriced, never a fabricated free request.
     usage: { ...openAIResponsesUsage(args.output), cost: args.modelCost ?? null },
     parallel_tool_calls: args.request.parallelToolCalls ?? true,

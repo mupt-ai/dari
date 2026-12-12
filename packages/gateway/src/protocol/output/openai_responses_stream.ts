@@ -99,7 +99,7 @@ export function openAIResponsesSseStream(args: StreamArgs): ReadableStream<Uint8
                     responseId,
                     createdAt,
                     terminal.status,
-                    openAIResponsesOutputItems(output),
+                    openAIResponsesOutputItems(output, args.request.clientToolSearch),
                     output,
                     cost
                   ),
@@ -324,12 +324,12 @@ class ResponsesAccumulator {
   }
 
   currentOutputItems(): Array<Record<string, unknown>> {
-    if (this.finalOutput) return openAIResponsesOutputItems(this.finalOutput);
+    if (this.finalOutput) return openAIResponsesOutputItems(this.finalOutput, this.args.request.clientToolSearch);
     const output = this.baseOutput();
     output.items = [...this.items.entries()]
       .sort(([a], [b]) => a - b)
       .map(([, item]) => item);
-    return output.items.length ? openAIResponsesOutputItems(output) : [];
+    return output.items.length ? openAIResponsesOutputItems(output, this.args.request.clientToolSearch) : [];
   }
 
   currentUsage(): Record<string, unknown> {
@@ -433,7 +433,7 @@ class ResponsesAccumulator {
     const item = this.items.get(index);
     if (!item) return;
     if (item.type === "reasoning" && !this.finalOutput) return;
-    const serialized = openAIResponsesOutputItem(this.finalOutput ?? this.baseOutput(), item, index);
+    const serialized = openAIResponsesOutputItem(this.finalOutput ?? this.baseOutput(), item, index, this.args.request.clientToolSearch);
     if (!this.addedIndexes.has(index)) {
       this.addedIndexes.add(index);
       if (item.type === "message") {

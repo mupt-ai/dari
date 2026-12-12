@@ -165,8 +165,15 @@ function script(turn: Turn, calls: readonly ModelCall[]): { step: ModelCall["ste
     const printed = turn.toolResults.some((result) => result.includes(TOOL_OUTPUT));
     return { step: "answer", reply: { type: "text", text: `${DONE} ${printed ? TOOL_OUTPUT : "without the tool's output"}` } };
   }
+  // Codex discovers MCP and agent tools before calling them.
+  const search = turn.tools.some((tool) => tool.name === "tool_search");
+  const results = search ? turn.toolResults.slice(1) : turn.toolResults;
+  if (search && !ran && (prompt.includes("e2e:private") || prompt.includes("e2e:subagent"))) {
+    const query = prompt.includes("e2e:private") ? "leave_private_mode" : "spawn_agent wait_agent";
+    return { step: "other", reply: { type: "tool", name: "tool_search", input: { query } } };
+  }
   if (prompt.includes("e2e:private")) {
-    if (ran) return { step: "answer", reply: { type: "text", text: `${DONE} told: ${turn.toolResults.join(" ")}` } };
+    if (results.length) return { step: "answer", reply: { type: "text", text: `${DONE} told: ${turn.toolResults.join(" ")}` } };
     const reason = "e2e needs a larger model";
     const leave = turn.tools.find((tool) => tool.name.endsWith("leave_private_mode"));
     if (leave !== undefined) return { step: "other", reply: { type: "tool", name: leave.name, input: { reason } } };
@@ -181,10 +188,10 @@ function script(turn: Turn, calls: readonly ModelCall[]): { step: ModelCall["ste
     return { step: "answer", reply: { type: "text", text: `${DONE} no leave_private_mode tool` } };
   }
   if (prompt.includes("e2e:subagent")) {
-    if (!ran) return { step: "spawn", reply: subagentCall(turn.tools) };
+    if (!results.length) return { step: "spawn", reply: subagentCall(turn.tools) };
     // Codex's spawn returns at once with the subagent's id, and `codex exec`
     // exits on the answer; wait for the subagent first.
-    const spawned = turn.toolResults.length === 1 ? /agent_id[\\":]+([0-9a-f-]{36})/.exec(turn.toolResults[0]!)?.[1] : undefined;
+    const spawned = results.length === 1 ? /agent_id[\\":]+([0-9a-f-]{36})/.exec(results[0]!)?.[1] : undefined;
     if (spawned !== undefined && turn.tools.some((tool) => tool.name === CODEX_WAIT_TOOL)) {
       return { step: "other", reply: { type: "tool", name: CODEX_WAIT_TOOL, input: { targets: [spawned] } } };
     }

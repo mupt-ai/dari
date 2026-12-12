@@ -64,8 +64,9 @@ export function openAIResponsesToInteraction(payload: Record<string, unknown>): 
     );
   }
 
-  const items = responseItems(payload.input);
   const tools = responseTools(payload.tools);
+  const clientToolSearch = Array.isArray(payload.tools) && payload.tools.some((tool) => tool.type === "tool_search");
+  const items = responseItems(payload.input, tools);
   toolsByWireName(tools);
   const requestReasoning = reasoningControls(payload.reasoning);
   const updatedEffort = latestReasoningConfiguration(items);
@@ -99,6 +100,7 @@ export function openAIResponsesToInteraction(payload: Record<string, unknown>): 
 
   return {
     sourceProtocol: "openai_responses",
+    ...(clientToolSearch ? { clientToolSearch } : {}),
     model,
     instructions,
     items,
@@ -115,7 +117,7 @@ export function openAIResponsesToInteraction(payload: Record<string, unknown>): 
   };
 }
 
-function responseItems(input: unknown): InteractionItem[] {
+function responseItems(input: unknown, tools: InteractionTool[]): InteractionItem[] {
   if (typeof input === "string") {
     return [{ type: "message", role: "user", content: [{ type: "text", text: input }], contentShape: "string" }];
   }
@@ -126,7 +128,35 @@ function responseItems(input: unknown): InteractionItem[] {
     throw new HttpError(400, "input must include at least one item.", "invalid_request_error", "input");
   }
   const hostedReplayIds = hostedReplayIdsByItemIndex(input);
-  return input.map((value, itemIndex) => responseItem(value, itemIndex, hostedReplayIds.get(itemIndex)));
+  // Codex executes discovery locally. Providers see an ordinary function
+  // exchange and only the definitions returned by searches in this history.
+  // A resumed session may already offer these tools up front. Prefer the
+  // current definitions; keep distinct identities for wire collision checks.
+  const identity = (tool: { name: string; namespace?: string }) => JSON.stringify([tool.namespace, tool.name]);
+  const offered = new Set(tools.flatMap((tool) => tool.kind === "function" || tool.kind === "custom" ? [identity(tool)] : []));
+  const discovered = new Map<string, InteractionTool>();
+  const items = input.map((value, itemIndex) => {
+    if (isRecord(value) && value.execution === "client") {
+      if (value.type === "tool_search_call") {
+        return toolCallItem({ ...value, namespace: undefined, name: "tool_search" }, "function");
+      }
+      if (value.type === "tool_search_output" && Array.isArray(value.tools)) {
+        const names = responseTools(value.tools).map((tool) => {
+          if (tool.kind !== "function" && tool.kind !== "custom") {
+            throw new HttpError(400, "Expected client tool definitions.", "unsupported_tool", "input");
+          }
+          const name = toolWireName(tool.namespace, tool.name);
+          const key = identity(tool);
+          if (!offered.has(key)) discovered.set(key, tool);
+          return name;
+        });
+        return toolResultItem({ call_id: value.call_id, output: JSON.stringify(names) }, "function");
+      }
+    }
+    return responseItem(value, itemIndex, hostedReplayIds.get(itemIndex));
+  });
+  tools.push(...discovered.values());
+  return items;
 }
 
 function hostedReplayIdsByItemIndex(input: unknown[]): Map<number, string> {
@@ -522,6 +552,12 @@ function appendResponseTool(tools: InteractionTool[], value: unknown, namespace:
       throw new HttpError(400, "Hosted web search cannot be nested in a namespace.", "unsupported_tool", "tools");
     }
     tools.push({ kind: "hosted", type, config: { ...value } });
+    return;
+  }
+  if (type === "tool_search" && value.execution === "client" && namespace === undefined) {
+    appendResponseTool(tools, {
+      type: "function", name: "tool_search", description: value.description, parameters: value.parameters,
+    }, undefined);
     return;
   }
   if (type === "namespace") {

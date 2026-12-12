@@ -283,6 +283,7 @@ export type ClaudeCodeRequest = {
 };
 
 export type InteractionRequest = {
+  clientToolSearch?: boolean;
   activitySourceProtocol?: SourceProtocol;
   sourceProtocol: SourceProtocol;
   requestPurpose?: InteractionRequestPurpose;

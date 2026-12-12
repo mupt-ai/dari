@@ -731,3 +731,24 @@ test("Responses ingress still rejects an empty tool output call id", () => {
     })
   ).toThrow("input.function_call_output.call_id must be a non-empty string");
 });
+
+test("client tool searches replay as calls and expose only one copy of each discovered function", () => {
+  const search = { type: "tool_search", execution: "client", parameters: { type: "object" } };
+  const found = { type: "namespace", name: "files", tools: [{ type: "function", name: "read", defer_loading: true }] };
+  const input = ["a", "b"].flatMap((call_id) => [
+    { type: "tool_search_call", execution: "client", call_id, arguments: { query: "read" } },
+    { type: "tool_search_output", execution: "client", call_id, tools: [found] },
+  ]);
+  const payload = { model: "dari/routing", input, tools: [search] };
+  const request = openAIResponsesToInteraction(payload);
+  expect(request.clientToolSearch).toBe(true);
+  expect(request.tools).toMatchObject([
+    { kind: "function", name: "tool_search", parameters: search.parameters },
+    { kind: "function", namespace: "files", name: "read" },
+  ]);
+  expect(request.items[0]).toMatchObject({ type: "tool_call", name: "tool_search", callId: "a", input: '{"query":"read"}' });
+  expect(request.items[1]).toMatchObject({ type: "tool_result", callId: "a", output: '["files__read"]' });
+  expect(openAIResponsesToInteraction({ ...payload, tools: [found] }).tools).toHaveLength(1);
+  expect(() => openAIResponsesToInteraction({ ...payload, tools: [{ ...search, execution: "server" }] })).toThrow();
+  expect(() => openAIResponsesToInteraction({ ...payload, tools: [search, { type: "function", name: "files__read" }] })).toThrow("ambiguous");
+});

@@ -71,7 +71,7 @@ function codexCatalogEntry(args: CodexCatalogEntry): Record<string, unknown> {
     effective_context_window_percent: 95,
     experimental_supported_tools: [],
     input_modalities: args.imageInput ? ["text", "image"] : ["text"],
-    supports_search_tool: false,
+    supports_search_tool: true,
     use_responses_lite: false,
     auto_review_model_override: args.slug,
     tool_mode: null,
@@ -130,7 +130,7 @@ export function codexModelsEtag(
 ): string {
   const menu = codexCatalogEntries(router, () => false).map((entry) => {
     const levels = (entry.supported_reasoning_levels as Array<{ effort: string }>).map((level) => level.effort);
-    return `${entry.slug} ${entry.default_reasoning_level ?? ""} ${levels.join(",")}`;
+    return `${entry.slug} ${entry.supports_search_tool} ${entry.default_reasoning_level ?? ""} ${levels.join(",")}`;
   });
   return createHash("sha256").update(menu.join("\n")).digest("hex").slice(0, 16);
 }

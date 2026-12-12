@@ -1351,7 +1351,8 @@ function latest(times: readonly string[]): string | null {
 /**
  * Whether a granted plan or key serves the app now: `ready`, or `unavailable`
  * with `reason`, the code a request it would serve gets now (null when
- * ready). `subscription_exhausted`: the plan is at its own usage limit.
+ * ready). `subscription_exhausted`: the provider refused the plan at its
+ * usage limit and the hold is still active. A full meter alone is not a hold.
  * `grant_budget_exhausted`: it is at the limit the user set for this app.
  * `link_device_offline`: it lives on a computer that is offline. Of several,
  * the one a request gets: a plan at the user's limit is left out before its
@@ -1376,11 +1377,10 @@ function planState(
   if (subscription.keptBy === "app" && linkCredentials !== undefined && !(subscription.id in linkCredentials)) {
     return unavailable("credentials_missing", null);
   }
-  const planTimes = [
-    ...(subscription.unavailableUntil !== null && Date.parse(subscription.unavailableUntil) > now ? [subscription.unavailableUntil] : []),
-    ...subscription.usage.filter((window) => window.modelFamily === undefined && window.utilization >= 1 && Date.parse(window.resetsAt) > now).map((window) => window.resetsAt),
-  ];
-  if (planTimes.length > 0) return unavailable("subscription_exhausted", latest(planTimes));
+  const { unavailableUntil } = subscription;
+  if (unavailableUntil !== null && Date.parse(unavailableUntil) > now) {
+    return unavailable("subscription_exhausted", unavailableUntil);
+  }
   return READY;
 }
 

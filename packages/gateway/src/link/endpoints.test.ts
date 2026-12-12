@@ -446,6 +446,19 @@ test("a plan on an offline computer is unavailable, and so is a grant with nothi
   };
   const ready = { state: "ready", reason: null, available_at: null };
 
+  // A full meter neither blocks a request nor extends a provider hold.
+  const full = { keptBy: "dari", usage: [{ minutes: 300, utilization: 1, resetsAt: later }] };
+  const metered = await grantOf([subscription("sub_a", full)]);
+  expect(metered).toMatchObject(ready);
+  expect(metered.plans[0]).toMatchObject({
+    ...ready,
+    usage: [{ window_minutes: 300, utilization: 1, resets_at: later }],
+  });
+  const held = await grantOf([subscription("sub_a", { ...full, unavailableUntil: soon })]);
+  const exhausted = { state: "unavailable", reason: "subscription_exhausted", available_at: soon };
+  expect(held).toMatchObject(exhausted);
+  expect(held.plans[0]).toMatchObject(exhausted);
+
   // Every plan on an offline computer: the request gets link_device_offline.
   const away = await grantOf([subscription("sub_a", offline), subscription("sub_b", offline)]);
   expect(away.plans).toMatchObject([

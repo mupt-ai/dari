@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 
-import type { ProviderCredentialRequest, RequestRecord, SubscriptionHold, SubscriptionUsageReport } from "../platform/platform.js";
+import type { NextSubscription, ProviderCredentialRequest, RequestRecord, SubscriptionHold, SubscriptionUsageReport } from "../platform/platform.js";
 import { createPrioritySelectorBackend } from "../strategies/priority_selector.js";
 import { testPlatform } from "../test_support/platform.js";
 import type { ProviderCredential, ResolvedRouter } from "../types.js";
@@ -35,6 +35,8 @@ class RefusingWebSocket extends EventTarget {
   send() {}
 }
 let supplied: Record<string, ProviderCredential> = {};
+// The plan the platform says serves a retry after a hold; none by default.
+let retryPlan: NextSubscription | undefined;
 let handler: (request: Request) => Promise<Response>;
 let router: ResolvedRouter;
 
@@ -81,7 +83,10 @@ beforeAll(() => {
       },
       async markSubscriptionUnavailable(hold) {
         holds.push(hold);
-        return false;
+        return retryPlan !== undefined;
+      },
+      async nextSubscription() {
+        return retryPlan;
       },
       async recordSubscriptionUsage(report) {
         usageReports.push(report);
@@ -109,6 +114,7 @@ beforeEach(() => {
   resolvedRouterIds.length = 0;
   resolvedHarnesses.length = 0;
   supplied = {};
+  retryPlan = undefined;
   router = strictRouter({});
 });
 
@@ -433,6 +439,44 @@ test("a ChatGPT plan whose sign-in ChatGPT refuses is held a while and logged, n
   expect(logged).toContain('"credential_id":"plan_refused"');
   expect(logged).toContain('"status":401');
   expect(logged).not.toContain(CODEX_TOKEN);
+});
+
+// A ChatGPT plan answering `token_expired`, which the platform hands back for
+// the retry with a new token that ChatGPT serves or refuses too.
+async function refreshedChatGPTPlan(credentialId: string, freshServes: boolean): Promise<Response> {
+  const fresh = [
+    "e30",
+    Buffer.from(JSON.stringify({ iat: 1, "https://api.openai.com/auth": { chatgpt_account_id: "acct_1" } })).toString("base64url"),
+    "sig",
+  ].join(".");
+  supplied = { [GPT]: { apiKey: CODEX_TOKEN, subscription: "openai_codex", credentialId } };
+  router = strictRouter({ attributed_user_id: "user_1" });
+  retryPlan = { credentialId, apiKey: fresh };
+  const serving = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    const usage = request.url.endsWith("/wham/usage");
+    if (freshServes && !usage && request.headers.get("authorization") === `Bearer ${fresh}`) return serving(request);
+    return Response.json({ error: { code: "token_expired", message: "Your authentication token has expired. Please try refreshing it." } }, { status: 401 });
+  }) as typeof fetch;
+  try {
+    const response = await chat(GPT);
+    await response.text();
+    return response;
+  } finally {
+    globalThis.fetch = serving;
+  }
+}
+
+test("a ChatGPT plan the platform refreshed after a refused sign-in serves the same request on its new token", async () => {
+  expect((await refreshedChatGPTPlan("plan_expired", true)).status).toBe(200);
+  expect(holds.map((hold) => [hold.credentialId, hold.signInRefused])).toEqual([["plan_expired", true]]);
+});
+
+test("a ChatGPT plan refused on its refreshed sign-in too is held at once and not retried again", async () => {
+  expect((await refreshedChatGPTPlan("plan_ended", false)).status).toBeGreaterThanOrEqual(400);
+  // The second hold needs no usage report, which is read at most once a minute.
+  expect(holds.map((hold) => [hold.credentialId, hold.signInRefused])).toEqual([["plan_ended", true], ["plan_ended", true]]);
 });
 
 test("a ChatGPT plan failing for a reason no rule knows is held until its reset when its report says it is spent", async () => {

@@ -692,6 +692,16 @@ export class SubscriptionStore {
     return true;
   }
 
+  /**
+   * Treat a plan's access token as expired, so its next use refreshes it: the
+   * provider refused the token before its stored expiry. Null when the plan
+   * is not connected.
+   */
+  expireAccessToken(id: string): SubscriptionCredential | null {
+    this.db.run("UPDATE subscription_credentials SET expires_at = 0 WHERE id = ?", [id]);
+    return this.get(id);
+  }
+
   touch(id: string, now = new Date()): void {
     this.db.run("UPDATE subscription_credentials SET last_used_at = ? WHERE id = ?", [now.getTime(), id]);
   }

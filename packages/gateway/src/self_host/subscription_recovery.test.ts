@@ -8,7 +8,7 @@ import { createSelfHostedPlatform } from "./platform.js";
 import { PrefixStore } from "./prefix_store.js";
 import { SessionPinStore } from "./session_pin_store.js";
 import { SubscriptionStore } from "./subscriptions/index.js";
-import { tokens } from "./subscriptions/test_support.js";
+import { codexAccessToken, tokens } from "./subscriptions/test_support.js";
 import type { Source } from "../models/sources.js";
 import { testRouters } from "./routers_test_support.js";
 
@@ -89,6 +89,8 @@ function gatewayWithCodexPlans(
   signIns: Array<"codex" | "chatgpt">,
   policy: { sources: Source[]; resetMinHours: number },
   weeklyUsedPercent?: number,
+  // What OpenAI answers a refresh of a Codex sign-in.
+  refresh?: () => Response,
 ) {
   const db = new Database(":memory:");
   const subscriptions = new SubscriptionStore(db);
@@ -109,6 +111,7 @@ function gatewayWithCodexPlans(
     fetch: async (url, init) => {
       calls.push(`${init.method ?? "GET"} ${url}`);
       const backend = "https://chatgpt.com/backend-api";
+      if (url === "https://auth.openai.com/oauth/token" && refresh !== undefined) return refresh();
       if (url === `${backend}/wham/usage`) {
         return Response.json({
           rate_limit: { allowed: false, limit_reached: true, primary_window: { used_percent: 100, reset_at: Math.floor(Date.now() / 1000) + 10_800 },
@@ -141,11 +144,12 @@ function gatewayWithCodexPlans(
     expiresAt,
     ...(signIn === "codex" ? { refreshToken: `codex-refresh-${index}` } : {}),
   }), null)!);
-  const hold = (plan: (typeof plans)[number]) => platform.markSubscriptionUnavailable!({
+  const hold = (plan: (typeof plans)[number], signInRefused?: true) => platform.markSubscriptionUnavailable!({
     userId: "owner",
     credentialId: plan.id,
     limit: { oauthProvider: "openai_codex", resetsAt: new Date(Date.now() + 1_800_000), reason: "usage_limit" },
     ...policy,
+    ...(signInRefused ? { signInRefused } : {}),
   });
   return { subscriptions, calls, spent, hold, plans, platform };
 }
@@ -205,4 +209,31 @@ test("a retry on a ChatGPT plan goes only to a plan signed in the same way", asy
   expect(await retry("openai-codex")).toBeUndefined();
   // OpenAI's API request retries on a Sign in with ChatGPT plan only.
   expect([g.plans[1]!.id, g.plans[2]!.id]).toContain((await retry("openai"))?.credentialId!);
+});
+
+const REFRESH = "POST https://auth.openai.com/oauth/token";
+
+test("a ChatGPT plan whose access token is refused before its expiry is refreshed and serves the retry", async () => {
+  const fresh = codexAccessToken("acct_0");
+  const g = gatewayWithCodexPlans(["codex"], { sources: ["plan"], resetMinHours: 0 }, undefined,
+    () => Response.json({ access_token: fresh, refresh_token: "codex-refresh-rotated", expires_in: 3600 }));
+  const plan = g.plans[0]!;
+  expect(await g.hold(plan, true)).toBe(true);
+  expect(g.subscriptions.get(plan.id)).toMatchObject({ unavailableUntil: null, accessToken: fresh, refreshToken: "codex-refresh-rotated" });
+  const retry = await g.platform.nextSubscription!({ userId: "owner", provider: "openai-codex", model: "openai/gpt-5.5", conversationId: "c" });
+  expect(retry).toMatchObject({ credentialId: plan.id, apiKey: fresh });
+
+  // The new token refused as well: the plan sits out, and is not refreshed again.
+  expect(await g.hold(plan, true)).toBe(false);
+  expect(g.subscriptions.get(plan.id)!.unavailableUntil).not.toBeNull();
+  expect(g.calls.filter((call) => call === REFRESH)).toHaveLength(1);
+});
+
+test("a ChatGPT plan whose refresh is refused too is held and asks to sign in again", async () => {
+  const g = gatewayWithCodexPlans(["codex"], { sources: ["plan"], resetMinHours: 0 }, undefined,
+    () => Response.json({ error: "invalid_grant" }, { status: 400 }));
+  const plan = g.plans[0]!;
+  expect(await g.hold(plan, true)).toBe(false);
+  expect(g.subscriptions.get(plan.id)!.unavailableUntil).not.toBeNull();
+  expect(g.subscriptions.get(plan.id)!.signInRefused).toContain("Sign in to it again");
 });

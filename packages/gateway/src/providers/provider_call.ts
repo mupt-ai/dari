@@ -81,6 +81,9 @@ export type ProviderExecution = ProviderCallConfig & {
   // subscriptions it is; undefined for router-owned keys.
   subscriptionUserId?: string;
   subscriptionCredentialId?: string;
+  // The request is being retried on this plan after its sign-in was refreshed
+  // for a refusal: refused again, the plan is held, not refreshed once more.
+  subscriptionRefreshed?: true;
   // That plan's name, as ProviderCredential.account.
   subscriptionAccount?: string;
   // The provider's id for the plan's account, as ProviderCredential.accountId.

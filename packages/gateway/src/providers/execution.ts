@@ -829,6 +829,12 @@ async function providerFailedAttempt(
     failure: message,
   });
   const status = responseCapture?.last?.status;
+  // A plan retried on its refreshed sign-in and refused again: the refresh did
+  // not help. Its usage report was read a moment ago, at most once a minute,
+  // so the refusal itself holds the plan.
+  if (detected === null && execution.subscriptionRefreshed && (status === 401 || status === 403)) {
+    return await signInRefusedAttempt(message, latencyMs, execution, status);
+  }
   // A ChatGPT plan's failure no rule recognized: its usage report says
   // whether ChatGPT refuses the plan's sign-in or the plan is spent, and
   // refreshes the usage shown for it either way.
@@ -1012,9 +1018,10 @@ async function codexPlanAfterFailure(execution: ProviderExecution): Promise<Code
   return reading;
 }
 
-// ChatGPT refused the plan's sign-in: it is held a while, so the user's next
-// plan of this kind serves this request and the ones after it, and logged so
-// the owner learns to sign in again.
+// ChatGPT refused the plan's sign-in. A platform that keeps the sign-in
+// refreshes it, and the request is retried on the new token. Otherwise the
+// plan is held a while, so the user's next plan of this kind serves this
+// request and the ones after it, and logged so the owner learns to sign in again.
 async function signInRefusedAttempt(
   message: Record<string, unknown>,
   latencyMs: number,
@@ -1039,8 +1046,12 @@ async function signInRefusedAttempt(
       sources: execution.subscriptionSources ?? [],
       resetMinHours: execution.subscriptionResetMinHours ?? DEFAULT_RESET_MIN_HOURS,
       ...(execution.subscriptionLinkGrantId ? { linkGrantId: execution.subscriptionLinkGrantId } : {}),
+      signInRefused: true,
     });
-  const nextSubscription = switched ? await nextSubscriptionFor(execution) : undefined;
+  // A plan already retried on a refreshed sign-in is not retried on another.
+  const nextSubscription = switched
+    ? await nextSubscriptionFor(execution, { refreshed: execution.subscriptionRefreshed !== true })
+    : undefined;
   return {
     kind: "provider_failed",
     message: failureWithStatus(message, status),
@@ -1057,8 +1068,12 @@ function isPromptPolicyRejection(message: Record<string, unknown>): boolean {
 
 // The plan that serves this conversation after its plan was held, or
 // undefined when the platform names none. A failure leaves the request to
-// fail as before.
-async function nextSubscriptionFor(execution: ProviderExecution): Promise<NextSubscription | undefined> {
+// fail as before. `refreshed`: the platform may have refreshed this plan's
+// sign-in instead of holding it, so the same plan serves on its new token.
+async function nextSubscriptionFor(
+  execution: ProviderExecution,
+  options: { refreshed?: boolean } = {},
+): Promise<NextSubscription | undefined> {
   const platform = gatewayPlatform();
   if (platform.nextSubscription === undefined || execution.subscriptionUserId === undefined) return undefined;
   try {
@@ -1069,8 +1084,9 @@ async function nextSubscriptionFor(execution: ProviderExecution): Promise<NextSu
       conversationId: execution.conversationId,
       ...(execution.subscriptionLinkGrantId ? { linkGrantId: execution.subscriptionLinkGrantId } : {}),
     });
+    if (next === undefined || next.credentialId !== execution.subscriptionCredentialId) return next;
     // Never retry a held credential, even if a stale lookup returns it.
-    return next?.credentialId === execution.subscriptionCredentialId ? undefined : next;
+    return options.refreshed && next.apiKey !== execution.apiKey ? next : undefined;
   } catch (error) {
     console.error("next subscription lookup failed", error);
     captureOperationalError(error, { code: "next_subscription_lookup_failed" });
@@ -1078,12 +1094,15 @@ async function nextSubscriptionFor(execution: ProviderExecution): Promise<NextSu
   }
 }
 
-// The same choice served by another of the user's plans.
+// The same choice served by another of the user's plans, or by the same plan
+// on its refreshed sign-in.
 function onNextSubscription(choice: ProviderChoice, next: NextSubscription): ProviderChoice {
+  const { subscriptionRefreshed: _, ...execution } = choice.execution;
   return {
     ...choice,
     execution: {
-      ...choice.execution,
+      ...execution,
+      ...(next.credentialId === execution.subscriptionCredentialId ? { subscriptionRefreshed: true as const } : {}),
       apiKey: next.apiKey,
       auth: { type: "bearer", apiKey: next.apiKey },
       subscriptionCredentialId: next.credentialId,

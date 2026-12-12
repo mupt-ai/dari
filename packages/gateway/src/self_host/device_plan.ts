@@ -8,6 +8,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { ActiveLinkGrant } from "../link/grants.js";
 import type { GatewayPlatform } from "../platform/platform.js";
 import { resolveSelfHostedRouter, type SelfHostedResolverDeps } from "./resolve.js";
+import { refreshRefusedToken } from "./subscriptions/access.js";
 import type { SubscriptionStore } from "./subscriptions/index.js";
 
 // A relayed request's grant, so the runtime serves it as a Link request: a
@@ -74,6 +75,10 @@ export function withDevicePlans(
       }
       if (hold.limit.model !== undefined) {
         return deps.subscriptions.holdModel(hold.credentialId, hold.limit.model, hold.limit.resetsAt, hold.limit.reason);
+      }
+      // A refused access token is refreshed for the plan's next request.
+      if (hold.signInRefused && await refreshRefusedToken(deps.subscriptions, hold.credentialId, { fetch: deps.resolver.fetch })) {
+        return false;
       }
       deps.subscriptions.markUnavailable(hold.credentialId, hold.limit.resetsAt, hold.limit.reason);
       return false;

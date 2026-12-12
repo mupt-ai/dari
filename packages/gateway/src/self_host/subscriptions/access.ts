@@ -33,6 +33,40 @@ export async function refreshedAccessToken(
   return await planAccessToken(store, credential, { ...options, touch: false });
 }
 
+// When each plan was last refreshed because the provider refused its access
+// token. One refused again within a hold's length is held instead: a new token
+// did not help.
+const refreshedAfterRefusal = new Map<string, number>();
+
+/**
+ * The provider refused a plan's access token on a call though its stored
+ * expiry is still ahead, as ChatGPT does for one it ended early
+ * (`token_expired`). Refresh it now: held with that token, the plan would be
+ * refused again after every hold until the stored expiry. True when the plan
+ * has a new token to serve on. A refresh the provider refuses holds the plan
+ * (`planAccessToken`); one that fails otherwise leaves the token expired, so
+ * the plan's next use tries again.
+ */
+export async function refreshRefusedToken(
+  store: SubscriptionStore,
+  id: string,
+  options: { fetch: OAuthFetch; now?: Date },
+): Promise<boolean> {
+  const now = options.now ?? new Date();
+  const last = refreshedAfterRefusal.get(id);
+  if (last !== undefined && now.getTime() - last < REFRESH_REFUSED_HOLD_MS) return false;
+  const credential = store.expireAccessToken(id);
+  if (credential === null) return false;
+  refreshedAfterRefusal.set(id, now.getTime());
+  try {
+    await refreshedAccessToken(store, credential, options);
+    return true;
+  } catch (error) {
+    console.error("refresh of a refused subscription token failed", error instanceof Error ? error.message : String(error));
+    return false;
+  }
+}
+
 /**
  * The provider refused the plan's refresh token (400/401): the sign-in is
  * gone, not slow, so every call would fail the same way. The plan is held, so

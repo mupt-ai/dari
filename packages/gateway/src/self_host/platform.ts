@@ -14,7 +14,7 @@ import {
   type SelfHostedResolverDeps,
 } from "./resolve.js";
 import { isChatGPTSignIn, planAccount, type SubscriptionStore } from "./subscriptions/index.js";
-import { refreshedAccessToken } from "./subscriptions/access.js";
+import { refreshedAccessToken, refreshRefusedToken } from "./subscriptions/access.js";
 import { hasBankedResets, providerBaseUrls, recoverHeldPlans } from "./subscriptions/resets.js";
 
 /**
@@ -77,7 +77,7 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
         apiKey: await refreshedAccessToken(deps.subscriptions, next, { fetch: deps.fetch }),
       };
     },
-    async markSubscriptionUnavailable({ credentialId, limit, linkGrantId, sources, resetMinHours }) {
+    async markSubscriptionUnavailable({ credentialId, limit, linkGrantId, sources, resetMinHours, signInRefused }) {
       if (credentialId === undefined) return false;
       const appCred = deps.links.appCredential(credentialId);
       if (appCred !== null) {
@@ -91,6 +91,9 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
       if (limit.model !== undefined) {
         return deps.subscriptions.holdModel(credentialId, limit.model, limit.resetsAt, limit.reason);
       }
+      // A refused access token may only need a refresh: the plan then serves
+      // the retry on its new token, unheld.
+      if (signInRefused && await refreshRefusedToken(deps.subscriptions, credentialId, { fetch: deps.fetch })) return true;
       const another = deps.subscriptions.markUnavailable(credentialId, limit.resetsAt, limit.reason);
       if (linkGrantId === undefined) {
         // The owner's plans may come back early: from the provider's own

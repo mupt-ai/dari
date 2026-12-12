@@ -29,6 +29,7 @@ func init() {
 			newRouterGetCmd(gf),
 			newRouterModelsCmd(gf),
 			newRouterModelCmd(gf),
+			newRouterCompareCmd(gf),
 			newRouterRequestCostsCmd(),
 			newRouterApplyCmd(gf),
 			newRouterCreateCmd(gf),
@@ -117,24 +118,51 @@ func newRouterModelCmd(gf *globalFlags) *cobra.Command {
 		Short: "Show a model's eval scores at each thinking level, and which are measured or imputed",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			apiURL, err := gf.resolveAPIURL()
-			if err != nil {
-				return err
-			}
-			client, err := auth.OrgKeyClient(apiURL)
-			if err != nil {
-				return err
-			}
-			// The routing service imputes scores the way a router does.
-			client.BaseURL = activityBaseURL(apiURL)
-			path := "/v1/organizations/current/routing/model-evals?" + url.Values{"model": {args[0]}}.Encode()
-			var resp map[string]any
-			if err := client.Do(cmd.Context(), http.MethodGet, path, nil, &resp); err != nil {
-				return err
-			}
-			return printJSON(resp)
+			return printModelEvals(cmd, gf, "", url.Values{"model": {args[0]}})
 		},
 	}
+}
+
+func newRouterCompareCmd(gf *globalFlags) *cobra.Command {
+	var thinkingA, thinkingB string
+	cmd := &cobra.Command{
+		Use:   "compare <model-id> <model-id>",
+		Short: "Compare two models' scores on every eval, each at one thinking level",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			query := url.Values{"a": {args[0]}, "b": {args[1]}}
+			if thinkingA != "" {
+				query.Set("thinking_a", thinkingA)
+			}
+			if thinkingB != "" {
+				query.Set("thinking_b", thinkingB)
+			}
+			return printModelEvals(cmd, gf, "/compare", query)
+		},
+	}
+	cmd.Flags().StringVar(&thinkingA, "thinking-a", "", "Thinking level for the first model (default: the model's default level)")
+	cmd.Flags().StringVar(&thinkingB, "thinking-b", "", "Thinking level for the second model (default: the model's default level)")
+	return cmd
+}
+
+// printModelEvals prints the routing service's model evals, which imputes
+// scores the way a router does.
+func printModelEvals(cmd *cobra.Command, gf *globalFlags, suffix string, query url.Values) error {
+	apiURL, err := gf.resolveAPIURL()
+	if err != nil {
+		return err
+	}
+	client, err := auth.OrgKeyClient(apiURL)
+	if err != nil {
+		return err
+	}
+	client.BaseURL = activityBaseURL(apiURL)
+	path := "/v1/organizations/current/routing/model-evals" + suffix + "?" + query.Encode()
+	var resp map[string]any
+	if err := client.Do(cmd.Context(), http.MethodGet, path, nil, &resp); err != nil {
+		return err
+	}
+	return printJSON(resp)
 }
 
 // routerRoles holds one value for the main agent and one for subagents: a

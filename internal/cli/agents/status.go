@@ -25,7 +25,8 @@ type Status struct {
 }
 
 // Requests through a gateway (NoActivityLinkEnv, or GatewayURLEnv from
-// launches before it) never reach the Activity dashboard, so they get no link.
+// launches before it), and those a model on this computer served, never reach
+// the Activity dashboard, so they get no link.
 const dashboardBaseURL = "https://app.dari.dev"
 
 func (s Status) String() string {
@@ -49,7 +50,7 @@ func (s Status) String() string {
 	}
 	if s.Private {
 		parts = append(parts, "private")
-	} else if requestID := StatusLabel(s.RequestID); requestID != "" && os.Getenv(NoActivityLinkEnv) == "" && os.Getenv(GatewayURLEnv) == "" {
+	} else if requestID := StatusLabel(s.RequestID); requestID != "" && !strings.HasPrefix(model, "local/") && os.Getenv(NoActivityLinkEnv) == "" && os.Getenv(GatewayURLEnv) == "" {
 		parts = append(parts, dashboardBaseURL+"/activity/conversations/"+url.PathEscape(requestID))
 	}
 	return strings.Join(parts, " · ")

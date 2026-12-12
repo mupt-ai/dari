@@ -73,6 +73,12 @@ func TestStatusDashboardLink(t *testing.T) {
 			}
 		})
 	}
+	// A --local session can switch between its local model and its router's:
+	// only the local model's requests lose the link.
+	headers.Set("x-dari-selected-model", "local/inkling-2-mini")
+	if got := StatusFromHeaders(headers).String(); got != "local/inkling-2-mini" {
+		t.Fatal(got)
+	}
 }
 
 // A launch starts on the user's saved pick while the router offers it.

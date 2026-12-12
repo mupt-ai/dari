@@ -17,6 +17,7 @@ import (
 
 	"github.com/mupt-ai/dari/internal/api"
 	"github.com/mupt-ai/dari/internal/auth"
+	"github.com/mupt-ai/dari/internal/gateway"
 )
 
 func init() {
@@ -149,7 +150,9 @@ func runAccounts(ctx context.Context, gf *globalFlags, stdin io.Reader, stderr i
 	if err != nil {
 		return err
 	}
-	result, pageErr := accountsPage{client: client, providers: allSubscriptionProviders, hosted: true}.run(ctx, stdin, stderr)
+	link := *client
+	link.BaseURL = activityBaseURL(apiURL)
+	result, pageErr := accountsPage{client: client, providers: allSubscriptionProviders, hosted: true, link: &link}.run(ctx, stdin, stderr)
 	// Accounts connected before an error are stored, so route through them
 	// before reporting it.
 	if err := applyHostedAccounts(ctx, client, result, stderr); err != nil {
@@ -210,6 +213,65 @@ type accountsPage struct {
 	// plans is the API of the gateway holding the plans the page lists; nil
 	// while a hosted page finds none on this computer.
 	plans *api.Client
+	// link is hosted Dari's Link API, which lists the user's plans and keys
+	// that are not on this computer; nil for a page that shows only what an
+	// agent launched here uses.
+	link *api.Client
+}
+
+// linkPlan is one of the user's plans or keys as hosted Dari lists them
+// (`GET /v1/link/plans`): on one of their computers, or kept by Dari or an app.
+type linkPlan struct {
+	ID           string `json:"id"`
+	Kind         string `json:"kind"`
+	Title        string `json:"title"`
+	Plan         string `json:"plan"`
+	AccountEmail string `json:"account_email"`
+	KeptBy       string `json:"kept_by"`
+	Device       *struct {
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		Online bool   `json:"online"`
+	} `json:"device"`
+}
+
+func (plan linkPlan) name() string {
+	if plan.Kind == "api_key" {
+		return plan.Plan
+	}
+	return plan.Title
+}
+
+// where is the place that holds the plan.
+func (plan linkPlan) where() string {
+	switch {
+	case plan.Device != nil && !plan.Device.Online:
+		return plan.Device.Name + " (Offline)"
+	case plan.Device != nil:
+		return plan.Device.Name
+	case plan.KeptBy == "app":
+		return "Kept by an App"
+	}
+	return "Kept on Dari"
+}
+
+// plansElsewhere are the user's plans and keys that are not on this computer.
+// Dari Link apps and endpoints use them; an agent launched here never does.
+// The page works without them, so a listing that fails shows none.
+func (page accountsPage) plansElsewhere(ctx context.Context) []linkPlan {
+	if page.link == nil {
+		return nil
+	}
+	var listed struct {
+		Plans []linkPlan `json:"plans"`
+	}
+	if err := page.link.Do(ctx, http.MethodGet, "/v1/link/plans", nil, &listed); err != nil {
+		return nil
+	}
+	settings, _, _ := gateway.Load()
+	return slices.DeleteFunc(listed.Plans, func(plan linkPlan) bool {
+		return plan.Device != nil && plan.Device.ID == settings.GatewayID
+	})
 }
 
 type accountsResult struct {
@@ -231,6 +293,10 @@ func (page accountsPage) run(ctx context.Context, stdin io.Reader, stderr io.Wri
 	// The page reloads only after something may have changed; going back
 	// shows the last listing at once.
 	var plans []subscriptionCredential
+	var elsewhere []linkPlan
+	// unread is why this computer's plans could not be listed, which the page
+	// says in place of listing none.
+	unread := ""
 	keys := map[string]agentProviderCredential{}
 	stale, routing := true, true
 	resets := map[string]*resetsFetch{}
@@ -249,9 +315,12 @@ func (page accountsPage) run(ctx context.Context, stdin io.Reader, stderr io.Wri
 				if routing, err = autoroutingAllowed(ctx, page.client); err != nil {
 					return result, err
 				}
-				if plans, page.plans, err = computerSubscriptions(ctx, stderr, true); err != nil {
-					return result, err
+				// The page still shows and manages everything else.
+				unread = ""
+				if plans, page.plans, err = computerSubscriptions(ctx, stderr); err != nil {
+					unread = err.Error()
 				}
+				elsewhere = page.plansElsewhere(ctx)
 			} else {
 				if plans, err = listSubscriptions(ctx, page.client); err != nil {
 					return result, err
@@ -309,7 +378,13 @@ func (page accountsPage) run(ctx context.Context, stdin io.Reader, stderr io.Wri
 		}
 		connected := len(subscriptions) > 0 || len(accountKeys) > 0
 		var lines []string
-		if len(subscriptions) == 0 && len(accountKeys) == 0 {
+		switch {
+		case unread != "":
+			lines = []string{"  " + ansiGray + "Could not read the plans on this computer (" + unread + ")" + ansiReset}
+		case connected:
+		case len(elsewhere) > 0:
+			lines = []string{"  " + ansiGray + "Nothing is connected on this computer yet." + ansiReset}
+		default:
 			lines = []string{"  " + ansiGray + "No accounts connected yet." + ansiReset}
 		}
 
@@ -355,6 +430,26 @@ func (page accountsPage) run(ctx context.Context, stdin io.Reader, stderr io.Wri
 			}
 			add(option, func() (bool, error) {
 				removed, err := manageAPIKey(stdin, stderr, key.name, key.remove)
+				changed = removed
+				return false, err
+			})
+		}
+		nameWidth, emailWidth := 0, 0
+		for _, plan := range elsewhere {
+			nameWidth = max(nameWidth, len([]rune(plan.name())))
+			emailWidth = max(emailWidth, len([]rune(plan.AccountEmail)))
+		}
+		for i, plan := range elsewhere {
+			label := padRight(plan.name(), nameWidth) + "  "
+			if emailWidth > 0 {
+				label += padRight(plan.AccountEmail, emailWidth) + "  "
+			}
+			option := agentChoiceOption{label: label + ansiGray + plan.where() + ansiReset}
+			if i == 0 {
+				option.heading = "Not on This Computer"
+			}
+			add(option, func() (bool, error) {
+				removed, err := page.manageElsewhere(ctx, plan, stdin, stderr)
 				changed = removed
 				return false, err
 			})
@@ -877,6 +972,42 @@ func resetResultText(result string) string {
 
 // manageAPIKey is one API key's page, which can remove it. It reports
 // whether it did.
+// manageElsewhere is the page of a plan or key that is not on this computer:
+// where it is, what uses it, and removing it, as Dari Link's own page does.
+// It reports whether the plan was removed.
+func (page accountsPage) manageElsewhere(ctx context.Context, plan linkPlan, stdin io.Reader, stderr io.Writer) (bool, error) {
+	name := strings.TrimSpace(plan.name() + " " + plan.AccountEmail)
+	details := []string{
+		"  " + ansiGray + plan.where() + ansiReset,
+		"  " + ansiGray + "Dari Link apps and endpoints use it. Agents launched here do not." + ansiReset,
+	}
+	// Removing a plan signs it out on its computer, which one that is off cannot do.
+	if plan.Device != nil && !plan.Device.Online {
+		details = append(details, "  "+ansiGray+"Turn on "+plan.Device.Name+" to remove it."+ansiReset)
+		_, err := runAgentChoiceTUI(stdin, stderr, name, details, []agentChoiceOption{{label: "Back"}})
+		return false, err
+	}
+	for {
+		choice, err := runAgentChoiceTUI(stdin, stderr, name, details, []agentChoiceOption{{label: "Remove"}, {label: "Back", gap: true}})
+		if err != nil || choice == 1 {
+			return false, err
+		}
+		consequence := "Your apps and endpoints stop using it."
+		if plan.Device != nil {
+			consequence = "It is signed out on " + plan.Device.Name + ". Your apps and endpoints stop using it."
+		}
+		confirm, err := runAgentChoiceTUI(stdin, stderr, "Remove "+name+"?", []string{consequence}, []agentChoiceOption{{label: "Keep It"}, {label: "Remove", done: name + " removed"}})
+		// Esc or Keep it comes back to the plan's page.
+		if errors.Is(err, errAgentChoiceCanceled) || (err == nil && confirm == 0) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		return true, api.HumanError(page.link.Do(ctx, http.MethodDelete, "/v1/link/plans/"+url.PathEscape(plan.ID), nil, nil))
+	}
+}
+
 func manageAPIKey(stdin io.Reader, stderr io.Writer, name string, remove func() error) (bool, error) {
 	for {
 		choice, err := runAgentChoiceTUI(stdin, stderr, name, nil, []agentChoiceOption{{label: "Remove"}, {label: "Back", gap: true}})

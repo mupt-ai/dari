@@ -210,7 +210,7 @@ export type LinkUsers = {
   accountName?(subject: string): Promise<string | null>;
   /** See `LinkApprovalPage.pairDevice`. */
   pairDevice?(subject: string): Promise<LinkDevicePairing>;
-  /** See `LinkApprovalPage.removeDevice`. */
+  /** Revoke one of the user's computers, which leaves Link; false when they have none by that id. */
   removeDevice?(subject: string, deviceId: string): Promise<boolean>;
   /**
    * Name one of the user's computers; an empty name goes back to what the
@@ -384,6 +384,26 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
     return true;
   };
 
+  // See `LinkApprovalPage.removeDevice`.
+  const removeDevice = async (subject: string, deviceId: string): Promise<boolean> => {
+    const device = (await users.devices?.(subject))?.find((candidate) => candidate.id === deviceId);
+    if (device === undefined || users.removeDevice === undefined) return false;
+    if (device.online) {
+      for (const plan of await users.plans(subject)) {
+        if (plan.device?.id !== deviceId) continue;
+        try {
+          await removePlan(subject, plan.id);
+        } catch (error) {
+          // The computer refused or went off: that plan stays signed in on it, as on one
+          // that is off, and the computer still leaves Link. Half removed is worse.
+          if (!(error instanceof HttpError)) throw error;
+          if (error.code === "link_device_offline") break;
+        }
+      }
+    }
+    return await users.removeDevice(subject, deviceId);
+  };
+
   return {
     httpRedirectHosts: users.httpRedirectHosts ?? [],
     keeps: users.keeps,
@@ -426,7 +446,7 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
       ...(users.devices === undefined ? {} : { devices: users.devices }),
       ...(users.accountName === undefined ? {} : { accountName: users.accountName }),
       ...(users.pairDevice === undefined ? {} : { pairDevice: users.pairDevice }),
-      ...(users.removeDevice === undefined ? {} : { removeDevice: users.removeDevice }),
+      ...(users.removeDevice === undefined ? {} : { removeDevice }),
       completeConnect: async (subject, session, response) => {
         if (users.completeConnect === undefined) throw noPlansHere();
         return await users.completeConnect(subject, session, response);
@@ -611,6 +631,9 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
     },
     async renameDevice({ apiKey, deviceId, name }) {
       return await users.renameDevice?.(await endpointOwner(apiKey), deviceId, name) ?? false;
+    },
+    async removeDevice({ apiKey, deviceId }) {
+      return await removeDevice(await endpointOwner(apiKey), deviceId);
     },
     async removePlan({ apiKey, credentialId }) {
       return await removePlan(await endpointOwner(apiKey), credentialId);

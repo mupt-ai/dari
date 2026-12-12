@@ -925,6 +925,11 @@ test("the pages name each plan's computer, mark an offline one, and remove a com
   const confirm = await (await browser.manage({ decision: "remove_device", device_id: "gw_mac", csrf })).text();
   expect(confirm).toContain("Remove This Computer");
   expect(confirm).toContain("Ada&#39;s MacBook");
+  // It says what happens to the plans on it, which depends on whether it is on.
+  expect(confirm).toContain("Its plans are signed out on it");
+  state.computers = [{ ...macbook, online: false }];
+  expect(await (await browser.manage({ decision: "remove_device", device_id: "gw_mac", csrf })).text()).toContain("its plans stay signed in on it");
+  state.computers = [macbook];
   await browser.manage({ decision: "remove_device_confirmed", device_id: "gw_mac", csrf: "forged" });
   expect(state.removed).toEqual([]);
   const removed = await browser.manage({ decision: "remove_device_confirmed", device_id: "gw_mac", csrf });

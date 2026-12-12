@@ -224,6 +224,8 @@ export type LinkPlatform = {
    * computer calls itself. False for a computer that is not theirs.
    */
   renameDevice(request: { apiKey: string; deviceId: string; name: string }): Promise<boolean>;
+  /** Remove one of the user's computers, as `LinkApprovalPage.removeDevice` does. */
+  removeDevice(request: { apiKey: string; deviceId: string }): Promise<boolean>;
   /**
    * Remove one of the user's plans or API keys. Every grant stops sharing it
    * first, and a grant left with nothing ends. False for one that is not theirs.
@@ -367,8 +369,11 @@ export type LinkApprovalPage = {
   /** Start pairing a computer to this user; absent on a platform with none. */
   pairDevice?(subject: string): Promise<LinkDevicePairing>;
   /**
-   * Unpair one of the user's computers: its credential is revoked and its
-   * plans leave Link. False when they have none by that id.
+   * Remove one of the user's computers. One that is on has each of its plans
+   * removed first, which signs them out there; one that is off, and a plan
+   * the computer would not sign out, stay signed in on it. Then its
+   * credential is revoked and it leaves Link until it is paired again. False
+   * when they have none by that id.
    */
   removeDevice?(subject: string, deviceId: string): Promise<boolean>;
   /**

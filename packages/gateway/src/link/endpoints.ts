@@ -35,6 +35,9 @@
                                  it, and one left with nothing ends
    - GET  /v1/link/devices       the user's computers, which hold their plans
    - PUT  /v1/link/devices/{id}  the user names one of their computers
+   - DELETE /v1/link/devices/{id}  the user removes one of their computers:
+                                 one that is on has its plans signed out, one
+                                 that is off keeps them; either leaves Link
    - POST /v1/link/endpoints     the user makes a personal endpoint: a grant
                                  for themselves, and its key, which an app
                                  that takes their own key calls with
@@ -489,6 +492,11 @@ async function manage(link: LinkPlatform, request: Request, pathname: string): P
       }
       const device = (await link.devices(apiKey)).find((candidate) => candidate.id === deviceId);
       return Response.json(device);
+    }
+    if (deviceRoute !== null && request.method === "DELETE") {
+      const deviceId = decodeURIComponent(deviceRoute[1]!);
+      if (!(await link.removeDevice({ apiKey, deviceId }))) throw new HttpError(404, `No computer ${deviceId}.`, "not_found");
+      return Response.json({ id: deviceId, removed: true });
     }
     if (pathname === "/v1/link/endpoints" && request.method === "POST") {
       const body = (await parseJsonRequest(request)) as Record<string, unknown> | null;
@@ -2585,7 +2593,9 @@ ${removeText(plan, ownerApp)}
 <span class="who">${ICONS.laptop}</span>
 <h1>Remove This Computer</h1>
 <p>${escapeHtml(device.name)}</p>
-<p>Its plans stop serving your apps until you pair it again.</p>
+<p>${device.online
+      ? "Its plans are signed out on it, so they stop serving your apps and the agents you run there."
+      : "It is offline, so its plans stay signed in on it. They stop serving your apps until you pair it again."}</p>
 <input type="hidden" name="csrf" value="${session.csrf}">
 <input type="hidden" name="device_id" value="${escapeHtml(device.id)}">
 </div><div class="foot"><button class="btn danger" type="submit" name="decision" value="remove_device_confirmed">Remove</button></div></form>`);

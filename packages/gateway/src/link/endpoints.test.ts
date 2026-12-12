@@ -158,10 +158,11 @@ test("the user adds an API key, which comes back as their plans list it", async 
   expect(added).toHaveLength(1);
 });
 
-test("the user lists their computers and names one", async () => {
+test("the user lists their computers, names one, and removes one", async () => {
   const devices = [{ id: "gw_1", name: "Ada's MacBook", online: true }];
   const link = {
     devices: async () => devices,
+    removeDevice: async ({ deviceId }: { deviceId: string }) => devices.splice(0, devices.length, ...devices.filter((device) => device.id !== deviceId)).length > devices.length,
     renameDevice: async ({ deviceId, name }: { deviceId: string; name: string }) => {
       const device = devices.find((candidate) => candidate.id === deviceId);
       if (device === undefined) return false;
@@ -180,6 +181,10 @@ test("the user lists their computers and names one", async () => {
 
   expect((await call("/v1/link/devices/gw_2", { method: "PUT", body: JSON.stringify({ name: "x" }) })).status).toBe(404);
   expect((await call("/v1/link/devices/gw_1", { method: "PUT", body: JSON.stringify({ name: "x".repeat(65) }) })).status).toBe(400);
+
+  expect((await call("/v1/link/devices/gw_2", { method: "DELETE" })).status).toBe(404);
+  expect(await (await call("/v1/link/devices/gw_1", { method: "DELETE" })).json()).toEqual({ id: "gw_1", removed: true });
+  expect(await (await call("/v1/link/devices")).json()).toEqual({ devices: [] });
 });
 
 // A self-hosted gateway may allow http redirect URIs on private dev hosts it

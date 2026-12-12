@@ -173,6 +173,48 @@ test("removing a key leaves every grant that shared it, and ends a grant left wi
   expect(await codeOf(() => link.removePlan({ apiKey: "other", credentialId: "key_anthropic" }))).toBe("authentication_error");
 });
 
+test("removing a computer that is on signs its plans out first; one that is off keeps them", async () => {
+  const { link, users, plans } = platform();
+  const removed: string[] = [];
+  const computer = () => plans.find((entry) => entry.id === "ldp_chatgpt")?.device;
+  Object.assign(users, {
+    devices: async () => [computer() ?? { id: "gw_ada", name: "Ada's MacBook", online: true }],
+    removeDevice: async (_subject: string, deviceId: string) => {
+      removed.push(deviceId);
+      return true;
+    },
+  });
+  const chatgpt = (await link.createEndpoint({ apiKey: KEY, name: "ChatGPT", credentialIds: ["ldp_chatgpt"], limits: [] })).grant;
+
+  // Off: nothing can sign the plan out, so it stays on the computer, and its apps keep it for when it is paired again.
+  const macbook = plans.at(-1)!;
+  plans[plans.length - 1] = { ...macbook, device: { ...macbook.device!, online: false } };
+  expect(await link.removeDevice({ apiKey: KEY, deviceId: "gw_ada" })).toBe(true);
+  expect(plans.map((entry) => entry.id)).toContain("ldp_chatgpt");
+  expect((await link.grants(KEY)).map((grant) => grant.id)).toContain(chatgpt.id);
+
+  // On: the plan is removed as removing it alone does, and only the computer's own.
+  plans[plans.length - 1] = macbook;
+  expect(await link.removeDevice({ apiKey: KEY, deviceId: "gw_ada" })).toBe(true);
+  expect(plans.map((entry) => entry.id)).toEqual(["key_openai", "key_anthropic"]);
+  expect((await link.grants(KEY)).map((grant) => grant.id)).not.toContain(chatgpt.id);
+  expect(removed).toEqual(["gw_ada", "gw_ada"]);
+
+  expect(await link.removeDevice({ apiKey: KEY, deviceId: "gw_other" })).toBe(false);
+  expect(removed).toHaveLength(2);
+
+  // A plan the computer will not sign out stays on it, and the computer still leaves.
+  plans.push(macbook);
+  Object.assign(users, {
+    removePlan: async () => {
+      throw new HttpError(502, "The computer could not sign the plan out.", "link_device_error");
+    },
+  });
+  expect(await link.removeDevice({ apiKey: KEY, deviceId: "gw_ada" })).toBe(true);
+  expect(plans.map((entry) => entry.id)).toContain("ldp_chatgpt");
+  expect(removed).toHaveLength(3);
+});
+
 test("the user adds an API key for a provider Link offers keys for", async () => {
   const { link } = platform();
 

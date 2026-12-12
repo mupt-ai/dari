@@ -191,8 +191,8 @@ type linkStatus struct {
 	SignedIn bool `json:"signed_in"`
 	Paused   bool `json:"paused"`
 	// Gateway is "running" or "stopped"; Relay "connected", "connecting",
-	// "off", or "refused" (Dari signed this computer out), as the running
-	// gateway reports it.
+	// "off", or "refused" (this computer was removed from Dari Link, or its
+	// pairing ended), as the running gateway reports it.
 	Gateway   string          `json:"gateway"`
 	Relay     string          `json:"relay"`
 	UserEmail string          `json:"user_email,omitempty"`
@@ -286,7 +286,7 @@ func runLinkStatus(ctx context.Context, asJSON bool, stdout io.Writer) error {
 	case status.Gateway != "running":
 		fmt.Fprintln(stdout, "Link:      off (the gateway is stopped; `dari gateway start`)")
 	case status.Relay == "refused":
-		fmt.Fprintln(stdout, "Link:      signed out of Dari (sign in from Dari for Mac, or `dari link pair CODE`)")
+		fmt.Fprintln(stdout, "Link:      off (this computer was removed from Dari Link; sign in from Dari for Mac, or `dari link pair CODE`, to bring it back)")
 	default:
 		fmt.Fprintf(stdout, "Link:      %s\n", status.Relay)
 	}
@@ -390,6 +390,21 @@ func newLinkComputersCmd(gf *globalFlags) *cobra.Command {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Named %s\n", device.Name)
+			return nil
+		},
+	})
+	cmd.AddCommand(&cobra.Command{
+		Use:   "remove <computer_id>",
+		Short: "Remove a computer from Dari Link; one that is on has its plans signed out",
+		Long: "Removes one of your computers from Dari Link. A computer that is on has its plans signed out,\n" +
+			"so they stop serving your apps and the agents you run there. One that is off keeps its plans\n" +
+			"signed in; they stop serving your apps until you pair it again with `dari link pair CODE`.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := linkRequest(cmd, gf, http.MethodDelete, "/v1/link/devices/"+url.PathEscape(args[0]), nil, nil); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Removed %s\n", args[0])
 			return nil
 		},
 	})

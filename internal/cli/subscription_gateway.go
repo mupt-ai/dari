@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"net/http"
 
@@ -87,10 +86,9 @@ func connectOnComputer(ctx context.Context, provider agentSubscriptionProvider, 
 
 // computerSubscriptions are the plans on this computer's gateway and the API
 // that manages them: read when the gateway has stored anything or is running,
-// and none otherwise. With lenient, a gateway that cannot be read only warns,
-// for a listing; a decision that counts this computer's plans must not
-// mistake an unread gateway for none.
-func computerSubscriptions(ctx context.Context, stderr io.Writer, lenient bool) ([]subscriptionCredential, *api.Client, error) {
+// and none otherwise. A gateway that cannot be read is an error, never no
+// plans: a launch and the Accounts page both count what is here.
+func computerSubscriptions(ctx context.Context, stderr io.Writer) ([]subscriptionCredential, *api.Client, error) {
 	settings, ok, err := gateway.Load()
 	if err != nil || !ok || settings.LocalKey == "" {
 		return nil, nil, err
@@ -99,15 +97,10 @@ func computerSubscriptions(ctx context.Context, stderr io.Writer, lenient bool) 
 		return nil, nil, nil
 	}
 	client, err := computerClient(ctx, nil, stderr)
-	var plans []subscriptionCredential
-	if err == nil {
-		plans, err = listSubscriptions(ctx, client)
+	if err != nil {
+		return nil, nil, err
 	}
-	if err != nil && lenient {
-		// The page still shows and manages the API keys.
-		agentStep(stderr, fmt.Sprintf("Could not read the plans on this computer (%v)", err))
-		return nil, nil, nil
-	}
+	plans, err := listSubscriptions(ctx, client)
 	if err != nil {
 		return nil, nil, err
 	}

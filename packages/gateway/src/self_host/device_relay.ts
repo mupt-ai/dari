@@ -64,7 +64,7 @@ export type DeviceRelayOptions = {
 
 /** What `GET /v1/device/status` answers, for the menu bar app. */
 export type DeviceStatus = {
-  /** "refused": the relay ended the connection for good, the computer signed out of Dari. */
+  /** "refused": the relay ended the connection for good; the computer was removed from Dari Link, or its pairing ended. */
   relay: "connected" | "connecting" | "off" | "refused";
   user_email?: string;
   device: { id: string | null; name: string };

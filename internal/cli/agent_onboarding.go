@@ -631,7 +631,7 @@ func pickAgentModels(
 // connectedAgentSubscriptions are the providers whose personal subscription
 // the user has connected on this computer's gateway, where plans live.
 func connectedAgentSubscriptions(ctx context.Context, providers []agentSubscriptionProvider) ([]agentSubscriptionProvider, error) {
-	plans, _, err := computerSubscriptions(ctx, io.Discard, false)
+	plans, _, err := computerSubscriptions(ctx, io.Discard)
 	if err != nil {
 		return nil, err
 	}

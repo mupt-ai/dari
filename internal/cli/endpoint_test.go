@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -8,6 +9,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/mupt-ai/dari/internal/api"
+	"github.com/mupt-ai/dari/internal/gateway"
 )
 
 const endpointGrantsJSON = `{"grants":[` +
@@ -40,6 +44,9 @@ func endpointTestServer(t *testing.T, bodies map[string]map[string]any) *httptes
 			_, _ = w.Write([]byte(`{"id":"cred_key","removed":true}`))
 		case "PUT /v1/link/devices/gw_1":
 			_, _ = w.Write([]byte(`{"id":"gw_1","name":"Work Mac","online":true}`))
+		case "DELETE /v1/link/devices/gw_1":
+			bodies[route] = map[string]any{}
+			_, _ = w.Write([]byte(`{"id":"gw_1","removed":true}`))
 		case "PUT /v1/link/grants/lgr_me", "PUT /v1/link/grants/lgr_me/limits":
 			_, _ = w.Write([]byte(`{}`))
 		default:
@@ -188,5 +195,63 @@ func TestLinkComputersRenameSendsTheName(t *testing.T) {
 	}
 	if bodies["PUT /v1/link/devices/gw_1"]["name"] != "Work Mac" || !strings.Contains(out.String(), "Named Work Mac") {
 		t.Fatalf("body = %v, output = %q", bodies, out.String())
+	}
+}
+
+func TestLinkComputersRemove(t *testing.T) {
+	bodies := map[string]map[string]any{}
+	srv := endpointTestServer(t, bodies)
+	useTestAPIKey(t)
+	cmd := newRootCmd("dev")
+	var out strings.Builder
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--api-url", srv.URL, "link", "computers", "remove", "gw_1"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if _, sent := bodies["DELETE /v1/link/devices/gw_1"]; !sent || !strings.Contains(out.String(), "Removed gw_1") {
+		t.Fatalf("requests = %v, output = %q", bodies, out.String())
+	}
+}
+
+// The Accounts page lists the plans hosted Dari knows that are not on this
+// computer, each with where it is, and leaves this computer's to its gateway.
+func TestAccountsListsPlansNotOnThisComputer(t *testing.T) {
+	setGatewayEnv(t, "")
+	if err := gateway.Save(gateway.Settings{GatewayID: "gw_here", LocalKey: "dgw_local"}); err != nil {
+		t.Fatal(err)
+	}
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method+" "+r.URL.Path != "GET /v1/link/plans" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"plans":[
+			{"id":"ldp_here","kind":"anthropic_claude_code","title":"Claude","account_email":"ada@example.com","kept_by":"device","device":{"id":"gw_here","name":"Mac mini","online":true}},
+			{"id":"ldp_there","kind":"anthropic_claude_code","title":"Claude","account_email":"ada@example.com","kept_by":"device","device":{"id":"gw_there","name":"MacBook Pro","online":false}},
+			{"id":"lkp_kept","kind":"openai_codex","title":"ChatGPT","account_email":null,"kept_by":"dari"},
+			{"id":"lkp_app","kind":"api_key","title":"OpenRouter","plan":"OpenRouter API Key","account_email":null,"kept_by":"app"}
+		]}`))
+	}))
+	t.Cleanup(srv.Close)
+	page := accountsPage{link: api.New(srv.URL).WithBearer("key")}
+
+	got := []string{}
+	for _, plan := range page.plansElsewhere(context.Background()) {
+		got = append(got, plan.ID+": "+plan.name()+" / "+plan.where())
+	}
+	want := []string{"ldp_there: Claude / MacBook Pro (Offline)", "lkp_kept: ChatGPT / Kept on Dari", "lkp_app: OpenRouter API Key / Kept by an App"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("elsewhere = %q, want %q", got, want)
+	}
+
+	// The page still opens when the listing fails, and a page with no Link API lists none.
+	status = http.StatusInternalServerError
+	if plans := page.plansElsewhere(context.Background()); len(plans) != 0 {
+		t.Fatalf("a failed listing gave %v", plans)
+	}
+	if plans := (accountsPage{}).plansElsewhere(context.Background()); len(plans) != 0 {
+		t.Fatalf("a page without Link gave %v", plans)
 	}
 }

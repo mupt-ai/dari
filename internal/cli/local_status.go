@@ -70,8 +70,7 @@ func gatherLocalStatus(ctx context.Context, model inference.Model) localStatus {
 	}
 	_, err := inferenceRuntime(ctx, cliVersion, io.Discard, false)
 	st.engine = err == nil
-	port := localPort()
-	st.running, _ = localWindow(ctx, "http://127.0.0.1:"+port, model.Name)
+	_, st.running, _, _ = runningEngine(ctx, localPort(), model.Name)
 	return st
 }
 

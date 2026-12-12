@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,8 +21,8 @@ import (
 	"github.com/mupt-ai/dari/internal/gateway"
 )
 
-// A session owns its private directory and the children only it uses. The
-// shared engine, a pre-existing one, or an SSH forward never enters stops.
+// A session owns its private directory and the children only it uses. A
+// model's engine, which sessions share, or an SSH forward never enters stops.
 type localSession struct {
 	dir   string
 	stops []func()
@@ -47,9 +48,10 @@ func (s *localSession) config(name string, data any) (string, error) {
 }
 
 // Services publish their port once they answer. The engine answers while its
-// weights still load, so the agent opens at once. Only an owned child stops
-// with the session; the shared engine stops itself after the last session.
-func (s *localSession) start(ctx context.Context, cmd *exec.Cmd, owned bool, stderr io.Writer) (string, error) {
+// weights still load, so the agent opens at once. Once ready it stops itself
+// after its model's last session, never with this one; until then no other
+// session has it, so a start that fails stops it.
+func (s *localSession) start(ctx context.Context, cmd *exec.Cmd, stderr io.Writer) (_ string, err error) {
 	port, err := os.CreateTemp(s.dir, "port-*")
 	if err != nil {
 		return "", err
@@ -72,9 +74,12 @@ func (s *localSession) start(ctx context.Context, cmd *exec.Cmd, owned bool, std
 	done := make(chan struct{})
 	var exit error
 	go func() { exit = cmd.Wait(); close(done) }()
-	if owned {
-		s.stops = append(s.stops, func() { stop(); <-done })
-	}
+	defer func() {
+		if err != nil {
+			stop()
+			<-done
+		}
+	}()
 	ticker := time.NewTicker(80 * time.Millisecond)
 	defer ticker.Stop()
 	timeout := time.NewTimer(3 * time.Minute)
@@ -139,6 +144,63 @@ var (
 	errStartTimeout   = errors.New("timed out waiting for local service")
 )
 
+// localSessions is the file every session of a model holds shared while it
+// runs; the model's engine exits once none does. Beside it, `.port` names
+// where the engine listens when another model has the shared port, and the
+// engine's process, so a file the engine outlived is never trusted.
+func localSessions(model string) string {
+	return filepath.Join(os.TempDir(), "dari-engine-"+strings.ReplaceAll(model, "/", "_")+".lock")
+}
+
+// runningEngine finds the engine serving model on this computer: on the
+// shared port, or on the one its `.port` file names. portFree says no one
+// listens on the shared port. Only a listener that refuses or serves another
+// model is no engine of this one: any other failure is an error, never a
+// reason to load the weights a second time.
+func runningEngine(ctx context.Context, port, model string) (base string, window int, portFree bool, err error) {
+	shared := "http://127.0.0.1:" + port
+	window, sharedErr := localWindow(ctx, shared, model)
+	if sharedErr == nil {
+		return shared, window, false, nil
+	}
+	portFree = errors.Is(sharedErr, syscall.ECONNREFUSED)
+	if p := enginePort(model); p > 0 {
+		other := "http://127.0.0.1:" + strconv.Itoa(p)
+		window, err = localWindow(ctx, other, model)
+		if err == nil {
+			return other, window, portFree, nil
+		}
+		if !errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, errDifferentModel) {
+			return "", 0, false, fmt.Errorf("check local listener %s: %w", other, err)
+		}
+	}
+	if !portFree && !errors.Is(sharedErr, errDifferentModel) {
+		return "", 0, false, fmt.Errorf("check local listener %s: %w", shared, sharedErr)
+	}
+	return "", 0, portFree, nil
+}
+
+// enginePort is the port in the model's port file while the engine that
+// wrote it still runs, or 0.
+func enginePort(model string) int {
+	raw, err := os.ReadFile(localSessions(model) + ".port")
+	if err != nil {
+		return 0
+	}
+	var port, pid int
+	if n, _ := fmt.Sscan(string(raw), &port, &pid); n != 2 || port < 1 || port > 65535 || pid < 1 {
+		return 0
+	}
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		return 0
+	}
+	if err := process.Signal(syscall.Signal(0)); err != nil && !errors.Is(err, syscall.EPERM) {
+		return 0
+	}
+	return port
+}
+
 func (s *localSession) engine(ctx context.Context, l agentLaunch, stderr io.Writer) (string, int, error) {
 	model := l.localModel
 	port := localPort()
@@ -146,46 +208,40 @@ func (s *localSession) engine(ctx context.Context, l agentLaunch, stderr io.Writ
 	if err != nil || p < 1 || p > 65535 {
 		return "", 0, errors.New("invalid DARI_INFERENCE_PORT")
 	}
-	base := "http://127.0.0.1:" + strconv.Itoa(p)
-	// Sessions share one engine on the port, so its weights load once. Each
-	// session holds this file shared while it runs; an engine a session
-	// started exits once no session holds it.
-	sessions := filepath.Join(os.TempDir(), "dari-engine-"+port+".lock")
+	port = strconv.Itoa(p)
+	// A computer runs one engine per model, so its weights load once and
+	// its requests share one queue. Each session holds the model's file
+	// shared while it runs; the engine exits once no session holds it.
+	sessions := localSessions(model)
 	held, err := lockFile(sessions, false)
 	if err != nil {
 		return "", 0, err
 	}
 	s.stops = append(s.stops, func() { held.Close() })
-	// One session at a time looks for the engine and starts it.
-	starting, err := lockFile(sessions+".start", true)
+	// One session at a time, of any model, looks for an engine and starts
+	// it, so two models never both take the free shared port.
+	starting, err := lockFile(filepath.Join(os.TempDir(), "dari-engine-"+port+".start"), true)
 	if err != nil {
 		return "", 0, err
 	}
 	defer starting.Close()
-	window, err := localWindow(ctx, base, model)
-	if err == nil {
-		return base, window, nil
-	}
-	shared := errors.Is(err, syscall.ECONNREFUSED)
-	if !shared && !errors.Is(err, errDifferentModel) {
-		return "", 0, fmt.Errorf("check local listener %s: %w", base, err)
-	}
-	if !shared {
-		// This session runs its own engine and must not keep the port's alive.
-		held.Close()
+	base, window, portFree, err := runningEngine(ctx, port, model)
+	if err != nil || base != "" {
+		return base, window, err
 	}
 	runtime, err := inferenceRuntime(ctx, cliVersion, stderr, false)
 	if err != nil {
 		return "", 0, fmt.Errorf("%v; to install: `dari local pull %s`", err, model)
 	}
-	// Another model already on the port gets a private engine on a free one.
-	child := exec.CommandContext(ctx, runtime, "run", model, "--port", "0")
-	env := map[string]string{"HF_HUB_OFFLINE": "1"}
-	if shared {
-		// The shared engine outlives this session when others use it.
-		child = exec.CommandContext(context.WithoutCancel(ctx), runtime, "run", model, "--port", port)
-		env["DARI_ENGINE_SESSIONS"] = sessions
+	// The first engine takes the shared port; another model's takes a free
+	// one and names it in its port file. Either outlives this session while
+	// others use it.
+	listen := "0"
+	if portFree {
+		listen = port
 	}
+	child := exec.CommandContext(context.WithoutCancel(ctx), runtime, "run", model, "--port", listen)
+	env := map[string]string{"HF_HUB_OFFLINE": "1", "DARI_ENGINE_SESSIONS": sessions}
 	child.Env = agents.WithEnvironment(os.Environ(), env)
 	// The engine itself rejects a model it does not ship.
 	var plan localPlan
@@ -220,13 +276,19 @@ func (s *localSession) engine(ctx context.Context, l agentLaunch, stderr io.Writ
 	if plan.setting.Warning != "" {
 		fmt.Fprintln(stderr, plan.setting.Warning)
 	}
-	base, err = s.start(ctx, child, !shared, stderr)
+	base, err = s.start(ctx, child, stderr)
 	// Cancelling startup or a slow load says nothing about missing weights.
 	if errors.Is(err, context.Canceled) || errors.Is(err, errStartTimeout) {
 		return "", 0, err
 	}
 	if err != nil {
 		return "", 0, fmt.Errorf("%w; if the model is missing run `dari local pull %s`", err, model)
+	}
+	if !portFree {
+		named := strings.TrimPrefix(base, "http://127.0.0.1:") + " " + strconv.Itoa(child.Process.Pid)
+		if err := os.WriteFile(sessions+".port", []byte(named), 0600); err != nil {
+			return "", 0, err
+		}
 	}
 	window, err = localWindow(ctx, base, model)
 	return base, window, err

@@ -1281,6 +1281,9 @@ async function grantBody(
       serves: routerServed !== null && linkRoutes(routerServed),
     });
   }
+  // Plans with the same `account` are one provider account kept in more than
+  // one place, such as a ChatGPT account on a computer and on Dari: one quota.
+  const accountOf = accountsById(detail.subscriptions);
   const plans = detail.subscriptions.map((subscription) => {
     // An API key serves its provider's models to any app.
     const keyFor = subscription.apiKeyProvider;
@@ -1301,6 +1304,8 @@ async function grantBody(
       plan: keyFor === undefined ? SUBSCRIPTION_PLAN_LABELS[kind] ?? kind : `${subscription.name} API Key`,
       label: planLabel(subscription),
       account_email: subscription.accountEmail,
+      // The id of that account's first plan here, never the provider's own id.
+      account: accountOf.get(subscription.id)!.id,
       kept_by: subscription.keptBy,
       ...(subscription.needsReconnect ? { needs_reconnect: true } : {}),
       // The one client it serves, such as `claude_code`; null for any app.

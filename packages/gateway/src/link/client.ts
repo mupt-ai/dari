@@ -93,6 +93,12 @@ export type LinkPlan = {
   plan: string;
   label: string;
   account_email: string | null;
+  // Plans with the same `account` are one provider account kept in more than
+  // one place (two of the user's computers, or a computer and Dari): they
+  // share one quota, so show them as one, with the latest `usage` reading. An
+  // opaque key, not the provider's account id. Two plans with one email can be
+  // two accounts.
+  account: string;
   // For a plan kept on one of the user's computers: which, and whether it is
   // online. The plan serves only while it is.
   device?: { id: string; name: string; online: boolean };

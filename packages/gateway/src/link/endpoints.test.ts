@@ -278,6 +278,55 @@ test("a plan lists the models it runs for other makers, and the computer it is o
   expect(body.models.map((model) => model.id)).toEqual(any.map((model) => `dari/model/${model}`));
 });
 
+// One ChatGPT account kept on a computer and on Dari is two plans with two
+// usage readings of one quota: the grant names them one account, so an app
+// shows one, by an opaque key and never the provider's id or the email.
+test("a grant groups one account's plans by an opaque key", async () => {
+  const chatgpt = (id: string, accountId: string | undefined) => ({
+    id,
+    provider: "openai_codex",
+    name: "ChatGPT",
+    label: null,
+    accountEmail: "ada@example.test",
+    ...(accountId === undefined ? {} : { accountId }),
+    unavailableUntil: null,
+    usage: [],
+  });
+  const link = {
+    grant: async () => ({
+      id: "lgr_1",
+      clientId: "lnk_1",
+      appName: "Notes",
+      endpoint: false,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      budget: [],
+      spend: [],
+      subscriptions: [
+        { ...chatgpt("sub_mac", "acct-personal"), keptBy: "device", device: { id: "gw_mac", name: "Ada's MacBook", online: true } },
+        { ...chatgpt("sub_team", "acct-team"), keptBy: "dari" },
+        { ...chatgpt("sub_dari", "acct-personal"), keptBy: "dari" },
+        { ...chatgpt("sub_old", undefined), keptBy: "dari" },
+      ],
+    }),
+  } as unknown as LinkPlatform;
+  const platform = { link, resolveRouter: async () => ({ enabled_models: [] }) } as unknown as GatewayPlatform;
+  const response = await handleLinkRequest(
+    new Request("http://gateway.test/v1/link/grant", { headers: { authorization: "Bearer dlk_at_test" } }),
+    platform,
+  );
+  const text = await response.text();
+  const { plans } = JSON.parse(text) as { plans: Array<{ id: string; account: string }> };
+  expect(plans.map((plan) => [plan.id, plan.account])).toEqual([
+    ["sub_mac", "sub_mac"],
+    // Same email, another account: its own.
+    ["sub_team", "sub_team"],
+    ["sub_dari", "sub_mac"],
+    // A sign-in that names no account is its own.
+    ["sub_old", "sub_old"],
+  ]);
+  expect(text).not.toContain("acct-");
+});
+
 // `dari/routing` needs the user's Autorouting plan once it would choose
 // between models: without it the grant says it does not route, as the 402 does.
 test("a grant routes only when the user's plan allows Autorouting", async () => {

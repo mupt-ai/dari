@@ -3022,10 +3022,11 @@ function selectPage(flow: Flow, error?: string, cookies: string[] = [], keysStep
   }
   const heading = flow.adding ? flow.title : keys.length === 0 ? "Select Your Subscription" : "Choose What To Connect";
   const more = kinds.length > 0 || keys.length > 0;
-  const kindDetail = (kind: SubscriptionKind) => {
+  const kindRow = (kind: SubscriptionKind) => {
     const mode = flow.keepFor(kind);
     const kept = mode === undefined ? "" : ` &middot; ${escapeHtml(keepDestination(mode, flow.appName))}`;
-    return `<small>${KINDS[kind].plan}${kept}</small>`;
+    const { name, plan } = KINDS[kind];
+    return `<button class="nrow" type="submit" name="connect" value="${kind}" formnovalidate>${logo(kind, name)}<span class="grow provider-copy"><strong>${escapeHtml(name)}</strong><small>${plan}${kept}</small></span>${ICONS.right}</button>`;
   };
   return pane(flow, {
     title: flow.title,
@@ -3037,7 +3038,7 @@ function selectPage(flow: Flow, error?: string, cookies: string[] = [], keysStep
 ${shareable.length === 0 ? "" : `<p class="label">Your Plans And Keys</p>
 <div class="list">${shareable.map((plan) => `<button class="nrow" type="submit" name="share" value="${escapeHtml(plan.id)}" formnovalidate>${logo(plan.apiKeyProvider ?? plan.provider, planName(plan))}<span class="grow"><strong>${escapeHtml(planName(plan))}${offline(plan)}</strong><small>${escapeHtml(plan.apiKeyProvider === undefined ? planLabel(plan) : redacted(plan))}${where(plan, flow.appName)}</small></span>${ICONS.plus}</button>`).join("")}</div>
 ${more ? `<p class="label">Connect Another</p>` : ""}`}
-${kinds.length === 0 ? "" : `<div class="list">${kinds.map((kind) => row("connect", kind, logo(kind, KINDS[kind].name), KINDS[kind].name, kindDetail(kind))).join("")}</div>`}
+${kinds.length === 0 ? "" : `<div class="list">${kinds.map(kindRow).join("")}</div>`}
 ${keys.length === 0 ? "" : `<div class="list">${row("decision", "keys", ICONS.key.replace('class="icon"', 'class="logo"'), "Use An API Key", `<span class="stack">${keys.slice(0, 5).map((provider) => logo(provider.id, provider.name)).join("")}</span>`)}</div>`}
 ${more || shareable.length > 0 ? "" : `<p>${escapeHtml(flow.appName)} already shares everything you can add.</p>`}`,
   });
@@ -3815,6 +3816,7 @@ summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:n
 .nrow{display:flex;align-items:center;gap:12px;width:100%;min-height:48px;padding:10px 12px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;text-decoration:none;cursor:pointer;transition:background-color .15s}
 .list>*+*{border-top:1px solid var(--rule)}
 .nrow:hover{background:var(--hover)}.mo{display:none}.nrow:focus-visible{outline:1px solid var(--mint);outline-offset:-1px}
+.nrow .provider-copy small{white-space:normal}
 .nrow strong{display:block;font-size:14px;line-height:1.35}.nrow>small{flex:none}.nrow>.icon{width:14px;height:14px;color:var(--faint)}
 .stack{flex:none;display:flex;gap:6px}.stack .logo{width:14px;height:14px;color:var(--faint)}
 .tile.sm{flex:none;width:28px;height:28px;font-size:13px}.tile.sm .icon{width:14px;height:14px;color:var(--muted)}

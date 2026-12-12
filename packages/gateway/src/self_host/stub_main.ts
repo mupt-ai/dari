@@ -32,12 +32,22 @@
  */
 import { startStubGateway, type StubGatewayOptions } from "./stub_gateway.js";
 
-function option(name: string): string | undefined {
+const FLAGS = [
+  "plans", "link-plans", "keys", "models", "key", "port", "oauth-token-ttl", "redirect-uri", "allow-http-redirect-host",
+] as const;
+
+function option(name: typeof FLAGS[number]): string | undefined {
   const index = process.argv.indexOf(`--${name}`);
   return index < 0 ? undefined : process.argv[index + 1];
 }
 
 const list = (value: string | undefined) => value?.split(",").map((item) => item.trim()).filter(Boolean);
+
+const unknown = process.argv.slice(2).find((arg) => arg.startsWith("--") && !FLAGS.some((flag) => arg === `--${flag}`));
+if (unknown !== undefined) {
+  console.error(`Unknown flag ${unknown}. Flags: ${FLAGS.map((flag) => `--${flag}`).join(", ")}.`);
+  process.exit(2);
+}
 
 const plans = list(option("plans"));
 if (plans?.some((plan) => plan !== "vercel_token_pass" && plan !== "openai_codex" && plan !== "anthropic_claude_code")) {

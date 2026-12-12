@@ -1366,5 +1366,42 @@ test("a model a grant cannot serve says why, at mint and on a request", async ()
   expect((revoked as LinkError).unlinked).toBe(true);
 });
 
+test("a tab that loses a refresh race waits for the winner's tokens before it calls", async () => {
+  const gateway = await startStubGateway({ keys: ["openai"] });
+  stop = gateway.stop;
+  const { clientId, tokens } = await link(gateway, [gateway.keyIds[0]!]);
+  // Both tabs read the same expired set before the winning tab finishes saving.
+  let stored: LinkTokenSet = { ...(await refreshTokens({ gatewayUrl: gateway.baseUrl, clientId, refreshToken: tokens.refresh_token! })), expiresAt: 0 };
+  const stale = stored.accessToken;
+  const saves: string[] = [];
+  const sent: string[] = [];
+  const tab = () => linkFetch({
+    gatewayUrl: gateway.baseUrl,
+    clientId,
+    loadTokens: () => stored,
+    saveTokens: async (next) => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      saves.push(next.accessToken);
+      stored = next;
+    },
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).pathname === "/v1/chat/completions") sent.push(request.headers.get("authorization") ?? "");
+      return await fetch(request);
+    }) as typeof fetch,
+  });
+  const call = (gatewayFetch: ReturnType<typeof linkFetch>) => gatewayFetch("/v1/chat/completions", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "dari/routing", messages: [{ role: "user", content: "hi" }] }),
+  });
+  const responses = await Promise.all([call(tab()), call(tab())]);
+  expect(responses.map((response) => response.status)).toEqual([200, 200]);
+  // One tab won the rotation; both calls went out on its tokens, neither on the replaced one.
+  expect(saves).toHaveLength(1);
+  expect(sent).toEqual([`Bearer ${saves[0]}`, `Bearer ${saves[0]}`]);
+  expect(sent).not.toContain(`Bearer ${stale}`);
+});
+
 // /v1/link/usage as the wire carries it.
 type WireUsage = Record<string, unknown> & { requests: number; complete_through: string | null; by_tag?: unknown[] };

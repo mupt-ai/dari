@@ -69,6 +69,27 @@ test("the stub process takes --port 0 and a loopback http redirect, and offers L
   }
 });
 
+test("the stub accepts Link plans and a custom OAuth token lifetime", async () => {
+  const { stub, started } = await runStub(["--link-plans", "openai_codex", "--oauth-token-ttl", "30"]);
+  try {
+    const response = await fetch(`${started.controlUrl}/connect`, {
+      method: "POST",
+      body: JSON.stringify({ plans: ["openai_codex"] }),
+    });
+    expect(response.status).toBe(200);
+  } finally {
+    stub.kill();
+    await stub.exited;
+  }
+});
+
+test("the stub process refuses a flag it does not know", async () => {
+  const stub = Bun.spawn([process.execPath, STUB_MAIN, "--plans", "openai_codex", "--bogus"], { stdout: "pipe", stderr: "pipe" });
+  expect(await stub.exited).toBe(2);
+  expect(await new Response(stub.stderr as ReadableStream<Uint8Array>).text()).toContain("Unknown flag --bogus");
+  expect(await new Response(stub.stdout as ReadableStream<Uint8Array>).text()).toBe("");
+});
+
 test("the gateway exits with the process that started it, even one killed outright", async () => {
   const { stub, started } = await runStub(["--plans", "vercel_token_pass"]);
   expect((await fetch(`${started.baseUrl}/v1/link/grant`)).status).toBe(401);

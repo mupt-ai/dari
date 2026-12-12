@@ -97,7 +97,7 @@ test("a link token opens Link, and its code redeems with the client secret alone
   // A tampered token is refused on the page.
   const tampered = await fetch(url.replace("link_token=link-", "link_token=link-x"));
   expect(tampered.status).toBe(400);
-  expect(await tampered.text()).toContain("Link Expired");
+  expect(await tampered.text()).toContain("Link Not Valid");
 });
 
 test("update mode changes a grant's plans in place, and its tokens keep working", async () => {

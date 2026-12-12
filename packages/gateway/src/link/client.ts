@@ -248,6 +248,9 @@ type Client = Gateway & { clientId: string; clientSecret?: string };
 
 // Access tokens are refreshed this long before they expire.
 const REFRESH_EARLY_MS = 60_000;
+// How long a refresh that lost a rotation race waits for the winner to save its tokens.
+const REFRESH_RACE_WAIT_MS = 2_000;
+const REFRESH_RACE_POLL_MS = 50;
 
 /**
  * Register an app openly (RFC 7591). A public client gets a client id; with
@@ -1062,10 +1065,17 @@ function tokenSource(args: Client & LinkTokens & { now?: () => number }) {
           await save(next);
           return next;
         } catch (error) {
-          // Another process rotated this refresh token a moment ago and is
-          // saving what it received.
-          if (error instanceof LinkError && error.code === "refresh_race") return await load();
-          throw error;
+          if (!(error instanceof LinkError) || error.code !== "refresh_race") throw error;
+          // Another tab or process rotated this refresh token a moment ago and
+          // is saving what it received. Wait for that save, so the call goes
+          // out on the new tokens, not the ones just replaced.
+          const deadline = Date.now() + REFRESH_RACE_WAIT_MS;
+          for (;;) {
+            const saved = await load();
+            const remaining = deadline - Date.now();
+            if (saved.refreshToken !== stored.refreshToken || remaining <= 0) return saved;
+            await new Promise((resolve) => setTimeout(resolve, Math.min(REFRESH_RACE_POLL_MS, remaining)));
+          }
         }
       } finally {
         if (key === null) refreshing = null;

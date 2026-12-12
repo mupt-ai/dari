@@ -1708,7 +1708,7 @@ async function authorizeRequest(link: LinkPlatform, params: URLSearchParams): Pr
   if (linkToken !== null) {
     const fields = readLinkToken(link, linkToken);
     if (fields === null) {
-      return page("Link Expired", `<div class="body"><h1>Link Expired</h1><p>Go back to the app and connect again.</p></div>`, { status: 400 });
+      return page("Link Not Valid", `<div class="body"><h1>Link Not Valid</h1><p>This link is not valid or has expired. Go back to the app and connect again.</p></div>`, { status: 400 });
     }
     // The token's request, with the challenge its code redeems by and the
     // token itself as the state the app's window matches the result to.

@@ -1,10 +1,14 @@
-# The policy server. Base image and pins match the config's `runtime` block;
-# serve.py refuses to start if the config pins a different vllm or transformers.
+# The policy server. requirements.txt pins every package, so a rebuild gets the
+# image that was tested. The base image, vllm and transformers match the
+# config's `runtime` block; serve.py refuses to start if the config pins a
+# different vllm or transformers.
 FROM nvidia/cuda:13.0.2-cudnn-devel-ubuntu22.04
 
 COPY --from=ghcr.io/astral-sh/uv:0.11.3 /uv /usr/local/bin/uv
+COPY requirements.txt /tmp/requirements.txt
 RUN uv venv --python 3.10 /venv \
- && uv pip install --python /venv vllm==0.26.0 transformers==5.13.0 "fastapi[standard]>=0.116,<1"
+ && uv pip install --python /venv --no-deps -r /tmp/requirements.txt \
+ && uv pip check --python /venv
 
 ENV PATH=/venv/bin:$PATH \
     PYTHONPATH=/app \

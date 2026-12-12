@@ -93,6 +93,7 @@ How the policy behaves on the newer prompt has not been measured.
 | File | What it is |
 | --- | --- |
 | `dari-router-1.1.json` | The release: base and adapter pins, SHA-256s, serving limits, runtime versions. |
+| `requirements.txt` | Every package in the server image, pinned. |
 | `policy_service.py` | The server: constrained decoding, request validation, the API. |
 | `serve.py`, `merge.py` | The two container entrypoints. |
 | `merge_weights.py` | The adapter merge, shared with Dari's own deployment so both produce identical bytes. |

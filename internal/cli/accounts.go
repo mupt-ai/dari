@@ -213,6 +213,8 @@ type accountsPage struct {
 	// plans is the API of the gateway holding the plans the page lists; nil
 	// while a hosted page finds none on this computer.
 	plans *api.Client
+	// usageRefresh only updates the displayed usage for the current listing.
+	usageRefresh *subscriptionUsageFetch
 	// link is hosted Dari's Link API, which lists the user's plans and keys
 	// that are not on this computer; nil for a page that shows only what an
 	// agent launched here uses.
@@ -300,9 +302,13 @@ func (page accountsPage) run(ctx context.Context, stdin io.Reader, stderr io.Wri
 	keys := map[string]agentProviderCredential{}
 	stale, routing := true, true
 	resets := map[string]*resetsFetch{}
+	defer func() { page.usageRefresh.stop() }()
 	showAgentLoading(stderr, "Loading accounts")
 	for {
+		reloaded := stale
 		if stale {
+			page.usageRefresh.stop()
+			page.usageRefresh = nil
 			var err error
 			if page.hosted {
 				var listed struct {
@@ -322,7 +328,7 @@ func (page accountsPage) run(ctx context.Context, stdin io.Reader, stderr io.Wri
 				}
 				elsewhere = page.plansElsewhere(ctx)
 			} else {
-				if plans, err = listSubscriptions(ctx, page.client); err != nil {
+				if plans, err = listSubscriptions(ctx, page.client, false); err != nil {
 					return result, err
 				}
 				page.plans = page.client
@@ -333,6 +339,9 @@ func (page accountsPage) run(ctx context.Context, stdin io.Reader, stderr io.Wri
 		subscriptions := slices.DeleteFunc(slices.Clone(plans), func(c subscriptionCredential) bool {
 			return !slices.ContainsFunc(page.providers, func(p agentSubscriptionProvider) bool { return p.id == c.OAuthProvider })
 		})
+		if reloaded && slices.ContainsFunc(subscriptions, needsUsageRefresh) {
+			page.usageRefresh = fetchSubscriptionUsage(ctx, page.plans)
+		}
 		// Each subscription's banked resets load while the list shows, so its
 		// page opens without waiting.
 		for _, subscription := range subscriptions {
@@ -512,11 +521,21 @@ func (page accountsPage) run(ctx context.Context, stdin io.Reader, stderr io.Wri
 
 		// The page is a command's first page, which esc closes; in onboarding
 		// it is a step of setup, which esc leaves.
-		choose := runAgentRootChoiceTUI
-		if page.onboarding {
-			choose = runAgentChoicePageClosing
-		}
-		choice, err := choose(stdin, stderr, "", lines, options)
+		usageRefresh := page.usageRefresh
+		refresh := usageRefresh.choiceRefresh(subscriptions, slices.ContainsFunc(subscriptions, usageRefresh.showsLoading), func(summary []string, options []agentChoiceOption, updated []subscriptionCredential, frame string) ([]string, []agentChoiceOption) {
+			columns := subscriptionColumnsFor(updated)
+			shown := slices.Clone(options)
+			for i, subscription := range updated {
+				shown[i].label = subscriptionLabel(subscription, len(page.providers) > 1, columns)
+				if frame != "" && usageRefresh.showsLoading(subscription) {
+					shown[i].details = subscriptionRefreshingLines(subscription, columns, frame)
+				} else {
+					shown[i].details = subscriptionDetailLines(subscription, columns)
+				}
+			}
+			return summary, shown
+		})
+		choice, err := runAgentChoicePageRefreshing(stdin, stderr, "", nil, lines, options, "esc close", refresh)
 		if errors.Is(err, errAgentChoiceCanceled) && !page.onboarding {
 			return result, nil
 		}
@@ -624,25 +643,15 @@ func (page accountsPage) manageSubscription(ctx context.Context, subscription su
 		resets, resetsErr = prefetched.wait()
 		readAt = prefetched.readAt
 	}
-	// Every subscription's page lays out its box the same: the list's columns,
-	// and the width of the widest subscription's box.
-	columns := subscriptionColumnsFor(all)
-	summary := func(subscription subscriptionCredential) []string {
-		rows := []string{subscriptionLabel(subscription, true, columns)}
-		// Without a number before the name, the meters start where it does.
-		for _, detail := range subscriptionDetailLines(subscription, columns) {
-			rows = append(rows, strings.TrimPrefix(detail, "  "))
+	rows := subscriptionSummaryRows(subscription, all, "")
+	refresh := page.usageRefresh.choiceRefresh(all, page.usageRefresh.showsLoading(subscription), func(rows []string, options []agentChoiceOption, updated []subscriptionCredential, frame string) ([]string, []agentChoiceOption) {
+		for _, plan := range updated {
+			if plan.Name == subscription.Name {
+				return subscriptionSummaryRows(plan, updated, frame), options
+			}
 		}
-		return rows
-	}
-	boxWidth := 0
-	for _, other := range all {
-		for _, row := range summary(other) {
-			boxWidth = max(boxWidth, ansiVisibleWidth(row))
-		}
-	}
-	rows := summary(subscription)
-	rows[0] += strings.Repeat(" ", max(0, boxWidth-ansiVisibleWidth(rows[0])))
+		return rows, options
+	})
 	details := []string{}
 	if resettable && resetsErr != nil {
 		details = append(details, "", "  "+ansiGray+"Couldn't read banked resets: "+resetsErr.Error()+ansiReset)
@@ -723,7 +732,7 @@ func (page accountsPage) manageSubscription(ctx context.Context, subscription su
 
 		// The summary box's left edge lines up with the sections' ◆, its text
 		// with their titles.
-		choice, err := runAgentSummaryChoiceTUI(stdin, stderr, rows, details, options)
+		choice, err := runAgentChoicePageRefreshing(stdin, stderr, "", rows, details, options, "esc back", refresh)
 		if errors.Is(err, errAgentChoiceCanceled) || (err == nil && choice == len(actions)) {
 			return subscriptionPageBack, nil
 		}
@@ -743,6 +752,33 @@ func (page accountsPage) manageSubscription(ctx context.Context, subscription su
 			return subscriptionPageActed, nil
 		}
 	}
+}
+
+// Every subscription's page lays out its box with the list's columns and
+// the width of its widest subscription's box.
+func subscriptionSummaryRows(subscription subscriptionCredential, all []subscriptionCredential, frame string) []string {
+	columns := subscriptionColumnsFor(all)
+	summary := func(subscription subscriptionCredential, frame string) []string {
+		rows := []string{subscriptionLabel(subscription, true, columns)}
+		details := subscriptionDetailLines(subscription, columns)
+		if frame != "" {
+			details = subscriptionRefreshingLines(subscription, columns, frame)
+		}
+		// Without a number before the name, the meters start where it does.
+		for _, detail := range details {
+			rows = append(rows, strings.TrimPrefix(detail, "  "))
+		}
+		return rows
+	}
+	boxWidth := 0
+	for _, other := range all {
+		for _, row := range summary(other, "") {
+			boxWidth = max(boxWidth, ansiVisibleWidth(row))
+		}
+	}
+	rows := summary(subscription, frame)
+	rows[0] += strings.Repeat(" ", max(0, boxWidth-ansiVisibleWidth(rows[0])))
+	return rows
 }
 
 // subscriptionPageOutcome is how a subscription's page was left.
@@ -852,6 +888,31 @@ const usageLimitReached = "Limit reached"
 // read, as Dari Link's pages and the menu bar app show it.
 const usageStaleAfter = 15 * time.Minute
 
+func subscriptionUsageAge(subscription subscriptionCredential) string {
+	if observed := subscription.usageObservedAt(); !observed.IsZero() {
+		age := time.Since(observed)
+		if subscription.codexSignIn() {
+			if age < usageRefreshInterval {
+				return ""
+			}
+			n, unit := int(age/time.Minute), "minute"
+			if age >= 24*time.Hour {
+				n, unit = int(age/(24*time.Hour)), "day"
+			} else if age >= time.Hour {
+				n, unit = int(age/time.Hour), "hour"
+			}
+			if n != 1 {
+				unit += "s"
+			}
+			return fmt.Sprintf("Last read %d %s ago", n, unit)
+		}
+		if age >= usageStaleAfter {
+			return "Usage as of " + usageResetTime(observed)
+		}
+	}
+	return ""
+}
+
 // subscriptionDetails is one line each for how much of each quota window is
 // used, as the API names and shows it, each model at its own limit, and the
 // plan's renewal, when the provider reports them. A window at its limit says
@@ -870,10 +931,8 @@ func subscriptionDetails(subscription subscriptionCredential) []string {
 			}
 			details = append(details, window.Label+" · "+usage+" · Resets "+usageResetTime(resets))
 		}
-		if at := subscription.Usage.ObservedAt; at != nil && len(details) > 0 {
-			if observed, err := time.Parse(time.RFC3339Nano, *at); err == nil && time.Since(observed) > usageStaleAfter {
-				details = append(details, "Usage as of "+usageResetTime(observed))
-			}
+		if age := subscriptionUsageAge(subscription); age != "" && len(details) > 0 {
+			details = append(details, age)
 		}
 	}
 	for _, hold := range activeModelHolds(subscription, time.Now()) {

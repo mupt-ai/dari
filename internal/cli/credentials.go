@@ -378,7 +378,7 @@ func newSubscriptionListCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			subscriptions, err := listSubscriptions(cmd.Context(), client)
+			subscriptions, err := listSubscriptions(cmd.Context(), client, true)
 			if err != nil {
 				return err
 			}
@@ -571,7 +571,7 @@ func resolveSubscriptionName(ctx context.Context, client *api.Client, arg string
 	if !ok {
 		return strings.ToUpper(strings.TrimSpace(arg)), nil
 	}
-	subscriptions, err := listSubscriptions(ctx, client)
+	subscriptions, err := listSubscriptions(ctx, client, false)
 	if err != nil {
 		return "", err
 	}

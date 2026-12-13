@@ -59,7 +59,7 @@ export async function handleSubscriptionRequest(
     if (path === "" && request.method === "GET") {
       // Plans whose usage is read only when asked, or idle since their last response.
       if (url.searchParams.get("refresh_usage") === "true") {
-        await refreshStaleUsage(deps.store, { fetch: deps.fetch, now, ...(deps.baseUrls ? { baseUrls: deps.baseUrls } : {}) });
+        await refreshStaleUsage(deps.store, { fetch: deps.fetch, now, includeCodex: true, ...(deps.baseUrls ? { baseUrls: deps.baseUrls } : {}) });
       }
       return json(200, listBody(deps.store, now));
     }

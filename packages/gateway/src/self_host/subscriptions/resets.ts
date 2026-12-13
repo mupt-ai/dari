@@ -63,7 +63,7 @@ export function hasBankedResets(credential: SubscriptionCredential): boolean {
 
 // A ChatGPT plan signed in with the Codex CLI's sign-in, served by the Codex
 // backend whose usage report and credits the gateway reads.
-function codexSignIn(credential: SubscriptionCredential): boolean {
+export function codexSignIn(credential: SubscriptionCredential): boolean {
   return credential.provider === "openai_codex" && !isChatGPTSignIn(credential.refreshToken);
 }
 

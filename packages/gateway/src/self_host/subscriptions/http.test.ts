@@ -1,9 +1,11 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 
+import { readCodexUsage } from "../../providers/codex_usage.js";
 import { handleSubscriptionRequest } from "./http.js";
 import { SubscriptionStore } from "./store.js";
 import { codexAccessToken, fakeFetch, jsonResponse, jwt, tokens, type RecordedCall } from "./test_support.js";
+import { refreshStaleUsage } from "./usage.js";
 
 const BASE = "http://gateway.test/v1/organizations/current/credentials";
 const CLAUDE_USAGE = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1";
@@ -372,6 +374,93 @@ describe("plan usage reads", () => {
     const usage = await g.list(now);
     expect(usage.anthropic_claude_code.windows.map((w: any) => [w.label, w.utilization])).toEqual([["5 Hour", 0.25], ["Weekly", 0.6]]);
     expect(g.calls[0]!.init.headers).toMatchObject({ Authorization: "Bearer sk-ant-oat01-access", "anthropic-beta": "oauth-2025-04-20" });
+  });
+
+  const codexBaseUrl = "https://codex.test/backend-api";
+  const resetAt = new Date("2026-10-27T12:00:00Z");
+  function connectCodex(store: SubscriptionStore) {
+    return store.connect(tokens({ provider: "openai_codex", refreshToken: "codex-refresh", accessToken: codexAccessToken("acct-1"), accountId: "acct-1" }), null, now)!;
+  }
+  function weekUsage(percent: number) {
+    return Response.json({ rate_limit: { secondary_window: { used_percent: percent, reset_at: resetAt.getTime() / 1000 } } });
+  }
+  async function codexList(store: SubscriptionStore, fetch: Parameters<typeof handleSubscriptionRequest>[1]["fetch"], at: Date, refresh = true) {
+    const response = await handleSubscriptionRequest(new Request(BASE + (refresh ? "?refresh_usage=true" : "")), {
+      store, fetch, now: () => at, baseUrls: { codex: codexBaseUrl },
+    });
+    expect(response!.status).toBe(200);
+    return (await response!.json() as any).credentials;
+  }
+
+  test("refresh_usage updates an idle Codex plan, not Sign in with ChatGPT, and shares the call throttle", async () => {
+    const g = gateway();
+    const plan = connectCodex(g.store);
+    const siwc = g.store.connect(tokens({ provider: "openai_codex", accountId: "acct-2" }), null, now)!;
+    const old = new Date(now.getTime() - 2 * 60 * 60_000);
+    const record = { utilization: 0.4, resetsAt: resetAt, windows: [{ minutes: 10080, utilization: 0.4, resetsAt: resetAt }] };
+    g.store.recordUsage(plan.id, record, old);
+    const fetch = fakeFetch([() => weekUsage(3), () => weekUsage(4), refused]);
+    const at = (offset: number) => new Date(now.getTime() + offset);
+    const list = (offset: number, refresh = true) => codexList(g.store, fetch, at(offset), refresh);
+    const call = (offset: number) => readCodexUsage({ credentialId: plan.id, accessToken: plan.accessToken, baseUrl: codexBaseUrl, now: at(offset).getTime(), fetch });
+
+    expect((await list(0, false))[0].usage).toMatchObject({ utilization: 0.4, observed_at: old.toISOString() });
+    await refreshStaleUsage(g.store, { fetch, now }); // Idle sync remains unchanged.
+    expect(fetch.calls).toHaveLength(0);
+
+    const fresh = await list(0);
+    expect(fresh[0].usage).toMatchObject({ utilization: 0.03, observed_at: now.toISOString(), windows: [{ label: "Weekly", utilization: 0.03 }] });
+    expect(fresh[1]).toMatchObject({ id: siwc.id, usage: null });
+    expect(await call(30_000)).toBeNull();
+    expect(await list(59_999)).toEqual(fresh);
+    expect(fetch.calls).toHaveLength(1);
+    expect(fetch.calls[0]).toMatchObject({ url: `${codexBaseUrl}/wham/usage`, init: { headers: { "ChatGPT-Account-Id": "acct-1" } } });
+
+    // A call that has read but not yet saved also blocks an on-demand read.
+    expect((await call(60_000))?.utilization).toBe(0.04);
+    expect(await list(90_000)).toEqual(fresh);
+    expect(fetch.calls).toHaveLength(2);
+    // A failed refresh preserves the reading and throttles retries.
+    expect(await list(120_000)).toEqual(fresh);
+    expect(await list(130_000)).toEqual(fresh);
+    expect(fetch.calls).toHaveLength(3);
+    expect(g.store.get(plan.id)?.lastUsedAt).toBeNull();
+  });
+
+  test("a Codex report in flight cannot write usage onto a reconnected account", async () => {
+    const { store } = gateway();
+    const plan = connectCodex(store);
+    const started = Promise.withResolvers<void>();
+    const report = Promise.withResolvers<Response>();
+    const pending = codexList(store, () => {
+      started.resolve();
+      return report.promise;
+    }, now);
+    await started.promise;
+    store.connect(tokens({ provider: "openai_codex", accountId: "acct-2" }), plan.name, now);
+    report.resolve(weekUsage(3));
+    expect((await pending)[0]).toMatchObject({ id: plan.id, safe_metadata: { sign_in: "chatgpt" }, usage: null });
+  });
+
+  test("a second listing gets the in-flight Codex report without another provider read", async () => {
+    const { store } = gateway();
+    const plan = connectCodex(store);
+    const started = Promise.withResolvers<void>();
+    const report = Promise.withResolvers<Response>();
+    let reads = 0;
+    const fetch = () => {
+      reads++;
+      started.resolve();
+      return report.promise;
+    };
+    const first = codexList(store, fetch, now);
+    await started.promise;
+    const second = codexList(store, fetch, new Date(now.getTime() + 1_000));
+    report.resolve(weekUsage(3));
+    const expected = { id: plan.id, usage: { utilization: 0.03, observed_at: now.toISOString() } };
+    expect((await first)[0]).toMatchObject(expected);
+    expect((await second)[0]).toMatchObject(expected);
+    expect(reads).toBe(1);
   });
 
   test("refresh_usage reads Token Pass from its remaining credit", async () => {

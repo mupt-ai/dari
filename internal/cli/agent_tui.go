@@ -169,6 +169,8 @@ var agentHintKeys = []string{"↑↓", "←", "→", "enter", "esc", "space", "c
 // three rows and ride high.)
 var agentSpinnerFrames = []string{"⠴", "⠦", "⠖", "⠲"}
 
+const agentSpinnerInterval = 100 * time.Millisecond
+
 // agentSpinner is the running spinner; agentSpinnerMu guards it, since an
 // interrupt can stop it from the signal goroutine.
 var (
@@ -191,7 +193,7 @@ func startAgentSpinner(draw func(frame string)) {
 			return
 		case <-time.After(150 * time.Millisecond):
 		}
-		ticker := time.NewTicker(100 * time.Millisecond)
+		ticker := time.NewTicker(agentSpinnerInterval)
 		defer ticker.Stop()
 		for i := 0; ; i++ {
 			draw(agentSpinnerFrames[i%len(agentSpinnerFrames)])
@@ -821,19 +823,19 @@ func runAgentRootChoiceTUI(stdin io.Reader, stderr io.Writer, prompt string, det
 	return runAgentChoicePage(stdin, stderr, prompt, nil, details, options, "esc close")
 }
 
-// runAgentChoicePageClosing is a setup step that esc leaves setup from,
-// labeled so.
-func runAgentChoicePageClosing(stdin io.Reader, stderr io.Writer, prompt string, details []string, options []agentChoiceOption) (int, error) {
-	return runAgentChoicePage(stdin, stderr, prompt, nil, details, options, "esc close")
-}
-
-// runAgentSummaryChoiceTUI is a nested page that opens with summary rows in a
-// box sized to the terminal.
-func runAgentSummaryChoiceTUI(stdin io.Reader, stderr io.Writer, summary, details []string, options []agentChoiceOption) (int, error) {
-	return runAgentChoicePage(stdin, stderr, "", summary, details, options, "esc back")
-}
-
 func runAgentChoicePage(stdin io.Reader, stderr io.Writer, prompt string, summary, details []string, options []agentChoiceOption, escHint string) (int, error) {
+	return runAgentChoicePageRefreshing(stdin, stderr, prompt, summary, details, options, escHint, agentChoiceRefresh{})
+}
+
+// agentChoiceRefresh changes a page's display, not its choices. render does
+// not mutate its inputs. An empty frame means the refresh has finished.
+type agentChoiceRefresh struct {
+	ready   <-chan struct{}
+	animate bool
+	render  func(summary []string, options []agentChoiceOption, frame string) ([]string, []agentChoiceOption)
+}
+
+func runAgentChoicePageRefreshing(stdin io.Reader, stderr io.Writer, prompt string, summary, details []string, options []agentChoiceOption, escHint string, refresh agentChoiceRefresh) (int, error) {
 	if len(options) == 0 {
 		return 0, errors.New("interactive selection has no options")
 	}
@@ -841,16 +843,57 @@ func runAgentChoicePage(stdin io.Reader, stderr io.Writer, prompt string, summar
 	if err != nil {
 		return 0, err
 	}
+	draw := func(cursor int, frame string) {
+		session.renderLayout(agentSubtitle, func(width int) []string {
+			rows, shown := summary, options
+			select {
+			case <-refresh.ready:
+				rows, shown = refresh.render(rows, shown, "")
+			default:
+				if refresh.animate {
+					index := time.Now().UnixMilli() / agentSpinnerInterval.Milliseconds() % int64(len(agentSpinnerFrames))
+					rows, shown = refresh.render(rows, shown, agentSpinnerFrames[index])
+				}
+			}
+			if frame != "" {
+				shown = slices.Clone(shown)
+				shown[cursor].busy = frame
+			}
+			return agentChoiceLines(prompt, rows, details, shown, cursor, escHint, width)
+		})
+	}
 	choice, err := func() (int, error) {
 		defer session.Close()
+		if refresh.ready != nil {
+			stop, done := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(done)
+				var ticks <-chan time.Time
+				if refresh.animate {
+					ticker := time.NewTicker(agentSpinnerInterval)
+					defer ticker.Stop()
+					ticks = ticker.C
+				}
+				for {
+					select {
+					case <-refresh.ready:
+						session.draw()
+						return
+					case <-ticks:
+						session.draw()
+					case <-stop:
+						return
+					}
+				}
+			}()
+			// Stop before handing the screen (and input) to the chosen action.
+			defer func() { close(stop); <-done }()
+		}
 		cursor := 0
 		wrap := escHint != "esc close"
 		buf := make([]byte, 256)
 		for {
-			at := cursor
-			session.renderLayout(agentSubtitle, func(width int) []string {
-				return agentChoiceLines(prompt, summary, details, options, at, escHint, width)
-			})
+			draw(cursor, "")
 			n, readErr := session.file.Read(buf)
 			for _, key := range parseAgentPickerKeys(buf[:n]) {
 				switch key {
@@ -892,11 +935,7 @@ func runAgentChoicePage(stdin io.Reader, stderr io.Writer, prompt string, summar
 	// the next page draws or the screen is given back.
 	if err == nil && agentScreen.held {
 		startAgentSpinner(func(frame string) {
-			session.renderLayout(agentSubtitle, func(width int) []string {
-				busy := slices.Clone(options)
-				busy[choice].busy = frame
-				return agentChoiceLines(prompt, summary, details, busy, choice, escHint, width)
-			})
+			draw(choice, frame)
 		})
 	}
 	return choice, err

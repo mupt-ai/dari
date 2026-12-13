@@ -8,11 +8,14 @@ import {
 // Codex calls run over a WebSocket that bypasses fetch, so a ChatGPT plan's
 // usage never reaches the gateway as response headers. The ChatGPT backend's
 // usage report (the endpoint behind the Codex CLI's /status) has the same
-// windows; read it after a served call, at most once a minute per subscription.
+// windows; read it after a served call or on request, at most once a minute
+// per subscription.
 const CODEX_USAGE_INTERVAL_MS = 60_000;
 const CODEX_USAGE_TIMEOUT_MS = 8_000;
 const DEFAULT_CODEX_BASE_URL = "https://chatgpt.com/backend-api";
 const ACCOUNT_CLAIM = "https://api.openai.com/auth";
+
+type UsageFetch = (url: string, init: RequestInit) => Promise<Response>;
 
 const readAt = new Map<string, number>();
 
@@ -20,21 +23,30 @@ const readAt = new Map<string, number>();
 // only a minute later.
 function readDue(credentialId: string, now: number): boolean {
   const last = readAt.get(credentialId);
-  if (last !== undefined && now - last < CODEX_USAGE_INTERVAL_MS) return false;
+  return last === undefined || now - last >= CODEX_USAGE_INTERVAL_MS;
+}
+
+function takeReadSlot(credentialId: string, now: number): boolean {
+  if (!readDue(credentialId, now)) return false;
   readAt.set(credentialId, now);
   return true;
 }
 
 export async function readCodexUsage(args: {
   credentialId: string;
-  accessToken: string;
+  // Only resolve a stored plan's token when a report is due.
+  accessToken: string | (() => Promise<string | null>);
   baseUrl?: string;
   now?: number;
-  fetch?: typeof fetch;
+  fetch?: UsageFetch;
 }): Promise<SubscriptionUsage | null> {
+  if (typeof args.accessToken !== "string" && !readDue(args.credentialId, args.now ?? Date.now())) return null;
+  const accessToken = typeof args.accessToken === "string" ? args.accessToken : await args.accessToken();
+  // A token that vanished or failed to refresh didn't make a report request.
+  // Recheck after token resolution in case a call claimed the slot meanwhile.
   const now = args.now ?? Date.now();
-  if (!readDue(args.credentialId, now)) return null;
-  return codexUsageFromReport(await fetchCodexUsageReport(args), new Date(now));
+  if (accessToken === null || !takeReadSlot(args.credentialId, now)) return null;
+  return codexUsageFromReport(await fetchCodexUsageReport({ ...args, accessToken }), new Date(now));
 }
 
 /** What a ChatGPT plan's usage report says after a call on it failed. */
@@ -56,10 +68,10 @@ export async function readCodexPlanAfterFailure(args: {
   accessToken: string;
   baseUrl?: string;
   now?: number;
-  fetch?: typeof fetch;
+  fetch?: UsageFetch;
 }): Promise<CodexPlanReading | null> {
   const now = args.now ?? Date.now();
-  if (!readDue(args.credentialId, now)) return null;
+  if (!takeReadSlot(args.credentialId, now)) return null;
   let report: unknown;
   try {
     report = await fetchCodexUsageReport(args);
@@ -93,7 +105,7 @@ export async function readCodexModelLimitReset(args: {
   accessToken: string;
   baseUrl?: string;
   now?: Date;
-  fetch?: typeof fetch;
+  fetch?: UsageFetch;
 }): Promise<Date | null> {
   return codexModelLimitResetFromReport(await fetchCodexUsageReport(args), args.now ?? new Date());
 }
@@ -138,7 +150,7 @@ function limitWindows(limit: unknown): Array<{ used: number; resetAt: Date | nul
 export async function fetchCodexUsageReport(args: {
   accessToken: string;
   baseUrl?: string;
-  fetch?: typeof fetch;
+  fetch?: UsageFetch;
 }): Promise<unknown> {
   const accountId = codexAccountId(args.accessToken);
   const response = await (args.fetch ?? globalThis.fetch)(

@@ -85,7 +85,13 @@ func multipleSubscriptionsHandler(t *testing.T, seen map[string]map[string]any) 
 
 func TestSubscriptionListShowsConnectionOrderWithActiveAndHeld(t *testing.T) {
 	useTestAPIKey(t)
-	srv := multipleSubscriptionsServer(t, map[string]map[string]any{})
+	handler := multipleSubscriptionsHandler(t, map[string]map[string]any{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("refresh_usage") != "true" {
+			t.Error("the subscription list must request refreshed usage")
+		}
+		handler.ServeHTTP(w, r)
+	}))
 	defer srv.Close()
 	servePlansFrom(t, srv.URL)
 

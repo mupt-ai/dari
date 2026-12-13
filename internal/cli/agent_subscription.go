@@ -243,7 +243,7 @@ func subscriptionMeters(subscription subscriptionCredential) []usageMeter {
 }
 
 // subscriptionDetailLines are a subscription's meters, their use starting
-// in the name column, then its renewal.
+// in the name column, then their age and the plan's renewal.
 func subscriptionDetailLines(subscription subscriptionCredential, columns subscriptionColumns) []string {
 	labelWidth := columns.name - 2 - usageMeterWidth - 2
 	lines := []string{}
@@ -257,11 +257,22 @@ func subscriptionDetailLines(subscription subscriptionCredential, columns subscr
 		}
 		lines = append(lines, "  "+ansiGray+padRight(m.label, labelWidth)+"  "+bar+"  "+used+"  resets "+usageResetTime(m.resets)+ansiReset)
 	}
+	if age := subscriptionUsageAge(subscription); age != "" && len(lines) > 0 {
+		lines = append(lines, "  "+ansiGray+age+ansiReset)
+	}
 	if renews, err := time.Parse(time.RFC3339, subscription.SafeMetadata["renews_at"]); err == nil && renews.After(time.Now()) {
 		// The plan's billing renewal, apart from its usage windows' resets.
 		lines = append(lines, "  "+ansiGray+"Plan renews "+renews.Local().Format("Jan 2")+ansiReset)
 	}
 	return lines
+}
+
+// A stale Codex reading is hidden while it is being refreshed, not presented
+// as current usage. Model holds and renewal information remain visible.
+func subscriptionRefreshingLines(subscription subscriptionCredential, columns subscriptionColumns, frame string) []string {
+	subscription.Usage = nil
+	lines := []string{"  " + ansiCoral + frame + ansiReset + " " + ansiGray + "Refreshing usage…" + ansiReset}
+	return append(lines, subscriptionDetailLines(subscription, columns)...)
 }
 
 const usageMeterWidth = 10

@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"slices"
+	"time"
 
 	"github.com/mupt-ai/dari/internal/api"
 	"github.com/mupt-ai/dari/internal/gateway"
@@ -100,7 +102,7 @@ func computerSubscriptions(ctx context.Context, stderr io.Writer) ([]subscriptio
 	if err != nil {
 		return nil, nil, err
 	}
-	plans, err := listSubscriptions(ctx, client)
+	plans, err := listSubscriptions(ctx, client, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -108,20 +110,113 @@ func computerSubscriptions(ctx context.Context, stderr io.Writer) ([]subscriptio
 }
 
 // listSubscriptions is the user's plans on a gateway, in connection order per
-// provider. Usage that is read only on request is read again when stale.
-func listSubscriptions(ctx context.Context, client *api.Client) ([]subscriptionCredential, error) {
+// provider. With refreshUsage, the gateway rereads stale usage before replying.
+func listSubscriptions(ctx context.Context, client *api.Client, refreshUsage bool) ([]subscriptionCredential, error) {
 	var listed struct {
 		Credentials []subscriptionCredential `json:"credentials"`
 	}
-	if err := client.Do(ctx, http.MethodGet, "/v1/organizations/current/credentials?refresh_usage=true", nil, &listed); err != nil {
+	path := "/v1/organizations/current/credentials"
+	if refreshUsage {
+		path += "?refresh_usage=true"
+	}
+	if err := client.Do(ctx, http.MethodGet, path, nil, &listed); err != nil {
 		return nil, api.HumanError(err)
 	}
 	return personalSubscriptions(listed.Credentials), nil
 }
 
+// The gateway also checks this interval and throttles failed/concurrent reads.
+const usageRefreshInterval = time.Minute
+
+func needsUsageRefresh(subscription subscriptionCredential) bool {
+	switch subscription.OAuthProvider {
+	case codexSubscription.id:
+		if !subscription.codexSignIn() {
+			return false
+		}
+	case claudeSubscription.id, opencodeGoSubscription.id, vercelTokenPassSubscription.id:
+	default:
+		return false
+	}
+	return time.Since(subscription.usageObservedAt()) >= usageRefreshInterval
+}
+
+func (subscription subscriptionCredential) usageObservedAt() time.Time {
+	if subscription.Usage == nil || subscription.Usage.ObservedAt == nil {
+		return time.Time{}
+	}
+	at, _ := time.Parse(time.RFC3339Nano, *subscription.Usage.ObservedAt)
+	return at
+}
+
+type subscriptionUsageFetch struct {
+	done      chan struct{}
+	cancel    context.CancelFunc
+	startedAt time.Time
+	plans     []subscriptionCredential
+}
+
+func fetchSubscriptionUsage(ctx context.Context, client *api.Client) *subscriptionUsageFetch {
+	ctx, cancel := context.WithCancel(ctx)
+	fetch := &subscriptionUsageFetch{done: make(chan struct{}), cancel: cancel, startedAt: time.Now()}
+	go func() {
+		defer close(fetch.done)
+		defer cancel()
+		fetch.plans, _ = listSubscriptions(ctx, client, true)
+	}()
+	return fetch
+}
+
+func (fetch *subscriptionUsageFetch) stop() {
+	if fetch != nil {
+		fetch.cancel()
+	}
+}
+
+func (fetch *subscriptionUsageFetch) showsLoading(plan subscriptionCredential) bool {
+	return fetch != nil && plan.codexSignIn() && fetch.startedAt.Sub(plan.usageObservedAt()) >= usageRefreshInterval
+}
+
+func (fetch *subscriptionUsageFetch) choiceRefresh(plans []subscriptionCredential, animate bool, render func([]string, []agentChoiceOption, []subscriptionCredential, string) ([]string, []agentChoiceOption)) agentChoiceRefresh {
+	if fetch == nil {
+		return agentChoiceRefresh{}
+	}
+	return agentChoiceRefresh{ready: fetch.done, animate: animate, render: func(summary []string, options []agentChoiceOption, frame string) ([]string, []agentChoiceOption) {
+		if frame == "" {
+			return render(summary, options, withRefreshedUsage(plans, fetch.plans), "")
+		}
+		return render(summary, options, plans, frame)
+	}}
+}
+
+// Only overlay newer usage from the same credential, never the listing, its
+// order, or its settings. An error or missing report leaves the cache intact.
+func withRefreshedUsage(plans, refreshed []subscriptionCredential) []subscriptionCredential {
+	byID := make(map[string]subscriptionCredential, len(refreshed))
+	for _, plan := range refreshed {
+		if plan.ID != "" {
+			byID[plan.ID] = plan
+		}
+	}
+	updated := slices.Clone(plans)
+	for i, plan := range updated {
+		fresh := byID[plan.ID]
+		if fresh.usageObservedAt().After(plan.usageObservedAt()) &&
+			fresh.SafeMetadata["sign_in"] == plan.SafeMetadata["sign_in"] &&
+			fresh.SafeMetadata["account_id"] == plan.SafeMetadata["account_id"] &&
+			fresh.SafeMetadata["account_email"] == plan.SafeMetadata["account_email"] {
+			updated[i].Usage = fresh.Usage
+		}
+	}
+	return updated
+}
+
 // hasBankedResets reports whether the plan banks limit resets: a Claude Code
 // plan, or a ChatGPT plan signed in with Codex's sign-in.
 func hasBankedResets(subscription subscriptionCredential) bool {
-	provider := subscriptionProviderFor(subscription.OAuthProvider)
-	return provider == claudeSubscription || (provider == codexSubscription && subscription.SafeMetadata["sign_in"] == "codex")
+	return subscription.OAuthProvider == claudeSubscription.id || subscription.codexSignIn()
+}
+
+func (subscription subscriptionCredential) codexSignIn() bool {
+	return subscription.OAuthProvider == codexSubscription.id && subscription.SafeMetadata["sign_in"] == "codex"
 }

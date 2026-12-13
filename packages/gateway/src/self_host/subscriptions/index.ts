@@ -12,9 +12,8 @@
  *   database file like a secret either way.
  * - `access.ts`: `freshAccessToken` refreshes a token expiring within five
  *   minutes before handing it out, one refresh per credential at a time.
- * - `usage.ts`: `refreshStaleUsage` reads OpenCode Go and Vercel Token Pass
- *   plan usage from their usage endpoints, which their responses never report,
- *   when the accounts view asks.
+ * - `usage.ts`: `refreshStaleUsage` reads stale plan usage, including Codex
+ *   sign-ins when the accounts view or subscription list asks.
  * - `http.ts`: `handleSubscriptionRequest` serves the credential endpoints the
  *   Dari CLI uses to connect, list, rename, release, and disconnect
  *   subscriptions. The caller authenticates the request first.

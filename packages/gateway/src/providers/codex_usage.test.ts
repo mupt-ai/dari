@@ -5,6 +5,20 @@ import { codexModelLimitResetFromReport, codexUsageFromReport, readCodexPlanAfte
 const NOW = new Date("2026-11-10T12:00:00Z");
 const NOW_SECONDS = NOW.getTime() / 1000;
 
+test("a skipped or failed token read doesn't consume the Codex report slot", async () => {
+  let reports = 0;
+  const args = {
+    credentialId: "cred_codex_token_slot",
+    now: NOW.getTime(),
+    fetch: async () => { reports++; return Response.json({}); },
+  };
+  expect(await readCodexUsage({ ...args, accessToken: async () => null })).toBeNull();
+  await expect(readCodexUsage({ ...args, accessToken: async () => { throw new Error("token unavailable"); } })).rejects.toThrow("token unavailable");
+  expect(reports).toBe(0);
+  await readCodexUsage({ ...args, accessToken: "token" });
+  expect(reports).toBe(1);
+});
+
 test("reads every Codex window with a future reset, binding on the most used", () => {
   expect(codexUsageFromReport({
     rate_limit: {

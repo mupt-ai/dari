@@ -222,7 +222,7 @@ public enum DariCLI {
     }
 
     /// The bundled binary, else one installed on this Mac (for `swift run`).
-    static var executable: URL? {
+    public static var executable: URL? {
         if let bundled = Bundle.main.url(forResource: "dari", withExtension: nil) {
             return bundled
         }

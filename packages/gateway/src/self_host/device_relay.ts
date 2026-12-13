@@ -14,6 +14,7 @@
 import { Buffer } from "node:buffer";
 
 import { ATTEMPT_HEADER, DEVICE_PLAN_HEADER, DeviceAttempts } from "../link/device_attempt.js";
+import { readLocalModels } from "./local_models.js";
 import { isDevicePlanKind } from "../models/subscriptions.js";
 import { openBrowser, withLoopbackSignIn } from "./device_sign_in.js";
 import { currentUsage, type SubscriptionCredential, type SubscriptionStore } from "./subscriptions/index.js";
@@ -52,6 +53,7 @@ export type DeviceRelayOptions = {
   userEmail?: string;
   gateway: { id: string | null; name: string; version: string };
   subscriptions: SubscriptionStore;
+  localModels?: string;
   // The gateway's handler for routed calls, called in process.
   serve: (request: Request, plan: string, model: string) => Promise<Response>;
   // The subscription API (`handleSubscriptionRequest`), called in process.
@@ -174,9 +176,16 @@ export class DeviceRelay {
   // The plans on this computer Link may serve: the owner's own. API keys are
   // hosted Dari's.
   private plans(): DevicePlan[] {
-    return this.options.subscriptions.list()
+    const plans = this.options.subscriptions.list()
       .filter((credential) => credential.owner === null && isDevicePlanKind(credential.provider))
       .map(devicePlan);
+    for (const { id } of readLocalModels(this.options.localModels, true).models) {
+      plans.push({
+        id, provider: "local", name: id, label: "Dari Inference", account_email: null, account_id: null,
+        unavailable_until: null, needs_reconnect: false, usage: [], usage_observed_at: null, last_used_at: null,
+      });
+    }
+    return plans;
   }
 
   /** Tell the relay the plans here, when they differ from what it was last told. */

@@ -242,6 +242,7 @@ export async function startSelfHostedGateway(
   });
   const deviceRelay = new DeviceRelay({
     relay: deviceRelayFromEnv(env, hosted),
+    ...(env.DARI_GATEWAY_LOCAL_MODELS?.trim() ? { localModels: env.DARI_GATEWAY_LOCAL_MODELS.trim() } : {}),
     ...(env.DARI_LINK_USER_EMAIL?.trim() ? { userEmail: env.DARI_LINK_USER_EMAIL.trim() } : {}),
     gateway: {
       id: hosted?.gatewayId ?? (env.DARI_GATEWAY_ID?.trim() || null),

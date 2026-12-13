@@ -77,4 +77,14 @@ test("a connected gateway serves a local model from its engine, not hosted Dari"
     context_window: 32768,
   });
   expect(resolved.provider_keys.local).toBe("no-key");
+
+  const device = { ...deps, devicePlan: { plan: "local/qwen", model: "local/qwen" } };
+  const request = { routerId: "default", apiKey: "attempt" };
+  await expect(resolveSelfHostedRouter(device, request)).rejects.toThrow("not shared");
+  device.localModels = dir({ "shared.json": entry({ share: true }) });
+  const shared = await resolveSelfHostedRouter(device, request);
+  expect(shared.enabled_models).toEqual(["local/qwen"]);
+  expect(shared.model_configs!["local/qwen"]!.base_url).toBe("http://127.0.0.1:8123/v1");
+  device.devicePlan.model = "local/other";
+  await expect(resolveSelfHostedRouter(device, request)).rejects.toThrow("not shared");
 });

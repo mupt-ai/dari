@@ -20,7 +20,7 @@ export type LocalModels = {
 
 const NONE: LocalModels = { models: [], providers: {} };
 
-export function readLocalModels(dir: string | undefined): LocalModels {
+export function readLocalModels(dir: string | undefined, sharedOnly = false): LocalModels {
   if (dir === undefined) return NONE;
   let files: string[];
   try {
@@ -30,7 +30,7 @@ export function readLocalModels(dir: string | undefined): LocalModels {
   }
   const local: LocalModels = { models: [], providers: {} };
   for (const file of files) {
-    const entry = parseEntry(join(dir, file));
+    const entry = parseEntry(join(dir, file), sharedOnly);
     if (entry === null || local.models.some((model) => model.id === entry.model.id)) continue;
     // Models share their provider's one endpoint, so an engine at another
     // address is not offered: a model is never served by another's engine.
@@ -42,13 +42,14 @@ export function readLocalModels(dir: string | undefined): LocalModels {
   return local;
 }
 
-function parseEntry(path: string): { model: RouterModelConfig; endpoint: ProviderEndpointConfig } | null {
+function parseEntry(path: string, sharedOnly: boolean): { model: RouterModelConfig; endpoint: ProviderEndpointConfig } | null {
   let raw: Record<string, unknown>;
   try {
     raw = JSON.parse(readFileSync(path, "utf8"));
   } catch {
     return null;
   }
+  if (sharedOnly && raw?.share !== true) return null;
   const { pid, id, baseUrl, contextWindow, maxOutputTokens, input, thinking } = raw;
   if (typeof pid !== "number" || !alive(pid)) return null;
   if (typeof id !== "string" || providerForModel(id) !== LOCAL_PROVIDER || typeof baseUrl !== "string" || !URL.canParse(baseUrl)) return null;

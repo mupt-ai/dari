@@ -343,11 +343,11 @@ func localLimits(model string, window int) (int, []string) {
 
 // offer lists the session's model in this computer's gateway, beside its
 // router's own, until the session ends.
-func (s *localSession) offer(model string) error {
+func (s *localSession) offer(model string, share bool) error {
 	output, input := localLimits(model, s.window)
 	remove, err := gateway.RegisterLocalModel(gateway.LocalModel{
 		ID: "local/" + model, BaseURL: s.base + "/v1", ContextWindow: s.window, MaxOutputTokens: output,
-		Input: input, Thinking: localThinkingLevels,
+		Input: input, Thinking: localThinkingLevels, Share: share,
 	})
 	if err != nil {
 		return err
@@ -370,7 +370,7 @@ func runLocalHarness(ctx context.Context, path string, l agentLaunch, in io.Read
 		return 1
 	}
 	defer s.close()
-	if err := s.offer(l.localModel); err != nil {
+	if err := s.offer(l.localModel, false); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}

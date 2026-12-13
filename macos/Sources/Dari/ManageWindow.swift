@@ -16,6 +16,27 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
     var onSignOut: (() -> Void)?
 
     private var status: LinkStatus?
+    private struct LocalModel: Decodable {
+        let name: String
+        let limit: Int
+        let installed: Bool
+        var title: String {
+            switch name {
+            case "inkling-2-mini": "Inkling 2 Mini"
+            case "qwen4-35b-a3b": "Qwen4 35B A3B"
+            default: name
+            }
+        }
+    }
+    private var localModels: [LocalModel] = []
+    private var contexts: [String: Int] = [:]
+    private var localProcess: Process?
+    private var activeModel: String?
+    private var ready = false
+    private var stopping = false
+    private var modelListError: String?
+    private var localError: String?
+    private var lastMessage: String?
     private var shown = false
     private let listPane = NSStackView()
     private let pickPane = NSStackView()
@@ -144,6 +165,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
 
     /// Shows the window in front, with the plans on this Mac.
     func present() {
+        loadModels()
         NSApp.activate(ignoringOtherApps: true)
         if window?.isVisible != true, let window, let screen = NSScreen.main ?? window.screen {
             fit()
@@ -175,7 +197,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
 
     private func rebuildList() {
         for view in listPane.arrangedSubviews { view.removeFromSuperview() }
-        let plans = status?.plans ?? []
+        let plans = status?.plans.filter { $0.provider != "local" } ?? []
         let now = Date()
 
         add(Text.heading("Your Plans"), above: 0)
@@ -184,6 +206,16 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         }
         let addPlan = QuietLink("Add A Plan", symbol: "plus") { [weak self] in self?.showPicker() }
         add(addPlan, above: plans.isEmpty ? 6 : 10, fill: false)
+
+        let modelError = localError ?? modelListError
+        if !localModels.isEmpty || modelError != nil {
+            add(Text.heading("Local Models"), above: 26)
+            if !localModels.isEmpty {
+                add(LinkList(rows: localModels.map(modelRow)), above: 14)
+            }
+            let note = modelError ?? "Enable one model at a time for approved apps. Requests go through Dari’s relay."
+            add(Text.wrapping(note, size: 12, color: modelError == nil ? Theme.faint : Theme.warning), above: 10)
+        }
 
         add(Text.label("This Mac", size: 12, weight: .regular, color: Theme.faint), above: 24)
         add(LinkList(rows: [macRow(plans: plans.count, now: now)]), above: 8)
@@ -291,6 +323,142 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         if let last = pane.arrangedSubviews.last { pane.setCustomSpacing(above, after: last) }
         pane.addArrangedSubview(view)
         if fill { view.widthAnchor.constraint(equalTo: pane.widthAnchor).isActive = true }
+    }
+
+    // MARK: Local Models
+
+    private func loadModels() {
+        Task {
+            do {
+                let data = try await DariCLI.run(["local", "options"])
+                localModels = try JSONDecoder().decode([LocalModel].self, from: data)
+                modelListError = nil
+            } catch {
+                modelListError = error.localizedDescription
+            }
+            rebuildList()
+        }
+    }
+
+    private func modelRow(_ model: LocalModel) -> NSView {
+        let active = activeModel == model.name
+        let detail = active ? (stopping ? "Stopping…" : ready ? "Running on this Mac" : "Preparing model…")
+            : model.installed ? "On this Mac" : "Not downloaded"
+        var actions: [NSView] = []
+        if !active {
+            let context = NSPopUpButton()
+            context.isBordered = false
+            context.font = .systemFont(ofSize: 12)
+            context.setAccessibilityLabel("Context window for \(model.title)")
+            context.toolTip = "Combined input and output token budget"
+            context.addItem(withTitle: "Auto Context")
+            for size in [4096, 8192, 16384, 32768, 65536, 131072] where size <= model.limit {
+                context.addItem(withTitle: "\(size / 1024)K Context")
+                context.lastItem?.tag = size
+            }
+            context.identifier = NSUserInterfaceItemIdentifier(model.name)
+            context.selectItem(withTag: contexts[model.name] ?? 0)
+            context.target = self
+            context.action = #selector(setContext(_:))
+            actions.append(context)
+        }
+        if active || model.installed && status?.needsSignIn == false {
+            let toggle = NSSwitch()
+            toggle.controlSize = .small
+            toggle.identifier = NSUserInterfaceItemIdentifier(model.name)
+            toggle.setAccessibilityLabel("Enable \(model.title) for Dari Link")
+            toggle.state = active && !stopping ? .on : .off
+            toggle.isEnabled = !stopping && (active || activeModel == nil)
+            toggle.toolTip = toggle.isEnabled ? "Run \(model.title) for approved apps" : "Turn off the current model first"
+            toggle.target = self
+            toggle.action = #selector(toggleModel(_:))
+            actions.append(toggle)
+        } else if activeModel == nil {
+            let signedIn = status?.needsSignIn == false
+            actions.append(QuietLink(signedIn ? "Download & Enable" : "Sign In", symbol: signedIn ? "arrow.down.circle" : nil) { [weak self] in
+                guard signedIn else { self?.onSignIn?(); return }
+                self?.enableModel(model.name)
+            })
+        }
+        return linkRow(icon: rowIcon(logo: nil, symbol: "cpu", label: nil), title: model.title,
+                       detail: detail, trailing: actions)
+    }
+
+    @objc private func toggleModel(_ sender: NSSwitch) {
+        guard let name = sender.identifier?.rawValue else { return }
+        if sender.state == .on { enableModel(name) }
+        else if name == activeModel { stopSharing() }
+    }
+
+    private func enableModel(_ name: String) {
+        guard localProcess == nil, status?.needsSignIn == false else { rebuildList(); return }
+        do { try share(name, window: contexts[name] ?? 0) }
+        catch { localError = error.localizedDescription; rebuildList() }
+    }
+
+    @objc private func setContext(_ sender: NSPopUpButton) {
+        guard let name = sender.identifier?.rawValue else { return }
+        contexts[name] = sender.selectedTag()
+    }
+
+    private func share(_ name: String, window: Int) throws {
+        let child = Process()
+        child.executableURL = DariCLI.executable
+        child.environment = ProcessInfo.processInfo.environment.merging(["PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"]) { _, path in path }
+        child.arguments = ["local", "share", name, "--pull", "--context-window", String(window)]
+        child.standardInput = Pipe()
+        let output = Pipe()
+        child.standardOutput = output
+        let errors = Pipe()
+        child.standardError = errors
+        try child.run()
+        activeModel = name
+        localError = nil
+        localProcess = child
+        rebuildList()
+        DispatchQueue.global().async {
+            let signal = Data("ready\n".utf8)
+            guard output.fileHandleForReading.readData(ofLength: signal.count) == signal else { return }
+            DispatchQueue.main.async {
+                guard self.localProcess === child, !self.stopping else { return }
+                self.ready = true
+                self.loadModels()
+                self.rebuildList()
+            }
+        }
+        DispatchQueue.global().async {
+            let process = child
+            let handle = errors.fileHandleForReading
+            while true {
+                let data = handle.availableData
+                if data.isEmpty { break }
+                let message = String(decoding: data.suffix(160), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                DispatchQueue.main.async {
+                    guard self.localProcess === child, !self.stopping, !self.ready else { return }
+                    self.lastMessage = message
+                }
+            }
+            process.waitUntilExit()
+            DispatchQueue.main.async {
+                guard self.localProcess === process else { return }
+                if process.terminationStatus != 0 && !self.stopping {
+                    self.localError = self.lastMessage ?? "Could not share this model."
+                }
+                self.lastMessage = nil
+                self.ready = false
+                self.stopping = false
+                self.activeModel = nil
+                self.localProcess = nil
+                self.rebuildList()
+            }
+        }
+    }
+
+    private func stopSharing() {
+        guard !stopping else { return }
+        (localProcess?.standardInput as? Pipe)?.fileHandleForWriting.closeFile()
+        stopping = true
+        rebuildList()
     }
 
     // MARK: Add A Plan

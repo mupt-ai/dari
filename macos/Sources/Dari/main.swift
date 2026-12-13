@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var busy = false
     private var timer: Timer?
 
+
     func applicationWillFinishLaunching(_: Notification) {
         NSAppleEventManager.shared().setEventHandler(
             self, andSelector: #selector(handleURL(_:reply:)),
@@ -222,10 +223,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // The local half: the plans on this Mac.
         menu.addItem(.separator())
         menu.addItem(sectionHeader("Plans On This Mac"))
-        if status.plans.isEmpty {
+        let plans = status.plans.filter { $0.provider != "local" }
+        if plans.isEmpty {
             menu.addItem(info("No Plans Yet"))
         }
-        for plan in status.plans {
+        for plan in plans {
             // As the Dari window lists it: the plan's mark, then which account.
             let logo = PlanLogo.image(plan.provider, size: 16)
             let row = info(logo == nil ? plan.title : plan.detail ?? plan.providerName)

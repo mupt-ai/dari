@@ -328,6 +328,7 @@ export async function createLinkToken(
       ...(args.plans?.length ? { plans: args.plans } : {}),
       ...(args.keyProviders?.length ? { key_providers: args.keyProviders } : {}),
       ...(args.purposes ? { purposes: args.purposes } : {}),
+      ...(args.inference !== undefined ? { inference: args.inference } : {}),
       ...(args.allowPooling ? { allow_pooling: true } : {}),
       ...(args.grantId ? { grant_id: args.grantId } : {}),
       ...(args.keep !== undefined ? { keep: args.keep } : {}),
@@ -347,6 +348,8 @@ export type AuthorizeOptions = {
   // the user's own computer; a self-hosted gateway offers the plans its
   // operator lists in `link.plans`.
   plans?: string[] | "supported";
+  /** Defaults to cloud. Local models require explicit opt-in and user approval. */
+  inference?: "cloud" | "local" | "both";
   // The providers and gateways whose API keys the app can use, such as
   // ["anthropic", "openrouter"]; omit to offer every one.
   keyProviders?: string[];
@@ -384,6 +387,7 @@ function authorizationUrl(args: AuthorizeOptions & { codeChallenge: string; stat
     ...(args.responseMode === "web_message" ? { response_mode: "web_message" } : {}),
     ...(args.plans?.length ? { plans: [args.plans].flat().join(" ") } : {}),
     ...(args.keyProviders?.length ? { key_providers: args.keyProviders.join(" ") } : {}),
+    ...(args.inference !== undefined ? { inference: args.inference } : {}),
     ...(args.allowPooling ? { allow_pooling: "true" } : {}),
     ...(args.grantId ? { grant_id: args.grantId } : {}),
     ...Object.fromEntries(

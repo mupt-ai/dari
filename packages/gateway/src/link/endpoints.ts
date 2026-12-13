@@ -1089,6 +1089,7 @@ async function childToken(
       if (plan.keptBy !== "app" || plan.appClientId !== client.clientId) continue;
       const covers = plan.apiKeyProvider !== undefined
         ? models.some(({ model }) => providerForModel(model) === plan.apiKeyProvider || model.startsWith(`${plan.apiKeyProvider}/`))
+        : plan.provider === "local" ? models.some(({ model }) => model === plan.name)
         : models.some(({ model }) => modelSubscriptions(model).includes(plan.provider as SubscriptionKind));
       if (!covers) continue;
       const entry = incomingCredentials[plan.id];
@@ -1311,7 +1312,8 @@ async function grantBody(
       // A key's provider's models; a plan's are the ones it has an offering
       // of, whoever makes them (every Vercel Token Pass model is another maker's).
       models: (router?.link_models ?? router?.enabled_models ?? [])
-        .filter((model) => keyFor === undefined ? modelSubscriptions(model).includes(kind) : providerForModel(model) === keyFor)
+        .filter((model) => subscription.provider === "local" ? model === subscription.name
+          : keyFor === undefined ? modelSubscriptions(model).includes(kind) : providerForModel(model) === keyFor)
         .map((model) => namedModel(model, client, router)),
     };
   });
@@ -1373,7 +1375,7 @@ function planState(
 ): LinkState {
   if (spend?.reached) return unavailable("grant_budget_exhausted", spend.resetsAt);
   const kind: LinkKind = subscription.apiKeyProvider === undefined ? (subscription.provider as SubscriptionKind) : API_KEY;
-  if (keeps !== undefined && !(keeps[kind] ?? []).includes(subscription.keptBy)) return unavailable("plan_moved", null);
+  if (subscription.provider !== "local" && keeps !== undefined && !(keeps[kind] ?? []).includes(subscription.keptBy)) return unavailable("plan_moved", null);
   if (subscription.device !== undefined && !subscription.device.online) return unavailable("link_device_offline", null);
   // Dari's copy of the sign-in was revoked at the provider.
   if (subscription.needsReconnect) return unavailable("credentials_missing", null);
@@ -1562,6 +1564,7 @@ async function createLinkToken(link: LinkPlatform, request: Request): Promise<Re
     redirect_uri: typeof body.redirect_uri === "string" ? body.redirect_uri : app.redirectUris[0] ?? "",
     ...(list("plans") ? { plans: list("plans") } : {}),
     ...(list("key_providers") ? { key_providers: list("key_providers") } : {}),
+    ...(body.inference !== undefined ? { inference: typeof body.inference === "string" ? body.inference : "" } : {}),
     ...(body.allow_pooling === true ? { allow_pooling: "true" } : {}),
     ...(typeof body.grant_id === "string" ? { grant_id: body.grant_id } : {}),
     ...(typeof purpose === "string" ? { purpose_any_app: purpose } : {}),
@@ -1579,7 +1582,7 @@ async function createLinkToken(link: LinkPlatform, request: Request): Promise<Re
     code_challenge_method: "S256",
   }));
   if ("description" in checked) return oauthError("invalid_request", checked.description);
-  if (connectKinds(link.approval, checked).length === 0 && keyProviders(link.approval, checked).length === 0) {
+  if (!offersLocal(link.approval, checked) && connectKinds(link.approval, checked).length === 0 && keyProviders(link.approval, checked).length === 0) {
     return oauthError(
       "keep_unavailable",
       "None of the requested plans or API keys are available under the requested keep modes.",
@@ -1626,6 +1629,7 @@ type AuthorizeRequest = {
   purpose: string | undefined;
   // Whether the user may share several accounts of one provider, which Dari
   // then pools; by default one per provider.
+  inference: "cloud" | "local" | "both";
   allowPooling: boolean;
   // Update mode: the user's grant for this app whose plans to change in place.
   grantId: string | null;
@@ -1747,6 +1751,17 @@ async function authorizeRequest(link: LinkPlatform, params: URLSearchParams): Pr
     return badRequest("key_providers lists the providers whose API keys the app can use, such as anthropic openrouter.");
   }
   const purpose = params.get("purpose_any_app")?.trim().slice(0, MAX_PURPOSE_CHARS) || undefined;
+  const inference = params.get("inference") ?? "cloud";
+  // On subsequent form submissions, use the signed request to check the mode.
+  if (state?.startsWith(LINK_TOKEN_PREFIX) && codeChallenge === linkTokenChallenge(link, clientId)) {
+    const signed = readLinkToken(link, state);
+    if (!signed || signed.client_id !== clientId || (signed.inference ?? "cloud") !== inference) {
+      return badRequest("The inference option does not match this Link request.");
+    }
+  }
+  if (inference !== "cloud" && inference !== "local" && inference !== "both") {
+    return badRequest("inference must be cloud, local, or both.");
+  }
   const allowPooling = params.get("allow_pooling");
   if (allowPooling !== null && allowPooling !== "true" && allowPooling !== "false") {
     return badRequest("allow_pooling is true or false.");
@@ -1769,6 +1784,7 @@ async function authorizeRequest(link: LinkPlatform, params: URLSearchParams): Pr
     plans: plans.length === 0 ? null : plans as OfferKind[],
     keyProviders: keyProviders.length === 0 ? null : keyProviders,
     purpose,
+    inference,
     allowPooling: allowPooling === "true",
     grantId,
     keep,
@@ -1825,7 +1841,7 @@ function movedPlans(
 ): LinkSubscription[] {
   if (current === null) return [];
   return subscriptions.filter((plan) => {
-    if (!current.credentialIds.includes(plan.id)) return false;
+    if (plan.provider === "local" || !current.credentialIds.includes(plan.id)) return false;
     const kind: LinkKind = plan.apiKeyProvider === undefined ? (plan.provider as SubscriptionKind) : API_KEY;
     return !(approval.keeps[kind] ?? []).includes(plan.keptBy);
   });
@@ -2628,6 +2644,7 @@ function effectiveModes(approval: LinkApprovalPage, authorize: AuthorizeRequest,
 // The kinds of plan the user can connect for this app: those it asked for that
 // have at least one effective keep mode.
 function connectKinds(approval: LinkApprovalPage, authorize: AuthorizeRequest): SubscriptionKind[] {
+  if (authorize.inference === "local") return [];
   return connectableKinds(approval).filter((kind) =>
     (authorize.plans === null || authorize.plans.includes(kind)) && effectiveModes(approval, authorize, kind).length > 0);
 }
@@ -2635,19 +2652,27 @@ function connectKinds(approval: LinkApprovalPage, authorize: AuthorizeRequest): 
 // Whose API key the user can add for this app: none when it asked only for
 // plans, when api_key has no effective keep mode, or only the named providers.
 function keyProviders(approval: LinkApprovalPage, authorize: AuthorizeRequest): readonly LinkKeyProvider[] {
-  if (authorize.plans !== null && !authorize.plans.includes(API_KEY)) return [];
+  if (authorize.inference === "local" || (authorize.plans !== null && !authorize.plans.includes(API_KEY))) return [];
   if (effectiveModes(approval, authorize, API_KEY).length === 0) return [];
   return approval.keyProviders.filter((provider) => authorize.keyProviders === null || authorize.keyProviders.includes(provider.id));
 }
 
-// The user's plans and API keys the app asked for, whose keptBy is an effective
-// mode for their kind; an `app`-kept plan is listed only to its own app.
+// Local inference is opt-in and only available with device support.
+function offersLocal(approval: LinkApprovalPage, authorize: AuthorizeRequest): boolean {
+  return authorize.inference !== "cloud" && connectableKinds(approval)
+    .some((kind) => effectiveModes(approval, authorize, kind).includes("device"));
+}
+
 function shareable(
   approval: LinkApprovalPage,
   authorize: AuthorizeRequest,
   subscriptions: LinkSubscription[],
 ): LinkSubscription[] {
   return subscriptions.filter((subscription) => {
+    if (subscription.provider === "local") {
+      return subscription.keptBy === "device" && offersLocal(approval, authorize);
+    }
+    if (authorize.inference === "local") return false;
     if (subscription.keptBy === "app" && subscription.appClientId !== authorize.app.clientId) return false;
     if (subscription.apiKeyProvider !== undefined) {
       return (authorize.plans === null || authorize.plans.includes(API_KEY))
@@ -2957,6 +2982,15 @@ function introPage(
   const app = escapeHtml(authorize.app.name);
   const kinds = connectKinds(approval, authorize);
   const keys = keyProviders(approval, authorize);
+  if (offersLocal(approval, authorize) && authorize.inference === "local") {
+    return pane(approvalFlow(approval, authorize), {
+      title: "Connect A Local Model",
+      step: "connect_subscription",
+      body: `<h1>Connect A Local Model</h1><p>In Dari for Mac, open Manage and enable a model under Local Models. Reload this page to approve it for ${app}.</p>${empty?.account ? `<p class="notice">Signed in as ${escapeHtml(empty.account)}.</p>` : ""}`,
+      footer: `<a class="btn primary" href="${escapeHtml(AUTHORIZE_PATH + "?" + authorizeQuery(authorize))}">Reload</a>${empty === undefined ? "" :
+        '<button class="link-alt" type="submit" name="decision" value="sign_out" formnovalidate>Use Another Account</button>'}`,
+    });
+  }
   if (kinds.length === 0 && keys.length === 0) {
     return page(
       `Connect ${authorize.app.name}`,
@@ -3459,6 +3493,7 @@ function authorizeFields(authorize: AuthorizeRequest): Record<string, string> {
     ...(authorize.webMessage ? { response_mode: WEB_MESSAGE } : {}),
     ...(authorize.plans !== null ? { plans: authorize.plans.join(" ") } : {}),
     ...(authorize.keyProviders !== null ? { key_providers: authorize.keyProviders.join(" ") } : {}),
+    ...(authorize.inference !== "cloud" ? { inference: authorize.inference } : {}),
     ...(authorize.allowPooling ? { allow_pooling: "true" } : {}),
     ...(authorize.purpose !== undefined ? { purpose_any_app: authorize.purpose } : {}),
     ...(authorize.grantId !== null ? { grant_id: authorize.grantId } : {}),

@@ -18,7 +18,8 @@ const SUBSCRIPTION_CLIENTS: Partial<Record<SubscriptionKind, ClientHarness>> = {
 };
 
 /** The model provider whose models a plan serves, such as `openai`. */
-export function subscriptionModelProvider(kind: SubscriptionKind): string {
+export function subscriptionModelProvider(kind: SubscriptionKind | "local"): string {
+  if (kind === "local") return "local";
   return SUBSCRIPTION_MODEL_PROVIDERS[kind][0]!;
 }
 

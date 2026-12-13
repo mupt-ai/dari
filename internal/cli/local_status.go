@@ -44,6 +44,7 @@ func init() {
 			},
 		})
 		addLocalSubcommands(local)
+		local.AddCommand(localShareCommand(), localOptionsCommand())
 		root.AddCommand(local)
 	})
 }

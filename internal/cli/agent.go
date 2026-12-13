@@ -151,7 +151,7 @@ func runAgentLaunch(ctx context.Context, launch agentLaunch, stdin io.Reader, st
 		}
 		defer local.close()
 		ctx = localCtx
-		if err := local.offer(launch.localModel); err != nil {
+		if err := local.offer(launch.localModel, false); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}

@@ -22,7 +22,8 @@ type LocalModel struct {
 	Thinking        []string `json:"thinking"`
 	// PID is the launch's process: the gateway forgets a model whose launch
 	// died without unregistering it.
-	PID int `json:"pid"`
+	PID   int  `json:"pid"`
+	Share bool `json:"share,omitempty"`
 }
 
 func localModelsDir(p localPaths) string { return filepath.Join(filepath.Dir(p.db), "local-models") }

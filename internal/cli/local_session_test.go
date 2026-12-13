@@ -210,7 +210,7 @@ func TestListNamesSupportedModelsBeforeAnyPull(t *testing.T) {
 func TestLocalSessionOffersItsModelUntilItEnds(t *testing.T) {
 	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
 	s := localSession{dir: t.TempDir(), base: "http://127.0.0.1:1", window: 16384}
-	if err := s.offer("inkling-2-mini"); err != nil {
+	if err := s.offer("inkling-2-mini", false); err != nil {
 		t.Fatal(err)
 	}
 	entries, _ := filepath.Glob(filepath.Join(os.Getenv("DARI_CONFIG_DIR"), "gateway", "local-models", "*.json"))

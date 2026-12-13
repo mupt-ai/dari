@@ -159,9 +159,13 @@ export async function resolveSelfHostedRouter(
     throw new HttpError(404, `Router ${request.routerId} is not configured on this gateway.`, "router_not_found");
   }
 
-  // The owner's own models on this computer follow the router's. A Link
-  // grant never reaches them.
-  const local = grant === null && deps.localModels !== undefined ? readLocalModels(deps.localModels) : null;
+  // Only a signed device attempt for this exact shared model may reach its engine.
+  const attempt = deps.devicePlan;
+  const shared = attempt !== undefined && attempt.plan.startsWith("local/");
+  const local = grant === null || shared ? readLocalModels(deps.localModels, shared) : null;
+  if (shared && (attempt.plan !== attempt.model || !local?.models.some(({ id }) => id === attempt.plan))) {
+    throw new HttpError(404, "That model is not shared on this Mac.", "link_device_plan_missing");
+  }
   if (local !== null) deps = { ...deps, config: { ...deps.config, providers: { ...deps.config.providers, ...local.providers } } };
   const localIds = new Set(local?.models.map((model) => model.id));
   const ownModels = router === undefined ? [] : routerModelsFor(router, request.clientHarness);
@@ -226,7 +230,7 @@ export async function resolveSelfHostedRouter(
       });
     }
   }
-  if (deps.devicePlan !== undefined && granted.length === 0) {
+  if (deps.devicePlan !== undefined && !shared && granted.length === 0) {
     throw new HttpError(404, "That plan is not on this computer.", "link_device_plan_missing");
   }
   // A grant's API keys (gateway-kept and ready app-kept), by provider or gateway.
@@ -249,7 +253,7 @@ export async function resolveSelfHostedRouter(
         ...grantedKeys.keys(),
         ...missingAppKeys.flatMap((credential) => credential.apiKeyProvider === null ? [] : [credential.apiKeyProvider]),
       ];
-  const listed = grant === null ? routed : grantModels(grant, routed, allGrantedPlanKinds, allGrantedKeyProviders, grantedKeys);
+  const listed = shared ? routed.filter(({ id }) => id === attempt.plan) : grant === null ? routed : grantModels(grant, routed, allGrantedPlanKinds, allGrantedKeyProviders, grantedKeys);
   const servable = grant === null ? undefined : new Set(granted.map((credential) => credential.id));
   // The plan of each kind that serves this conversation, chosen once.
   const conversationPlans = new Map<SubscriptionProvider, SubscriptionCredential | null>();
@@ -281,6 +285,7 @@ export async function resolveSelfHostedRouter(
   };
   const apiKeys = new Map<string, Promise<string | undefined>>();
   const apiKey = (provider: string) => {
+    if (shared) return Promise.resolve(provider === "local" ? "no-key" : undefined);
     if (grant !== null) return Promise.resolve(grantedKeys.get(provider));
     if (!apiKeys.has(provider)) apiKeys.set(provider, configuredProviderApiKey(deps, provider));
     return apiKeys.get(provider)!;
@@ -532,7 +537,7 @@ export async function resolveSelfHostedRouter(
   if (grant !== null) {
     Object.assign(resolved, {
       link_models: models.map((model) => model.id),
-      link_key_credential_ids: Object.fromEntries(grantKeys.map((key) => [key.provider, key.id])),
+      link_key_credential_ids: shared ? { local: attempt.plan } : Object.fromEntries(grantKeys.map((key) => [key.provider, key.id])),
       link_key_gateways: Object.fromEntries(
         [...grantedKeys.keys()].filter((provider) => gatewayFor(provider) !== undefined).map((gateway) => {
           const endpoint = deps.config.providers[gateway];

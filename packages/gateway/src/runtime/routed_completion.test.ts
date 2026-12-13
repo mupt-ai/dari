@@ -50,6 +50,7 @@ async function ask(options: Ask = {}) {
     const router = {
       router_id: "default", organization_id: "org", api_key_id: null, attributed_user_id: "user",
       link_grant_id: "grant", link_models: ["${MODEL}"], enabled_models: ["${MODEL}"],
+      link_key_credential_ids: { anthropic: "granted" },
       provider_keys: { anthropic: "standin" }, provider_key_sources: { anthropic: "user" },
       model_configs: { "${MODEL}": {
         provider: "anthropic", native_model_id: "claude-sonnet-5-5", api: "anthropic-messages",
@@ -59,6 +60,7 @@ async function ask(options: Ask = {}) {
     };
     const serve = createRequestHandler({
       platform: testPlatform({
+        async resolveProviderCredential() { throw new Error("Link must never use ambient credentials"); },
         async resolveRouter() {
           preparations += 1;
           if (options.refusal === "none" || (preparations > 1 && options.refusal !== "always")) return router;

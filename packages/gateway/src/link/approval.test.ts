@@ -12,7 +12,7 @@ import { SessionPinStore } from "../self_host/session_pin_store.js";
 import { SubscriptionStore } from "../self_host/subscriptions/index.js";
 import { fakeFetch, jsonResponse } from "../self_host/subscriptions/test_support.js";
 import { addTestApp, approveTestGrant } from "./test_support.js";
-import type { LinkApproval, LinkApprovalPage, LinkConnect, LinkDevice, LinkEvent, LinkGrant, LinkLimit, LinkPlanAdded, LinkSignIn, LinkSubscription } from "../platform/platform.js";
+import type { LinkApproval, LinkApprovalPage, LinkConnect, LinkDevice, LinkEvent, LinkGrant, LinkLimit, LinkPlanAdded, LinkSignIn, LinkSubscription } from "./contracts.js";
 import { HttpError } from "../http/errors.js";
 import { ActivityStore } from "../self_host/activity_store.js";
 import { testRouters } from "../self_host/routers_test_support.js";

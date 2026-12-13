@@ -343,22 +343,26 @@ A refused call throws a `LinkError` with the most specific `code`. Its `unlinked
 **Reusable server connection (Node or Bun).** For a confidential app, store one encrypted `LinkConnectionSecret` per connection: `{ refreshToken, grant: { grantId, plans, models }, credentials? }`. The store below is yours. `load()` reads the latest record or returns `undefined`; `update(apply)` locks the row, writes `apply(current)`, and rejects on deletion or rollback. `insert` must not overwrite another connection.
 
 ```ts
-import { connectLink, linkConnection } from "@mupt-ai/dari-gateway/link/connection";
+import { createLink } from "@mupt-ai/dari-gateway/link";
+
+const link = createLink({ gatewayUrl, clientId, clientSecret });
+// Send only linkToken to the browser to open the approval popup.
+const { linkToken } = await link.createToken({ redirectUri, keep: ["device", "dari"] });
 
 // On approval, after verifying state:
 const previous = await store.load();
-await connectLink(client, { code, redirectUri }, previous, async (draft, apply) => {
+await link.connect({ code, redirectUri }, previous, async (draft, apply) => {
   if (previous) await store.update(apply);
   else await store.insert(draft);
 });
 
 // On the server or a worker with access to the same store:
-const connection = await linkConnection(client, store);
+const connection = await link.connection(store);
 const child = await connection.child({ models: [{ model: "openai/gpt-5.5" }], expiresIn: 3600 });
 // Give a sandbox only child.accessToken and child.openAiBase or child.anthropicBase.
 ```
 
-`connectLink` merges same-grant approvals with the locked row, rejects a competing replacement, and tries to revoke the replaced grant after commit or an unsaved new grant on rollback. Reject the callback only if the write did not commit. Keep naming, limits and other post-commit work outside it. Refreshes only change entries that still match the bundle sent for refresh.
+`link.connect` merges same-grant approvals with the locked row, rejects a competing replacement, and tries to revoke the replaced grant after commit or an unsaved new grant on rollback. Reject the callback only if the write did not commit. Keep naming, limits and other post-commit work outside it. Refreshes only change entries that still match the bundle sent for refresh.
 
 Use `connection.grant()` for live status and `connection.usage({ tags })` for accounting. `connection.forward(path, { body, headers, tags, signal })` posts JSON text to `/v1/messages`, `/v1/responses` or `/v1/chat/completions`, resolves model names, and streams the response. Authorize the call yourself and supply trusted tags. For a picker, `@mupt-ai/dari-gateway/link/models` exports `linkModels(grant)`, `linkedModel(models, id)` and `resolveLinkModel(models, name)`. Send only the picker data to the browser. Reopen the connection after edits to refresh its model snapshot.
 
@@ -446,16 +450,73 @@ A child token is simpler still when the agent runs somewhere you control: give t
 
 ## Embed
 
+### Strict access with your own keys
+
+Use `createGateway` when your application already authorizes callers and stores keys. Call `gateway.fetch(request)` inside your server. No listener, database, or Dari account is required for direct provider calls.
+
+```ts
+import { createGateway } from "@mupt-ai/dari-gateway";
+
+const gateway = createGateway({
+  async resolveGrant({ token }) {
+    const session = await verifySession(token);
+    const key = await vault.read(session.org, session.keyId);
+    return {
+      subject: session.org,
+      models: [{ model: "openai/gpt-4o", provider: "openai", credential: { type: "key", key } }],
+    };
+  },
+  onUsage: ({ summary }) => recordUsage(summary),
+  onError: reportError,
+});
+```
+
+For multiple credential types or application-specific context, supply a credential resolver instead. The application verifies the token, chooses the allowed model and credential IDs, approves endpoint origins, and persists usage. The handler builds a strict router per request, without a selector decision, leases, fallback, or a process-wide credential cache.
+
+```ts
+import { createGateway, createLiveCatalog } from "@mupt-ai/dari-gateway";
+
+const catalog = await createLiveCatalog();
+const gateway = createGateway({
+  routerId: "app",
+  async resolveGrant({ token }) {
+    const session = await verifySession(token); // reject invalid or expired tokens
+    return {
+      context: session,
+      organizationId: session.org,
+      models: [{ model: session.model, credentialId: session.keyId }],
+    };
+  },
+  async credential(session, id) {
+    return { kind: "direct", apiKey: await vault.read(session.org, id) };
+  },
+  modelConfig: catalog.listedModelConfig,
+  modelPrice: catalog.gatewayModelPrice,
+  servedModelCost: catalog.servedModelCost,
+  onUsage: (session, { summary, tags }) => record(session, summary, tags),
+  onError: reportError,
+});
+```
+
+Clients request `dari/model/<provider>/<model>`. Instead of pinning models, a grant may set `models: []` and `provider: { provider, credentialId }` for that provider's catalog. Treat request tags as untrusted. A `custom` credential takes an approved `baseUrl`, `apiKey`, and optional headers; a `dari` credential takes the router URL and key. An `amazon-bedrock` credential takes `key: BedrockKey` and uses its region and bearer, access keys, or role. Signed Bedrock models must share one identity. For unlisted custom aliases a reported cost, including zero, wins; otherwise the serving model is priced if known, or the cost stays null.
+
+For Node HTTP, `serveNode(req, res, { gateway, mountPath })` from `@mupt-ai/dari-gateway/node` returns false outside the mount. `beforeRequest` can refuse before decoding; `rewriteBody` can apply `withoutProviderNetworkTools`, `providerModelBody`, or `withoutEffort` to JSON requests.
+
+`createLiveCatalog()` loads bundled metadata only. Call `refreshGateway(id)` explicitly or `keepGatewaysFresh()` for immediate and hourly refreshes; await `ready` and call `stop()` on shutdown. Failed refreshes retain the last valid listing. For a browser picker, import `createModelRegistry`, `mergeGatewayModels`, and pricing helpers from `@mupt-ai/dari-gateway/models`, not the server entry point.
+
+### Full platform
+
 Deployments with their own storage and accounting compose the runtime with a `GatewayPlatform` (router resolution, conversation state, session pins, subscription holds, request records, error reporting, and optionally Dari Link grants through `link`) and a selector backend:
 
 ```ts
-import { createPrioritySelectorBackend, createRequestHandler } from "@mupt-ai/dari-gateway";
+import { createGateway, createPrioritySelectorBackend } from "@mupt-ai/dari-gateway";
+import { startServer } from "@mupt-ai/dari-gateway/server";
 
-const handler = createRequestHandler({ platform, selectorBackend: createPrioritySelectorBackend() });
-Bun.serve({ port: 8080, fetch: handler, idleTimeout: 0 });
+const gateway = createGateway({ platform, selector: createPrioritySelectorBackend() });
+const server = startServer({ gateway, port: 8080 });
 ```
 
-The root entry needs no Bun APIs, so any runtime with web-standard `fetch`, `Request`, and `Response` can serve the handler. `startServer` and `startSelfHostedGateway` (Bun.serve and bun:sqlite) are in `@mupt-ai/dari-gateway/bun`. `src/self_host/` is the reference platform.
+Do not mix `platform` and `selector` with `resolveGrant`. The root entry needs no Bun APIs. The optional Bun listener above binds to loopback by default. For the full SQLite-backed server, use `startSelfHostedGateway` from `@mupt-ai/dari-gateway/bun`. `src/self_host/` is the reference platform.
 
 Platforms can also:
 
@@ -468,6 +529,7 @@ Platforms can also:
 - set `provider_reports_usage: true` in a trusted endpoint's `model_configs` entry to read its billed `usage.cost` and expose the response's `model` as `summary.served_model`. This works for JSON and streaming Chat Completions, Responses, and Messages. The routing decision stays in `selected_model`. If the endpoint omits the cost, normal pricing still applies;
 - set `adaptive_thinking: true` on a Messages model alias that requires adaptive thinking. Budgeted thinking becomes adaptive with low, medium, or high effort; requests without a budget are unchanged;
 - read exact usage from `recordRequest`: the summary carries input, output, cache-read, and cache-write tokens and `total_cost_usd`, preferring the provider's billed cost (`cost_source: "provider"`, from OpenRouter and Vercel AI Gateway). Each record also carries the router's non-secret routing settings as `router` (enabled models, thinking levels, and the strict, speculative-routing, and session-pinning flags). Failed and aborted requests are recorded too;
+- set `requestHistory: false` to skip Activity collection. Private requests always skip it. Implement `recordAccounting` to receive terminal usage instead of `recordRequest` when history is absent. Without that hook, `recordRequest` receives a content-free row and an empty interaction;
 - attribute cost with `X-Dari-Tags: run=r1,trial=3`, which is parsed into `RequestRecord.tags` and the `recordUsage` payload's `tags`.
 - keep their users' own provider API keys with `@mupt-ai/dari-gateway/keys`, without Dari Link or any call to Dari: `KEY_PROVIDERS` for the form, `verifyKey(provider, key)` (refuses plan sign-ins such as `sk-ant-oat…`, other providers' keys, and keys the provider itself rejects; returns `last4` and a `fingerprint` for audit logs), and `secretBox(keys)` to seal each key bound to its row (`seal(key, where)`, `open(sealed, where)`, `current(sealed)` for rotation; the same format as `DARI_GATEWAY_ENCRYPTION_KEY`). Serve a request on one by returning `{ apiKey }` from `resolveProviderCredential`. `verifyKey` also checks a key for an OpenAI-compatible endpoint such as a LiteLLM proxy (`{ endpoint: { baseUrl } }`), and Amazon Bedrock's `BedrockKey` (a region with an `ABSK…` API key, an access key pair, or a role your gateway assumes); `bedrockAuth(key)` gives what serves it.
 

@@ -4,7 +4,7 @@ import { CANONICAL_MODELS } from "../models/canonical.js";
 import { isGatewayModel } from "../models/gateways.js";
 import { explicitModelId, explicitModelSlug } from "../protocol/input/router_model.js";
 import { modelMetadataLookup } from "../providers/pi.js";
-import type { ResolvedRouter } from "../types.js";
+import type { ProviderCredential, ResolvedRouter } from "../types.js";
 
 /* A Dari Link token is served exactly what its request names, never a
    substitute. `dari/routing` chooses among the router's models the grant
@@ -23,6 +23,7 @@ export function linkGrantAccess(
   interaction: InteractionRequest,
 ): { credentials: ResolvedRouter; interaction: InteractionRequest } {
   if (!credentials.link_grant_id) return { credentials, interaction };
+  assertGrantCredentials(credentials);
   const pins = credentials.link_pins ?? null;
   const name = explicitModelId(interaction.model);
   // The grant's own models first; a catalog model it does not serve still
@@ -38,6 +39,10 @@ export function linkGrantAccess(
   if (name !== null && named === null) {
     // A gateway's model whose key the grant cannot use now says why.
     throw isGatewayModel(name) ? modelNotServed(credentials, name) : noSuchModel(name);
+  }
+  // Link aliases must not replace the exact model a strict grant pinned.
+  if (credentials.strict && named !== name) {
+    throw linkGrantError("model_not_granted", "A strict grant requires the exact Link model ID.");
   }
   const pin = pins === null ? null : pins.find((candidate) => candidate.model === named) ?? null;
   if (pins !== null && pin === null) {
@@ -80,6 +85,24 @@ export function linkGrantAccess(
         : clientReasoning(credentials, named, interaction.reasoning),
     },
   };
+}
+
+// Neither primary nor retry credentials may use managed credits or ambient
+// router auth. Link attributes each key and plan to a granted credential.
+function assertGrantCredentials(credentials: ResolvedRouter) {
+  const ids = credentials.link_key_credential_ids ?? {};
+  const invalidPlan = (plan: ProviderCredential) => plan.managed || !plan.subscription || !plan.credentialId;
+  if (
+    Object.keys(credentials.managed_keys ?? {}).length ||
+    Object.keys(credentials.provider_auth ?? {}).length ||
+    Object.values(credentials.provider_key_sources ?? {}).includes("managed") ||
+    Object.keys(credentials.provider_keys ?? {}).some((provider) => !Object.hasOwn(ids, provider) || !ids[provider]) ||
+    Object.values(credentials.provider_credentials ?? {}).some(invalidPlan) ||
+    Object.values(credentials.model_fallbacks ?? {}).some((list) =>
+      list.some((entry) => entry.managed || (entry.device && invalidPlan(entry.device))))
+  ) {
+    throw linkGrantError("model_not_granted", "Dari Link requires a granted plan or API key.");
+  }
 }
 
 // The client's own thinking settings. Anthropic takes `thinking: disabled` on

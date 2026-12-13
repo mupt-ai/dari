@@ -3,7 +3,7 @@ import { providerForModel } from "@mupt-ai/dari-router/policy-engine";
 
 import { CANONICAL_MODELS } from "../models/canonical.js";
 import { LINK_KEY_GATEWAYS, gatewayFor } from "../models/gateways.js";
-import type { LinkKeyProvider } from "../platform/platform.js";
+import type { LinkKeyProvider } from "./contracts.js";
 
 /**
  * Whose API key a user can add on the approval page: each provider with

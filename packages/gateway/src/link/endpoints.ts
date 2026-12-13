@@ -1,7 +1,7 @@
 /* Dari Link: OAuth 2.0 authorization code grants with PKCE (S256) that let an
    app send one user's requests on the subscriptions the user chose. The
    gateway serves the protocol, the approval page, and the connections page
-   on every platform; the platform (GatewayPlatform.link, made by
+   on every platform; the platform (LinkExecution.link, made by
    link/service.ts) stores apps, grants, and tokens, and says who its users
    are.
 
@@ -111,7 +111,8 @@ import {
 } from "./kept_credentials.js";
 import { DEVICE_PLAN_KINDS, modelSubscriptions, subscriptionClient } from "../models/subscriptions.js";
 import type {
-  GatewayPlatform,
+  LinkAvailability,
+  LinkExecution,
   LinkApp,
   LinkApprovalPage,
   LinkLimit,
@@ -138,7 +139,7 @@ import type {
   LinkBudgetStanding,
   LinkSubscription,
   LinkTokens,
-} from "../platform/platform.js";
+} from "./contracts.js";
 import { DEFAULT_ROUTER_ALIAS } from "../platform/routing_contract.js";
 import { CANONICAL_ROUTER_MODEL, explicitModelId, explicitModelSlug } from "../protocol/input/router_model.js";
 import { CANONICAL_MODELS, canonicalModelDeprecated, canonicalModelName } from "../models/canonical.js";
@@ -149,7 +150,7 @@ import { catalogModelFor } from "./grant_access.js";
 import { registeredRedirect } from "./grants.js";
 import { planProperties } from "./service.js";
 import { requestTags } from "../runtime/request_tags.js";
-import type { ClientHarness, ResolvedRouter, SubscriptionKind } from "../types.js";
+import type { ClientHarness, SubscriptionKind } from "../types.js";
 import { parseJsonRequest } from "../ingress/json.js";
 import { DARI_MARK, ICONS, linkLogo } from "./assets.js";
 import { GEIST_WOFF2 } from "./font.js";
@@ -259,7 +260,7 @@ export function pkceChallenge(verifier: string): string {
   return createHash("sha256").update(verifier).digest("base64url");
 }
 
-export async function handleLinkRequest(request: Request, platform: GatewayPlatform): Promise<Response> {
+export async function handleLinkRequest(request: Request, platform: LinkExecution): Promise<Response> {
   const url = new URL(request.url);
   const { pathname } = url;
   const link = platform.link;
@@ -623,11 +624,13 @@ function crossSite(request: Request): boolean {
   return origin !== null && origin !== publicOrigin(request);
 }
 
-// A malformed authorize request, shown on the page: it is the app's bug, and
-// sending it to the redirect URI would make the gateway an open redirector for
-// anyone who registers one.
-function badRequest(description: string): Response {
-  return page("Invalid Request", `<div class="body"><h1>Invalid Request</h1><p>${escapeHtml(description)}</p></div>`, { status: 400 });
+function badRequest(description: string, title = "Invalid Request") {
+  return { title, description };
+}
+
+// Never redirect a malformed request to an unverified URI.
+function refusalPage({ title, description }: ReturnType<typeof badRequest>): Response {
+  return page(title, `<div class="body"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(description)}</p></div>`, { status: 400 });
 }
 
 function isHttps(request: Request): boolean {
@@ -833,7 +836,7 @@ function invalidClient(): HttpError {
 }
 
 // Token endpoint (RFC 6749 section 5): form or JSON body, OAuth error shape.
-async function token(platform: GatewayPlatform, link: LinkPlatform, request: Request): Promise<Response> {
+async function token(platform: LinkExecution, link: LinkPlatform, request: Request): Promise<Response> {
   const body = await formBody(request);
   if (body === null) return oauthError("invalid_request", "The request body must be a form or a JSON object.");
   const client = clientFrom(request, body);
@@ -845,8 +848,10 @@ async function token(platform: GatewayPlatform, link: LinkPlatform, request: Req
     if (!code) return oauthError("invalid_request", "code is required.");
     // Validate any incoming `credentials` bundle before redeeming the one-time code.
     const rawCredentials = body.get("credentials");
-    const credentialsSent = rawCredentials !== null;
-    const incomingCredentials: LinkCredentialMap = rawCredentials ? decodeCredentials(rawCredentials) : {};
+    const exchange = {
+      clientId: client.clientId,
+      incoming: rawCredentials === null ? undefined : rawCredentials ? decodeCredentials(rawCredentials) : {},
+    };
     if (verifier === null && client.clientSecret !== undefined) {
       // A code from a link token: the client's secret proves it, as Plaid's
       // public token exchange does. It was approved on one of the app's
@@ -862,7 +867,7 @@ async function token(platform: GatewayPlatform, link: LinkPlatform, request: Req
           failure = error;
           continue;
         }
-        return await exchangeTokenResponse(platform, link, request, client, tokens, incomingCredentials, credentialsSent);
+        return await tokenResponse(platform, link, request, tokens, exchange);
       }
       throw failure;
     }
@@ -877,7 +882,7 @@ async function token(platform: GatewayPlatform, link: LinkPlatform, request: Req
       redirectUri,
       codeChallenge: pkceChallenge(verifier!),
     });
-    return await exchangeTokenResponse(platform, link, request, client, tokens, incomingCredentials, credentialsSent);
+    return await tokenResponse(platform, link, request, tokens, exchange);
   }
   if (grantType === "refresh_token") {
     const refreshToken = body.get("refresh_token") ?? "";
@@ -915,27 +920,26 @@ async function refreshCredentialsEndpoint(link: LinkPlatform, request: Request):
   }
 }
 
-async function exchangeTokenResponse(
-  platform: GatewayPlatform,
+async function tokenResponse(
+  platform: LinkExecution,
   link: LinkPlatform,
   request: Request,
-  client: LinkClient,
   tokens: LinkTokens,
-  incoming: LinkCredentialMap,
-  credentialsSent: boolean,
+  exchange?: { clientId: string; incoming: LinkCredentialMap | undefined },
 ): Promise<Response> {
   const detail = await link.grant(tokens.accessToken);
-  const appPlanIds = detail.subscriptions
-    .filter((plan) => plan.keptBy === "app" && plan.appClientId === client.clientId)
-    .map((plan) => plan.id);
-  const pending = appPlanIds.length > 0
-    ? await link.takePendingCredentials(client.clientId, appPlanIds)
-    : {};
+  // Only code exchange delivers credentials. An explicitly empty bundle still
+  // needs a reply so the app can drop credentials removed from its grant.
   let delivered: LinkCredentialMap | undefined;
-  let credentialsBundle: string | undefined;
-  if (appPlanIds.length > 0 || credentialsSent) {
-    delivered = mergeCredentials(incoming, pending, new Set(appPlanIds));
-    credentialsBundle = encodeCredentials(delivered);
+  if (exchange) {
+    const { clientId, incoming } = exchange;
+    const ids = detail.subscriptions
+      .filter((plan) => plan.keptBy === "app" && plan.appClientId === clientId)
+      .map((plan) => plan.id);
+    if (ids.length || incoming !== undefined) {
+      const pending = ids.length ? await link.takePendingCredentials(clientId, ids) : {};
+      delivered = mergeCredentials(incoming ?? {}, pending, new Set(ids));
+    }
   }
   return Response.json(
     {
@@ -943,7 +947,7 @@ async function exchangeTokenResponse(
       token_type: "Bearer",
       expires_in: tokens.expiresIn,
       refresh_token: tokens.refreshToken,
-      ...(credentialsBundle === undefined ? {} : { credentials: credentialsBundle }),
+      ...(delivered === undefined ? {} : { credentials: encodeCredentials(delivered) }),
       ...(await grantBody(
         platform,
         link.keeps,
@@ -969,7 +973,7 @@ async function exchangeTokenResponse(
  * or `grant_budget_exhausted`.
  */
 async function childToken(
-  platform: GatewayPlatform,
+  platform: LinkExecution,
   link: LinkPlatform,
   client: LinkClient,
   body: URLSearchParams,
@@ -1035,7 +1039,7 @@ async function childToken(
       await servedRouterOrRefusal(platform, subjectToken, harness, resolveCredentials)
     ),
   );
-  const served = resolved.filter((router): router is ResolvedRouter => !(router instanceof HttpError));
+  const served = resolved.filter((router): router is LinkAvailability => !(router instanceof HttpError));
   // Why a name the grant does not serve now is not served: no such model, the
   // plans or keys serving it are at a limit, or the grant holds none.
   const whyNot = (name: string): HttpError => {
@@ -1144,7 +1148,7 @@ async function revoke(link: LinkPlatform, request: Request): Promise<Response> {
   return new Response(null, { status: 200, headers: { "Cache-Control": "no-store" } });
 }
 
-async function grant(platform: GatewayPlatform, link: LinkPlatform, request: Request): Promise<Response> {
+async function grant(platform: LinkExecution, link: LinkPlatform, request: Request): Promise<Response> {
   const accessToken = bearerToken(request.headers);
   const linkCredentials = parseRequestCredentials(
     request.headers,
@@ -1228,19 +1232,6 @@ function stringFields(body: Record<string, unknown>): Record<string, string> {
   );
 }
 
-async function tokenResponse(platform: GatewayPlatform, link: LinkPlatform, request: Request, tokens: LinkTokens): Promise<Response> {
-  return Response.json(
-    {
-      access_token: tokens.accessToken,
-      token_type: "Bearer",
-      expires_in: tokens.expiresIn,
-      refresh_token: tokens.refreshToken,
-      ...(await grantBody(platform, link.keeps, request, tokens.accessToken, await link.grant(tokens.accessToken))),
-    },
-    { headers: { "Cache-Control": "no-store", Pragma: "no-cache" } },
-  );
-}
-
 /**
  * What a grant lets its app do: each granted plan, its quota, and the models
  * it serves now, by the names a request uses, and `routes` whether
@@ -1248,7 +1239,7 @@ async function tokenResponse(platform: GatewayPlatform, link: LinkPlatform, requ
  * client: it and its models carry `client`, which is null for what serves any.
  */
 async function grantBody(
-  platform: GatewayPlatform,
+  platform: LinkExecution,
   keeps: LinkKeeps | undefined,
   request: Request,
   accessToken: string,
@@ -1260,7 +1251,7 @@ async function grantBody(
   const servedModels = served?.link_models ?? served?.enabled_models ?? [];
   // What each client the grant's own-client plans serve is served now.
   const clients = grantClients(detail);
-  const clientRouters = new Map<ClientHarness, ResolvedRouter | null>();
+  const clientRouters = new Map<ClientHarness, LinkAvailability | null>();
   for (const client of clients) {
     clientRouters.set(client, await servedRouter(platform, accessToken, client, linkCredentials));
   }
@@ -1429,7 +1420,7 @@ function earliest(times: readonly string[]): string | null {
 // client it is served to (null for any app), whether it is deprecated (still
 // served, so an app keeps it for whoever chose it, but no longer offered), and
 // the largest prompt it takes at standard price, which coding agents compact against.
-function namedModel(model: string, client: ClientHarness | null, router: ResolvedRouter | null) {
+function namedModel(model: string, client: ClientHarness | null, router: LinkAvailability | null) {
   return {
     id: explicitModelSlug(model),
     name: canonicalModelName(model),
@@ -1458,24 +1449,24 @@ function planLabel(subscription: LinkSubscription): string {
 // What the default router serves this token right now, for any app or for
 // one client.
 async function servedRouter(
-  platform: GatewayPlatform,
+  platform: LinkExecution,
   accessToken: string,
   clientHarness?: ClientHarness,
   linkCredentials?: LinkRequestCredentialMap,
   routerId = DEFAULT_ROUTER_ALIAS,
-): Promise<ResolvedRouter | null> {
+): Promise<LinkAvailability | null> {
   const served = await servedRouterOrRefusal(platform, accessToken, clientHarness, linkCredentials, routerId);
   return served instanceof HttpError ? null : served;
 }
 
 // The same, or the 424 (or 401 `credentials_expired`) that says why the grant serves nothing now.
 async function servedRouterOrRefusal(
-  platform: GatewayPlatform,
+  platform: LinkExecution,
   accessToken: string,
   clientHarness?: ClientHarness,
   linkCredentials?: LinkRequestCredentialMap,
   routerId = DEFAULT_ROUTER_ALIAS,
-): Promise<ResolvedRouter | HttpError> {
+): Promise<LinkAvailability | HttpError> {
   try {
     return await platform.resolveRouter({
       routerId,
@@ -1587,7 +1578,7 @@ async function createLinkToken(link: LinkPlatform, request: Request): Promise<Re
     code_challenge: linkTokenChallenge(link, app.clientId),
     code_challenge_method: "S256",
   }));
-  if (checked instanceof Response) return oauthError("invalid_request", await errorText(checked));
+  if ("description" in checked) return oauthError("invalid_request", checked.description);
   if (connectKinds(link.approval, checked).length === 0 && keyProviders(link.approval, checked).length === 0) {
     return oauthError(
       "keep_unavailable",
@@ -1618,16 +1609,6 @@ function readLinkToken(link: LinkPlatform, token: string): Record<string, string
 // secret, not a verifier, proves the code at the exchange.
 function linkTokenChallenge(link: LinkPlatform, clientId: string): string {
   return pkceChallenge(sign(link.approval.sessionSecret(), `link_token_pkce\0${clientId}`));
-}
-
-// What a refused approval request says: the text of its page.
-async function errorText(response: Response): Promise<string> {
-  const message = /<p>([^<]*)<\/p>/.exec(await response.text())?.[1];
-  return message === undefined ? "The link token request is invalid." : unescapeHtml(message);
-}
-
-function unescapeHtml(text: string): string {
-  return text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&#39;", "'").replaceAll("&amp;", "&");
 }
 
 type AuthorizeRequest = {
@@ -1712,16 +1693,16 @@ function listParam(value: string | null): string[] {
 }
 
 /**
- * The validated authorization request, or the response that ends it. Until
+ * The validated authorization request or a refusal for the page or token API. Until
  * the client and redirect URI check out, errors are shown on the page, never
  * redirected (RFC 6749 section 4.1.2.1).
  */
-async function authorizeRequest(link: LinkPlatform, params: URLSearchParams): Promise<AuthorizeRequest | Response> {
+async function authorizeRequest(link: LinkPlatform, params: URLSearchParams): Promise<AuthorizeRequest | ReturnType<typeof badRequest>> {
   const linkToken = params.get("link_token");
   if (linkToken !== null) {
     const fields = readLinkToken(link, linkToken);
     if (fields === null) {
-      return page("Link Not Valid", `<div class="body"><h1>Link Not Valid</h1><p>This link is not valid or has expired. Go back to the app and connect again.</p></div>`, { status: 400 });
+      return badRequest("This link is not valid or has expired. Go back to the app and connect again.", "Link Not Valid");
     }
     // The token's request, with the challenge its code redeems by and the
     // token itself as the state the app's window matches the result to.
@@ -1738,7 +1719,7 @@ async function authorizeRequest(link: LinkPlatform, params: URLSearchParams): Pr
   const redirectUri = params.get("redirect_uri") ?? "";
   const app = clientId ? await link.app(clientId) : null;
   if (app === null || !registeredRedirect(app.redirectUris, redirectUri)) {
-    return page("Unknown App", `<div class="body"><h1>Unknown App</h1><p>This link request names an app or redirect URI Dari does not know.</p></div>`, { status: 400 });
+    return badRequest("This link request names an app or redirect URI Dari does not know.", "Unknown App");
   }
   const state = params.get("state");
   const responseMode = params.get("response_mode");
@@ -1797,7 +1778,7 @@ async function authorizeRequest(link: LinkPlatform, params: URLSearchParams): Pr
 
 async function authorizePage(link: LinkPlatform, request: Request, params: URLSearchParams): Promise<Response> {
   const authorize = await authorizeRequest(link, params);
-  if (authorize instanceof Response) return authorize;
+  if ("description" in authorize) return refusalPage(authorize);
   const approval = link.approval;
   const session = sessionFrom(request, approval);
   // On a platform with accounts, a browser no one signed in to goes to the
@@ -1883,7 +1864,7 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
     return page("Request Refused", `<div class="body"><h1>Request Refused</h1><p>Open Dari Link from the app again.</p></div>`, { status: 403 });
   }
   const authorize = await authorizeRequest(link, form);
-  if (authorize instanceof Response) return authorize;
+  if ("description" in authorize) return refusalPage(authorize);
   const back = { redirectUri: authorize.redirectUri, state: authorize.state, webMessage: authorize.webMessage };
   const secret = approval.sessionSecret();
   const session = sessionFrom(request, approval);

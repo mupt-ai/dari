@@ -1,6 +1,6 @@
 /** Server-side connections for confidential Link apps (Node and Bun). */
 import {
-  childToken, exchange, grant, LinkError, linkFetch, revoke, usage, type LinkGrant,
+  childToken, createLinkToken, exchange, grant, LinkError, linkFetch, revoke, usage, type LinkGrant,
 } from "./client.js";
 import { decodeCredentials, encodeCredentials, mergeCredentials } from "./credentials.js";
 import { linkModels, linkRequestName, resolveLinkModel } from "./models.js";
@@ -19,10 +19,10 @@ export type LinkConnectionStore = {
 };
 
 type Approval = { code: string; redirectUri?: string; codeVerifier?: string };
-type App = { gatewayUrl: string; clientId: string; clientSecret: string; fetch?: typeof fetch };
+export type LinkAppOptions = { gatewayUrl: string; clientId: string; clientSecret: string; fetch?: typeof fetch };
 
 // Never follow redirects with a refresh token in the body or a credentials header.
-function client(app: App) {
+function client(app: LinkAppOptions) {
   const { clientId, clientSecret, gatewayUrl } = app;
   if (!clientSecret) throw new LinkError("invalid_request", "A connection requires a client secret.", 0);
   const send = app.fetch ?? fetch;
@@ -32,13 +32,26 @@ function client(app: App) {
   };
 }
 
+/** Bind the app once. Each user's grant stays in a separate encrypted store. */
+export function createLink(app: LinkAppOptions) {
+  const bound = { ...app };
+  const options = client(bound);
+  return {
+    createToken: (request: Omit<Parameters<typeof createLinkToken>[0], keyof LinkAppOptions> = {}) =>
+      createLinkToken({ ...request, ...options }),
+    connect: connectLink.bind(null, bound),
+    connection: linkConnection.bind(null, bound),
+    revoke: (secret: LinkConnectionSecret) => revoke({ ...options, token: secret.refreshToken }),
+  };
+}
+
 const unpack = (bundle?: string) => bundle === undefined ? {} : decodeCredentials(bundle);
 
 /** Commit a new approval, ending the replaced grant only after the write.
  * `save` must reject only on a definite rollback. A failed update must never
  * revoke the grant already in use. Cleanup is best effort. */
 export async function connectLink(
-  app: App,
+  app: LinkAppOptions,
   approval: Approval,
   previous: LinkConnectionSecret | undefined,
   save: (draft: LinkConnectionSecret, apply: (current: LinkConnectionSecret) => LinkConnectionSecret) => Promise<void>,
@@ -91,7 +104,7 @@ function refreshed(current: LinkConnectionSecret, previous: string, next: string
 }
 
 /** Bind one grant. Every call checks that the store still holds that grant. */
-export async function linkConnection(app: App, store: LinkConnectionStore) {
+export async function linkConnection(app: LinkAppOptions, store: LinkConnectionStore) {
   const options = client(app);
   const initial = await store.load();
   if (!initial) throw new LinkError("not_linked", "No Dari connection.", 401);

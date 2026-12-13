@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { deviceKeys } from "./device_plan.js";
 import { DeviceRelay, type DeviceRelayOptions } from "./device_relay.js";
 import { fakeRelay } from "./device_relay_test_support.js";
 import { handleSubscriptionRequest, SubscriptionStore, XAI_APPROVAL_PENDING } from "./subscriptions/index.js";
@@ -20,22 +19,19 @@ function computer(overrides: Partial<DeviceRelayOptions> = {}, relay = fakeRelay
   const subscriptions = new SubscriptionStore(new Database(":memory:"));
   const plan = subscriptions.connect(tokens({ accountEmail: "ada@example.com" }), null)!;
   subscriptions.connect(tokens({ provider: "anthropic_claude_code", accessToken: "other", accountEmail: "pat@example.com" }), null, new Date(), "lu_pat");
-  const keys = deviceKeys();
-  const served: Array<{ method: string; url: string; headers: Headers; body: string; signal: AbortSignal; plan: string | null }> = [];
+  const served: Array<{ method: string; url: string; headers: Headers; body: string; signal: AbortSignal; plan: string; model: string }> = [];
   const device = new DeviceRelay({
     relay: { url: relay.url, credential: "ldv_secret" },
     gateway: { id: "gw_ada", name: "Ada’s MacBook", version: "1.2.3" },
     subscriptions,
-    keys,
-    serve: async (request) => {
-      const key = (request.headers.get("authorization") ?? "").slice("Bearer ".length);
+    serve: async (request, plan, model) => {
       served.push({
         method: request.method,
         url: request.url,
         headers: request.headers,
         body: await request.text(),
         signal: request.signal,
-        plan: keys.planOf(key),
+        plan, model,
       });
       return new Response("served");
     },
@@ -215,10 +211,11 @@ describe("a relayed request", () => {
     const { relay, served, plan } = computer();
     await relay.until(() => relay.plans());
 
-    relay.send(relay.request("r1", "POST", "/v1/responses", {
+    relay.send(relay.inference("r1", "/v1/responses", {
       "X-Dari-Device-Plan": plan.id,
       "Content-Type": "application/json",
       Authorization: "Bearer relay-secret",
+      "X-Api-Key": "relay-secret",
       "X-Dari-Client": "codex",
     }, { model: "dari/model/openai/gpt-5.5" }));
     const answer = await relay.answer("r1");
@@ -231,7 +228,9 @@ describe("a relayed request", () => {
     expect(served[0]!.headers.get("x-dari-client")).toBe("codex");
     // The relay's own credential never reaches the gateway; the request is the plan's.
     expect(served[0]!.plan).toBe(plan.id);
-    expect(served[0]!.headers.get("authorization")).not.toContain("relay-secret");
+    expect(served[0]!.model).toBe("openai/gpt-5.5");
+    expect(served[0]!.headers.get("authorization")).toBeNull();
+    expect(served[0]!.headers.get("x-api-key")).toBeNull();
     expect(served[0]!.headers.get("x-dari-device-plan")).toBeNull();
   });
 
@@ -254,6 +253,32 @@ describe("a relayed request", () => {
     expect(served).toEqual([]);
   });
 
+  test("refuses missing, stale, or out-of-scope attempts before serving", async () => {
+    const { relay, plan, served } = computer();
+    await relay.until(() => relay.plans());
+    const headers = { "x-dari-device-plan": plan.id };
+    const path = "/v1/messages";
+    const message = { model: "dari/model/anthropic/claude-sonnet-5-5", max_tokens: 16 };
+    const frame = relay.inference("original", path, headers, message);
+    const key = "x-dari-device-attempt";
+    const attempt = JSON.parse(Buffer.from(frame.headers[key]!, "base64url").toString());
+    for (const [id, patch] of Object.entries({ expired: { expires: 1 }, owner: { owner: "device" },
+      device: { device: "other" }, plan: { plan: "other" }, model: { model: "openai/gpt-5.5" } })) {
+      const encoded = Buffer.from(JSON.stringify({ ...attempt, ...patch })).toString("base64url");
+      relay.send({ ...frame, id, headers: { ...headers, [key]: encoded } });
+      expect((await relay.answer(id)).status).toBe(403);
+    }
+    for (const invalid of [
+      relay.request("missing", "POST", path, headers, message),
+      relay.request("limits", "POST", path, frame.headers, { ...message, max_tokens: 1024 }),
+      { ...frame, id: "path", path: "/v1/responses" },
+    ]) {
+      relay.send(invalid);
+      expect((await relay.answer(invalid.id)).status).toBe(403);
+    }
+    expect(served).toEqual([]);
+  });
+
   test("is aborted when the relay cancels it", async () => {
     let signal: AbortSignal | undefined;
     const { relay, plan, device } = computer({
@@ -265,13 +290,28 @@ describe("a relayed request", () => {
     });
     await relay.until(() => relay.plans());
 
-    relay.send(relay.request("slow", "POST", "/v1/messages", { "X-Dari-Device-Plan": plan.id }, {}));
+    const frame = relay.inference("slow", "/v1/messages", { "X-Dari-Device-Plan": plan.id });
+    relay.send(frame);
     await relay.until(() => device.status().serving.active === 1);
     relay.send({ type: "cancel", id: "slow" });
 
     await relay.until(() => signal?.aborted === true);
     await relay.until(() => device.status().serving.active === 0);
     expect(device.status().serving.last_at).toBeString();
+    relay.send({ ...frame, id: "after-cancel" });
+    expect((await relay.answer("after-cancel")).status).toBe(403);
+  });
+
+  test("cancellation closes a stalled response without waiting for another token", async () => {
+    let cancelled = false;
+    const { relay, plan, device } = computer({
+      serve: async () => new Response(new ReadableStream({ cancel() { cancelled = true; } })),
+    });
+    await relay.until(() => relay.plans());
+    relay.send(relay.inference("stall", "/v1/messages", { "X-Dari-Device-Plan": plan.id }));
+    await relay.until(() => relay.frames.some(frame => frame.type === "response" && frame.id === "stall"));
+    relay.send({ type: "cancel", id: "stall" });
+    await relay.until(() => cancelled && device.status().serving.active === 0);
   });
 
   test("reports a stream that broke part way", async () => {
@@ -288,7 +328,7 @@ describe("a relayed request", () => {
     });
     await relay.until(() => relay.plans());
 
-    relay.send(relay.request("broken", "POST", "/v1/messages", { "X-Dari-Device-Plan": plan.id }, {}));
+    relay.send(relay.inference("broken", "/v1/messages", { "X-Dari-Device-Plan": plan.id }));
     expect(await relay.answer("broken")).toMatchObject({ status: 200, body: "part", error: "upstream reset" });
   });
 
@@ -692,7 +732,7 @@ function movingComputer(serve: DeviceRelayOptions["serve"]) {
     address = to.url;
     from.send({ type: "move" });
   };
-  const call = (relay: typeof a, id: string) => relay.send(relay.request(id, "POST", "/v1/messages", { "x-dari-device-plan": "plan" }));
+  const call = (relay: typeof a, id: string) => relay.send(relay.inference(id, "/v1/messages", { "x-dari-device-plan": "plan" }));
   return { a, b, c, device, move, call };
 }
 

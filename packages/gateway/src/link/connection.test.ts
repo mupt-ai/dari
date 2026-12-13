@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { connectLink, linkConnection, type LinkConnectionSecret } from "./connection.js";
+import { createLink, type LinkConnectionSecret } from "../link.js";
 import { decodeCredentials, encodeCredentials } from "./credentials.js";
 import { linkModels, linkRequestName, linkedModel, resolveLinkModel } from "./models.js";
 
@@ -19,6 +19,21 @@ function mock(handler: (path: string, init: RequestInit) => Response) {
 }
 const tokens = (id: string) => ({ grant_id: id, access_token: `access_${id}`, refresh_token: `dlk_rt_${id}`, expires_in: 3600 });
 
+test("the server SDK binds the confidential app for approval and revocation", async () => {
+  expect(() => createLink({ ...app, clientSecret: "" })).toThrow();
+  const link = createLink(mock((path, init) => {
+    if (path === "/v1/link/link_token/create") {
+      expect(JSON.parse(String(init.body))).toEqual({ client_id: app.clientId, secret: app.clientSecret, keep: "app" });
+      return Response.json({ link_token: "popup", expiration: "later" });
+    }
+    expect(path).toBe("/v1/link/revoke");
+    expect((init.body as URLSearchParams).get("token")).toBe("dlk_rt_a");
+    return new Response(null, { status: 204 });
+  }));
+  expect(await link.createToken({ keep: "app" })).toEqual({ linkToken: "popup", expiration: "later" });
+  await link.revoke(secret("a"));
+});
+
 test("approval merges the locked record, prunes removed and moved plans and never sends the stored bundle", async () => {
   const client = mock((path, init) => {
     expect(path).toBe("/v1/link/token");
@@ -26,7 +41,7 @@ test("approval merges the locked record, prunes removed and moved plans and neve
     return Response.json({ ...tokens("a"), plans: [{ id: "a" }, { id: "b" }, { id: "c", kept_by: "device" }], credentials: bundle({ b: "added" }) });
   });
   const previous = secret("a", bundle({ a: "old" }));
-  await connectLink(client, { code: "code" }, previous, async (_, apply) => {
+  await createLink(client).connect({ code: "code" }, previous, async (_, apply) => {
     const saved = apply(secret("a", bundle({ a: "newer", c: "moved", d: "removed" })));
     expect(decodeCredentials(saved.credentials!)).toEqual({ a: entry("newer"), b: entry("added") });
     expect(saved).not.toHaveProperty("accessToken");
@@ -44,11 +59,11 @@ test("replacement cleans up only the losing grant; failed updates don't revoke t
     }
     return Response.json({ ...tokens(form.get("code")!), plans: [{ id: "a" }] });
   });
-  await expect(connectLink(client, { code: "old" }, previous, async () => { throw Error("rollback"); })).rejects.toThrow("rollback");
-  await expect(connectLink(client, { code: "new" }, previous, async (_, apply) => {
+  await expect(createLink(client).connect({ code: "old" }, previous, async () => { throw Error("rollback"); })).rejects.toThrow("rollback");
+  await expect(createLink(client).connect({ code: "new" }, previous, async (_, apply) => {
     apply(secret("winner"));
   })).rejects.toMatchObject({ status: 409 });
-  await connectLink(client, { code: "next" }, previous, async (draft) => {
+  await createLink(client).connect({ code: "next" }, previous, async (draft) => {
     expect(draft.credentials).toBeUndefined();
     expect(ended).toEqual(["dlk_rt_new"]);
   });
@@ -73,7 +88,7 @@ test("child retry uses the committed refresh, preserving concurrent rotations, a
     expect(decodeCredentials(record.credentials!)).toEqual({ a: entry("fresh"), b: entry("rotated"), e: entry("added") });
     return Response.json({ access_token: "child", expires_in: 60, models: [] });
   });
-  const connection = await linkConnection(client, {
+  const connection = await createLink(client).connection({
     load: async () => record, update: async (apply) => { record = apply(record); },
   });
   const child = await connection.child({ models: [{ model: "openai/test", thinking: "high" }], tags: { run: "1" } });
@@ -96,7 +111,7 @@ test("forward accepts only inference routes, rewrites names, and isolates header
     for (const name of ["x-api-key", "cookie", "dari-credentials"]) expect(headers.has(name)).toBe(false);
     return new Response("stream", { headers: { "set-cookie": "private", "content-encoding": "gzip" } });
   });
-  const connection = await linkConnection(client, { load: async () => current, update: async () => {} });
+  const connection = await createLink(client).connection({ load: async () => current, update: async () => {} });
   const request = {
     body: JSON.stringify({ model: "test" }), tags: { run: "1" },
     headers: { authorization: "secret", "x-api-key": "secret", cookie: "secret", "dari-credentials": "fake", "x-dari-tags": "fake" },
@@ -155,7 +170,7 @@ test("grant and usage share an access token but read the current sign-ins every 
     if (path.endsWith("/grant")) return Response.json({ grant_id: "reusable" });
     return Response.json({ requests: 5, by_model: [] });
   });
-  const connection = await linkConnection(client, { load: async () => current, update: async () => {} });
+  const connection = await createLink(client).connection({ load: async () => current, update: async () => {} });
   expect((await connection.grant()).grantId).toBe("reusable");
   current = secret("reusable", bundle({ a: "second" }));
   expect((await connection.usage()).requests).toBe(5);
@@ -175,7 +190,7 @@ test("a replacement during provider refresh prevents both saving and retrying", 
     requests++;
     return Response.json({ error: { code: "credentials_expired" } }, { status: 401 });
   });
-  const connection = await linkConnection(client, {
+  const connection = await createLink(client).connection({
     load: async () => current, update: async (apply) => { current = apply(current); },
   });
   await expect(connection.grant()).rejects.toMatchObject({ code: "not_linked" });

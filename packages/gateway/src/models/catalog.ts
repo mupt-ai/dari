@@ -1,3 +1,4 @@
+import { gatewayIds, gateways, isGateway, type GatewayId } from "./gateway_metadata.js";
 import { getSupportedThinkingLevels, type Api, type Model } from "@mupt-ai/pi-ai";
 import {
   getBuiltinModelDataGeneratedAt,
@@ -69,34 +70,27 @@ export const DEFAULT_CATALOG_PROVIDERS: readonly string[] = [
   "google",
   "fireworks",
   "opencode-go",
-  "openrouter",
-  "vercel-ai-gateway",
+  ...gatewayIds,
 ];
 
-type LiveListing = {
-  url: string;
-  models: (data: unknown[], asOf: string) => CatalogModel[];
-};
-
-const LIVE_LISTINGS: Record<string, LiveListing> = {
-  openrouter: { url: "https://openrouter.ai/api/v1/models", models: openRouterModels },
-  "vercel-ai-gateway": { url: "https://ai-gateway.vercel.sh/v1/models", models: vercelModels },
-};
+const parseListing = {
+  openrouter: openRouterModels,
+  "vercel-ai-gateway": vercelModels,
+} satisfies Record<GatewayId, (data: unknown[], asOf: string) => CatalogModel[]>;
 
 /** List the agent-capable models of each requested provider. */
 export async function listModelCatalog(options: ModelCatalogOptions = {}): Promise<CatalogModel[]> {
   const providers = [...new Set(options.providers ?? DEFAULT_CATALOG_PROVIDERS)];
   const builtin = new Set<string>(getBuiltinProviders());
   for (const provider of providers) {
-    if (LIVE_LISTINGS[provider] === undefined && !builtin.has(provider)) {
+    if (!isGateway(provider) && !builtin.has(provider)) {
       throw new HttpError(400, `Unknown catalog provider '${provider}'.`, "unknown_provider", "provider");
     }
   }
   const lists = await Promise.all(providers.map(async (provider) => {
-    const listing = LIVE_LISTINGS[provider];
-    return listing === undefined
-      ? piModels(provider)
-      : listing.models(await fetchListing(listing.url, options), new Date().toISOString());
+    if (!isGateway(provider)) return piModels(provider);
+    const data = await fetchListing(`${gateways[provider].baseUrl}/models`, options);
+    return parseListing[provider](data, new Date().toISOString());
   }));
   return lists.flat();
 }
@@ -141,7 +135,7 @@ function piModels(provider: string): CatalogModel[] {
   }));
 }
 
-function piPrice(cost: Model<Api>["cost"]): CatalogModelPrice {
+export function piPrice(cost: Model<Api>["cost"]): CatalogModelPrice {
   return {
     input: cost.input,
     output: cost.output,

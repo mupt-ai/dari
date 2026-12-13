@@ -1,11 +1,7 @@
-import { beforeEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 
-import { bindTestPlatform } from "../test_support/platform.js";
+import { testPlatform } from "../test_support/platform.js";
 import { stopServerForShutdown } from "./serve.js";
-
-beforeEach(() => {
-  bindTestPlatform();
-});
 
 test("a graceful stop that settles is the only stop call", async () => {
   const calls: boolean[] = [];
@@ -46,6 +42,7 @@ test("a graceful stop that hangs escalates to one awaited force stop", async () 
 
 test("a failed graceful stop is reported and ends the stop sequence", async () => {
   const calls: boolean[] = [];
+  const failures: string[] = [];
   const originalWarn = console.warn;
   console.warn = () => {};
   const startedAtMs = performance.now();
@@ -60,12 +57,14 @@ test("a failed graceful stop is reported and ends the stop sequence", async () =
       },
       5,
       5,
+      testPlatform({ captureOperationalError: (_, context) => failures.push(context.code) }),
     );
   } finally {
     console.warn = originalWarn;
   }
 
   expect(calls).toEqual([false]);
+  expect(failures).toEqual(["server_force_stop_failed"]);
   expect(performance.now() - startedAtMs).toBeLessThan(100);
 });
 

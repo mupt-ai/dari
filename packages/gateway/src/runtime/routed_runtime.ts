@@ -30,14 +30,13 @@ import {
 } from "../providers/provider_call.js";
 import type { SelectorBackend } from "../strategies/routing.js";
 import { routeDecision, type RoutedDecision } from "../strategies/route_decision.js";
-import { credentialsServedBy, executionProviderForModel } from "../models/execution_provider.js";
-import { gatewayPlatform } from "../platform/platform.js";
-import { captureOperationalError } from "../observability/errors.js";
+import { executionProviderForModel } from "../models/execution_provider.js";
+import { fallbackCredentials } from "../providers/credential_candidates.js";
 import { trackBackgroundTelemetry } from "../telemetry/background.js";
 import { estimateBenchmarkReplay } from "../telemetry/benchmark_replay.js";
 import { buildCompletedPrefixHit } from "../telemetry/prefix_state.js";
 import { scrubSecrets } from "../telemetry/scrub.js";
-import type { ModelFallback, ProviderCredential, ResolvedRouter } from "../types.js";
+import type { ResolvedRouter } from "../types.js";
 import type { PreparedRoutedCompletion } from "./prepare_routed_completion.js";
 import { auxiliaryDecision } from "./claude_code/auxiliary_routing.js";
 import { explicitModelDecision, strictModelDecision } from "./explicit_model.js";
@@ -57,7 +56,6 @@ import {
   type RoutedRuntimeReporter,
 } from "./runtime_reporter.js";
 import { HttpError } from "../http/errors.js";
-import { deviceCallUndelivered } from "../providers/hosted_refusal.js";
 
 type SpeculativeExecution = {
   decision: RoutingDecision;
@@ -130,49 +128,26 @@ export async function runPreparedRoutedCompletion(args: {
   selectorBackend: SelectorBackend;
   clientSignal?: AbortSignal;
 }): Promise<Response> {
-  const plan = await prepareRuntimeExecution({
-    prepared: args.prepared,
-    selectorBackend: args.selectorBackend,
-    clientSignal: args.clientSignal,
-  });
-  const { prepared } = args;
-  if (!prepared.interaction.stream) {
-    return executeNonStreaming({
-      requestId: prepared.requestId,
-      interaction: prepared.interaction,
-      primary: plan.primary,
-      primaryRetries: plan.primaryRetries,
-      nextChoice: plan.nextChoice,
-      reporter: prepared.reporter,
-      protocol: prepared.protocol,
-      startedCompletion: plan.startedCompletion,
-      reportBarrier: plan.reportBarrier,
-      clientSignal: args.clientSignal,
-    });
+  const plan = await prepareRuntimeExecution(args);
+  const { requestId, interaction, reporter, protocol } = args.prepared;
+  const { primary, primaryRetries, nextChoice, reportBarrier } = plan;
+  const execution = { requestId, interaction, reporter, reportBarrier, clientSignal: args.clientSignal };
+  const setup = { ...execution, primary, primaryRetries, nextChoice };
+  if (!interaction.stream) {
+    return executeNonStreaming({ ...setup, protocol, startedCompletion: plan.startedCompletion });
   }
   const streaming = await prepareStreamingExecution({
-    requestId: prepared.requestId,
-    interaction: prepared.interaction,
-    primary: plan.primary,
-    primaryRetries: plan.primaryRetries,
-    nextChoice: plan.nextChoice,
-    reporter: prepared.reporter,
+    ...setup,
     startedStream: plan.startedStream,
     initialError: plan.initialStreamError,
-    reportBarrier: plan.reportBarrier,
-    clientSignal: args.clientSignal,
   });
   return executeStreaming({
-    requestId: prepared.requestId,
-    interaction: prepared.interaction,
+    ...execution,
+    protocol,
     choice: streaming.choice,
-    reporter: prepared.reporter,
-    protocol: prepared.protocol,
     startedStream: streaming.started,
     attempt: streaming.attempt,
     failedSetupLatencyMs: streaming.failedSetupLatencyMs,
-    reportBarrier: plan.reportBarrier,
-    clientSignal: args.clientSignal,
   });
 }
 
@@ -633,26 +608,13 @@ async function nextProviderChoice(
   const model = choice.decision.selectedModel;
   const fallbacks = credentials.model_fallbacks?.[model] ?? [];
   for (let index = (choice.fallback ?? -1) + 1; index < fallbacks.length; index += 1) {
-    const fallback = fallbacks[index]!;
-    if (!fallback.subscription && credentials.credit_exhausted === true) continue;
-    let plan: ProviderCredential | undefined;
-    if (fallback.device) {
-      if (!deviceCallUndelivered(failure)) continue;
-      plan = fallback.device;
-    } else if (fallback.subscription) {
-      plan = await fallbackPlan(credentials, fallback, model, prepared.routing.conversationId);
-      if (plan === undefined) continue;
-    }
-    if (fallback.managed) {
-      const key = credentials.managed_keys?.[fallback.config.provider];
-      if (!key) continue;
-      plan = { apiKey: key, managed: true };
-    }
+    const candidate = await fallbackCredentials(credentials, model, prepared.routing.conversationId, fallbacks[index]!, failure);
+    if (candidate === undefined) continue;
     try {
       return {
         decision: choice.decision,
         fallback: index,
-        execution: providerExecution(prepared, choice.decision, credentialsServedBy(credentials, model, fallback.config, plan)),
+        execution: providerExecution(prepared, choice.decision, candidate),
       };
     } catch (error) {
       console.error(
@@ -662,40 +624,6 @@ async function nextProviderChoice(
     }
   }
   return undefined;
-}
-
-// The user's plan of the fallback's kind that serves this model now, if any.
-async function fallbackPlan(
-  credentials: ResolvedRouter,
-  fallback: ModelFallback,
-  model: string,
-  conversationId: string,
-): Promise<ProviderCredential | undefined> {
-  const platform = gatewayPlatform();
-  const userId = credentials.attributed_user_id;
-  // A strict router serves only plans the platform supplied up front.
-  if (platform.nextSubscription === undefined || !userId || credentials.strict === true) return undefined;
-  try {
-    const next = await platform.nextSubscription({
-      userId,
-      provider: fallback.config.provider,
-      model,
-      conversationId,
-      ...(credentials.link_grant_id ? { linkGrantId: credentials.link_grant_id } : {}),
-    });
-    return next === undefined
-      ? undefined
-      : {
-          apiKey: next.apiKey,
-          subscription: fallback.subscription!,
-          credentialId: next.credentialId,
-          ...(next.accountId === undefined ? {} : { accountId: next.accountId }),
-        };
-  } catch (error) {
-    console.error("fallback subscription lookup failed", error);
-    captureOperationalError(error, { code: "next_subscription_lookup_failed" });
-    return undefined;
-  }
 }
 
 function providerExecution(

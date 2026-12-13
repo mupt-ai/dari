@@ -1,3 +1,4 @@
+import { gateways, gatewayIds, isGateway, type GatewayId } from "./gateway_metadata.js";
 import { isRecord } from "@mupt-ai/dari-router/policy-engine";
 
 // Gateways are the other kind of execution provider next to model providers:
@@ -20,25 +21,22 @@ export type Gateway = {
   requestFields(options: { zdr: boolean }): Record<string, unknown>;
 };
 
-function gateway(spec: Omit<Gateway, "compat"> & { compat?: Record<string, unknown> }): Gateway {
-  return { ...spec, compat: { thinkingFormat: "openrouter", ...spec.compat } };
-}
-
-const GATEWAYS: Record<string, Gateway> = {
-  openrouter: gateway({
-    label: "OpenRouter",
-    baseUrl: "https://openrouter.ai/api/v1",
+// Keep wire behavior server-side; picker metadata and catalog URLs are shared.
+const GATEWAYS: Record<GatewayId, Gateway> = {
+  openrouter: {
+    ...gateways.openrouter,
+    compat: { thinkingFormat: "openrouter" },
     requestFields: ({ zdr }) =>
       zdr ? { provider: { data_collection: "deny", zdr: true } } : {},
-  }),
+  },
   // https://vercel.com/docs/ai-gateway/models-and-providers/provider-options
-  "vercel-ai-gateway": gateway({
-    label: "Vercel AI Gateway",
-    baseUrl: "https://ai-gateway.vercel.sh/v1",
+  "vercel-ai-gateway": {
+    ...gateways["vercel-ai-gateway"],
     // Pi detects OpenRouter's role, caching, and session conventions from its
     // URL but not Vercel's: the system role reaches every upstream, and
     // x-session-affinity keeps prompt-cache locality.
     compat: {
+      thinkingFormat: "openrouter",
       supportsDeveloperRole: false,
       sendSessionAffinityHeaders: true,
       sessionAffinityFormat: "openai",
@@ -50,11 +48,11 @@ const GATEWAYS: Record<string, Gateway> = {
         gateway: { caching: "auto", ...(zdr ? { zeroDataRetention: true } : {}) },
       },
     }),
-  }),
+  },
 };
 
 /** The gateways a Dari Link user can add an API key for. */
-export const LINK_KEY_GATEWAYS: readonly string[] = Object.keys(GATEWAYS);
+export const LINK_KEY_GATEWAYS: readonly string[] = gatewayIds;
 
 /** A gateway's model by its full id, `<gateway>/<model>`. */
 export function isGatewayModel(name: string): boolean {
@@ -63,7 +61,8 @@ export function isGatewayModel(name: string): boolean {
 }
 
 export function gatewayFor(provider: unknown): Gateway | undefined {
-  return typeof provider === "string" ? GATEWAYS[provider.toLowerCase()] : undefined;
+  const id = typeof provider === "string" ? provider.toLowerCase() : undefined;
+  return isGateway(id) ? GATEWAYS[id] : undefined;
 }
 
 /** Deep-merges gateway routing fields into a provider request body. */

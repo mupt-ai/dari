@@ -31,13 +31,15 @@ export function assertAutoroutingAllowed(credentials: ResolvedRouter, selects: b
   }
 }
 
+type RoutingOptions = Pick<ResolvedRouter, "enabled_models" | "model_thinking_levels" | "autorouting_enabled">;
+
 /**
  * Whether `dari/routing` is refused for want of the Autorouting plan: the
  * router's owner is not on it and the router would select between models.
  * The one condition behind the 402, a Link grant's `routes` and whether a
  * Link token's model list offers `dari/routing`.
  */
-export function autoroutingRefused(credentials: ResolvedRouter): boolean {
+export function autoroutingRefused(credentials: RoutingOptions): boolean {
   return credentials.autorouting_enabled === false && routerSelectsModels(credentials);
 }
 
@@ -46,7 +48,7 @@ export function autoroutingRefused(credentials: ResolvedRouter): boolean {
  * the token is not pinned to some (a child token never routes), and the plan
  * does not refuse it.
  */
-export function linkRoutes(credentials: ResolvedRouter): boolean {
+export function linkRoutes(credentials: RoutingOptions & Pick<ResolvedRouter, "link_pins">): boolean {
   return credentials.enabled_models.length > 0 && !credentials.link_pins && !autoroutingRefused(credentials);
 }
 
@@ -55,7 +57,7 @@ export function linkRoutes(credentials: ResolvedRouter): boolean {
  * without listed levels serves every level it supports, so it counts as
  * selecting, matching candidate preparation and the CLI.
  */
-export function routerSelectsModels(credentials: ResolvedRouter): boolean {
+export function routerSelectsModels(credentials: RoutingOptions): boolean {
   let pairs = 0;
   for (const model of credentials.enabled_models) {
     const levels = credentials.model_thinking_levels?.[model]?.length ?? 0;

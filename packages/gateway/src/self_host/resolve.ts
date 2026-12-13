@@ -104,7 +104,7 @@ export type SelfHostedResolverDeps = {
   vault?: LinkCredentialVault;
   // Serve a request that came over the device relay (device_plan.ts): on this
   // one local plan alone, with no router, API key, or hosted Dari.
-  devicePlan?: string;
+  devicePlan?: { plan: string; model: string };
   // A directory of the models engines on this computer serve (local_models.ts).
   localModels?: string;
 };
@@ -230,7 +230,7 @@ export async function resolveSelfHostedRouter(
     throw new HttpError(404, "That plan is not on this computer.", "link_device_plan_missing");
   }
   // A grant's API keys (gateway-kept and ready app-kept), by provider or gateway.
-  const grantKeys = grant === null ? [] : [...deps.links.keysWithIds(grant.credentialIds), ...readyAppKeys];
+  const grantKeys = grant === null || deps.devicePlan !== undefined ? [] : [...deps.links.keysWithIds(grant.credentialIds), ...readyAppKeys];
   const grantedKeys = new Map(grantKeys.map((key) => [key.provider, key.apiKey]));
   const allGrantedPlanKinds = grant === null
     ? []
@@ -304,7 +304,7 @@ export async function resolveSelfHostedRouter(
     speculative_routing: false,
     session_pinning: router?.sessionPinning ?? false,
     native_compaction: router?.nativeCompaction ?? false,
-    ...(router === undefined ? {} : { primary_retries: router.retries }),
+    ...(deps.devicePlan !== undefined ? { primary_retries: 0 } : router === undefined ? {} : { primary_retries: router.retries }),
     routing_strategy: "dari",
     custom_config: null,
     // A grant's request is served the model it named, never a role's.

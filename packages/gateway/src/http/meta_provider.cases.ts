@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 
+import { createGateway, type RequestSummary } from "../index.js";
 import { createRequestHandler } from "./handler.js";
 import type { RequestRecord } from "../platform/platform.js";
 import { createPrioritySelectorBackend } from "../strategies/priority_selector.js";
@@ -131,8 +132,8 @@ function metaRouter(overrides: Partial<ResolvedRouter>): ResolvedRouter {
   };
 }
 
-async function chat(args: { model: string; reasoning_effort?: string }): Promise<Response> {
-  return await handler(new Request("http://gateway.test/v1/chat/completions", {
+async function chat(args: { model: string; reasoning_effort?: string }, serve = handler): Promise<Response> {
+  return await serve(new Request("http://gateway.test/v1/chat/completions", {
     method: "POST",
     headers: { authorization: "Bearer gw-key", "content-type": "application/json" },
     body: JSON.stringify({
@@ -209,3 +210,30 @@ function messagesResponse(model: string): Response {
     { type: "message_stop" },
   ]);
 }
+
+test("inline grants only send the explicit model's key and report usage for the subject", async () => {
+  const model = "meta/muse-spark-1.3";
+  const completed: RequestSummary[] = [];
+  const gateway = createGateway({
+    async resolveGrant({ token }) {
+      if (!token) throw new Error("Missing caller");
+      return { subject: "user", models: [
+        { model, provider: "meta", credential: { type: "key", key: "fixture" } },
+      ] };
+    },
+    onUsage({ summary }) {
+      if (summary.status === "completed") completed.push(summary);
+    },
+  });
+  for (const id of ["dari/routing", "dari/model/openai/gpt-4o"]) {
+    expect((await chat({ model: id }, gateway.fetch)).status).toBe(400);
+  }
+  expect(calls).toHaveLength(0);
+  const result = await chat({ model: `dari/model/${model}` }, gateway.fetch);
+  expect(result.status).toBe(200);
+  await result.text();
+  expect(calls).toHaveLength(1);
+  expect(calls[0]!.authorization === "Bearer fixture").toBe(true);
+  await waitFor(() => completed.length === 1);
+  expect(completed[0]).toMatchObject({ organization_id: "user", selected_model: model });
+});

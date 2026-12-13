@@ -53,7 +53,7 @@ type RunProviderAttemptPlanArgs<TChoice, TValue, TInitial> = {
   }) => void;
   // The choice served by another of the user's plans; without it a failure
   // naming one is not retried on it.
-  onSubscription?: (choice: TChoice, next: NextSubscription) => TChoice;
+  onSubscription?: (choice: TChoice, next: NextSubscription) => TChoice | undefined;
   // The same model served by its next candidate after `failure`, or undefined
   // when none is left; without it a failure asking for failover stands.
   nextChoice?: (choice: TChoice, failure: Record<string, unknown>) => Promise<TChoice | undefined>;
@@ -78,10 +78,10 @@ export async function runProviderAttemptPlan<TChoice, TValue, TInitial>(
   // the failure stands even if the client has already gone.
   if (subscriptionUsageLimitFromFailure(primary.failure)?.switched === true) return primary;
   // A client that disconnected while the plan settled is a cancellation,
-  // attributed to the only choice that was dispatched.
-  if (args.isCustomerCanceled(args.primary)) {
+  // attributed to the last choice that was dispatched.
+  if (args.isCustomerCanceled(primary.choice)) {
     return syntheticCancellation(args, {
-      choice: args.primary,
+      choice: primary.choice,
       attempt: primary.attempt + 1,
       latencyMs: primary.latencyMs,
     });
@@ -131,12 +131,16 @@ async function runChoice<TChoice, TValue, TInitial>(
         failure: result.message,
       };
     }
-    if (result.kind === "provider_failed" && result.nextSubscription !== undefined && args.onSubscription) {
-      choice = args.onSubscription(choice, result.nextSubscription);
-      maxAttempts += 1;
-      continue;
+    if (result.nextSubscription !== undefined && args.onSubscription) {
+      const rotated = args.onSubscription(choice, result.nextSubscription);
+      if (rotated !== undefined) {
+        choice = rotated;
+        maxAttempts += 1;
+        continue;
+      }
     }
-    if (result.kind === "provider_failed" && result.failover === true && args.nextChoice) {
+    // A stale rotation is no more usable than an empty pool.
+    if ((result.failover || result.nextSubscription !== undefined) && args.nextChoice) {
       const next = await args.nextChoice(choice, result.message);
       if (next !== undefined) {
         // The next candidate gets the router's full retry budget.

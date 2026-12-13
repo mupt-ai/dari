@@ -149,12 +149,13 @@ export async function prefetchNextLease(
 }
 
 export function leasePrefetchDue(prepared: PreparedRoutedCompletion): boolean {
-  return prepared.routing.activeLease?.turnsRemaining === LEASE_DECISION_TURN_LAG;
+  return !prepared.credentials.zdr && prepared.routing.activeLease?.turnsRemaining === LEASE_DECISION_TURN_LAG;
 }
 
 export async function clearPendingLease(
   prepared: PreparedRoutedCompletion,
 ): Promise<void> {
+  if (prepared.credentials.zdr) return;
   await withTimeout(
     reportPendingLease({
       routerId: prepared.routerId,

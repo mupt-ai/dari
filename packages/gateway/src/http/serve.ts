@@ -1,4 +1,5 @@
-import { captureOperationalError } from "../observability/errors.js";
+import type { Gateway } from "../gateway.js";
+import type { GatewayPlatform } from "../platform/platform.js";
 import { drainBackgroundTelemetryFor } from "../telemetry/background.js";
 import { startHttp2Server } from "./http2_server.js";
 
@@ -15,7 +16,7 @@ type StoppableServer = {
 
 export function startServer(
   listenPort: number,
-  handler: (request: Request) => Promise<Response>,
+  handler: Gateway["fetch"],
   options: { http2?: boolean; hostname?: string } = {},
 ) {
   if (options.http2) {
@@ -40,6 +41,7 @@ export function startServer(
 export function installShutdownHandlers(
   server: StoppableServer,
   closeClients: () => Promise<unknown>,
+  platform?: GatewayPlatform,
 ): void {
   let shuttingDown = false;
   const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
@@ -48,7 +50,7 @@ export function installShutdownHandlers(
     const workDeadlineAtMs = performance.now() + SHUTDOWN_WORK_TIMEOUT_MS;
     console.info("gateway server shutting down", JSON.stringify({ signal }));
     try {
-      await stopServerForShutdown(server);
+      await stopServerForShutdown(server, GRACEFUL_SERVER_STOP_TIMEOUT_MS, FORCE_STOP_SETTLE_TIMEOUT_MS, platform);
     } finally {
       const remaining = await drainBackgroundTelemetryFor(
         Math.max(0, workDeadlineAtMs - performance.now()),
@@ -58,7 +60,7 @@ export function installShutdownHandlers(
           "gateway server background drain timed out",
           JSON.stringify({ remaining_task_count: remaining }),
         );
-        captureOperationalError(
+        platform?.captureOperationalError(
           new Error(`Routing shutdown abandoned ${remaining} background task(s).`),
           { code: "background_drain_timeout" },
         );
@@ -83,38 +85,31 @@ export async function stopServerForShutdown(
   server: StoppableServer,
   gracefulTimeoutMs: number = GRACEFUL_SERVER_STOP_TIMEOUT_MS,
   forceStopSettleTimeoutMs: number = FORCE_STOP_SETTLE_TIMEOUT_MS,
+  platform?: GatewayPlatform,
 ): Promise<void> {
-  if ((await stopWithin(server, false, gracefulTimeoutMs)) !== "timed_out") {
-    return;
+  async function stop(force: boolean) {
+    try {
+      await server.stop(force);
+    } catch (error) {
+      reportServerStopFailure(error, platform);
+    }
   }
-  if ((await stopWithin(server, true, forceStopSettleTimeoutMs)) === "timed_out") {
-    reportServerStopFailure(
-      new Error("Routing server force-stop settlement timed out."),
-    );
+
+  for (const force of [false, true]) {
+    const timeout = force ? forceStopSettleTimeoutMs : gracefulTimeoutMs;
+    const settled = await Promise.race([
+      stop(force).then(() => true),
+      Bun.sleep(timeout).then(() => false),
+    ]);
+    if (settled) return;
   }
+  reportServerStopFailure(new Error("Routing server force-stop settlement timed out."), platform);
 }
 
-function stopWithin(
-  server: StoppableServer,
-  force: boolean,
-  timeoutMs: number,
-): Promise<"stopped" | "failed" | "timed_out"> {
-  return Promise.race([
-    new Promise<void>((resolve) => resolve(server.stop(force))).then(
-      () => "stopped" as const,
-      (error: unknown) => {
-        reportServerStopFailure(error);
-        return "failed" as const;
-      },
-    ),
-    Bun.sleep(timeoutMs).then(() => "timed_out" as const),
-  ]);
-}
-
-function reportServerStopFailure(error: unknown): void {
+function reportServerStopFailure(error: unknown, platform?: GatewayPlatform): void {
   console.warn(
     "gateway server shutdown failed",
     error instanceof Error ? error.name : "UnknownError",
   );
-  captureOperationalError(error, { code: "server_force_stop_failed" });
+  platform?.captureOperationalError(error, { code: "server_force_stop_failed" });
 }

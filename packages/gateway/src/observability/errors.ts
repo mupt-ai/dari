@@ -36,7 +36,7 @@ function logUnsupportedInput(error: unknown, context: RequestErrorContext): void
 
 /**
  * Report failures deliberately caught outside the ingress exception path,
- * including work after a response has started and process shutdown.
+ * including work after a response has started.
  */
 export function captureOperationalError(
   error: unknown,

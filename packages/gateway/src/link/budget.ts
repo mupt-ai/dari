@@ -18,7 +18,7 @@
    on it in a calendar month (UTC), as its provider charged; at the limit it
    leaves the grant until the month ends. The grant serves on the rest. */
 
-import type { LinkBudget, LinkLimit, LinkSpend, LinkSubscription, LinkUsageTotals } from "../platform/platform.js";
+import type { LinkBudget, LinkLimit, LinkSpend, LinkSubscription, LinkUsageTotals } from "./contracts.js";
 
 /** The windows a budget can cap: five hours and one week. */
 export const LINK_BUDGET_WINDOW_MINUTES = [300, 10080] as const;

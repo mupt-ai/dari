@@ -1,4 +1,5 @@
 import type { ServerWebSocket } from "bun";
+import { ATTEMPT_HEADER, DEVICE_PLAN_HEADER, issueAttempt } from "../link/device_attempt.js";
 
 export type RelayFrame = { type: string; id?: string; [key: string]: unknown };
 
@@ -67,6 +68,12 @@ export function fakeRelay() {
         .map((frame) => Buffer.from(String(frame.data), "base64").toString())
         .join("");
       return { status: response?.status as number | undefined, headers: response?.headers as Record<string, string> | undefined, body, error: end.error as string | undefined };
+    },
+    inference(id: string, path: string, headers: Record<string, string>, body = { model: "dari/model/anthropic/claude-sonnet-5-5" }) {
+      const plan = new Headers(headers).get(DEVICE_PLAN_HEADER)!;
+      const bytes = Buffer.from(JSON.stringify(body));
+      const attempt = issueAttempt("gw_ada", plan, body.model.slice("dari/model/".length), path, bytes);
+      return this.request(id, "POST", path, { ...headers, [ATTEMPT_HEADER]: attempt }, body);
     },
     request: (id: string, method: string, path: string, headers: Record<string, string>, body: unknown = null) =>
       ({ type: "request", id, method, path, headers, body: body === null ? null : Buffer.from(JSON.stringify(body)).toString("base64") }) satisfies RelayFrame,

@@ -10,7 +10,7 @@ import { handleMuseCodeModels } from "../ingress/muse_models.js";
 import { handleChatCompletions } from "../ingress/chat_completions.js";
 import { anthropicErrorResponse, handleAnthropicMessages } from "../ingress/anthropic_messages.js";
 import { handleGeminiModels, handleGeminiRequest } from "../ingress/gemini.js";
-import { bindGatewayPlatform, type GatewayPlatform } from "../platform/platform.js";
+import { withGatewayPlatform, type GatewayPlatform } from "../platform/platform.js";
 import { DEFAULT_ROUTER_ALIAS } from "../platform/routing_contract.js";
 import type { SelectorBackend } from "../strategies/routing.js";
 import { errorResponse, HttpError } from "./errors.js";
@@ -29,9 +29,10 @@ export type GatewayHandlerOptions = {
  * `options.platform` for every request it serves.
  */
 export function createRequestHandler(options: GatewayHandlerOptions) {
-  const { selectorBackend } = options;
-  bindGatewayPlatform(options.platform);
-  return async function handleRequest(request: Request): Promise<Response> {
+  const { platform, selectorBackend } = options;
+  return (request: Request) => withGatewayPlatform(platform, () => handleRequest(request));
+
+  async function handleRequest(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (
       request.method === "GET" &&
@@ -96,7 +97,7 @@ export function createRequestHandler(options: GatewayHandlerOptions) {
     }
 
     return errorResponse(new HttpError(404, "Not found", "not_found"));
-  };
+  }
 }
 
 type RoutedEndpoint = {

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { DEFAULT_RESET_MIN_HOURS } from "../models/sources.js";
 import type { RoutingDecision } from "@mupt-ai/dari-router/policy-engine";
 import { isContextOverflow, type AssistantMessage } from "@mupt-ai/pi-ai";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { HttpError } from "../http/errors.js";
 import { linkGrantError, linkUnavailableError, plansExhausted } from "../link/errors.js";
 import { piMessageToInteractionOutput } from "./pi_output.js";
@@ -31,8 +32,7 @@ import {
 } from "../runtime/runtime_reporter.js";
 import type { RoutedProtocol } from "../runtime/routed_protocol.js";
 import { trackBackgroundTelemetry } from "../telemetry/background.js";
-import { gatewayPlatform, type SubscriptionHold } from "../platform/platform.js";
-import { HOSTED_DARI_PROVIDER } from "../platform/routing_contract.js";
+import { gatewayPlatform, type NextSubscription, type SubscriptionHold } from "../platform/platform.js";
 import { scrubSecretValues } from "../telemetry/scrub.js";
 import { reportRoutingUsage } from "../telemetry/usage.js";
 import {
@@ -50,7 +50,6 @@ import {
 import {
   runProviderAttemptPlan,
   type ProviderAttemptFailure,
-  type ProviderAttemptPlanResult,
   type ProviderAttemptResult,
 } from "./provider_attempt_runner.js";
 import {
@@ -58,7 +57,7 @@ import {
   NO_DELIVERED_OUTPUT,
   observeDeliveredOutput,
 } from "./cancel_estimate.js";
-import type { NextSubscription } from "../platform/platform.js";
+import { lookupSubscription } from "./credential_candidates.js";
 import { providerResponseCaptureFromError, type ProviderResponseCapture } from "./response_capture.js";
 import { createStreamFinalizer } from "./stream_finalization.js";
 import { failureWithDeviceOffline, failureWithHostedRefusal, hostedRefusalError } from "./hosted_refusal.js";
@@ -110,7 +109,7 @@ type CompletedNonStreamingAttempt = {
   responseCapture?: ProviderResponseCapture;
 };
 
-export async function executeNonStreaming(args: {
+type NonStreamingArgs = {
   requestId: string;
   interaction: InteractionRequest;
   primary: ProviderChoice;
@@ -121,7 +120,9 @@ export async function executeNonStreaming(args: {
   startedCompletion?: StartedCompletion;
   reportBarrier?: Promise<unknown>;
   clientSignal?: AbortSignal;
-}): Promise<Response> {
+};
+
+export async function executeNonStreaming(args: NonStreamingArgs): Promise<Response> {
   const result = await completeNonStreaming(args);
   if (result.reportBarrierError !== undefined) {
     captureOperationalError(result.reportBarrierError, {
@@ -155,19 +156,26 @@ function linkUsageHeaders(result: CompletedNonStreamingExecution): Record<string
   };
 }
 
-export async function completeNonStreaming(args: {
-  requestId: string;
-  interaction: InteractionRequest;
-  primary: ProviderChoice;
-  primaryRetries: number;
-  nextChoice?: NextProviderChoice;
-  reporter: RoutedRuntimeReporter;
-  protocol: RoutedProtocol;
-  startedCompletion?: StartedCompletion;
-  reportBarrier?: Promise<unknown>;
-  clientSignal?: AbortSignal;
-}): Promise<CompletedNonStreamingExecution> {
-  const result = await completeWithRetries(args);
+export async function completeNonStreaming(args: NonStreamingArgs): Promise<CompletedNonStreamingExecution> {
+  const result = await runProviderAttemptPlan({
+    primary: args.primary,
+    retries: args.primaryRetries,
+    primaryInitial: args.startedCompletion,
+    // A disconnected client never starts new paid work that nobody can receive.
+    isCustomerCanceled: () => args.clientSignal?.aborted === true,
+    canceledFailure: customerCanceledProviderMessage,
+    runAttempt: ({ choice, initial }) => runCompletionAttempt({
+      interaction: args.interaction,
+      choice,
+      reporter: args.reporter,
+      startedCompletion: initial,
+      clientSignal: args.clientSignal,
+    }),
+    recordFailedAttempt: ({ choice, attempt, result }) =>
+      recordSettledFailure(args.reporter, choice, attempt, result),
+    onSubscription: subscriptionRotation(),
+    nextChoice: args.nextChoice,
+  });
   args.reporter.attachServingDecision(result.choice.decision);
   if (result.kind === "customer_canceled") {
     return reportCustomerCancellation({
@@ -273,40 +281,6 @@ export async function completeNonStreaming(args: {
     responseBody,
     ...(reportBarrierError === undefined ? {} : { reportBarrierError }),
   };
-}
-
-type CompletionRetryResult = ProviderAttemptPlanResult<
-  ProviderChoice,
-  CompletedNonStreamingAttempt
->;
-
-async function completeWithRetries(args: {
-  interaction: InteractionRequest;
-  primary: ProviderChoice;
-  primaryRetries: number;
-  nextChoice?: NextProviderChoice;
-  reporter: RoutedRuntimeReporter;
-  startedCompletion?: StartedCompletion;
-  clientSignal?: AbortSignal;
-}): Promise<CompletionRetryResult> {
-  return runProviderAttemptPlan({
-    primary: args.primary,
-    retries: args.primaryRetries,
-    primaryInitial: args.startedCompletion,
-    isCustomerCanceled: () => customerAbortRequested(args.clientSignal),
-    canceledFailure: customerCanceledProviderMessage,
-    runAttempt: ({ choice, initial }) => runCompletionAttempt({
-      interaction: args.interaction,
-      choice,
-      reporter: args.reporter,
-      startedCompletion: initial,
-      clientSignal: args.clientSignal,
-    }),
-    recordFailedAttempt: ({ choice, attempt, result }) =>
-      recordSettledFailure(args.reporter, choice, attempt, result),
-    onSubscription: onNextSubscription,
-    nextChoice: args.nextChoice,
-  });
 }
 
 async function runCompletionAttempt(args: {
@@ -568,7 +542,7 @@ export async function prepareStreamingExecution(args: {
     primary: args.primary,
     retries: args.primaryRetries,
     primaryInitial,
-    isCustomerCanceled: () => customerAbortRequested(args.clientSignal),
+    isCustomerCanceled: () => args.clientSignal?.aborted === true,
     canceledFailure: customerCanceledProviderMessage,
     runAttempt: ({ choice, initial }) => runStreamSetupAttempt({
       interaction: args.interaction,
@@ -578,7 +552,7 @@ export async function prepareStreamingExecution(args: {
     }),
     recordFailedAttempt: ({ choice, attempt, result }) =>
       recordSettledFailure(args.reporter, choice, attempt, result),
-    onSubscription: onNextSubscription,
+    onSubscription: subscriptionRotation(),
     nextChoice: args.nextChoice,
   });
   args.reporter.attachServingDecision(result.choice.decision);
@@ -734,23 +708,22 @@ export async function executeStreaming(args: {
       }),
       onAbort: () => started.customerAbort.abort(),
       beforeClose: finalizer.beforeResponseClose,
-      onFinal: (outcome) => {
+      // Cancellation can run in the body reader's context, outside this request.
+      onFinal: AsyncLocalStorage.bind((outcome) => {
         started.customerAbort.dispose();
         trackBackgroundTelemetry(finalizer.afterResponseDetached(outcome));
-      },
+      }),
     }),
-    { headers: streamHeaders(execution, requestId) },
+    {
+      headers: {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive",
+        ...execution.headers,
+        "X-Request-Id": requestId,
+      },
+    },
   );
-}
-
-function streamHeaders(execution: ProviderExecution, requestId: string): Record<string, string> {
-  return {
-    "Content-Type": "text/event-stream",
-    "Cache-Control": "no-cache",
-    "Connection": "keep-alive",
-    ...execution.headers,
-    "X-Request-Id": requestId,
-  };
 }
 
 /**
@@ -763,15 +736,8 @@ function servedRequestId(
   execution: ProviderExecution,
   capture: ProviderResponseCapture | undefined,
 ): string {
-  if (execution.provider !== HOSTED_DARI_PROVIDER) return requestId;
+  if (execution.target !== "gateway" && execution.target !== "device") return requestId;
   return capture?.succeeded?.get("x-request-id")?.trim() || requestId;
-}
-
-function customerAbortRequested(
-  clientSignal: AbortSignal | undefined,
-): boolean {
-  // A disconnected client never starts new paid work that nobody can receive.
-  return clientSignal?.aborted === true;
 }
 
 function recordProviderAttempt(
@@ -817,7 +783,8 @@ async function providerFailedAttempt(
 ): Promise<ProviderAttemptFailure> {
   // A plan on a user's computer that went offline: the model's next candidate
   // serves, and the computer is not tried again.
-  const offline = execution.provider === HOSTED_DARI_PROVIDER
+  const delegated = execution.target === "gateway" || execution.target === "device";
+  const offline = delegated
     ? failureWithDeviceOffline(message, responseCapture)
     : undefined;
   if (offline !== undefined) {
@@ -835,14 +802,14 @@ async function providerFailedAttempt(
   // not help. Its usage report was read a moment ago, at most once a minute,
   // so the refusal itself holds the plan.
   if (detected === null && execution.subscriptionRefreshed && (status === 401 || status === 403)) {
-    return await signInRefusedAttempt(message, latencyMs, execution, status);
+    return await recoverSubscription(message, latencyMs, execution, status);
   }
   // A ChatGPT plan's failure no rule recognized: its usage report says
   // whether ChatGPT refuses the plan's sign-in or the plan is spent, and
   // refreshes the usage shown for it either way.
   const reading = detected === null ? await codexPlanAfterFailure(execution) : null;
   if (reading?.signInRefused === true) {
-    return await signInRefusedAttempt(message, latencyMs, execution, status ?? reading.status);
+    return await recoverSubscription(message, latencyMs, execution, status ?? reading.status);
   }
   const spent: SubscriptionUsageLimit | null = reading?.signInRefused === false && reading.spentUntil !== null
     ? { oauthProvider: "openai_codex", resetsAt: reading.spentUntil, reason: "ChatGPT usage limit reached." }
@@ -862,7 +829,7 @@ async function providerFailedAttempt(
       kind: "provider_failed",
       message: rejected
         ? failureWithCredentialRejection(message, { provider: execution.provider, status })
-        : execution.provider === HOSTED_DARI_PROVIDER
+        : delegated
           ? failureWithHostedRefusal(message, responseCapture?.last)
           : failureWithStatus(message, status),
       latencyMs,
@@ -874,33 +841,7 @@ async function providerFailedAttempt(
       && execution.subscriptionUserId !== undefined
     ? await withCodexModelLimit(detected, execution)
     : found;
-  // Retrying an exhausted plan cannot succeed. The platform learns about it
-  // before this request returns so the next resolve already serves the
-  // user's next subscription, or the model's API credential when the router
-  // allows subscription API fallback for it. A model limit holds only that
-  // model on this plan; other plans may still serve it.
-  const switched = execution.subscriptionUserId !== undefined
-    && await holdSubscription({
-      userId: execution.subscriptionUserId,
-      credentialId: execution.subscriptionCredentialId,
-      limit,
-      sources: execution.subscriptionSources ?? [],
-      resetMinHours: execution.subscriptionResetMinHours ?? DEFAULT_RESET_MIN_HOURS,
-      ...(execution.subscriptionLinkGrantId ? { linkGrantId: execution.subscriptionLinkGrantId } : {}),
-    });
-  // Nothing reached the client yet, so the same request is retried on the
-  // next plan of this kind with quota for this model, including
-  // model-specific limits; with none, on the model's next candidate.
-  const nextSubscription = switched
-    ? await nextSubscriptionFor(execution)
-    : undefined;
-  return {
-    kind: "provider_failed",
-    message: failureWithSubscriptionUsageLimit(message, { ...limit, switched }),
-    latencyMs,
-    retryable: false,
-    ...(nextSubscription === undefined ? { failover: true as const } : { nextSubscription }),
-  };
+  return recoverSubscription(message, latencyMs, execution, limit);
 }
 
 // The provider call was in flight, so the prompt was paid for. A completion
@@ -956,7 +897,12 @@ function usageHasTokens(usage: unknown): boolean {
 // A ChatGPT plan on the Codex backend (hosted Dari's), whose usage report
 // names each limit; a plan on Sign in with ChatGPT has no such report.
 function servedByCodexBackend(execution: ProviderExecution): boolean {
-  return execution.providerKeySource === "subscription" && execution.config?.api === "openai-codex-responses";
+  return execution.target === "provider" && execution.providerKeySource === "subscription"
+    && execution.config?.api === "openai-codex-responses";
+}
+
+function codexBackend(execution: ProviderExecution): { accessToken: string; baseUrl: string | undefined } {
+  return { accessToken: execution.apiKey, baseUrl: execution.endpoint?.baseUrl ?? execution.config?.base_url ?? undefined };
 }
 
 async function withCodexModelLimit(
@@ -964,10 +910,7 @@ async function withCodexModelLimit(
   execution: ProviderExecution,
 ): Promise<SubscriptionUsageLimit> {
   try {
-    const resetsAt = await readCodexModelLimitReset({
-      accessToken: execution.apiKey,
-      baseUrl: execution.endpoint?.baseUrl ?? execution.config?.base_url ?? undefined,
-    });
+    const resetsAt = await readCodexModelLimitReset(codexBackend(execution));
     if (resetsAt === null) return limit;
     return { ...limit, model: execution.model, resetsAt, reason: `ChatGPT usage limit for ${execution.model} reached.` };
   } catch (error) {
@@ -1011,53 +954,56 @@ const SIGN_IN_REFUSED_HOLD_MS = 10 * 60_000;
 async function codexPlanAfterFailure(execution: ProviderExecution): Promise<CodexPlanReading | null> {
   const credentialId = execution.subscriptionCredentialId;
   if (!servedByCodexBackend(execution) || credentialId === undefined) return null;
-  const reading = await readCodexPlanAfterFailure({
-    credentialId,
-    accessToken: execution.apiKey,
-    baseUrl: execution.endpoint?.baseUrl ?? execution.config?.base_url ?? undefined,
-  });
+  const reading = await readCodexPlanAfterFailure({ credentialId, ...codexBackend(execution) });
   if (reading?.signInRefused === false && reading.usage !== null) recordUsage(execution, Promise.resolve(reading.usage));
   return reading;
 }
 
-// ChatGPT refused the plan's sign-in. A platform that keeps the sign-in
-// refreshes it, and the request is retried on the new token. Otherwise the
-// plan is held a while, so the user's next plan of this kind serves this
-// request and the ones after it, and logged so the owner learns to sign in again.
-async function signInRefusedAttempt(
+// A quota hold (possibly recovered by a reset) and a refused sign-in both
+// give the platform one chance to recover before moving to another source.
+// A refusal may retry the same plan once, only on a different token.
+async function recoverSubscription(
   message: Record<string, unknown>,
   latencyMs: number,
   execution: ProviderExecution,
-  status: number,
+  failure: SubscriptionUsageLimit | number,
 ): Promise<ProviderAttemptFailure> {
-  console.warn("subscription sign-in refused", JSON.stringify({
-    provider: execution.provider,
-    model: execution.model,
-    credential_id: execution.subscriptionCredentialId ?? null,
-    status,
-  }));
-  const switched = execution.subscriptionUserId !== undefined
-    && await holdSubscription({
+  const refused = typeof failure === "number";
+  if (refused) {
+    console.warn("subscription sign-in refused", JSON.stringify({
+      provider: execution.provider,
+      model: execution.model,
+      credential_id: execution.subscriptionCredentialId ?? null,
+      status: failure,
+    }));
+  }
+  const hold: SubscriptionHold | undefined = execution.subscriptionUserId === undefined
+    ? undefined
+    : {
       userId: execution.subscriptionUserId,
       credentialId: execution.subscriptionCredentialId,
-      limit: {
+      limit: refused ? {
         oauthProvider: "openai_codex",
         resetsAt: new Date(Date.now() + SIGN_IN_REFUSED_HOLD_MS),
         reason: "ChatGPT refused this plan's sign-in. Sign in to it again.",
-      },
-      sources: execution.subscriptionSources ?? [],
+      } : failure,
+      sources: execution.sources?.slice() ?? [],
       resetMinHours: execution.subscriptionResetMinHours ?? DEFAULT_RESET_MIN_HOURS,
       ...(execution.subscriptionLinkGrantId ? { linkGrantId: execution.subscriptionLinkGrantId } : {}),
+    };
+  const switched = hold !== undefined
+    && await holdSubscription(!refused ? hold : {
+      ...hold,
       signInRefused: true,
       refusedTokenSha256: createHash("sha256").update(execution.apiKey).digest("hex"),
     });
   // A plan already retried on a refreshed sign-in is not retried on another.
   const nextSubscription = switched
-    ? await nextSubscriptionFor(execution, { refreshed: execution.subscriptionRefreshed !== true })
+    ? await nextSubscriptionFor(execution, { refreshed: refused && execution.subscriptionRefreshed !== true })
     : undefined;
   return {
     kind: "provider_failed",
-    message: failureWithStatus(message, status),
+    message: refused ? failureWithStatus(message, failure) : failureWithSubscriptionUsageLimit(message, { ...failure, switched }),
     latencyMs,
     retryable: false,
     ...(nextSubscription === undefined ? { failover: true as const } : { nextSubscription }),
@@ -1077,10 +1023,9 @@ async function nextSubscriptionFor(
   execution: ProviderExecution,
   options: { refreshed?: boolean } = {},
 ): Promise<NextSubscription | undefined> {
-  const platform = gatewayPlatform();
-  if (platform.nextSubscription === undefined || execution.subscriptionUserId === undefined) return undefined;
-  try {
-    const next = await platform.nextSubscription({
+  const next = execution.subscriptionUserId === undefined
+    ? undefined
+    : await lookupSubscription({
       userId: execution.subscriptionUserId,
       provider: execution.provider,
       model: execution.model,
@@ -1090,14 +1035,21 @@ async function nextSubscriptionFor(
         ? { refreshedCredentialId: execution.subscriptionCredentialId }
         : {}),
     });
-    if (next === undefined || next.credentialId !== execution.subscriptionCredentialId) return next;
-    // Never retry a held credential, even if a stale lookup returns it.
-    return options.refreshed && next.apiKey !== execution.apiKey ? next : undefined;
-  } catch (error) {
-    console.error("next subscription lookup failed", error);
-    captureOperationalError(error, { code: "next_subscription_lookup_failed" });
-    return undefined;
-  }
+  if (next === undefined || next.credentialId !== execution.subscriptionCredentialId) return next;
+  // Never retry a held credential, even if a stale lookup returns it.
+  return options.refreshed && next.apiKey !== execution.apiKey ? next : undefined;
+}
+
+// A stale selection must not send the same request around a cycle of held
+// accounts. Keep only IDs, never tokens, for the life of this attempt plan.
+function subscriptionRotation() {
+  const held = new Set<string>();
+  return (choice: ProviderChoice, next: NextSubscription): ProviderChoice | undefined => {
+    if (held.has(next.credentialId)) return undefined;
+    const current = choice.execution.subscriptionCredentialId;
+    if (current !== undefined && current !== next.credentialId) held.add(current);
+    return onNextSubscription(choice, next);
+  };
 }
 
 // The same choice served by another of the user's plans, or by the same plan
@@ -1143,11 +1095,7 @@ function noteSubscriptionUsage(
   const usage = fromHeaders !== null
     ? Promise.resolve(fromHeaders)
     : servedByCodexBackend(execution)
-      ? readCodexUsage({
-        credentialId,
-        accessToken: execution.apiKey,
-        baseUrl: execution.endpoint?.baseUrl ?? execution.config?.base_url ?? undefined,
-      })
+      ? readCodexUsage({ credentialId, ...codexBackend(execution) })
       : oauthProvider === "meta_muse" && responseCapture !== undefined
         ? responseCapture.streamedSubscriptionUsage.then((snapshot) => museSubscriptionUsage(snapshot, new Date()))
         : Promise.resolve(null);

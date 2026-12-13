@@ -1,4 +1,5 @@
 import { providerForModel } from "@mupt-ai/dari-router/policy-engine";
+import { HOSTED_DARI_PROVIDER, LOCAL_PROVIDER } from "../platform/routing_contract.js";
 import type {
   ProviderCredential,
   ProviderKeySource,
@@ -13,6 +14,15 @@ export function executionProviderForModel(
 ): string {
   const configured = credentials.model_configs?.[model]?.provider?.trim();
   return configured || providerForModel(model);
+}
+
+// The configured transport, independent of which credential pays. A relay
+// request addresses a device plan; an ordinary Dari request delegates to the
+// remote gateway. Neither token is a provider secret to refresh here.
+export function executionTarget(provider: string, config: ResolvedRouterModelConfig | undefined) {
+  if (provider === LOCAL_PROVIDER) return "local";
+  if (provider !== HOSTED_DARI_PROVIDER) return "provider";
+  return Object.keys(config?.headers ?? {}).some((name) => name.toLowerCase() === "x-dari-device-plan") ? "device" : "gateway";
 }
 
 /**

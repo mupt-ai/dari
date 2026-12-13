@@ -71,7 +71,7 @@ import { builtinModels } from "@mupt-ai/pi-ai/providers/all";
 
 import { bearerToken } from "../http/auth.js";
 import { errorResponse, HttpError } from "../http/errors.js";
-import { createRequestHandler } from "../http/handler.js";
+import { createGateway } from "../gateway.js";
 import { installShutdownHandlers, startServer } from "../http/serve.js";
 import { authorizeUrl, createLinkToken, LinkError, type LinkKeep, type LinkKeepOption } from "../link/client.js";
 import { linkUserCookie } from "../link/endpoints.js";
@@ -744,7 +744,7 @@ export async function runStubGatewayProcess(): Promise<void> {
     },
   };
 
-  const routed = createRequestHandler({ platform, selectorBackend: createPrioritySelectorBackend() });
+  const routed = createGateway({ platform, selector: createPrioritySelectorBackend() }).fetch;
   const baseUrls = providerBaseUrls(config.providers);
   const subscriptionApi = (request: Request) => handleSubscriptionRequest(request, { store: subscriptions, fetch: stubFetch, baseUrls });
   const handler = async (request: Request): Promise<Response> => {
@@ -773,7 +773,7 @@ export async function runStubGatewayProcess(): Promise<void> {
   const port = Number(env.PORT ?? "8080");
   const server = startServer(port, handler, { hostname: "127.0.0.1" });
   console.info("dari-gateway listening", JSON.stringify({ hostname: "127.0.0.1", port: server.port }));
-  installShutdownHandlers(server, async () => db.close());
+  installShutdownHandlers(server, async () => db.close(), platform);
 }
 
 // Hidden form inputs from an approval page, as a browser posts them.

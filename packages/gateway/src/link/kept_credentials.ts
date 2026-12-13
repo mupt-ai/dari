@@ -16,7 +16,7 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, randomUUID } from "node:crypto";
 
 import { HttpError } from "../http/errors.js";
-import type { LinkClient, LinkPlatform } from "../platform/platform.js";
+import type { LinkClient, LinkPlatform } from "./contracts.js";
 import {
   LINK_ACCESS_TOKEN_PREFIX,
   LINK_CHILD_TOKEN_PREFIX,
@@ -33,6 +33,7 @@ import {
   decodeCredentials,
   encodeCredentials,
   LINK_CREDENTIALS_HEADER,
+  SUBSCRIPTION_KINDS,
   toRequestCredentials,
   type LinkCredentialMap,
   type LinkPlanSecret,
@@ -55,15 +56,6 @@ const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
 const PENDING_CLAIM_PREFIX = "pending:";
 const PENDING_CLAIM_TTL_MS = 60_000;
-
-const SUBSCRIPTION_KINDS: ReadonlySet<string> = new Set<SubscriptionKind>([
-  "openai_codex",
-  "anthropic_claude_code",
-  "meta_muse",
-  "opencode_go",
-  "xai_grok",
-  "vercel_token_pass",
-]);
 
 /** Stored token state for one `dari`-kept (or self-hosted) subscription plan. */
 export type KeptPlanTokenRecord = {

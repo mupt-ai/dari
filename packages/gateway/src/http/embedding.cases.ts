@@ -2,7 +2,8 @@ import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 
 import { testPlatform } from "../test_support/platform.js";
 import { createPrioritySelectorBackend } from "../strategies/priority_selector.js";
-import type { ProviderCredentialRequest, RequestRecord } from "../platform/platform.js";
+import { deferred } from "../test_support/deferred.js";
+import { gatewayPlatform, type GatewayPlatform, type ProviderCredentialRequest, type RequestRecord } from "../platform/platform.js";
 import type { ResolvedRouter } from "../types.js";
 import { createRequestHandler } from "./handler.js";
 
@@ -70,6 +71,52 @@ beforeEach(() => {
   upstreamStatus = 200;
   supplyCredentials = true;
   router = resolvedRouter({});
+});
+
+test("concurrent handlers isolate discovery, inference and work after the response", async () => {
+  const release = deferred<void>();
+  const gateways = [MODEL_A, MODEL_B].map((model) => {
+    const background: Promise<GatewayPlatform>[] = [];
+    const platform = testPlatform({
+      async resolveRouter() {
+        return resolvedRouter({ enabled_models: [model], organization_id: model });
+      },
+      async resolveProviderCredential({ organizationId }) {
+        return {
+          apiKey: "local-only",
+          baseUrl: `http://127.0.0.1:${upstream.port}/v1`,
+          headers: { "x-tenant": organizationId },
+        };
+      },
+      recordRequest() {
+        background.push(release.promise.then(gatewayPlatform));
+      },
+    });
+    const serve = createRequestHandler({ platform, selectorBackend: createPrioritySelectorBackend() });
+    return { model, serve, platform, background };
+  });
+
+  expect(() => gatewayPlatform()).toThrow("No gateway platform in scope");
+  await Promise.all(gateways.map(async ({ model, serve }) => {
+    const [list, response] = await Promise.all([
+      serve(new Request("http://gateway.test/v1/models", { headers: { authorization: "Bearer gw-key" } })),
+      serve(chatRequest({ model: `dari/model/${model}` })),
+    ]);
+    const catalog = await list.json() as { models: { slug: string }[] };
+    const listed = catalog.models.map(m => m.slug).filter(id => id.startsWith("dari/model/"));
+    expect(listed).toEqual([`dari/model/${model}`]);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain(`served by ${model.slice("openrouter/".length)}`);
+  }));
+  release.resolve();
+  await waitFor(() => gateways.every(g => g.background.length === 1));
+  for (const { model, platform, background } of gateways) {
+    expect(upstreamCalls).toContainEqual(expect.objectContaining({
+      model: model.slice("openrouter/".length), tenant: model,
+    }));
+    expect(await background[0]).toBe(platform);
+  }
+  expect(() => gatewayPlatform()).toThrow("No gateway platform in scope");
 });
 
 test("platform credentials replace the resolved key, endpoint, and headers", async () => {
@@ -168,14 +215,16 @@ test("failed requests are recorded too", async () => {
 });
 
 test("a strict router refuses unpinned models and unavailable thinking levels", async () => {
-  router = resolvedRouter({ strict: true });
+  router = resolvedRouter({ strict: true, role_models: { main: MODEL_B } });
   const routed = await chat({ model: "dari/routing" });
   expect(routed.status).toBe(400);
   expect((await routed.json() as { error: { code: string } }).error.code).toBe("strict_model_required");
 
+  expect(credentialRequests).toEqual([]);
   const effort = await chat({ model: `dari/model/${MODEL_A}`, reasoning_effort: "high" });
   expect(effort.status).toBe(400);
-  expect((await effort.json() as { error: { code: string } }).error.code).toBe("model_unavailable");
+  expect((await effort.json() as { error: { code: string } }).error.code).toBe("unsupported_reasoning_effort");
+  expect(credentialRequests.map(request => request.model)).toEqual([MODEL_A]);
   expect(upstreamCalls).toEqual([]);
 });
 
@@ -185,7 +234,7 @@ test("provider-wide strict access serves a catalog model", async () => {
   const response = await chat({ model: "dari/model/openai/gpt-5.5" });
   expect(response.status).toBeGreaterThanOrEqual(400);
   await response.text();
-  expect(credentialRequests.some((request) => request.model === "openai/gpt-5.5")).toBe(true);
+  expect(credentialRequests.map(request => request.model)).toEqual(["openai/gpt-5.5"]);
   expect(upstreamCalls.length).toBeGreaterThan(0);
   expect(new Set(upstreamCalls.map((call) => call.model))).toEqual(new Set(["gpt-5.5"]));
 });

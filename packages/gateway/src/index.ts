@@ -10,6 +10,7 @@ export type {
   PrefixStateWrite,
   ProviderCredentialRequest,
   RequestErrorContext,
+  RequestAccounting,
   RequestRecord,
   RequestSummary,
   RequestTags,
@@ -28,3 +29,14 @@ export { createAutoRoutingSelectorBackend } from "./strategies/auto_routing_sele
 export { createPrioritySelectorBackend } from "./strategies/priority_selector.js";
 export { createLlmSelectorBackend, type SelectorBackend } from "./strategies/routing.js";
 export type { ModelFallback, ProviderCredential, ResolvedRouter, SubscriptionKind } from "./types.js";
+export { createLiveCatalog, type LiveCatalogOptions } from "./models/live_catalog.js";
+export { createEmbeddedPlatform, type StrictGatewayOptions, type EmbeddedCredential, type EmbeddedGrant, type EmbeddedModel } from "./platform/embedded.js";
+export { endpointModel } from "./providers/embedded_endpoint.js";
+export { errorResponse, HttpError } from "./http/errors.js";
+export {
+  createGateway,
+  type Gateway,
+  type InlineGatewayOptions,
+  type InlineGrant,
+  type PlatformGatewayOptions,
+} from "./gateway.js";

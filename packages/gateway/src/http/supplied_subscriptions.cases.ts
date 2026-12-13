@@ -188,7 +188,7 @@ test("a supplied ChatGPT plan keeps the router's catalog limits", async () => {
   // The standard-price limit prunes the model before any provider call.
   const response = await chat(GPT);
   expect(response.status).toBe(400);
-  expect((await response.json() as { error: { code: string } }).error.code).toBe("model_unavailable");
+  expect((await response.json() as { error: { code: string } }).error.code).toBe("context_length_exceeded");
   expect(calls).toEqual([]);
 });
 
@@ -760,3 +760,37 @@ function messagesResponse(model: string): Response {
     { type: "message_stop" },
   ]);
 }
+
+test("a stale plan rotation cannot loop or spend on an unapproved key", async () => {
+  router = strictRouter({
+    attributed_user_id: "user_1",
+    model_sources: { [GPT]: ["plan", "reset", "key"] },
+    managed_keys: { openai: "not-granted" },
+    model_fallbacks: { [GPT]: [{ config: GPT_CONFIG, managed: true }, { config: GPT_CONFIG }] },
+  });
+  supplied = { [GPT]: { apiKey: CODEX_TOKEN, subscription: "openai_codex", credentialId: "a" } };
+  const serving = globalThis.fetch;
+  let attempts = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    if (request.url.endsWith("/wham/usage")) return Response.json({});
+    if (request.url.startsWith("https://api.openai.com/")) return serving(request);
+    attempts++;
+    // B's hold races a stale read of A. Bound the fixture even if rotation breaks.
+    retryPlan = attempts > 2 ? undefined : { apiKey: CODEX_TOKEN, credentialId: attempts === 1 ? "b" : "a" };
+    return Response.json({ error: { code: "usage_limit_reached", message: "You've hit your usage limit." } }, { status: 429 });
+  }) as typeof fetch;
+  try {
+    const response = await chat(GPT);
+    await response.text();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-dari-provider-key-source")).toBe("user");
+  } finally {
+    globalThis.fetch = serving;
+  }
+  expect(holds.map((hold) => hold.credentialId)).toEqual(["a", "b"]);
+  expect(attempts).toBe(2);
+  expect(calls).toHaveLength(1);
+  await waitFor(() => records.length === 1);
+  expect(records[0]!.summary.provider_attempt_count).toBe(3);
+});

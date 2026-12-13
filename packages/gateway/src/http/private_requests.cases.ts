@@ -1,5 +1,8 @@
+import { withGatewayPlatform } from "../platform/platform.js";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 
+import type { GatewayPlatform, RequestAccounting, RequestRecord } from "../platform/platform.js";
+import { prepareRoutedCompletion } from "../runtime/prepare_routed_completion.js";
 import type { SelectorBackend } from "../strategies/routing.js";
 import { testPlatform } from "../test_support/platform.js";
 import type { ResolvedRouter } from "../types.js";
@@ -14,6 +17,9 @@ const upstreamBodies: Array<{ provider?: unknown }> = [];
 let upstream: ReturnType<typeof Bun.serve>;
 let handler: (request: Request) => Promise<Response>;
 let router: ResolvedRouter;
+let platform: GatewayPlatform;
+const records: RequestRecord[] = [];
+const accounts: RequestAccounting[] = [];
 
 beforeAll(() => {
   upstream = Bun.serve({
@@ -29,14 +35,16 @@ beforeAll(() => {
       return new Response(`${chunks.join("")}data: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
     },
   });
-  handler = createRequestHandler({
-    platform: testPlatform({
-      resolveRouter: async () => router,
-      resolveProviderCredential: async () => ({
-        apiKey: "upstream-key",
-        baseUrl: `http://127.0.0.1:${upstream.port}/v1`,
-      }),
+  platform = testPlatform({
+    recordRequest: (record) => { records.push(record); },
+    resolveRouter: async () => router,
+    resolveProviderCredential: async () => ({
+      apiKey: "upstream-key",
+      baseUrl: `http://127.0.0.1:${upstream.port}/v1`,
     }),
+  });
+  handler = createRequestHandler({
+    platform,
     // Every request here names its model, so nothing is selected.
     selectorBackend: {} as SelectorBackend,
   });
@@ -48,12 +56,95 @@ afterAll(async () => {
 
 beforeEach(() => {
   upstreamBodies.length = 0;
+  records.length = accounts.length = 0;
+  delete platform.recordAccounting;
+  delete platform.requestHistory;
   router = resolvedRouter({});
 });
 
-test("a private request asks the provider not to retain it", async () => {
+test("a private request requires provider ZDR and settles without content on recordRequest-only platforms", async () => {
   await send({ private: true });
   expect(upstreamBodies.map((body) => body.provider)).toEqual([{ data_collection: "deny", zdr: true }]);
+
+  expect(records).toHaveLength(1);
+  expect(records[0]!.interaction.items).toEqual([]);
+  expect(records[0]!.summary).toMatchObject({ input_tokens: 8, output_tokens: 3 });
+  expect(JSON.stringify(records)).not.toContain("hello");
+});
+
+test("history opt-out and private routers use the accounting sink instead of Activity", async () => {
+  platform.recordAccounting = (record) => { accounts.push(record); };
+  platform.requestHistory = false;
+  await send({});
+  platform.requestHistory = true;
+  router = resolvedRouter({ zdr: true });
+  await send({});
+  expect(records).toEqual([]);
+  expect(accounts).toHaveLength(2);
+  for (const record of accounts) {
+    expect(record.row.billing_terminal_outcome).toBe("completed");
+    expect(record.row.billing_provider_attempts).toHaveLength(1);
+    expect(record.row.client_request_json).toBeUndefined();
+    expect(record.row.client_response_json).toBeUndefined();
+    expect(record).not.toHaveProperty("interaction");
+  }
+});
+
+test("a failed history serialization cannot lose or duplicate canceled usage", () => withGatewayPlatform(platform, async () => {
+  platform.recordAccounting = (record) => { accounts.push(record); };
+  const { reporter } = await prepareRoutedCompletion({
+    apiKey: "gw-key", routerId: router.router_id, requestId: "cancel", clientRequestId: null,
+    receivedAt: new Date(), startedMs: Date.now(), tagsHeader: null,
+    interaction: {
+      model: `dari/model/${MODEL}`, sourceProtocol: "openai_chat", stream: true,
+      items: [], tools: [], generation: {},
+    },
+    protocol: { responseBody: () => ({}), streamBody: () => new ReadableStream() },
+  });
+  const execution = { provider: "openrouter", model: MODEL, providerKeySource: "user" } as const;
+  const message = { usage: { output: 3, estimated: true } };
+  reporter.recordProviderAttempt({
+    execution, message, attempt: 1, outcome: "canceled", billingOutcome: "customer_canceled",
+    model: MODEL, reasoning_effort: "off",
+  });
+  const partial: Record<string, unknown> = {};
+  partial.circular = partial;
+  const terminal = reporter.freezeProviderTerminal({
+    execution, message, status: "customer_canceled", responseBody: partial, providerLatencyMs: 10,
+  });
+  terminal.report();
+  terminal.report();
+  expect(records).toEqual([]);
+  expect(accounts).toHaveLength(1);
+  expect(accounts[0]!.row.billing_terminal_outcome).toBe("customer_canceled");
+  expect(accounts[0]!.summary.output_tokens).toBe(3);
+}));
+
+test("a throwing history sink is not retried through accounting", async () => {
+  const recordRequest = platform.recordRequest;
+  platform.recordAccounting = (record) => { accounts.push(record); };
+  platform.recordRequest = (record) => {
+    records.push(record);
+    throw new Error("failed after settlement");
+  };
+  try {
+    await send({});
+    expect(records).toHaveLength(1);
+    expect(accounts).toEqual([]);
+  } finally {
+    platform.recordRequest = recordRequest;
+  }
+});
+
+test("missing required accounting refuses the call before dispatch", async () => {
+  const recordUsage = platform.recordUsage;
+  try {
+    Reflect.deleteProperty(platform, "recordUsage");
+    await send({ status: 500 });
+    expect(upstreamBodies).toEqual([]);
+  } finally {
+    platform.recordUsage = recordUsage;
+  }
 });
 
 test("every request on a private router asks the provider not to retain it", async () => {
@@ -65,9 +156,10 @@ test("every request on a private router asks the provider not to retain it", asy
 test("a request that is not private asks for nothing", async () => {
   await send({});
   expect(upstreamBodies.map((body) => body.provider)).toEqual([undefined]);
+  expect(records[0]!.row.client_request_json).toContain("hello");
 });
 
-async function send(args: { private?: boolean }): Promise<void> {
+async function send(args: { private?: boolean; status?: number }): Promise<void> {
   const response = await handler(new Request("http://gateway.test/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -77,7 +169,7 @@ async function send(args: { private?: boolean }): Promise<void> {
     },
     body: JSON.stringify({ model: `dari/model/${MODEL}`, messages: [{ role: "user", content: "hello" }] }),
   }));
-  expect(response.status).toBe(200);
+  expect(response.status).toBe(args.status ?? 200);
   await response.text();
 }
 

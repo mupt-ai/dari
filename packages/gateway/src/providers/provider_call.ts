@@ -9,7 +9,7 @@ import {
   type RoutingDecision,
 } from "@mupt-ai/dari-router/policy-engine";
 
-import { executionProviderForModel, keySourceForModel } from "../models/execution_provider.js";
+import { executionProviderForModel, executionTarget, keySourceForModel } from "../models/execution_provider.js";
 import { HttpError } from "../http/errors.js";
 import { gatewayPlatform, type RequestTags } from "../platform/platform.js";
 import type { InteractionRequest, ProviderIdentity } from "../interaction/types.js";
@@ -31,16 +31,17 @@ import {
 } from "../telemetry/usage.js";
 import type {
   ProviderAuth,
+  ResolvedProviderAuth,
   ProviderKeySource,
   ResolvedRouter,
   ResolvedRouterModelConfig,
   ServedDecision,
 } from "../types.js";
+import { assertCredentialAllowed } from "./credential_candidates.js";
 import { awsRoleCredentials } from "./aws_assume_role.js";
 import {
   attachProviderResponseCapture,
   createProviderResponseCapture,
-  type ProviderFetch,
   type ProviderResponseCapture,
 } from "./response_capture.js";
 import { acquirePlanSlot, DEFAULT_PLAN_CONCURRENCY } from "./plan_concurrency.js";
@@ -53,10 +54,11 @@ import {
 } from "./pi.js";
 import { promptTokenEstimateFor, type PromptTokenEstimate } from "./cancel_estimate.js";
 import { withSystemPromptSuffix } from "../interaction/system_prompt.js";
-import { HOSTED_DARI_PROVIDER } from "../platform/routing_contract.js";
 import { withDeviceOffline } from "./hosted_refusal.js";
 
-type ProviderCallConfig = {
+export type ClientThinking = "default" | "off" | `budget:${number}`;
+
+export type ProviderExecution = {
   model: string;
   apiKey: string;
   auth: ProviderAuth;
@@ -70,12 +72,8 @@ type ProviderCallConfig = {
   endpoint?: ProviderEndpoint;
   // Appended to the end of the system prompt sent to the provider.
   systemPromptSuffix?: string;
-};
-
-export type ClientThinking = "default" | "off" | `budget:${number}`;
-
-export type ProviderExecution = ProviderCallConfig & {
   provider: Provider;
+  target: ReturnType<typeof executionTarget>;
   providerKeySource: ProviderKeySource;
   // The user whose personal subscription serves this call, and which of their
   // subscriptions it is; undefined for router-owned keys.
@@ -94,7 +92,7 @@ export type ProviderExecution = ProviderCallConfig & {
   linkGrantId?: string;
   // The model's sources and the router's reset threshold, carried onto the
   // hold when the plan hits its limit.
-  subscriptionSources?: Source[];
+  sources?: Source[];
   subscriptionResetMinHours?: number;
   // The thinking the provider was sent, as X-Dari-Thinking-Level reports it.
   thinkingLevel: string;
@@ -151,9 +149,17 @@ export function prepareProviderExecution(args: {
     throw new HttpError(400, "The prompt exceeds this model's standard-price context range. Shorten or compact the conversation.", "context_length_exceeded");
   }
   const provider = executionProviderForModel(args.credentials, model);
+  const target = executionTarget(provider, args.credentials.model_configs?.[model]);
   const thinkingLevel: string = args.clientThinking ?? args.decision.reasoningEffort;
   const supplied = args.credentials.provider_credentials?.[model];
   const providerKeySource = keySourceForModel(args.credentials, model);
+  const candidate = {
+    providerKeySource,
+    target,
+    sources: args.credentials.model_sources?.[model]?.slice(),
+    linkGrantId: args.credentials.link_grant_id ?? undefined,
+  } as const;
+  assertCredentialAllowed(candidate);
   const auth: ProviderAuth = supplied
     ? { type: "bearer", apiKey: supplied.apiKey.trim() }
     : providerAuthForSelectedModel({ selectedModel: model, credentials: args.credentials });
@@ -174,26 +180,24 @@ export function prepareProviderExecution(args: {
     reasoningEffort: args.decision.reasoningEffort,
     promptEstimate,
     // Hosted Dari serving the model appends the router's role prompt itself.
-    ...(args.systemPromptSuffix && provider !== HOSTED_DARI_PROVIDER ? { systemPromptSuffix: args.systemPromptSuffix } : {}),
+    ...(args.systemPromptSuffix && (target === "provider" || target === "local") ? { systemPromptSuffix: args.systemPromptSuffix } : {}),
     ...(supplied?.baseUrl || supplied?.headers
       ? { endpoint: { baseUrl: supplied.baseUrl, headers: supplied.headers } }
       : {}),
     provider,
-    providerKeySource,
-    // Only resolved personal subscriptions are held at their usage limit;
-    // the platform manages the plans it supplies.
-    ...(providerKeySource === "subscription" && (!supplied || supplied.credentialId !== undefined) && args.credentials.attributed_user_id
+    ...candidate,
+    // Keep the plan identity for reporting even when a delegate owns recovery.
+    ...(providerKeySource === "subscription" && supplied?.credentialId !== undefined
+      ? { subscriptionCredentialId: supplied.credentialId } : {}),
+    ...(target === "provider" && providerKeySource === "subscription" && supplied?.credentialId !== undefined && args.credentials.attributed_user_id
       ? {
           subscriptionUserId: args.credentials.attributed_user_id,
-          subscriptionCredentialId: supplied?.credentialId,
-          subscriptionSources: args.credentials.model_sources?.[model] ?? [],
           subscriptionResetMinHours: args.credentials.reset_min_hours ?? DEFAULT_RESET_MIN_HOURS,
           ...(args.credentials.link_grant_id ? { subscriptionLinkGrantId: args.credentials.link_grant_id } : {}),
         }
       : {}),
     ...(providerKeySource === "subscription" && supplied?.account ? { subscriptionAccount: supplied.account } : {}),
     ...(providerKeySource === "subscription" && supplied?.accountId ? { subscriptionAccountId: supplied.accountId } : {}),
-    ...(args.credentials.link_grant_id ? { linkGrantId: args.credentials.link_grant_id } : {}),
     thinkingLevel,
     ...(args.credentials.private === true ? { private: true } : {}),
     usageContext: usageContextFor({
@@ -229,29 +233,37 @@ export function startProviderCompletion(args: {
   const responseCapture = responseCaptureFor(args.execution);
   const promise = customerAbort.aborted
     ? Promise.reject(new CustomerDisconnectedError())
-    : holdPlanSlot(args.execution, customerAbort).then(() => completeProvider({
-        interaction: args.interaction,
-        execution: args.execution,
-        signal: customerAbort.signal,
-        fetch: responseCapture?.fetch,
-        onProviderEvent: responseCapture?.providerEvent,
-      }));
+    : admitProviderAttempt(args.execution, customerAbort).then(async () => {
+        const providerStartedAt = new Date();
+        const auth = await awsRoleCredentials.resolve(args.execution.auth);
+        const completion = await completeInteractionModel(
+          providerRequest(args.interaction, args.execution, auth, customerAbort, responseCapture),
+        );
+        return {
+          ...completion,
+          message: scrubProviderMessage(completion.message, args.execution.auth),
+          providerLatencyMs: Date.now() - providerStartedAt.getTime(),
+          providerStartedAt,
+        };
+      });
+  // Also marks the rejection handled for callers that only read the result later.
   void promise.then(
     () => customerAbort.dispose(),
     () => customerAbort.dispose(),
   );
-  promise.catch(() => undefined);
   return { promise, customerAbort, responseCapture };
 }
 
 /**
- * Wait for a slot among the calls on this plan's account (plan_concurrency.ts),
+ * Check the credential before every dispatch, then wait for a slot among the calls on this plan's account (plan_concurrency.ts),
  * held until the attempt settles: a completion once it answers, a stream once
  * it ends, fails, or the client leaves. Only a plan this gateway calls itself
  * waits; one on a user's computer, reached through hosted Dari's relay, waits
  * in that computer's gateway.
  */
-async function holdPlanSlot(execution: ProviderExecution, attempt: ProviderAttemptAbort): Promise<void> {
+async function admitProviderAttempt(execution: ProviderExecution, attempt: ProviderAttemptAbort): Promise<void> {
+  assertCredentialAllowed(execution);
+  if (execution.target !== "provider") return;
   const kind = subscriptionOAuthProviderFor(execution.provider, execution.providerKeySource);
   const account = execution.subscriptionAccountId ?? execution.subscriptionCredentialId;
   if (kind === null || account === undefined) return;
@@ -268,8 +280,34 @@ function responseCaptureFor(execution: ProviderExecution): ProviderResponseCaptu
     : createProviderResponseCapture({
       watchSubscriptionUsage: subscriptionOAuthProviderFor(execution.provider, execution.providerKeySource) === "meta_muse",
       // A plan on the user's computer, reached through the Link relay.
-      watchDeviceOffline: execution.provider === HOSTED_DARI_PROVIDER,
+      watchDeviceOffline: execution.target === "gateway" || execution.target === "device",
+      deviceModel: execution.target === "device" ? execution.model : undefined,
     });
+}
+
+// Keep construction synchronous after auth: another await can let the selector
+// overtake the speculative provider call.
+function providerRequest(
+  interaction: InteractionRequest,
+  execution: ProviderExecution,
+  auth: ResolvedProviderAuth,
+  customerAbort: ProviderAttemptAbort,
+  responseCapture: ProviderResponseCapture | undefined,
+) {
+  return {
+    model: execution.model,
+    request: withSystemPromptSuffix(interaction, execution.systemPromptSuffix),
+    apiKey: execution.apiKey,
+    auth,
+    pricing: execution.pricing,
+    config: execution.config,
+    sessionId: execution.sessionId,
+    selectedReasoningEffort: execution.reasoningEffort,
+    endpoint: execution.endpoint,
+    signal: customerAbort.signal,
+    fetch: responseCapture?.fetch,
+    onProviderEvent: responseCapture?.providerEvent,
+  };
 }
 
 export async function startProviderStream(args: {
@@ -287,21 +325,11 @@ export async function startProviderStream(args: {
   }
   const responseCapture = responseCaptureFor(args.execution);
   try {
-    await holdPlanSlot(args.execution, customerAbort);
-    const providerStream = await streamInteractionModel({
-      model: args.execution.model,
-      request: withSystemPromptSuffix(args.interaction, args.execution.systemPromptSuffix),
-      apiKey: args.execution.apiKey,
-      auth: await awsRoleCredentials.resolve(args.execution.auth),
-      pricing: args.execution.pricing,
-      config: args.execution.config,
-      sessionId: args.execution.sessionId,
-      selectedReasoningEffort: args.execution.reasoningEffort,
-      endpoint: args.execution.endpoint,
-      signal: customerAbort.signal,
-      fetch: responseCapture?.fetch,
-      onProviderEvent: responseCapture?.providerEvent,
-    });
+    await admitProviderAttempt(args.execution, customerAbort);
+    const auth = await awsRoleCredentials.resolve(args.execution.auth);
+    const providerStream = await streamInteractionModel(
+      providerRequest(args.interaction, args.execution, auth, customerAbort, responseCapture),
+    );
     return {
       providerStream: {
         ...providerStream,
@@ -375,36 +403,6 @@ export function scrubProviderMessage(
     throw new Error("Scrubbing a provider message changed its object shape.");
   }
   return scrubbed;
-}
-
-async function completeProvider(args: {
-  interaction: InteractionRequest;
-  execution: ProviderCallConfig;
-  signal?: AbortSignal;
-  fetch?: ProviderFetch;
-  onProviderEvent?: (event: unknown) => void;
-}): Promise<CompletedProviderCall> {
-  const providerStartedAt = new Date();
-  const completion = await completeInteractionModel({
-    model: args.execution.model,
-    request: withSystemPromptSuffix(args.interaction, args.execution.systemPromptSuffix),
-    apiKey: args.execution.apiKey,
-    auth: await awsRoleCredentials.resolve(args.execution.auth),
-    pricing: args.execution.pricing,
-    config: args.execution.config,
-    sessionId: args.execution.sessionId,
-    selectedReasoningEffort: args.execution.reasoningEffort,
-    endpoint: args.execution.endpoint,
-    signal: args.signal,
-    fetch: args.fetch,
-    onProviderEvent: args.onProviderEvent,
-  });
-  return {
-    ...completion,
-    message: scrubProviderMessage(completion.message, args.execution.auth),
-    providerLatencyMs: Date.now() - providerStartedAt.getTime(),
-    providerStartedAt,
-  };
 }
 
 function initialStreamFailure(

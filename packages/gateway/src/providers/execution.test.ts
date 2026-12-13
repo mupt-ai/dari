@@ -109,3 +109,34 @@ test("prepareProviderExecution carries the router's ZDR setting onto the model c
   expect(prepare(mappedRouter({ zdr: true })).config?.zdr).toBe(true);
   expect(prepare(mappedRouter({ zdr: false })).config?.zdr).toBe(false);
 });
+
+test("the execution target is independent of the key's source", () => {
+  const model = "xai/grok-4.5";
+  const config = mappedRouter().model_configs![model]!;
+  const delegated = (provider: string, headers?: Record<string, string>) => mappedRouter({
+    model_configs: { [model]: { ...config, provider, headers } },
+    provider_keys: { [provider]: "test" },
+  });
+  expect(prepare(mappedRouter()).target).toBe("provider");
+  expect(prepare(delegated("local")).target).toBe("local");
+  const gateway = delegated("dari");
+  gateway.model_sources = { [model]: ["managed"] };
+  expect(prepare(gateway)).toMatchObject({ target: "gateway", providerKeySource: "user" });
+
+  const headers = { "X-Dari-Device-Plan": "device-plan" };
+  const device = delegated("dari", headers);
+  device.attributed_user_id = "owner";
+  device.provider_credentials = { [model]: { apiKey: "relay", subscription: "xai_grok", credentialId: "plan" } };
+  const execution = prepare(device);
+  expect(execution).toMatchObject({
+    target: "device", providerKeySource: "subscription", subscriptionCredentialId: "plan", config: { headers },
+  });
+  expect(execution.subscriptionUserId).toBeUndefined(); // Only the device holds or refreshes the plan.
+});
+
+test("neither a reset nor a Link grant authorizes managed spending", () => {
+  const model = "xai/grok-4.5";
+  const provider_credentials = { [model]: { apiKey: "test", managed: true as const } };
+  expect(() => prepare(mappedRouter({ provider_credentials, model_sources: { [model]: ["plan", "reset"] } }))).toThrow("not allowed");
+  expect(() => prepare(mappedRouter({ provider_credentials, link_grant_id: "grant" }))).toThrow("not allowed");
+});

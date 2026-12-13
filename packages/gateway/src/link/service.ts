@@ -22,6 +22,7 @@ import type {
   LinkDevicePairing,
   LinkEvent,
   LinkGrant,
+  LinkGrantDetail,
   LinkKeep,
   LinkKeeps,
   LinkKeyProvider,
@@ -33,7 +34,7 @@ import type {
   LinkSignIn,
   LinkSpend,
   LinkSubscription,
-} from "../platform/platform.js";
+} from "./contracts.js";
 import type { SubscriptionKind } from "../types.js";
 import type { LinkCredentialMap } from "./credentials.js";
 import {
@@ -281,6 +282,20 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
     ...grant,
     endpoint: grant.clientId === LINK_PERSONAL_CLIENT_ID,
   });
+
+  const grantDetail = async (grant: LinkGrantRecord): Promise<LinkGrantDetail> => {
+    const subscriptions = await users.plansWithIds(grant.credentialIds);
+    return {
+      id: grant.id,
+      clientId: grant.clientId,
+      appName: grant.appName,
+      endpoint: grant.clientId === LINK_PERSONAL_CLIENT_ID,
+      createdAt: grant.createdAt,
+      ...(await standings(grant, subscriptions)),
+      subscriptions,
+      routers: await users.routers?.(grant.id) ?? [],
+    };
+  };
 
   const managedGrant = async (grant: LinkGrantRecord): Promise<LinkManagedGrant> => ({
     ...publicGrant(grant),
@@ -572,16 +587,7 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
       }
       const grant = await store.grant(record.grantId);
       if (grant === null) throw new HttpError(400, "The refresh token is invalid or revoked.", "invalid_grant");
-      return {
-        id: grant.id,
-        clientId: grant.clientId,
-        appName: grant.appName,
-        endpoint: grant.clientId === LINK_PERSONAL_CLIENT_ID,
-        createdAt: grant.createdAt,
-        ...(await standings(grant)),
-        subscriptions: await users.plansWithIds(grant.credentialIds),
-        routers: await users.routers?.(grant.id) ?? [],
-      };
+      return grantDetail(grant);
     },
     async takePendingCredentials(clientId, credentialIds) {
       if (users.takePendingCredentials === undefined || credentialIds.length === 0) return {};
@@ -600,16 +606,7 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
       const grant = await store.grant(id);
       // Revoked since the token was read.
       if (grant === null) throw linkGrantRevoked(null, null);
-      return {
-        id: grant.id,
-        clientId: grant.clientId,
-        appName: grant.appName,
-        endpoint: grant.clientId === LINK_PERSONAL_CLIENT_ID,
-        createdAt: grant.createdAt,
-        ...(await standings(grant)),
-        subscriptions: await users.plansWithIds(grant.credentialIds),
-        routers: await users.routers?.(grant.id) ?? [],
-      };
+      return grantDetail(grant);
     },
     async usage({ accessToken, ...query }) {
       const { id } = await protocol.parentGrant(accessToken);

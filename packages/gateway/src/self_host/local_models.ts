@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { isReasoningEffort, providerForModel } from "@mupt-ai/dari-router/policy-engine";
+import { LOCAL_PROVIDER } from "../platform/routing_contract.js";
 import type { ModelInput, ProviderEndpointConfig, RouterModelConfig } from "./config.js";
 
 /**
@@ -16,9 +17,6 @@ export type LocalModels = {
   // The endpoint of each model's provider, such as `local`.
   providers: Record<string, ProviderEndpointConfig>;
 };
-
-/** The provider of every model an engine on this computer serves. */
-export const LOCAL_PROVIDER = "local";
 
 const NONE: LocalModels = { models: [], providers: {} };
 

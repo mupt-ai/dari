@@ -1,5 +1,6 @@
 import { isRecord } from "@mupt-ai/dari-router/policy-engine";
 
+import { delegateRequest } from "../link/device_attempt.js";
 import { askLinkRelay } from "../link/relay_call.js";
 import { DEVICE_OFFLINE_COMMENT, RELAY_UNDELIVERED_HEADER } from "../platform/routing_contract.js";
 
@@ -43,7 +44,7 @@ const CAPTURED_BODY_MAX_BYTES = 64 * 1024;
  * structured error body of a rejected call can still be read.
  */
 export function createProviderResponseCapture(
-  options: { watchSubscriptionUsage?: boolean; watchDeviceOffline?: boolean } = {},
+  options: { watchSubscriptionUsage?: boolean; watchDeviceOffline?: boolean; deviceModel?: string } = {},
 ): ProviderResponseCapture {
   const capture: ProviderResponseCapture = {
     last: undefined,
@@ -58,7 +59,11 @@ export function createProviderResponseCapture(
     },
     fetch: async (input, init) => {
       // A call to a plan on the user's computer goes through the Link relay.
-      const response = options.watchDeviceOffline === true && canSendAgain(input, init)
+      const delegated = options.deviceModel === undefined ? undefined
+        : await delegateRequest(new Request(input, init), options.deviceModel);
+      const response = delegated !== undefined
+        ? await askLinkRelay(() => globalThis.fetch(delegated.clone()))
+        : options.watchDeviceOffline === true && canSendAgain(input, init)
         ? await askLinkRelay(() => globalThis.fetch(input, init))
         : await globalThis.fetch(input, init);
       if (response.ok) {

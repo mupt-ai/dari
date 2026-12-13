@@ -6,7 +6,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 
 import { HttpError } from "../http/errors.js";
-import type { LinkKeeps, LinkPlatform, LinkSubscription } from "../platform/platform.js";
+import type { LinkKeeps, LinkPlatform, LinkSubscription } from "./contracts.js";
 import { checkProviderKey } from "../providers/key_check.js";
 import { subscriptionUsageFromWindows, type SubscriptionUsage } from "../providers/subscription_limits.js";
 import { gatewayKeyIndex, type SelfHostedResolverDeps } from "../self_host/resolve.js";

@@ -1,4 +1,4 @@
-import { bindGatewayPlatform, type GatewayPlatform } from "../platform/platform.js";
+import type { GatewayPlatform } from "../platform/platform.js";
 
 /**
  * A platform for unit tests: state writes and reporting are accepted and
@@ -27,11 +27,4 @@ export function testPlatform(overrides: Partial<GatewayPlatform> = {}): GatewayP
     captureOperationalError() {},
     ...overrides,
   };
-}
-
-/** Bind a test platform for the rest of the test file. */
-export function bindTestPlatform(overrides: Partial<GatewayPlatform> = {}): GatewayPlatform {
-  const platform = testPlatform(overrides);
-  bindGatewayPlatform(platform);
-  return platform;
 }

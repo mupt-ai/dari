@@ -1,3 +1,4 @@
+import { ATTEMPT_HEADER, DeviceAttempts } from "../link/device_attempt.js";
 import { afterAll, expect, test } from "bun:test";
 
 import { fileURLToPath } from "node:url";
@@ -68,8 +69,13 @@ const calls: string[] = [];
 const relay = Bun.serve({
   port: 0,
   hostname: "127.0.0.1",
-  fetch(request) {
-    const gatewayId = new URL(request.url).pathname.split("/")[3]!;
+  async fetch(request) {
+    const url = new URL(request.url);
+    const gatewayId = url.pathname.split("/")[3]!;
+    const path = url.pathname.slice(`/internal/devices/${gatewayId}`.length) + url.search;
+    const model = new DeviceAttempts().accept(request.headers.get(ATTEMPT_HEADER) ?? "", gatewayId,
+      "local", path, new Uint8Array(await request.arrayBuffer()));
+    if (!model) return new Response("invalid attempt", { status: 403 });
     calls.push(gatewayId);
     return relayed[gatewayId]?.() ?? new Response("no such computer", { status: 404 });
   },
@@ -107,6 +113,7 @@ async function ask({ gatewayId, path, model, stream }: Ask): Promise<{ status: n
       provider_key_sources: { [HOSTED_DARI_PROVIDER]: "subscription" },
       model_configs: { ${JSON.stringify(model)}: {
         provider: HOSTED_DARI_PROVIDER,
+        headers: { "X-Dari-Device-Plan": "local" },
         native_model_id: ${JSON.stringify(`dari/model/${model}`)},
         api: ${JSON.stringify(anthropic ? "anthropic-messages" : "openai-responses")},
         base_url: ${JSON.stringify(anthropic ? base : `${base}/v1`)},

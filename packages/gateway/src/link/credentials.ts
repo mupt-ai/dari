@@ -13,7 +13,7 @@ export const LINK_CREDENTIALS_PREFIX = "dcr_";
 export const LINK_CREDENTIALS_HEADER = "Dari-Credentials";
 export const LINK_CREDENTIALS_VERSION = 1;
 
-const SUBSCRIPTION_KINDS: ReadonlySet<string> = new Set<SubscriptionKind>([
+export const SUBSCRIPTION_KINDS: ReadonlySet<string> = new Set<SubscriptionKind>([
   "openai_codex",
   "anthropic_claude_code",
   "meta_muse",

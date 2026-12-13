@@ -42,7 +42,7 @@ import { providerForModel } from "@mupt-ai/dari-router/policy-engine";
 import { HttpError } from "../http/errors.js";
 import { providerLabel } from "../models/provider_defaults.js";
 import { subscriptionModelProvider } from "../models/subscriptions.js";
-import type { LinkSpend, LinkSubscription } from "../platform/platform.js";
+import type { LinkSpend, LinkSubscription } from "./contracts.js";
 import type { LinkUnavailable, ResolvedRouter, SubscriptionKind } from "../types.js";
 
 export const LINK_GRANT_ERROR_CODES = [

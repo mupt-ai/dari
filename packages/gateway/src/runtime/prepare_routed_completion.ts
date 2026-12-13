@@ -83,6 +83,12 @@ export async function prepareRoutedCompletion(args: {
   harnessConversationIdentity?: HarnessConversationIdentity;
   linkCredentials?: LinkRequestCredentialMap;
 }): Promise<PreparedRoutedCompletion> {
+  // A JavaScript embedder can omit required hooks despite the platform type.
+  // Refuse before dispatch rather than discovering lost usage at settlement.
+  const platform = gatewayPlatform();
+  if (typeof platform.recordRequest !== "function" || typeof platform.recordUsage !== "function") {
+    throw new Error("Gateway request and usage accounting must be configured.");
+  }
   const tags = requestTags(args.tagsHeader);
   // Eval relevance draws from the public catalog, which resolve only returns
   // on request.
@@ -184,15 +190,15 @@ export async function prepareRoutedCompletion(args: {
     : undefined;
   const roleModel = withRoleModel(credentials, args.interaction);
   const prompt = rolePrompt(credentials, args.interaction);
-  const strictAccess = strictProviderAccess(credentials, roleModel.interaction);
-  const access = linkGrantAccess(strictAccess.credentials, strictAccess.interaction);
+  const strictAccess = strictProviderAccess(credentials, roleModel.interaction.model);
+  const access = linkGrantAccess(strictAccess.credentials, roleModel.interaction);
   credentials = access.credentials;
   // Private and ZDR are one thing: Dari keeps no record beyond billing, and
   // providers are asked not to retain (credentials.zdr). A private request
   // and every request on a private (ZDR) router get both. A Dari Link app's
   // usage is read back from its requests, so they are kept.
-  if ((args.privateRequest || credentials.zdr) && !credentials.link_grant_id) {
-    credentials = { ...credentials, private: true, zdr: true };
+  if (args.privateRequest || credentials.private || credentials.zdr) {
+    credentials = { ...credentials, private: !credentials.link_grant_id, zdr: true };
   }
   // A child token's tags label every request it makes, whatever the request says.
   Object.assign(tags, credentials.link_tags);
@@ -204,7 +210,7 @@ export async function prepareRoutedCompletion(args: {
       modelMetadataLookup(credentials.model_configs),
     ),
   };
-  credentials = await withProviderCredentials(credentials, args.apiKey, args.clientHarness);
+  if (!strictAccess.refused) credentials = await withProviderCredentials(credentials, args.apiKey, args.clientHarness);
   const billable = true;
   const routing = await buildRoutingContext({
     routerId: prefixFingerprintRouterId,
@@ -216,6 +222,7 @@ export async function prepareRoutedCompletion(args: {
   const candidateResolution = routing.candidateResolution;
   let sessionPin: PreparedRoutedCompletion["sessionPin"];
   if (
+    !credentials.zdr &&
     credentials.session_pinning === true &&
     credentials.strict !== true &&
     !background &&
@@ -235,7 +242,7 @@ export async function prepareRoutedCompletion(args: {
           sourceProtocol: args.interaction.activitySourceProtocol ?? args.interaction.sourceProtocol,
           scope: harnessScope,
         });
-    const pin = await gatewayPlatform().readSessionPin({ routerId: canonicalRouterId, pinKey: key });
+    const pin = await platform.readSessionPin({ routerId: canonicalRouterId, pinKey: key });
     sessionPin = { key, pin };
   }
   const reporter = new RequestReporter({
@@ -330,7 +337,9 @@ async function withProviderCredentials(
   clientHarness: ClientHarness | undefined,
 ): Promise<ResolvedRouter> {
   const platform = gatewayPlatform();
-  if (platform.resolveProviderCredential === undefined) return credentials;
+  // Link resolution already selected the grant's plans and keys. The general
+  // provider hook has no grant scope and could replace them with an app key.
+  if (credentials.link_grant_id || platform.resolveProviderCredential === undefined) return credentials;
   const resolved = await Promise.all(
     credentials.enabled_models.map(async (model) => [
       model,
@@ -350,7 +359,7 @@ async function withProviderCredentials(
     if (!credential?.apiKey.trim()) continue;
     const plan = credential.subscription;
     if (plan !== undefined && !subscriptionServes(plan, executionProviderForModel(credentials, model), clientHarness)) continue;
-    provider_credentials[model] = credential;
+    provider_credentials[model] = credentials.strict ? structuredClone(credential) : credential;
     if (plan === "openai_codex") {
       // A plan hosted Dari holds runs on the Codex backend. Keep the catalog's
       // limits and thinking levels; only the serving endpoint changes.

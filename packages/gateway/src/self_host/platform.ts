@@ -116,16 +116,6 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
       throw new Error("The self-hosted gateway has no managed provider keys to account.");
     },
     recordRequest(record) {
-      console.info("routing request", JSON.stringify(record.summary));
-      // A private request, as every request on a ZDR router is, leaves no
-      // Activity row; nor does a ZDR row that is somehow not private.
-      if (!record.private && record.row.zdr !== true) {
-        try {
-          deps.activity.record(record.row);
-        } catch (error) {
-          console.error("activity record failed", error instanceof Error ? error.message : String(error));
-        }
-      }
       if (record.link !== undefined) {
         const { summary } = record;
         deps.links.recordUsage({
@@ -143,6 +133,14 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
           costUsd: record.link.costUsd,
           credentialId: record.link.credentialId,
         });
+      }
+      if (!record.private && record.row.zdr !== true) {
+        console.info("routing request", JSON.stringify(record.summary));
+        try {
+          deps.activity.record(record.row);
+        } catch (error) {
+          console.error("activity record failed", error instanceof Error ? error.message : String(error));
+        }
       }
     },
     captureRequestError(error, context) {

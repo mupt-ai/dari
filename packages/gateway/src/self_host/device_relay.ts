@@ -13,8 +13,8 @@
 
 import { Buffer } from "node:buffer";
 
+import { ATTEMPT_HEADER, DEVICE_PLAN_HEADER, DeviceAttempts } from "../link/device_attempt.js";
 import { isDevicePlanKind } from "../models/subscriptions.js";
-import type { DeviceKeys } from "./device_plan.js";
 import { openBrowser, withLoopbackSignIn } from "./device_sign_in.js";
 import { currentUsage, type SubscriptionCredential, type SubscriptionStore } from "./subscriptions/index.js";
 
@@ -23,9 +23,8 @@ import { currentUsage, type SubscriptionCredential, type SubscriptionStore } fro
 const INFERENCE_PATHS = new Set(["/v1/responses", "/v1/messages", "/v1/chat/completions"]);
 const SUBSCRIPTIONS = "/v1/subscriptions";
 const SUBSCRIPTION_API = "/v1/organizations/current/credentials";
-const PLAN_HEADER = "x-dari-device-plan";
 // Headers the relay's caller set that the gateway builds itself (or never accepts on a device).
-const OWN_HEADERS = new Set(["host", "content-length", "connection", "authorization", "x-api-key", "dari-credentials", PLAN_HEADER]);
+const OWN_HEADERS = new Set(["host", "content-length", "connection", "authorization", "x-api-key", "dari-credentials"]);
 
 export type DeviceRelayTiming = {
   pingMs: number;
@@ -53,9 +52,8 @@ export type DeviceRelayOptions = {
   userEmail?: string;
   gateway: { id: string | null; name: string; version: string };
   subscriptions: SubscriptionStore;
-  keys: DeviceKeys;
   // The gateway's handler for routed calls, called in process.
-  serve: (request: Request) => Promise<Response>;
+  serve: (request: Request, plan: string, model: string) => Promise<Response>;
   // The subscription API (`handleSubscriptionRequest`), called in process.
   manage: (request: Request) => Promise<Response | null>;
   openBrowser?: (url: string) => void;
@@ -111,6 +109,7 @@ type Connection = {
 };
 
 export class DeviceRelay {
+  private readonly attempts = new DeviceAttempts();
   private readonly timing: DeviceRelayTiming;
   private readonly manage: DeviceRelayOptions["manage"];
   private primary: Connection | null = null;
@@ -313,6 +312,8 @@ export class DeviceRelay {
   }
 
   private async serveRequest(connection: Connection, frame: RequestFrame): Promise<void> {
+    // A duplicate transport frame must not replace the live cancellation handle.
+    if (connection.active.has(frame.id)) return;
     const controller = new AbortController();
     connection.active.set(frame.id, controller);
     this.lastServedAt = new Date();
@@ -340,19 +341,22 @@ export class DeviceRelay {
       return;
     }
     const reader = response.body.getReader();
+    // A pending read might never produce a chunk after cancellation.
+    const cancel = () => { void reader.cancel().catch(() => {}); };
+    signal.addEventListener("abort", cancel, { once: true });
     try {
+      if (signal.aborted) return cancel();
       for (;;) {
         const { done, value } = await reader.read();
-        if (signal.aborted) {
-          await reader.cancel();
-          return;
-        }
+        if (signal.aborted) return;
         if (done) break;
         this.send(connection, { type: "data", id, data: Buffer.from(value).toString("base64") });
       }
       this.send(connection, { type: "end", id });
     } catch (error) {
       this.send(connection, { type: "end", id, error: error instanceof Error ? error.message : String(error) });
+    } finally {
+      signal.removeEventListener("abort", cancel);
     }
   }
 
@@ -360,22 +364,26 @@ export class DeviceRelay {
     const url = new URL(frame.path, "http://device.local");
     const headers = new Headers();
     let plan: string | undefined;
+    let attempt: string | undefined;
     for (const [name, value] of Object.entries(frame.headers ?? {})) {
       const key = name.toLowerCase();
-      if (key === PLAN_HEADER) plan = value;
+      if (key === DEVICE_PLAN_HEADER) plan = value;
+      else if (key === ATTEMPT_HEADER) attempt = value;
       else if (!OWN_HEADERS.has(key)) headers.set(key, value);
     }
     const body = frame.body == null ? null : Buffer.from(frame.body, "base64");
     const init = { method: frame.method, headers, signal, ...(body === null || body.length === 0 ? {} : { body }) };
 
-    if (frame.method === "POST" && INFERENCE_PATHS.has(url.pathname)) {
+    const inference = frame.method === "POST" && INFERENCE_PATHS.has(url.pathname);
+    if (attempt !== undefined && !inference) return refusal(403, "Invalid device attempt.", "permission_denied");
+    if (inference) {
       if (plan === undefined || plan === "") {
         return refusal(400, "A relayed call names the plan to serve it on.", "invalid_request");
       }
-      const key = this.options.keys.issue(plan);
-      headers.set("authorization", `Bearer ${key}`);
-      headers.set("x-api-key", key);
-      return await this.options.serve(new Request(url, init));
+      const model = attempt === undefined || body === null ? null
+        : this.attempts.accept(attempt, this.options.gateway.id, plan, frame.path, body);
+      if (model === null) return refusal(403, "Invalid device attempt.", "permission_denied");
+      return await this.options.serve(new Request(url, init), plan, model);
     }
 
     if (url.pathname === `${SUBSCRIPTIONS}/oauth/sessions` || url.pathname === `${SUBSCRIPTIONS}/oauth/sessions/complete`) {

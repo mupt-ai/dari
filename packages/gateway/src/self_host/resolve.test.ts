@@ -622,7 +622,7 @@ test("a plan whose refresh the provider refused is held and answers a 403 to sig
   const expiring = { expiresAt: new Date(Date.now() + 60_000) };
   const dead = resolver.subscriptions.connect(tokens({ ...expiring, accountEmail: "ada@example.com" }), null)!;
 
-  const relayed = await rejection(resolveSelfHostedRouter({ ...resolver, devicePlan: dead.id }, request({ clientHarness: "claude_code" })));
+  const relayed = await rejection(resolveSelfHostedRouter({ ...resolver, devicePlan: { plan: dead.id, model: "anthropic/claude-sonnet-5-5" } }, request({ clientHarness: "claude_code" })));
   expect(relayed.status).toBe(403);
   expect(relayed.code).toBe("subscription_sign_in_refused");
   expect(relayed.message).toBe("This Claude Pro/Max/Ultra plan's sign-in no longer works. Sign in to it again.");

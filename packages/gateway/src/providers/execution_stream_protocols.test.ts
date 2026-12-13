@@ -9,7 +9,8 @@ import type {
   ProviderIdentity,
 } from "../interaction/types.js";
 import { deferred } from "../test_support/deferred.js";
-import { bindTestPlatform } from "../test_support/platform.js";
+import { withGatewayPlatform } from "../platform/platform.js";
+import { testPlatform } from "../test_support/platform.js";
 import { anthropicMessagesResponse } from "../protocol/output/anthropic_messages.js";
 import { anthropicMessagesSseStream } from "../protocol/output/anthropic_messages_stream.js";
 import {
@@ -106,7 +107,7 @@ for (const protocolCase of protocolCases) {
     const fetchRelease = deferred<void>();
     const fetchStarted = deferred<void>();
     const fetchCalls: string[] = [];
-    const restoreFetch = installManagedUsage(async (input) => {
+    const stream = managedStream(async (input) => {
       fetchCalls.push(String(input));
       fetchStarted.resolve();
       await fetchRelease.promise;
@@ -116,7 +117,7 @@ for (const protocolCase of protocolCases) {
     const reporter = reporterCounts();
 
     try {
-      const response = await executeStreaming(
+      const response = await stream(
         streamingArgs({
           protocolCase,
           events: duplicateCompletedEvents(protocolCase.source),
@@ -156,7 +157,6 @@ for (const protocolCase of protocolCases) {
     } finally {
       fetchRelease.resolve();
       await drainBackgroundTelemetry();
-      restoreFetch();
     }
   });
 
@@ -165,7 +165,7 @@ for (const protocolCase of protocolCases) {
     const providerWaiting = deferred<void>();
     const providerFinished = deferred<void>();
     let fetchCalls = 0;
-    const restoreFetch = installManagedUsage(async () => {
+    const stream = managedStream(async () => {
       fetchCalls += 1;
       return Response.json({ event_id: "unexpected" });
     });
@@ -182,7 +182,7 @@ for (const protocolCase of protocolCases) {
     })();
 
     try {
-      const response = await executeStreaming(
+      const response = await stream(
         streamingArgs({
           protocolCase,
           events,
@@ -226,12 +226,12 @@ for (const protocolCase of protocolCases) {
     } finally {
       providerRelease.resolve();
       await drainBackgroundTelemetry();
-      restoreFetch();
     }
   });
 
   for (const providerKeySource of ["managed", "user", "subscription"] as const) {
     test(`${protocolCase.name} synchronously aborts a pending ${providerKeySource} provider read`, async () => {
+      const stream = managedStream(async () => Response.json({}));
       const providerWaiting = deferred<void>();
       const providerFinished = deferred<void>();
       const callbacks = callbackCounts();
@@ -247,7 +247,7 @@ for (const protocolCase of protocolCases) {
         }
       })();
 
-      const response = await executeStreaming(
+      const response = await stream(
         streamingArgs({
           protocolCase,
           events,
@@ -277,7 +277,7 @@ for (const protocolCase of protocolCases) {
     const providerWaiting = deferred<void>();
     const providerFinished = deferred<void>();
     const usagePayloads: Record<string, unknown>[] = [];
-    const restoreFetch = installManagedUsage(async (_input, init) => {
+    const stream = managedStream(async (_input, init) => {
       usagePayloads.push(JSON.parse(init.body));
       return Response.json({ event_id: "cost_1" });
     });
@@ -296,7 +296,7 @@ for (const protocolCase of protocolCases) {
     })();
 
     try {
-      const response = await executeStreaming(
+      const response = await stream(
         streamingArgs({
           protocolCase,
           events,
@@ -341,7 +341,6 @@ for (const protocolCase of protocolCases) {
     } finally {
       providerRelease.resolve();
       await drainBackgroundTelemetry();
-      restoreFetch();
     }
   });
 
@@ -349,7 +348,7 @@ for (const protocolCase of protocolCases) {
     const providerWaiting = deferred<void>();
     const providerFinished = deferred<void>();
     const usagePayloads: Record<string, unknown>[] = [];
-    const restoreFetch = installManagedUsage(async (_input, init) => {
+    const stream = managedStream(async (_input, init) => {
       usagePayloads.push(JSON.parse(init.body));
       return Response.json({ event_id: "cost_1" });
     });
@@ -376,7 +375,7 @@ for (const protocolCase of protocolCases) {
     })();
 
     try {
-      const response = await executeStreaming(
+      const response = await stream(
         streamingArgs({
           protocolCase,
           events,
@@ -407,7 +406,6 @@ for (const protocolCase of protocolCases) {
       expect(usagePayloads[0]).toMatchObject({ usage_estimated: true, output_tokens: 100 });
     } finally {
       await drainBackgroundTelemetry();
-      restoreFetch();
     }
   });
 
@@ -415,7 +413,7 @@ for (const protocolCase of protocolCases) {
     const fetchRelease = deferred<void>();
     const fetchStarted = deferred<void>();
     let fetchCalls = 0;
-    const restoreFetch = installManagedUsage(async () => {
+    const stream = managedStream(async () => {
       fetchCalls += 1;
       fetchStarted.resolve();
       await fetchRelease.promise;
@@ -425,7 +423,7 @@ for (const protocolCase of protocolCases) {
     const reporter = reporterCounts();
 
     try {
-      const response = await executeStreaming(
+      const response = await stream(
         streamingArgs({
           protocolCase,
           events: duplicateCompletedEvents(protocolCase.source),
@@ -462,13 +460,12 @@ for (const protocolCase of protocolCases) {
     } finally {
       fetchRelease.resolve();
       await drainBackgroundTelemetry();
-      restoreFetch();
     }
   });
 
   test(`${protocolCase.name} still closes exactly once when the managed usage POST rejects`, async () => {
     let fetchCalls = 0;
-    const restoreFetch = installManagedUsage(async () => {
+    const stream = managedStream(async () => {
       fetchCalls += 1;
       throw new Error("platform unavailable");
     });
@@ -481,7 +478,7 @@ for (const protocolCase of protocolCases) {
     const reporter = reporterCounts();
 
     try {
-      const response = await executeStreaming(
+      const response = await stream(
         streamingArgs({
           protocolCase,
           events: duplicateCompletedEvents(protocolCase.source),
@@ -508,7 +505,6 @@ for (const protocolCase of protocolCases) {
     } finally {
       await drainBackgroundTelemetry();
       console.error = originalConsoleError;
-      restoreFetch();
     }
   });
 }
@@ -655,6 +651,7 @@ function providerChoice(
   return {
     decision,
     execution: {
+      target: "provider",
       provider: protocolCase.provider,
       providerKeySource,
       model: protocolCase.model,
@@ -726,16 +723,17 @@ function completedEvent(
 
 // Managed usage reaches the platform's recordUsage; the implementation sees
 // it as the request the hosted platform would send.
-function installManagedUsage(
+function managedStream(
   implementation: (input: string, init: { body: string }) => Promise<Response>,
-): () => void {
-  bindTestPlatform({
+) {
+  const platform = testPlatform({
     async recordUsage(usage) {
       const response = await implementation("recordUsage", { body: JSON.stringify(usage) });
       if (!response.ok) throw new Error(`usage rejected with HTTP ${response.status}`);
     },
   });
-  return () => bindTestPlatform();
+  return (args: Parameters<typeof executeStreaming>[0]) =>
+    withGatewayPlatform(platform, () => executeStreaming(args));
 }
 
 // The runtime marks the selection promise handled before handing it to the

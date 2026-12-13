@@ -18,6 +18,7 @@ export function withRoleModel(
   credentials: ResolvedRouter,
   interaction: InteractionRequest,
 ): { interaction: InteractionRequest; role?: RouterRole } {
+  if (credentials.strict) return { interaction };
   const role = requestRole(interaction);
   const model = role === null ? null : credentials.role_models?.[role];
   if (!role || !model) return { interaction };

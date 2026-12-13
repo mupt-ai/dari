@@ -7,7 +7,7 @@ import { builtinModels } from "@mupt-ai/pi-ai/providers/all";
 
 import { bearerToken } from "../http/auth.js";
 import { errorResponse, HttpError } from "../http/errors.js";
-import { createRequestHandler } from "../http/handler.js";
+import { createGateway } from "../gateway.js";
 import { installShutdownHandlers, startServer } from "../http/serve.js";
 import { createAutoRoutingSelectorBackend } from "../strategies/auto_routing_selector.js";
 import { createPrioritySelectorBackend } from "../strategies/priority_selector.js";
@@ -15,7 +15,7 @@ import type { SelectorBackend } from "../strategies/routing.js";
 import { ActivityStore } from "./activity_store.js";
 import { LinkCredentialVault, type CredentialStore } from "./credential_store.js";
 import { DeviceRelay } from "./device_relay.js";
-import { deviceKeys, withDevicePlans } from "./device_plan.js";
+import { devicePlatform } from "./device_plan.js";
 import { connectedHandler, createConnectedPlatform, hostedConnectionFromEnv, hostedRouters, type HostedConnection } from "./connected.js";
 import { HostedSync } from "./hosted_sync.js";
 import { createSelfHostedPlatform } from "./platform.js";
@@ -189,13 +189,9 @@ export async function startSelfHostedGateway(
     fetch,
     ...(vault === null ? {} : { vault }),
   };
-  const keys = deviceKeys();
-  const platform = withDevicePlans(
-    hosted === null || sync === null || hostedRouter === null
-      ? createSelfHostedPlatform(platformDeps)
-      : createConnectedPlatform({ ...platformDeps, hosted, sync, hostedRouter }),
-    { keys, subscriptions, resolver: { ...platformDeps, prefixHits: (args) => prefixes.hits(args) } },
-  );
+  const platform = hosted === null || sync === null || hostedRouter === null
+    ? createSelfHostedPlatform(platformDeps)
+    : createConnectedPlatform({ ...platformDeps, hosted, sync, hostedRouter });
   // A model without a credential is dropped at request time, so a missing key
   // would otherwise surface only as a 424 on the first request.
   const warnWithoutCredentials = async (routerId: string, router: RouterConfig) => {
@@ -226,7 +222,7 @@ export async function startSelfHostedGateway(
           : env.DARI_AUTO_ROUTING_URL ? { endpoint: env.DARI_AUTO_ROUTING_URL } : {}),
       })
     : createPrioritySelectorBackend();
-  const routed = createRequestHandler({ platform, selectorBackend });
+  const routed = createGateway({ platform, selector: selectorBackend }).fetch;
   const gateway = hosted === null || sync === null || hostedRouter === null
     ? routed
     : connectedHandler({
@@ -253,10 +249,16 @@ export async function startSelfHostedGateway(
       version: env.DARI_GATEWAY_VERSION?.trim() || "dev",
     },
     subscriptions,
-    keys,
-    // Not the connected handler: a relayed call is hosted Dari's, already
-    // answered for, and never goes back to it.
-    serve: routed,
+    // Only this in-process handler accepts the key, for this one verified attempt.
+    serve(request, plan, model) {
+      const attemptKey = crypto.randomUUID();
+      request.headers.set("authorization", `Bearer ${attemptKey}`);
+      request.headers.set("x-api-key", attemptKey);
+      const delegate = devicePlatform(platform, {
+        attemptKey, subscriptions, resolver: { ...platformDeps, prefixHits: (args) => prefixes.hits(args) },
+      }, plan, model);
+      return createGateway({ platform: delegate, selector: selectorBackend }).fetch(request);
+    },
     manage: subscriptionApi,
   });
 
@@ -335,16 +337,18 @@ export async function startSelfHostedGateway(
     void refreshStaleUsage(subscriptions, { fetch, baseUrls });
   }, IDLE_USAGE_INTERVAL_MS);
   idleUsage?.unref?.();
+  const close = () => {
+    closed = true;
+    clearInterval(pruning);
+    if (idleUsage !== null) clearInterval(idleUsage);
+    sync?.stop();
+    deviceRelay.stop();
+    db.close();
+  };
   return {
     server,
-    close: () => {
-      closed = true;
-      clearInterval(pruning);
-      if (idleUsage !== null) clearInterval(idleUsage);
-      sync?.stop();
-      deviceRelay.stop();
-      db.close();
-    },
+    close,
+    installShutdown: () => installShutdownHandlers(server, async () => close(), platform),
   };
 }
 
@@ -438,7 +442,7 @@ export async function runSelfHostedGateway(options: SelfHostedGatewayOptions = {
     console.error(`dari-gateway: ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);
   });
-  installShutdownHandlers(started.server, async () => started.close());
+  started.installShutdown();
 }
 
 if (import.meta.main) await runSelfHostedGateway();

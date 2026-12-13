@@ -1,3 +1,6 @@
+/** The provider of every model an engine on this computer serves. */
+export const LOCAL_PROVIDER = "local";
+
 // Stable public identity for the standard /v1 router. Platforms resolve it
 // to the caller's default router.
 export const DEFAULT_ROUTER_ALIAS = "default";

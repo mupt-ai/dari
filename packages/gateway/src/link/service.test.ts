@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 
 import { HttpError } from "../http/errors.js";
-import type { LinkEvent, LinkKeep, LinkLimit, LinkSubscription } from "../platform/platform.js";
+import type { LinkEvent, LinkKeep, LinkLimit, LinkSubscription } from "./contracts.js";
 import { linkGrants } from "./grants.js";
 import { LINK_PERSONAL_CLIENT_ID, type LinkUsers, linkPlatform, linkTokenGrant } from "./service.js";
 import { SqliteLinkStore } from "./sqlite_store.js";

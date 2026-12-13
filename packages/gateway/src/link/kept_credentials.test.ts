@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 
 import { fakeFetch, jsonResponse } from "../self_host/subscriptions/test_support.js";
-import type { LinkPlatform } from "../platform/platform.js";
+import type { LinkPlatform } from "./contracts.js";
 import { decodeCredentials, encodeCredentials, type LinkCredentialMap } from "./credentials.js";
 import { linkHash } from "./grants.js";
 import {

@@ -101,7 +101,7 @@ providers:
   });
   for (let attempt = 0; attempt < 500 && !existsSync(portFile); attempt += 1) await Bun.sleep(10);
   await relay.until(() => relay.plans());
-  return { relay, state, plan, pat, providerCalls, baseUrl: `http://127.0.0.1:${readFileSync(portFile, "utf8")}` };
+  return { relay, state, plan, pat, providerCalls, dbPath, baseUrl: `http://127.0.0.1:${readFileSync(portFile, "utf8")}` };
 }
 
 const message = { model: "dari/model/anthropic/claude-sonnet-5-5", max_tokens: 16, stream: true, messages: [{ role: "user", content: "hi" }] };
@@ -110,7 +110,7 @@ test("a relayed call is served on its plan's own token, and never on the operato
   const { relay, plan, providerCalls } = await startDevice();
   expect(relay.plans()!.map((reported) => reported.id)).toEqual([plan.id]);
 
-  relay.send(relay.request("r1", "POST", "/v1/messages", { ...CLAUDE_CODE, "X-Dari-Device-Plan": plan.id }, message));
+  relay.send(relay.inference("r1", "/v1/messages", { ...CLAUDE_CODE, "X-Dari-Device-Plan": plan.id }, message));
   const answer = await relay.answer("r1");
 
   expect(answer.status).toBe(200);
@@ -118,11 +118,28 @@ test("a relayed call is served on its plan's own token, and never on the operato
   expect(providerCalls.map((call) => call.token)).toEqual(["sk-ant-oat01-ada"]);
 });
 
+test("the owner alone records a delegated request, and replay cannot spend the plan twice", async () => {
+  const { relay, plan, providerCalls, dbPath } = await startDevice();
+  const frame = relay.inference("first", "/v1/messages", { ...CLAUDE_CODE, "X-Dari-Device-Plan": plan.id }, message);
+  relay.send(frame);
+  expect((await relay.answer("first")).status).toBe(200);
+  relay.send({ ...frame, id: "replay" });
+  expect((await relay.answer("replay")).status).toBe(403);
+  expect(providerCalls).toHaveLength(1);
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    expect(db.query("SELECT count(*) AS n FROM routing_requests").get()).toEqual({ n: 0 });
+    expect(db.query("SELECT count(*) AS n FROM link_usage").get()).toEqual({ n: 0 });
+  } finally {
+    db.close();
+  }
+});
+
 test("a relayed call for a plan this computer lacks, or another user's, is refused without calling a provider", async () => {
   const { relay, pat, providerCalls } = await startDevice();
 
   for (const [id, plan] of [["gone", "cred_gone"], ["pat", pat.id]] as const) {
-    relay.send(relay.request(id, "POST", "/v1/messages", { ...CLAUDE_CODE, "X-Dari-Device-Plan": plan }, message));
+    relay.send(relay.inference(id, "/v1/messages", { ...CLAUDE_CODE, "X-Dari-Device-Plan": plan }, message));
     const answer = await relay.answer(id);
     expect(answer.status).toBeGreaterThanOrEqual(400);
     expect(answer.status).toBeLessThan(500);
@@ -134,7 +151,7 @@ test("a plan at its usage limit is held and reported, and no other plan or hoste
   const { relay, state, plan, providerCalls } = await startDevice();
   state.limited = true;
 
-  relay.send(relay.request("limited", "POST", "/v1/messages", { ...CLAUDE_CODE, "X-Dari-Device-Plan": plan.id }, message));
+  relay.send(relay.inference("limited", "/v1/messages", { ...CLAUDE_CODE, "X-Dari-Device-Plan": plan.id }, message));
   const answer = await relay.answer("limited");
 
   expect(answer.status).toBeGreaterThanOrEqual(400);

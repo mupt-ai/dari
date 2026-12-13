@@ -34,7 +34,7 @@ import type {
   LinkUsage,
   LinkUsageQuery,
   LinkUsageTotals,
-} from "../platform/platform.js";
+} from "./contracts.js";
 import {
   LINK_ACCESS_TOKEN_PREFIX,
   LINK_CHILD_TOKEN_PREFIX,

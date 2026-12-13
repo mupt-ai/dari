@@ -3,9 +3,9 @@ import { join } from "node:path";
 
 import { providerForModel } from "@mupt-ai/dari-router/policy-engine";
 import { HttpError } from "../http/errors.js";
-import { PRIVATE_HEADER } from "../platform/routing_contract.js";
+import { LOCAL_PROVIDER, PRIVATE_HEADER } from "../platform/routing_contract.js";
 import { explicitModelId } from "../protocol/input/router_model.js";
-import { alive, LOCAL_PROVIDER } from "./local_models.js";
+import { alive } from "./local_models.js";
 
 /**
  * A launch with `--private`, which the Dari CLI registers for the length of the

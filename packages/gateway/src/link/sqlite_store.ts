@@ -8,7 +8,7 @@ import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 
 import { type SecretBox, openWithoutKey } from "../self_host/secret_box.js";
-import type { LinkBudget, LinkKind, LinkLimit, LinkUsageQuery } from "../platform/platform.js";
+import type { LinkBudget, LinkKind, LinkLimit, LinkUsageQuery } from "./contracts.js";
 import { subscriptionUsageFromWindows, type SubscriptionUsage } from "../providers/subscription_limits.js";
 import type { SubscriptionModelHold } from "../self_host/subscriptions/store.js";
 import type { BudgetUse, LinkTokenCounts } from "./budget.js";

@@ -220,3 +220,21 @@ function failed(message: string, latencyMs: number): ProviderAttemptFailure {
     retryable: true,
   };
 }
+
+test("a late cancellation belongs to the fallback that actually ran", async () => {
+  let canceled = false;
+  const result = await runProviderAttemptPlan<string, string, never>({
+    primary: "plan",
+    retries: 0,
+    isCustomerCanceled: () => canceled,
+    canceledFailure: () => ({ errorMessage: "canceled" }),
+    async runAttempt({ choice }) {
+      if (choice === "plan") return { ...failed("limited", 1), retryable: false, failover: true };
+      canceled = true;
+      return failed("unavailable", 2);
+    },
+    recordFailedAttempt() {},
+    nextChoice: async () => "key",
+  });
+  expect(result).toMatchObject({ kind: "customer_canceled", choice: "key", attempt: 3, latencyMs: 3 });
+});

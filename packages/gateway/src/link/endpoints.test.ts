@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { HttpError } from "../http/errors.js";
-import type { GatewayPlatform, LinkPlatform } from "../platform/platform.js";
+import type { LinkExecution, LinkPlatform } from "./contracts.js";
 import { handleLinkRequest } from "./endpoints.js";
 
 // A platform whose storage fails: the cause stays in the log, not the response.
@@ -20,7 +20,7 @@ test("a failed link request answers with a request id and none of the cause", as
   try {
     response = await handleLinkRequest(
       new Request("http://gateway.test/v1/link/authorize?client_id=lnk_1&redirect_uri=https://app.example/cb"),
-      { link } as unknown as GatewayPlatform,
+      { link } as unknown as LinkExecution,
     );
   } finally {
     console.error = original;
@@ -38,7 +38,7 @@ test("a failed link request answers with a request id and none of the cause", as
 });
 
 test("a gateway without Dari Link answers 404", async () => {
-  const response = await handleLinkRequest(new Request("http://gateway.test/v1/link/grants"), {} as GatewayPlatform);
+  const response = await handleLinkRequest(new Request("http://gateway.test/v1/link/grants"), {} as LinkExecution);
   expect(response.status).toBe(404);
 });
 
@@ -63,7 +63,7 @@ test("the plans listing gives each plan's computer, quota windows, and when they
   };
   const response = await handleLinkRequest(
     new Request("http://gateway.test/v1/link/plans", { headers: { authorization: "Bearer key" } }),
-    { link } as unknown as GatewayPlatform,
+    { link } as unknown as LinkExecution,
   );
   const { plans, key_providers } = await response.json() as { plans: Array<Record<string, unknown>>; key_providers: unknown };
   expect(plans[0]).toMatchObject({
@@ -106,7 +106,7 @@ test("the plans listing groups one account's plans by an opaque key", async () =
   };
   const response = await handleLinkRequest(
     new Request("http://gateway.test/v1/link/plans", { headers: { authorization: "Bearer key" } }),
-    { link } as unknown as GatewayPlatform,
+    { link } as unknown as LinkExecution,
   );
   const text = await response.text();
   const { plans } = JSON.parse(text) as { plans: Array<{ id: string; account: string }> };
@@ -145,7 +145,7 @@ test("the user adds an API key, which comes back as their plans list it", async 
       headers: { authorization: "Bearer key" },
       body: JSON.stringify(body),
     }),
-    { link } as unknown as GatewayPlatform,
+    { link } as unknown as LinkExecution,
   );
 
   const response = await add({ provider: "openrouter", api_key: " sk-or-1234 " });
@@ -172,7 +172,7 @@ test("the user lists their computers, names one, and removes one", async () => {
   };
   const call = (path: string, init: RequestInit = {}) => handleLinkRequest(
     new Request(`http://gateway.test${path}`, { ...init, headers: { authorization: "Bearer key" } }),
-    { link } as unknown as GatewayPlatform,
+    { link } as unknown as LinkExecution,
   );
   expect(await (await call("/v1/link/devices")).json()).toEqual({ devices });
 
@@ -203,7 +203,7 @@ test("http redirect URIs are allowed only on loopback and the hosts the gateway 
       method: "POST",
       body: JSON.stringify({ client_name: "Dev", redirect_uris: [uri] }),
     }),
-    { link } as unknown as GatewayPlatform,
+    { link } as unknown as LinkExecution,
   );
   expect((await register("http://box.example.ts.net:3000/cb")).status).toBe(201);
   expect((await register("http://dev.local/cb")).status).toBe(201);
@@ -216,7 +216,7 @@ test("http redirect URIs are allowed only on loopback and the hosts the gateway 
   // Users approve and manage connections on the gateway's own pages.
   const metadata = await handleLinkRequest(
     new Request("http://gateway.test/.well-known/oauth-authorization-server"),
-    { link } as unknown as GatewayPlatform,
+    { link } as unknown as LinkExecution,
   );
   expect(await metadata.json()).toMatchObject({
     web_message_origin: "http://gateway.test",
@@ -259,7 +259,7 @@ test("a plan lists the models it runs for other makers, and the computer it is o
   const platform = {
     link,
     resolveRouter: async () => ({ link_models: any, enabled_models: any }),
-  } as unknown as GatewayPlatform;
+  } as unknown as LinkExecution;
   const response = await handleLinkRequest(
     new Request("http://gateway.test/v1/link/grant", { headers: { authorization: "Bearer dlk_at_test" } }),
     platform,
@@ -309,7 +309,7 @@ test("a grant groups one account's plans by an opaque key", async () => {
       ],
     }),
   } as unknown as LinkPlatform;
-  const platform = { link, resolveRouter: async () => ({ enabled_models: [] }) } as unknown as GatewayPlatform;
+  const platform = { link, resolveRouter: async () => ({ enabled_models: [] }) } as unknown as LinkExecution;
   const response = await handleLinkRequest(
     new Request("http://gateway.test/v1/link/grant", { headers: { authorization: "Bearer dlk_at_test" } }),
     platform,
@@ -343,7 +343,7 @@ test("a grant routes only when the user's plan allows Autorouting", async () => 
     }),
   } as unknown as LinkPlatform;
   const routes = async (router: Record<string, unknown>) => {
-    const platform = { link, resolveRouter: async () => router } as unknown as GatewayPlatform;
+    const platform = { link, resolveRouter: async () => router } as unknown as LinkExecution;
     const response = await handleLinkRequest(
       new Request("http://gateway.test/v1/link/grant", { headers: { authorization: "Bearer dlk_at_test" } }),
       platform,
@@ -385,7 +385,7 @@ test("a grant lists the user's routers, each with its endpoint and whether it se
       if (routerId === "rtr_gone") throw new HttpError(404, "no such router", "router_not_found");
       return { link_models: models, enabled_models: models, autorouting_enabled: true };
     },
-  } as unknown as GatewayPlatform;
+  } as unknown as LinkExecution;
   const response = await handleLinkRequest(
     new Request("https://gateway.test/v1/link/grant", { headers: { authorization: "Bearer dlk_at_test" } }),
     platform,
@@ -438,7 +438,7 @@ test("a grant's models say whether they are deprecated and their standard-price 
       enabled_models: models,
       model_configs: { [CURRENT]: limits, [DEPRECATED]: limits },
     }),
-  } as unknown as GatewayPlatform;
+  } as unknown as LinkExecution;
   const response = await handleLinkRequest(
     new Request("http://gateway.test/v1/link/grant", { headers: { authorization: "Bearer dlk_at_test" } }),
     platform,
@@ -485,7 +485,7 @@ test("a plan on an offline computer is unavailable, and so is a grant with nothi
         ...extra,
       }),
     } as unknown as LinkPlatform;
-    const platform = { link, resolveRouter: async () => ({ link_models: [], enabled_models: [] }) } as unknown as GatewayPlatform;
+    const platform = { link, resolveRouter: async () => ({ link_models: [], enabled_models: [] }) } as unknown as LinkExecution;
     const response = await handleLinkRequest(
       new Request("http://gateway.test/v1/link/grant", { headers: { authorization: "Bearer dlk_at_test" } }),
       platform,
@@ -581,7 +581,7 @@ test("a plan on an offline computer is unavailable, and so is a grant with nothi
   } as unknown as LinkPlatform;
   const movedResp = await handleLinkRequest(
     new Request("http://gateway.test/v1/link/grant", { headers: { authorization: "Bearer dlk_at_test" } }),
-    { link: movedLink, resolveRouter: async () => ({ link_models: [], enabled_models: [] }) } as unknown as GatewayPlatform,
+    { link: movedLink, resolveRouter: async () => ({ link_models: [], enabled_models: [] }) } as unknown as LinkExecution,
   );
   expect(movedResp.status).toBe(200);
   expect(await movedResp.json()).toMatchObject({
@@ -634,7 +634,7 @@ test("a Claude plan's models are listed as Claude Code's, and a child token can 
       const models = clientHarness === "claude_code" ? [GLM, SONNET] : [GLM];
       return { link_models: models, enabled_models: models };
     },
-  } as unknown as GatewayPlatform;
+  } as unknown as LinkExecution;
 
   const response = await handleLinkRequest(
     new Request("http://gateway.test/v1/link/grant", { headers: { authorization: "Bearer dlk_at_test" } }),
@@ -724,7 +724,7 @@ test("GET /v1/link/grant marks plans in a disabled keep mode plan_moved and miss
   const platform = {
     link,
     resolveRouter: async () => ({ link_models: [], enabled_models: [] }),
-  } as unknown as GatewayPlatform;
+  } as unknown as LinkExecution;
 
   // Without Dari-Credentials: only disabled openai_codex is plan_moved; enabled claude is ready.
   const withoutHeader = await handleLinkRequest(
@@ -793,7 +793,7 @@ test("GET /v1/link/grant marks plans as plan_moved when disallowed by keeps and 
   const platform = {
     link,
     resolveRouter: async () => ({ link_models: [], enabled_models: [] }),
-  } as unknown as GatewayPlatform;
+  } as unknown as LinkExecution;
 
   const response = await handleLinkRequest(
     new Request("http://gateway.test/v1/link/grant", { headers: { authorization: "Bearer dlk_at_test" } }),

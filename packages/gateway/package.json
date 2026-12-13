@@ -15,6 +15,16 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./models": {
+      "bun": "./src/models/registry.ts",
+      "types": "./dist/models/registry.d.ts",
+      "default": "./dist/models/registry.js"
+    },
+    "./node": {
+      "bun": "./src/node.ts",
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
+    },
     "./bun": {
       "bun": "./src/bun.ts",
       "types": "./dist/bun.d.ts",

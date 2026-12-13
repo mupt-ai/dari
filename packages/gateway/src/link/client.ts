@@ -206,6 +206,13 @@ export type LinkCredentialsStorage = {
   save: (credentials: string) => void | Promise<unknown>;
 };
 
+// A connection applies a refresh to the original snapshot under a row lock
+// and returns the bundle actually committed, not necessarily the response.
+type CredentialStore = LinkCredentialsStorage | {
+  load: LinkCredentialsStorage["load"];
+  saveRefresh: (previous: string, next: string) => Promise<string | null>;
+};
+
 export type LinkCredentialsRefresh = {
   credentials: string;
   // Plan ids removed from the bundle: no longer in the grant, or refused by their provider.
@@ -744,7 +751,7 @@ export async function childToken(args: Client & ({ accessToken: string } | LinkT
   // Labels for the child token's requests, like the X-Dari-Tags header.
   tags?: Record<string, string>;
   // Storage for app-kept credentials, sealed into the child token for the requested models.
-  credentials?: LinkCredentialsStorage;
+  credentials?: CredentialStore;
   now?: () => number;
 }): Promise<LinkChildToken> {
   const pinned = args.models.some((entry) => entry.thinking);
@@ -825,7 +832,7 @@ export async function revoke(args: Client & { token: string }): Promise<void> {
  * stored it throws `not_linked`.
  */
 export function linkFetch(args: Client & LinkTokens & {
-  credentials?: LinkCredentialsStorage;
+  credentials?: CredentialStore;
   now?: () => number;
 }): (input: string, init?: RequestInit) => Promise<Response> {
   const fetchImpl = args.fetch ?? fetch;
@@ -889,7 +896,7 @@ export type LinkUsage = LinkUsageTotals & {
 // A `linkFetch` the app already made, or what makes one.
 type GrantCall =
   | { fetcher: (input: string, init?: RequestInit) => Promise<Response> }
-  | (Client & LinkTokens & { credentials?: LinkCredentialsStorage; now?: () => number });
+  | (Client & LinkTokens & { credentials?: CredentialStore; now?: () => number });
 
 /**
  * What the grant holds now: its plans and API keys, whether each can serve,
@@ -975,7 +982,7 @@ const refreshes = new Map<string, Promise<HeldTokens>>();
 // App-kept credentials refreshes in flight, one per process per grant.
 const credentialRefreshes = new Map<string, Promise<string | null>>();
 
-async function loadCredentials(storage: LinkCredentialsStorage): Promise<string | null> {
+async function loadCredentials(storage: CredentialStore): Promise<string | null> {
   const value = await storage.load();
   return typeof value === "string" && value.length > 0 ? value : null;
 }
@@ -986,7 +993,7 @@ const RACE_WAIT_MS = 10_000;
 
 // One grant's app-kept credentials: read from storage, refreshed at most once
 // at a time per process per grant, and reloaded from storage on refresh_race.
-function credentialSource(args: Client & { credentials?: LinkCredentialsStorage }) {
+function credentialSource(args: Client & { credentials?: CredentialStore }) {
   const storage = args.credentials;
   if (!storage) return null;
   let refreshing: Promise<string | null> | null = null;
@@ -998,10 +1005,11 @@ function credentialSource(args: Client & { credentials?: LinkCredentialsStorage 
       try {
         // Another call or process may have refreshed since `stale` was read.
         const stored = await loadCredentials(storage);
-        if (stored !== null && stored !== stale) return stored;
+        if (stored !== stale && (stored !== null || "saveRefresh" in storage)) return stored;
         const current = stored ?? stale;
         try {
           const next = await refreshCredentials({ ...args, refreshToken, credentials: current });
+          if ("saveRefresh" in storage) return await storage.saveRefresh(current, next.credentials);
           await storage.save(next.credentials);
           return next.credentials;
         } catch (error) {

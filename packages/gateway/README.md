@@ -340,6 +340,28 @@ Error text replaces anything shaped like an `sk-` key with `sk-…`, and respons
 
 A refused call throws a `LinkError` with the most specific `code`. Its `unlinked` is true when the grant is gone (`invalid_grant` from a refresh, `grant_revoked`, or `not_linked`): show the user Reconnect. `linkFetch` is a fetch, so a revoked grant's 401 `grant_revoked` comes back as the response it is, with no refresh attempted.
 
+**Reusable server connection (Node or Bun).** For a confidential app, store one encrypted `LinkConnectionSecret` per connection: `{ refreshToken, grant: { grantId, plans, models }, credentials? }`. The store below is yours. `load()` reads the latest record or returns `undefined`; `update(apply)` locks the row, writes `apply(current)`, and rejects on deletion or rollback. `insert` must not overwrite another connection.
+
+```ts
+import { connectLink, linkConnection } from "@mupt-ai/dari-gateway/link/connection";
+
+// On approval, after verifying state:
+const previous = await store.load();
+await connectLink(client, { code, redirectUri }, previous, async (draft, apply) => {
+  if (previous) await store.update(apply);
+  else await store.insert(draft);
+});
+
+// On the server or a worker with access to the same store:
+const connection = await linkConnection(client, store);
+const child = await connection.child({ models: [{ model: "openai/gpt-5.5" }], expiresIn: 3600 });
+// Give a sandbox only child.accessToken and child.openAiBase or child.anthropicBase.
+```
+
+`connectLink` merges same-grant approvals with the locked row, rejects a competing replacement, and tries to revoke the replaced grant after commit or an unsaved new grant on rollback. Reject the callback only if the write did not commit. Keep naming, limits and other post-commit work outside it. Refreshes only change entries that still match the bundle sent for refresh.
+
+Use `connection.grant()` for live status and `connection.usage({ tags })` for accounting. `connection.forward(path, { body, headers, tags, signal })` posts JSON text to `/v1/messages`, `/v1/responses` or `/v1/chat/completions`, resolves model names, and streams the response. Authorize the call yourself and supply trusted tags. For a picker, `@mupt-ai/dari-gateway/link/models` exports `linkModels(grant)`, `linkedModel(models, id)` and `resolveLinkModel(models, name)`. Send only the picker data to the browser. Reopen the connection after edits to refresh its model snapshot.
+
 A server-side integration, start to finish:
 
 ```ts

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { DEFAULT_RESET_MIN_HOURS } from "../models/sources.js";
 import type { RoutingDecision } from "@mupt-ai/dari-router/policy-engine";
 import { isContextOverflow, type AssistantMessage } from "@mupt-ai/pi-ai";
@@ -1047,6 +1049,7 @@ async function signInRefusedAttempt(
       resetMinHours: execution.subscriptionResetMinHours ?? DEFAULT_RESET_MIN_HOURS,
       ...(execution.subscriptionLinkGrantId ? { linkGrantId: execution.subscriptionLinkGrantId } : {}),
       signInRefused: true,
+      refusedTokenSha256: createHash("sha256").update(execution.apiKey).digest("hex"),
     });
   // A plan already retried on a refreshed sign-in is not retried on another.
   const nextSubscription = switched
@@ -1083,6 +1086,9 @@ async function nextSubscriptionFor(
       model: execution.model,
       conversationId: execution.conversationId,
       ...(execution.subscriptionLinkGrantId ? { linkGrantId: execution.subscriptionLinkGrantId } : {}),
+      ...(options.refreshed && execution.subscriptionCredentialId !== undefined
+        ? { refreshedCredentialId: execution.subscriptionCredentialId }
+        : {}),
     });
     if (next === undefined || next.credentialId !== execution.subscriptionCredentialId) return next;
     // Never retry a held credential, even if a stale lookup returns it.
@@ -1098,16 +1104,18 @@ async function nextSubscriptionFor(
 // on its refreshed sign-in.
 function onNextSubscription(choice: ProviderChoice, next: NextSubscription): ProviderChoice {
   const { subscriptionRefreshed: _, ...execution } = choice.execution;
+  const samePlan = next.credentialId === execution.subscriptionCredentialId;
   return {
     ...choice,
     execution: {
       ...execution,
-      ...(next.credentialId === execution.subscriptionCredentialId ? { subscriptionRefreshed: true as const } : {}),
+      ...(samePlan ? { subscriptionRefreshed: true as const } : {}),
       apiKey: next.apiKey,
       auth: { type: "bearer", apiKey: next.apiKey },
       subscriptionCredentialId: next.credentialId,
-      subscriptionAccount: next.account,
-      subscriptionAccountId: next.accountId,
+      // The same plan on a new token keeps the names it had.
+      subscriptionAccount: next.account ?? (samePlan ? execution.subscriptionAccount : undefined),
+      subscriptionAccountId: next.accountId ?? (samePlan ? execution.subscriptionAccountId : undefined),
     },
   };
 }

@@ -792,6 +792,10 @@ export type SubscriptionHold = {
   // The provider refused the plan's access token on a call, not its usage. A
   // platform that keeps the plan's sign-in refreshes it before holding the plan.
   signInRefused?: true;
+  // With `signInRefused`: the SHA-256 (hex) of the access token the provider
+  // refused, so a platform can tell whether the plan's stored token is still
+  // that one or was already replaced. Never the token itself.
+  refusedTokenSha256?: string;
 };
 
 export type NextSubscriptionRequest = {
@@ -802,6 +806,10 @@ export type NextSubscriptionRequest = {
   // The Dari Link grant the request ran under: the next plan must be one of
   // its subscriptions.
   linkGrantId?: string;
+  // The plan whose refused sign-in the platform may have just refreshed. A
+  // platform that keeps that plan's sign-in may answer with the same plan on
+  // its new token; the gateway retries only when the token changed.
+  refreshedCredentialId?: string;
 };
 
 export type NextSubscription = {

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 
-import type { NextSubscription, ProviderCredentialRequest, RequestRecord, SubscriptionHold, SubscriptionUsageReport } from "../platform/platform.js";
+import type { NextSubscription, NextSubscriptionRequest, ProviderCredentialRequest, RequestRecord, SubscriptionHold, SubscriptionUsageReport } from "../platform/platform.js";
 import { createPrioritySelectorBackend } from "../strategies/priority_selector.js";
 import { testPlatform } from "../test_support/platform.js";
 import type { ProviderCredential, ResolvedRouter } from "../types.js";
@@ -15,6 +16,7 @@ const calls: ProviderCall[] = [];
 const upstream: Array<{ headers: Headers; body: Record<string, unknown> }> = [];
 const records: RequestRecord[] = [];
 const holds: SubscriptionHold[] = [];
+const nextRequests: NextSubscriptionRequest[] = [];
 const usageReports: SubscriptionUsageReport[] = [];
 const credentialRequests: ProviderCredentialRequest[] = [];
 const resolvedRouterIds: string[] = [];
@@ -85,7 +87,8 @@ beforeAll(() => {
         holds.push(hold);
         return retryPlan !== undefined;
       },
-      async nextSubscription() {
+      async nextSubscription(request) {
+        nextRequests.push(request);
         return retryPlan;
       },
       async recordSubscriptionUsage(report) {
@@ -109,6 +112,7 @@ beforeEach(() => {
   upstream.length = 0;
   records.length = 0;
   holds.length = 0;
+  nextRequests.length = 0;
   usageReports.length = 0;
   credentialRequests.length = 0;
   resolvedRouterIds.length = 0;
@@ -471,12 +475,19 @@ async function refreshedChatGPTPlan(credentialId: string, freshServes: boolean):
 test("a ChatGPT plan the platform refreshed after a refused sign-in serves the same request on its new token", async () => {
   expect((await refreshedChatGPTPlan("plan_expired", true)).status).toBe(200);
   expect(holds.map((hold) => [hold.credentialId, hold.signInRefused])).toEqual([["plan_expired", true]]);
+  // The platform learns which token was refused by its hash, never the token,
+  // and which plan it may answer with on a new token.
+  expect(holds[0]!.refusedTokenSha256).toBe(createHash("sha256").update(CODEX_TOKEN).digest("hex"));
+  expect(JSON.stringify(holds)).not.toContain(CODEX_TOKEN);
+  expect(nextRequests.map((request) => request.refreshedCredentialId)).toEqual(["plan_expired"]);
 });
 
 test("a ChatGPT plan refused on its refreshed sign-in too is held at once and not retried again", async () => {
   expect((await refreshedChatGPTPlan("plan_ended", false)).status).toBeGreaterThanOrEqual(400);
   // The second hold needs no usage report, which is read at most once a minute.
   expect(holds.map((hold) => [hold.credentialId, hold.signInRefused])).toEqual([["plan_ended", true], ["plan_ended", true]]);
+  // Only the first refusal may be answered with the same plan on a new token.
+  expect(nextRequests.map((request) => request.refreshedCredentialId)).toEqual(["plan_ended", undefined]);
 });
 
 test("a ChatGPT plan failing for a reason no rule knows is held until its reset when its report says it is spent", async () => {

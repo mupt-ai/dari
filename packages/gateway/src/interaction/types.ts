@@ -327,6 +327,7 @@ export type InteractionUsage = {
   };
   // "provider" when cost.total is the provider's billed amount rather than a
   // price from the model's rates.
+  servedModel?: string;
   costSource?: "provider";
 };
 

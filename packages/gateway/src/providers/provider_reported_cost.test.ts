@@ -59,3 +59,22 @@ test("a reported cost on an error event survives failure handling", async () => 
     expect(failure.usage).toEqual({ cost: { total: 0.05 }, costSource: "provider" });
   }
 });
+
+test("custom endpoints report served models and costs across chunk boundaries and attempts", async () => {
+  const bodies = [
+    'data: {"message":{"model":"café"}}\r\n\r\ndata: {"usage":{"cost":0}}',
+    JSON.stringify({ response: { model: "second", usage: { cost: -1 } } }, null, 2),
+  ];
+  const tap = providerReportedCostTap(async () => new Response(new ReadableStream({
+    start(controller) {
+      for (const byte of new TextEncoder().encode(bodies.shift())) controller.enqueue(Uint8Array.of(byte));
+      controller.close();
+    },
+  })), true);
+  await (await tap.fetch("http://provider.test")).text();
+  expect(tap.servedModel).toBe("café");
+  expect(tap.cost()).toBe(0);
+  await (await tap.fetch("http://provider.test")).text();
+  expect(tap.servedModel).toBe("second");
+  expect(tap.cost()).toBeUndefined();
+});

@@ -128,6 +128,10 @@ export type ResolvedRouterModelConfig = {
   native_model_id: string;
   api: string;
   base_url?: string | null;
+  // Trust this endpoint's usage.cost and expose its response model in request summaries.
+  provider_reports_usage?: boolean;
+  // Messages endpoints that require adaptive rather than budgeted thinking.
+  adaptive_thinking?: boolean;
   // Sent with every call to the endpoint.
   headers?: Record<string, string>;
   context_window?: number | null;

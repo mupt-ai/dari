@@ -140,6 +140,11 @@ export const pi: PiAi = {
   getSupportedThinkingLevels: (model) => getSupportedThinkingLevels(model as unknown as Model<Api>),
 };
 
+function providerUsageTap(model: Record<string, unknown>, config?: ResolvedRouterModelConfig, fetch?: ProviderFetch) {
+  if (config?.provider_reports_usage) return providerReportedCostTap(fetch, true);
+  return reportsProviderCost(model) ? providerReportedCostTap(fetch) : undefined;
+}
+
 export async function completeInteractionModel(args: {
   model: string;
   request: InteractionRequest;
@@ -158,7 +163,7 @@ export async function completeInteractionModel(args: {
   const model = modelAtEndpoint(buildModel(pi, args.model, args.pricing, args.config), args.endpoint);
   const source = providerIdentityFromModel(model);
   const context = buildContext(args.request, source);
-  const costTap = reportsProviderCost(model) ? providerReportedCostTap(args.fetch) : undefined;
+  const costTap = providerUsageTap(model, args.config, args.fetch);
   const safeguards = forwardsAnthropicSafeguards(args.request, model)
     ? safeguardResultsTap(costTap?.fetch ?? args.fetch)
     : undefined;
@@ -198,6 +203,7 @@ export async function completeInteractionModel(args: {
           usageContext
         ),
         costTap?.cost(),
+        costTap?.servedModel,
       ),
       searchCount?.searches() ?? 0,
     ),
@@ -264,7 +270,7 @@ export async function streamInteractionModel(args: {
 }): Promise<ProviderEventStream> {
   const model = modelAtEndpoint(buildModel(pi, args.model, args.pricing, args.config), args.endpoint);
   const source = providerIdentityFromModel(model);
-  const costTap = reportsProviderCost(model) ? providerReportedCostTap(args.fetch) : undefined;
+  const costTap = providerUsageTap(model, args.config, args.fetch);
   const safeguards = forwardsAnthropicSafeguards(args.request, model)
     ? safeguardResultsTap(costTap?.fetch ?? args.fetch)
     : undefined;
@@ -403,6 +409,10 @@ export function buildModel(
   }
   const contextWindow = contextWindowForModel(modelId, registered, config) ?? 128000;
   const compat = gatewayRuntimeCompat(api, runtimeCompat(provider, registered, modelId), provider, nativeId);
+  if (config?.adaptive_thinking && api === "anthropic-messages" && isRecord(compat)) {
+    // Let Pi map named efforts before it would clamp the thinking budget to the output cap.
+    compat.forceAdaptiveThinking = true;
+  }
   return {
     ...(registered ?? {}),
     ...(compat !== undefined ? { compat } : {}),
@@ -422,6 +432,7 @@ export function buildModel(
       ? { supportedThinkingLevels: [...effectiveThinkingLevels] }
       : {}),
     ...(config?.headers ? { headers: config.headers } : {}),
+    ...(config?.adaptive_thinking ? { adaptiveThinking: true } : {}),
     fastMode: config?.fast_mode ?? false,
     zeroDataRetention: config?.zdr ?? false,
     ...(config?.chatgpt_plan === true ? { chatgptPlan: true } : {}),

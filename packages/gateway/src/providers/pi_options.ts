@@ -201,6 +201,10 @@ export function buildOptions(
   if (isOpenAIResponsesApi(api)) patches.push(payloadWithDetailedReasoningSummary);
   if (isGoogle(api)) patches.push(payloadWithGoogleThoughtSignatures);
 
+  if (isAnthropic(api) && model.adaptiveThinking === true && request.reasoning?.budgetTokens !== undefined) {
+    const named = request.reasoning.effort !== undefined;
+    patches.push((payload) => payloadWithAdaptiveThinking(payload, named));
+  }
   if (model.chatgptPlan === true) patches.push(payloadForChatGPTPlan);
   if (claudeCode !== undefined) patches.push((payload) => payloadAsClaudeCode(payload, claudeCode));
 
@@ -318,6 +322,21 @@ function payloadForChatGPTPlan(payload: Payload): Payload {
     ...(served.length > 0 ? { tools: served } : {}),
     store: false,
     stream: true,
+  };
+}
+
+// Only explicit client budgets reach this patch. Pi also writes a default
+// effort, which must not override a budget unless the client named an effort.
+function payloadWithAdaptiveThinking(payload: Payload, named: boolean): unknown {
+  const { budget_tokens: budget, ...thinking } = asRecord(payload.thinking);
+  if (thinking.type !== "enabled" || typeof budget !== "number") return undefined;
+  const output = asRecord(payload.output_config);
+  const fromBudget = budget <= 2048 ? "low" : budget <= 8192 ? "medium" : "high";
+  const effort = named ? output.effort ?? fromBudget : fromBudget;
+  return {
+    ...payload,
+    thinking: { ...thinking, type: "adaptive" },
+    output_config: { ...output, effort },
   };
 }
 

@@ -108,6 +108,26 @@ test("records carry exact usage, provider-reported cost, and tags", async () => 
   });
 });
 
+test("a custom endpoint can report its own model and cost without changing the routing decision", async () => {
+  const model = "custom/alias";
+  router = resolvedRouter({
+    enabled_models: [model],
+    model_thinking_levels: { [model]: ["off"] },
+    model_configs: { [model]: {
+      provider: "custom", native_model_id: "served", api: "openai-completions",
+      base_url: `http://127.0.0.1:${upstream.port}/v1`,
+      provider_reports_usage: true, cost: { input: 0, output: 0 },
+    } },
+  });
+  const response = await chat({ model: `dari/model/${model}` });
+  await response.text();
+  expect(response.status).toBe(200);
+  await waitFor(() => records.length === 1);
+  expect(records[0]!.summary).toMatchObject({
+    selected_model: model, served_model: "served", total_cost_usd: 0.0123, cost_source: "provider",
+  });
+});
+
 test("records carry the router's non-secret routing settings", async () => {
   router = resolvedRouter({ speculative_routing: true, session_pinning: true });
   const response = await chat({ model: `dari/model/${MODEL_B}` });

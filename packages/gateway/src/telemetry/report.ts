@@ -695,6 +695,7 @@ export class RequestReporter {
           total_cost_usd: costSource === null || !isRecord(usage?.cost)
             ? null
             : finiteNumber(usage.cost.total),
+          ...(typeof usage?.servedModel === "string" ? { served_model: usage.servedModel } : {}),
           cost_source: costSource,
           pricing_known: pricingKnown,
         },

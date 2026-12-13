@@ -537,6 +537,7 @@ function interactionUsage(value: unknown, source: ProviderIdentity): Interaction
         ? calculatedTotalCost
         : finiteNumber(cost.total) ?? calculatedTotalCost,
     },
+    ...(typeof usage.servedModel === "string" ? { servedModel: usage.servedModel } : {}),
     ...(usage.costSource === "provider" ? { costSource: "provider" as const } : {}),
   };
 }

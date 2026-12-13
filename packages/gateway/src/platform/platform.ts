@@ -884,6 +884,8 @@ export type RequestSummary = {
   stream: boolean;
   strategy: RoutingStrategy;
   selected_model: string | null;
+  // The endpoint's own model name, not the routing decision.
+  served_model?: string;
   selected_provider: Provider | null;
   selected_reasoning_effort: ReasoningEffort | null;
   next_model: string | null;

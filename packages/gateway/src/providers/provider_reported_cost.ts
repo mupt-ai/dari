@@ -17,21 +17,33 @@ export function reportsProviderCost(model: Record<string, unknown>): boolean {
 export type ProviderReportedCostTap = {
   fetch: ProviderFetch;
   cost: () => number | undefined;
+  readonly servedModel?: string | undefined;
 };
 
 export function providerReportedCostTap(
   fetch: ProviderFetch = globalThis.fetch,
+  readModel = false,
 ): ProviderReportedCostTap {
-  let cost: number | undefined;
+  type Observation = { cost?: number; model?: string };
+  let latest: Observation = {};
   return {
-    cost: () => cost,
+    cost: () => latest.cost,
+    get servedModel() { return latest.model; },
     fetch: async (input, init) => {
+      const observation: Observation = {};
+      latest = observation;
       const response = await fetch(input, init);
       if (!response.ok || response.body === null) return response;
-      cost = undefined;
       return new Response(
-        response.body.pipeThrough(costScanner((value) => {
-          cost = value;
+        response.body.pipeThrough(costScanner(readModel, (frame) => {
+          if (!isRecord(frame)) return;
+          const parts = readModel ? [frame.message, frame.response, frame] : [frame];
+          for (const part of parts) {
+            if (!isRecord(part)) continue;
+            if (readModel && typeof part.model === "string" && part.model.trim()) observation.model = part.model;
+            const cost = reportedCost(part);
+            if (cost !== undefined) observation.cost = cost;
+          }
         })),
         { status: response.status, statusText: response.statusText, headers: response.headers },
       );
@@ -42,8 +54,9 @@ export function providerReportedCostTap(
 export function messageWithProviderReportedCost(
   message: Record<string, unknown>,
   cost: number | undefined,
+  servedModel?: string,
 ): Record<string, unknown> {
-  if (cost === undefined) return message;
+  if (cost === undefined && !servedModel) return message;
   // A thrown error (or other record without a stop reason) becomes a failure
   // message first: spreading an Error drops its non-enumerable `message`, and
   // failure handling keeps usage only on messages that stopped in error.
@@ -55,8 +68,11 @@ export function messageWithProviderReportedCost(
     ...base,
     usage: {
       ...usage,
-      cost: { ...(isRecord(usage.cost) ? usage.cost : {}), total: cost },
-      costSource: "provider",
+      ...(servedModel ? { servedModel } : {}),
+      ...(cost === undefined ? {} : {
+        cost: { ...(isRecord(usage.cost) ? usage.cost : {}), total: cost },
+        costSource: "provider",
+      }),
     },
   };
 }
@@ -69,11 +85,11 @@ export async function* eventsWithProviderReportedCost(
 ): AsyncIterable<Record<string, unknown>> {
   for await (const event of events) {
     if (event.type === "done" && isRecord(event.message)) {
-      yield { ...event, message: messageWithProviderReportedCost(event.message, tap.cost()) };
+      yield { ...event, message: messageWithProviderReportedCost(event.message, tap.cost(), tap.servedModel) };
       continue;
     }
     if (event.type === "error" && isRecord(event.error)) {
-      yield { ...event, error: messageWithProviderReportedCost(event.error, tap.cost()) };
+      yield { ...event, error: messageWithProviderReportedCost(event.error, tap.cost(), tap.servedModel) };
       continue;
     }
     yield event;
@@ -98,7 +114,7 @@ function openRouterCost(usage: unknown): number | undefined {
   const upstream = isRecord(usage.cost_details)
     ? usd(usage.cost_details.upstream_inference_cost)
     : undefined;
-  return cost + (upstream ?? 0);
+  return usd(cost + (upstream ?? 0));
 }
 
 function usd(value: unknown): number | undefined {
@@ -108,45 +124,43 @@ function usd(value: unknown): number | undefined {
 
 // Reads SSE `data:` lines and plain JSON bodies alike; the last reported
 // amount wins.
-function costScanner(onCost: (cost: number) => void): TransformStream<Uint8Array, Uint8Array> {
+function costScanner(readModel: boolean, onFrame: (frame: unknown) => void): TransformStream<Uint8Array, Uint8Array> {
   const decoder = new TextDecoder();
+  const limit = 16 * 1024 * 1024;
   let pending = "";
-  let body = "";
-  let sse = false;
-  const scan = (line: string) => {
-    if (!line.startsWith("data:") || !line.includes("cost")) return;
+  let skipping = false;
+  let body: string | undefined = "";
+  const parse = (text: string) => {
+    if (!text.includes("cost") && !(readModel && text.includes('"model"'))) return;
     try {
-      const cost = reportedCost(JSON.parse(line.slice("data:".length)));
-      if (cost !== undefined) onCost(cost);
+      onFrame(JSON.parse(text));
     } catch {
-      // Not JSON: [DONE] or a keep-alive.
+      // Not a JSON frame.
+    }
+  };
+  const consume = (text: string) => {
+    if (body !== undefined) body = body.length + text.length <= limit ? body + text : undefined;
+    const lines = text.split("\n");
+    for (const [index, line] of lines.entries()) {
+      if (pending.length + line.length > limit) skipping = true;
+      if (!skipping) pending += line;
+      if (index === lines.length - 1) break;
+      if (!skipping && pending.startsWith("data:")) {
+        body = undefined;
+        parse(pending.slice(5));
+      }
+      pending = "";
+      skipping = false;
     }
   };
   return new TransformStream({
     transform(chunk, controller) {
       controller.enqueue(chunk);
-      const text = decoder.decode(chunk, { stream: true });
-      pending += text;
-      const lines = pending.split("\n");
-      pending = lines.pop() ?? "";
-      for (const line of lines) {
-        const trimmed = line.trimEnd();
-        if (trimmed.startsWith("data:")) sse = true;
-        scan(trimmed);
-      }
-      if (!sse && body.length < 1024 * 1024) body += text;
+      consume(decoder.decode(chunk, { stream: true }));
     },
     flush() {
-      const tail = decoder.decode();
-      scan((pending + tail).trimEnd());
-      body += tail;
-      if (sse || !body.includes("cost")) return;
-      try {
-        const cost = reportedCost(JSON.parse(body));
-        if (cost !== undefined) onCost(cost);
-      } catch {
-        // Not a JSON body.
-      }
+      consume(decoder.decode() + "\n");
+      if (body !== undefined) parse(body);
     },
   });
 }

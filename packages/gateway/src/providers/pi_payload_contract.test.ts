@@ -1319,3 +1319,22 @@ test("Gemini 4 Neon and Hydrogen receive extra-high thinking as XHIGH", async ()
     expect(payload).toMatchObject({ generationConfig: { thinkingConfig: { includeThoughts: true, thinkingLevel: "XHIGH" } } });
   }
 });
+
+test("Messages aliases use native adaptive effort even with a small output cap", () => {
+  const model = buildModel(pi, "custom/alias", null, {
+    provider: "custom", native_model_id: "alias", base_url: "https://provider.test",
+    api: "anthropic-messages", adaptive_thinking: true, cost: { input: 0, output: 0 },
+  });
+  expect(model.compat).toMatchObject({ forceAdaptiveThinking: true });
+  for (const [budget_tokens, effort] of [[2048, "low"], [8192, "medium"], [8193, "high"]] as const) {
+    const request = anthropicMessagesToInteraction({
+      model: "dari/model/custom/alias", max_tokens: 100, messages: [{ role: "user", content: "hi" }],
+      thinking: { type: "enabled", budget_tokens },
+    });
+    const options = buildOptions(request, "key", "custom/alias", model, pi);
+    const patch = options.onPayload as (payload: unknown) => unknown;
+    expect(patch({ thinking: { display: "omitted" }, output_config: { format: "json", effort: "high" } })).toEqual({
+      thinking: { type: "adaptive", display: "omitted" }, output_config: { format: "json", effort },
+    });
+  }
+});

@@ -55,7 +55,7 @@ func addLocalSubcommands(local *cobra.Command) {
 		local.AddCommand(&cobra.Command{Use: spec.use, Short: spec.description, Args: spec.args, RunE: func(cmd *cobra.Command, args []string) error {
 			err := inferenceExec(cmd, append([]string{cmd.Name()}, args...)...)
 			if cmd.Name() == "list" && errors.Is(err, errNoInferenceRuntime) {
-				return listUninstalledModels(cmd.OutOrStdout())
+				return listWithoutRuntime(cmd.OutOrStdout())
 			}
 			return err
 		}})
@@ -64,20 +64,25 @@ func addLocalSubcommands(local *cobra.Command) {
 
 var errNoInferenceRuntime = errors.New("inference runtime is not installed")
 
-// Before the first pull there is no engine to ask, but the models it supports
-// ship with this CLI. The table is the engine's own (`dari-inference list`).
-func listUninstalledModels(out io.Writer) error {
-	names, err := inference.ModelNames()
+func missingRuntimeStatus(m inference.Model) string {
+	if localInstalled(m) {
+		return "cache found; matching runtime required to verify weights"
+	}
+	return "model and runtime not installed"
+}
+
+func listWithoutRuntime(out io.Writer) error {
+	models, err := inference.Models()
 	if err != nil {
 		return err
 	}
 	width := len("NAME")
-	for _, name := range names {
-		width = max(width, len(name))
+	for _, m := range models {
+		width = max(width, len(m.Name))
 	}
 	fmt.Fprintf(out, "%-*s  STATUS\n", width, "NAME")
-	for _, name := range names {
-		fmt.Fprintf(out, "%-*s  not installed\n", width, name)
+	for _, m := range models {
+		fmt.Fprintf(out, "%-*s  %s\n", width, m.Name, missingRuntimeStatus(m))
 	}
 	return nil
 }

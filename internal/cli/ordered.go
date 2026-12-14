@@ -34,8 +34,8 @@ func (o *orderedFlags) register(cmd *cobra.Command) {
 	f.StringVar(&o.policy, "policy", "", "Assign a named Ordered policy; with --order, replace its ranking for all users of it")
 	f.StringArrayVar(&o.order, "order", nil, "Rank a model and its accounts: provider/model=FIRST,SECOND (repeat in model order)")
 	f.BoolVar(&o.options, "ordered-options", false, "List eligible models and subscription accounts as JSON")
-	f.BoolVar(&o.fallback, "fallback-local", false, "Use the installed local model after subscriptions are exhausted (implies Ordered)")
-	f.StringVar(&o.local, "local-model", "", "Installed local model for --fallback-local")
+	f.BoolVar(&o.fallback, "fallback-local", false, "Choose a local model to use after subscriptions are exhausted (implies Ordered)")
+	f.StringVar(&o.local, "local-model", "", "Skip the --fallback-local model picker and use this model")
 }
 
 type orderedOption struct {
@@ -200,7 +200,7 @@ func promptOrder(in io.Reader, out io.Writer, options []orderedOption, fallback 
 		entries = append(entries, id+"="+strings.Join(names, ","))
 	}
 	if !*fallback && runtime.GOOS != "windows" {
-		pick, err := runAgentRootChoiceTUI(in, out, "After Subscriptions Run Out", nil, []agentChoiceOption{{label: "Stop"}, {label: "Use Local Inference", note: defaultLocalModel()}})
+		pick, err := runAgentRootChoiceTUI(in, out, "After Subscriptions Run Out", nil, []agentChoiceOption{{label: "Stop"}, {label: "Use Local Inference", note: "Choose a model next"}})
 		if err != nil {
 			return nil, err
 		}
@@ -332,25 +332,10 @@ func (o orderedFlags) setup(cmd *cobra.Command, l agentLaunch) error {
 		return fmt.Errorf("no accounts in %s can serve %s", o.policy, l.name)
 	}
 	if o.fallback {
-		if o.local == "" && spec.Ordered.Local != nil {
-			o.local = spec.Ordered.Local.Model
-		}
-		if o.local == "" {
-			o.local = defaultLocalModel()
-		}
-		model, err := localModel(o.local)
+		spec.Ordered.Local, err = setupFallback(ctx, in, out, agent, o.local, previous.Ordered.Local)
 		if err != nil {
 			return err
 		}
-		st := gatherLocalStatus(ctx, model)
-		if st.planErr != nil {
-			return st.planErr
-		}
-		if !st.engine || !st.weights {
-			return fmt.Errorf("local model not installed; run `dari local pull %s` first", o.local)
-		}
-		window := st.plan.setting.ContextWindow
-		spec.Ordered.Local = &orderedLocal{model.Name, window, slices.Contains(model.Input, "image")}
 	}
 	if local := spec.Ordered.Local; local != nil && local.Window < agent.LocalContextWindow {
 		return fmt.Errorf("%s needs %d tokens; increase the local context in `dari local`", agent.Label, agent.LocalContextWindow)
@@ -384,7 +369,11 @@ func (o orderedFlags) setup(cmd *cobra.Command, l agentLaunch) error {
 	if err = assignOrdered(l.name, id); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "%s uses Ordered policy %s: %s. Undo with `dari setup %s --mode auto`.\n", agent.Label, o.policy, strings.Join(spec.Models, " → "), l.name)
+	route := strings.Join(spec.Models, " → ")
+	if local := spec.Ordered.Local; local != nil {
+		route += " → " + local.Model + " (local)"
+	}
+	fmt.Fprintf(out, "%s uses Ordered policy %s: %s. Undo with `dari setup %s --mode auto`.\n", agent.Label, o.policy, route, l.name)
 	return nil
 }
 

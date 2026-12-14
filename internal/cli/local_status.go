@@ -63,13 +63,19 @@ type localStatus struct {
 	running   int  // context window of an engine already serving, or 0
 }
 
-func gatherLocalStatus(ctx context.Context, model inference.Model) localStatus {
-	st := localStatus{model: model, weights: localInstalled(model)}
+func localSettingsStatus(model inference.Model) localStatus {
+	st := localStatus{model: model}
 	st.plan, st.planErr = planLocal(model)
 	st.suggested = st.plan.setting
 	if saved, ok := loadSavedLocal(model.Name); ok && st.planErr == nil {
 		st.plan.setting.ContextWindow, st.plan.setting.Weights, st.chosen = saved.ContextWindow, saved.Weights, true
 	}
+	return st
+}
+
+func gatherLocalStatus(ctx context.Context, model inference.Model) localStatus {
+	st := localSettingsStatus(model)
+	st.weights = localInstalled(model)
 	_, err := inferenceRuntime(ctx, cliVersion, io.Discard, false)
 	st.engine = err == nil
 	_, st.running, _, _ = runningEngine(ctx, localPort(), model.Name)

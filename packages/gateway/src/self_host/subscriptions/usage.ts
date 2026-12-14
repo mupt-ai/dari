@@ -12,10 +12,9 @@ import type { SubscriptionCredential, SubscriptionStore } from "./store.js";
  * a usage endpoint that takes the plan's workspace, and Token Pass its
  * remaining credit from AI Gateway's credits endpoint. A Claude Code plan
  * that served nothing lately reports it from Claude Code's usage endpoint, as
- * hosted Dari reads it. The accounts view reads these again when the last
- * reading is stale.
+ * hosted Dari reads it. Accounts rechecks supported plans on every listing.
  */
-// A read, failed or not, is not repeated within this interval.
+// Only idle sync skips recent attempts.
 const READ_INTERVAL_MS = 60_000;
 const READ_TIMEOUT_MS = 8_000;
 const OPENCODE_GO_USAGE_URL = "https://opencode.ai/zen/go/v1/usage";
@@ -29,18 +28,18 @@ const pendingReads = new Map<string, Promise<void>>();
 
 type UsageReadOptions = { fetch: OAuthFetch; now: Date; baseUrls?: ProviderBaseUrls };
 
-/** Read stale plan usage again; a failed read keeps the last reading. */
+/** Recheck usage on demand or refresh stale plans during idle sync; a failed read keeps the last reading. */
 export async function refreshStaleUsage(
   store: SubscriptionStore,
-  options: Omit<UsageReadOptions, "now"> & { now?: Date; includeCodex?: boolean },
+  options: Omit<UsageReadOptions, "now"> & { now?: Date; onDemand?: boolean },
 ): Promise<void> {
   const now = options.now ?? new Date();
   const due = (at: number | undefined) => now.getTime() - (at ?? 0) >= READ_INTERVAL_MS;
   const stale = [...store.list("anthropic_claude_code"), ...store.list("opencode_go"), ...store.list("vercel_token_pass")];
   // Accounts and the CLI may ask for a Codex report; the idle sync doesn't poll for it.
-  if (options.includeCodex) stale.push(...store.list("openai_codex").filter(codexSignIn));
+  if (options.onDemand) stale.push(...store.list("openai_codex").filter(codexSignIn));
   await Promise.all(stale.map((credential) => {
-    if (!due(credential.usage?.observedAt.getTime())) return;
+    if (!options.onDemand && !due(credential.usage?.observedAt.getTime())) return;
     // A new listing can arrive after the first caller left but before its read
     // landed. Wait for that report instead of replying with the stale cache.
     const pending = pendingReads.get(credential.id);
@@ -50,7 +49,7 @@ export async function refreshStaleUsage(
         await readCodexPlanUsage(store, credential, { ...options, now });
         return;
       }
-      if (!due(unrecordedAt.get(credential.id))) return;
+      if (!options.onDemand && !due(unrecordedAt.get(credential.id))) return;
       unrecordedAt.set(credential.id, now.getTime());
       await readUsage(store, credential, { ...options, now });
     })().catch((error: unknown) => {
@@ -67,6 +66,7 @@ async function readCodexPlanUsage(store: SubscriptionStore, credential: Subscrip
   let tokenVersion: number | undefined;
   const usage = await readCodexUsage({
     credentialId: credential.id,
+    onDemand: true,
     now: options.now.getTime(),
     fetch: options.fetch,
     ...(options.baseUrls?.codex === undefined ? {} : { baseUrl: options.baseUrls.codex }),
@@ -92,12 +92,17 @@ async function readUsage(
   options: UsageReadOptions,
 ): Promise<void> {
   const token = await refreshedAccessToken(store, credential, options);
+  const source = store.get(credential.id);
+  if (source === null || source.accessToken !== token) return;
   const usage = credential.provider === "anthropic_claude_code"
     ? claudeUsageFromReport(await claudeUsageReport(options.fetch, token, options.baseUrls?.claude), options.now)
     : credential.provider === "vercel_token_pass"
     ? await readTokenPassUsage(token, options)
-    : await readOpenCodeGoUsage(credential, token, options);
+    : await readOpenCodeGoUsage(source, token, options);
   if (usage === null) return;
+  // A reconnect or a newer response can arrive while the report is in flight.
+  const current = store.get(credential.id);
+  if (current === null || current.tokenVersion !== source.tokenVersion || (current.usage !== null && current.usage.observedAt > options.now)) return;
   unrecordedAt.delete(credential.id);
   store.recordUsage(credential.id, usage, options.now);
 }

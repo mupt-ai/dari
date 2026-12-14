@@ -8,8 +8,8 @@ import {
 // Codex calls run over a WebSocket that bypasses fetch, so a ChatGPT plan's
 // usage never reaches the gateway as response headers. The ChatGPT backend's
 // usage report (the endpoint behind the Codex CLI's /status) has the same
-// windows; read it after a served call or on request, at most once a minute
-// per subscription.
+// windows. Limit automatic reads to once a minute per subscription; explicit
+// refreshes always recheck and restart that interval.
 const CODEX_USAGE_INTERVAL_MS = 60_000;
 const CODEX_USAGE_TIMEOUT_MS = 8_000;
 const DEFAULT_CODEX_BASE_URL = "https://chatgpt.com/backend-api";
@@ -26,26 +26,27 @@ function readDue(credentialId: string, now: number): boolean {
   return last === undefined || now - last >= CODEX_USAGE_INTERVAL_MS;
 }
 
-function takeReadSlot(credentialId: string, now: number): boolean {
-  if (!readDue(credentialId, now)) return false;
+function takeReadSlot(credentialId: string, now: number, onDemand = false): boolean {
+  if (!onDemand && !readDue(credentialId, now)) return false;
   readAt.set(credentialId, now);
   return true;
 }
 
 export async function readCodexUsage(args: {
   credentialId: string;
+  onDemand?: boolean;
   // Only resolve a stored plan's token when a report is due.
   accessToken: string | (() => Promise<string | null>);
   baseUrl?: string;
   now?: number;
   fetch?: UsageFetch;
 }): Promise<SubscriptionUsage | null> {
-  if (typeof args.accessToken !== "string" && !readDue(args.credentialId, args.now ?? Date.now())) return null;
+  if (!args.onDemand && typeof args.accessToken !== "string" && !readDue(args.credentialId, args.now ?? Date.now())) return null;
   const accessToken = typeof args.accessToken === "string" ? args.accessToken : await args.accessToken();
   // A token that vanished or failed to refresh didn't make a report request.
   // Recheck after token resolution in case a call claimed the slot meanwhile.
   const now = args.now ?? Date.now();
-  if (accessToken === null || !takeReadSlot(args.credentialId, now)) return null;
+  if (accessToken === null || !takeReadSlot(args.credentialId, now, args.onDemand)) return null;
   return codexUsageFromReport(await fetchCodexUsageReport({ ...args, accessToken }), new Date(now));
 }
 

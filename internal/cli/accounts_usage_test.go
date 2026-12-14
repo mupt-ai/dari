@@ -78,8 +78,8 @@ func TestAccountsHidesCachedUsageUntilRefreshFinishes(t *testing.T) {
 	if got := strings.Join(rows, "\n"); !strings.Contains(got, "3% used") || strings.Contains(got, "Last read") || strings.Contains(got, "Refreshing usage") || strings.Contains(got, label) {
 		t.Fatalf("refreshed display: %s", got)
 	}
-	if fetch.showsLoading(fresh) || needsUsageRefresh(fresh) {
-		t.Fatal("fresh usage does not need a spinner or another refresh")
+	if fetch.showsLoading(fresh) || !needsUsageRefresh(fresh) {
+		t.Fatal("fresh usage should refresh without a spinner")
 	}
 }
 

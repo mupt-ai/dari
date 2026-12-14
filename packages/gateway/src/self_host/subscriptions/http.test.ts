@@ -355,10 +355,8 @@ describe("plan usage reads", () => {
     // Reading the plan is not using it.
     expect(g.store.list().every((credential) => credential.lastUsedAt === null)).toBe(true);
 
-    // A fresh reading is not read again; a stale one is.
+    // Explicit refreshes recheck even a recent report.
     await g.list(new Date(now.getTime() + 30_000));
-    expect(goCalls()).toHaveLength(1);
-    await g.list(new Date(now.getTime() + 2 * 60_000));
     expect(goCalls()).toHaveLength(2);
   });
 
@@ -392,7 +390,7 @@ describe("plan usage reads", () => {
     return (await response!.json() as any).credentials;
   }
 
-  test("refresh_usage updates an idle Codex plan, not Sign in with ChatGPT, and shares the call throttle", async () => {
+  test("refresh_usage updates an idle Codex plan, not Sign in with ChatGPT, even within the automatic read interval", async () => {
     const g = gateway();
     const plan = connectCodex(g.store);
     const siwc = g.store.connect(tokens({ provider: "openai_codex", accountId: "acct-2" }), null, now)!;
@@ -412,17 +410,14 @@ describe("plan usage reads", () => {
     expect(fresh[0].usage).toMatchObject({ utilization: 0.03, observed_at: now.toISOString(), windows: [{ label: "Weekly", utilization: 0.03 }] });
     expect(fresh[1]).toMatchObject({ id: siwc.id, usage: null });
     expect(await call(30_000)).toBeNull();
-    expect(await list(59_999)).toEqual(fresh);
-    expect(fetch.calls).toHaveLength(1);
+    const updated = await list(31_000);
+    expect(updated[0].usage.utilization).toBe(0.04);
+    expect(fetch.calls).toHaveLength(2);
     expect(fetch.calls[0]).toMatchObject({ url: `${codexBaseUrl}/wham/usage`, init: { headers: { "ChatGPT-Account-Id": "acct-1" } } });
 
-    // A call that has read but not yet saved also blocks an on-demand read.
-    expect((await call(60_000))?.utilization).toBe(0.04);
-    expect(await list(90_000)).toEqual(fresh);
-    expect(fetch.calls).toHaveLength(2);
-    // A failed refresh preserves the reading and throttles retries.
-    expect(await list(120_000)).toEqual(fresh);
-    expect(await list(130_000)).toEqual(fresh);
+    expect(await call(60_000)).toBeNull();
+    // A failed refresh preserves the most recent successful reading.
+    expect(await list(61_000)).toEqual(updated);
     expect(fetch.calls).toHaveLength(3);
     expect(g.store.get(plan.id)?.lastUsedAt).toBeNull();
   });

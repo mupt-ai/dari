@@ -110,7 +110,7 @@ func computerSubscriptions(ctx context.Context, stderr io.Writer) ([]subscriptio
 }
 
 // listSubscriptions is the user's plans on a gateway, in connection order per
-// provider. With refreshUsage, the gateway rereads stale usage before replying.
+// provider. With refreshUsage, the gateway rechecks usage before replying.
 func listSubscriptions(ctx context.Context, client *api.Client, refreshUsage bool) ([]subscriptionCredential, error) {
 	var listed struct {
 		Credentials []subscriptionCredential `json:"credentials"`
@@ -125,20 +125,18 @@ func listSubscriptions(ctx context.Context, client *api.Client, refreshUsage boo
 	return personalSubscriptions(listed.Credentials), nil
 }
 
-// The gateway also checks this interval and throttles failed/concurrent reads.
+// Age controls the loading indicator, not whether Accounts rechecks usage.
 const usageRefreshInterval = time.Minute
 
 func needsUsageRefresh(subscription subscriptionCredential) bool {
 	switch subscription.OAuthProvider {
 	case codexSubscription.id:
-		if !subscription.codexSignIn() {
-			return false
-		}
+		return subscription.codexSignIn()
 	case claudeSubscription.id, opencodeGoSubscription.id, vercelTokenPassSubscription.id:
+		return true
 	default:
 		return false
 	}
-	return time.Since(subscription.usageObservedAt()) >= usageRefreshInterval
 }
 
 func (subscription subscriptionCredential) usageObservedAt() time.Time {

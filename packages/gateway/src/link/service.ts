@@ -106,6 +106,7 @@ export type LinkStore = LinkRepo & {
     codeHash: string;
     codeChallenge: string;
     codeExpiresAt: number;
+    keepOrder?: LinkKeeps;
     credentialIds: string[];
     budget: LinkBudget[];
     limits: LinkLimit[];
@@ -502,6 +503,7 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
           codeHash: linkHash(code),
           codeChallenge: request.codeChallenge,
           codeExpiresAt: now + LINK_CODE_TTL_MS,
+          ...(request.keepOrder === undefined ? {} : { keepOrder: request.keepOrder }),
           credentialIds: [...new Set(request.credentialIds)].sort(),
           budget: request.budget,
           limits: request.limits,

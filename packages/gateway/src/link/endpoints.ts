@@ -1952,6 +1952,7 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
       clientId: authorize.app.clientId,
       redirectUri: authorize.redirectUri,
       codeChallenge: authorize.codeChallenge,
+      keepOrder: authorize.keep,
       credentialIds,
       budget: current?.budget ?? [],
       limits,

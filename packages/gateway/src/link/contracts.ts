@@ -516,6 +516,7 @@ export type LinkApproval = {
   clientId: string;
   redirectUri: string;
   codeChallenge: string;
+  keepOrder?: LinkKeeps;
   credentialIds: string[];
   budget: LinkBudget[];
   // The most of each shared plan or key the app may use.

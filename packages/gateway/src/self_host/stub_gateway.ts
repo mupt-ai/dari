@@ -141,6 +141,9 @@ export type StubGatewayOptions = {
   allowHttpRedirectHosts?: string[];
   // The redirect URI `app` is registered with. Default: `https://app.test/dari/callback`.
   redirectUri?: string;
+  // Where `app` lets sign-ins be kept (its `keep_modes`), to test the choice
+  // your real app registered with. Default: all three.
+  keepModes?: LinkKeep[];
   // Lifetime in seconds for OAuth tokens issued by the stub's stand-in
   // provider on initial sign-in (for example `30` to trigger `401
   // credentials_expired` on the first `app`-kept call). Default: `3600`.
@@ -542,6 +545,7 @@ ${keys.filter((key) => key === "openrouter").map((key) => `  ${key}:\n    baseUr
       name: "Stub App",
       redirect_uris: [options.redirectUri ?? "https://app.test/dari/callback"],
       confidential: true,
+      keep_modes: options.keepModes ?? ["device", "app", "dari"],
     }),
   });
   if (!registered.ok) throw new Error(`The stub app was not registered:\n${await registered.text()}`);

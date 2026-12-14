@@ -268,10 +268,11 @@ const REFRESH_RACE_POLL_MS = 50;
 /**
  * Register an app openly (RFC 7591). A public client gets a client id; with
  * `confidential`, a server also gets its client secret, returned this once:
- * keep it in your secret manager.
+ * keep it in your secret manager. `keepModes` is where the app lets users'
+ * sign-ins be kept; omitted, `["device", "dari"]`.
  */
 export async function registerClient(
-  args: Gateway & { clientName: string; redirectUris: string[]; confidential?: boolean },
+  args: Gateway & { clientName: string; redirectUris: string[]; confidential?: boolean; keepModes?: LinkKeep[] },
 ): Promise<{ clientId: string; clientSecret?: string }> {
   const response = await (args.fetch ?? fetch)(endpoint(args.gatewayUrl, "/v1/link/register"), {
     method: "POST",
@@ -280,6 +281,7 @@ export async function registerClient(
       client_name: args.clientName,
       redirect_uris: args.redirectUris,
       ...(args.confidential ? { token_endpoint_auth_method: "client_secret_basic" } : {}),
+      ...(args.keepModes === undefined ? {} : { keep_modes: args.keepModes }),
     }),
   });
   const body = await json(response);

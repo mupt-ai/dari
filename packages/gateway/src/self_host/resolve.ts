@@ -182,19 +182,28 @@ export async function resolveSelfHostedRouter(
   const movedAppPlans: LinkAppCredential[] = [];
   const readyAppKeys: Array<{ id: string; provider: string; apiKey: string }> = [];
   const missingAppKeys: LinkAppCredential[] = [];
+  // Keys kept where the grant's app no longer lets sign-ins be kept.
+  const movedKeys: Array<{ id: string; provider: string }> = [];
+  // Where the grant's app lets sign-ins be kept now; one it stopped allowing serves nothing.
+  const appModes = grant === null ? [] : deps.links.appRecord(grant.clientId)?.keepModes ?? [];
   if (deps.devicePlan !== undefined) {
     granted = deps.subscriptions.withIds(grant!.credentialIds).filter((credential) => credential.owner === null);
   } else if (grant !== null) {
     const allowedKinds = new Set<SubscriptionProvider>(deps.config.link?.plans ?? []);
     const allDariPlans = deps.subscriptions.withIds(grant.credentialIds).filter((credential) => credential.owner !== null);
     for (const plan of allDariPlans) {
-      if (allowedKinds.has(plan.provider)) granted.push(plan);
+      if (allowedKinds.has(plan.provider) && appModes.includes("dari")) granted.push(plan);
       else movedDariPlans.push(plan);
     }
     const appCreds = deps.links.appCredentialsWithIds(grant.credentialIds)
       .filter((credential) => credential.appClientId === grant.clientId);
     for (const credential of appCreds) {
       const entry = request.linkCredentials?.[credential.id];
+      if (!appModes.includes("app")) {
+        if (credential.kind !== "api_key") movedAppPlans.push(credential);
+        else if (credential.apiKeyProvider !== null) movedKeys.push({ id: credential.id, provider: credential.apiKeyProvider });
+        continue;
+      }
       if (credential.kind === "api_key") {
         const provider = credential.apiKeyProvider;
         if (provider === null) continue;
@@ -234,7 +243,9 @@ export async function resolveSelfHostedRouter(
     throw new HttpError(404, "That plan is not on this computer.", "link_device_plan_missing");
   }
   // A grant's API keys (gateway-kept and ready app-kept), by provider or gateway.
-  const grantKeys = grant === null || deps.devicePlan !== undefined ? [] : [...deps.links.keysWithIds(grant.credentialIds), ...readyAppKeys];
+  const gatewayKeys = grant === null || deps.devicePlan !== undefined ? [] : deps.links.keysWithIds(grant.credentialIds);
+  if (!appModes.includes("dari")) movedKeys.push(...gatewayKeys.map(({ id, provider }) => ({ id, provider })));
+  const grantKeys = [...(appModes.includes("dari") ? gatewayKeys : []), ...readyAppKeys];
   const grantedKeys = new Map(grantKeys.map((key) => [key.provider, key.apiKey]));
   const allGrantedPlanKinds = grant === null
     ? []
@@ -507,6 +518,7 @@ export async function resolveSelfHostedRouter(
   for (const key of missingAppKeys) {
     if (key.apiKeyProvider !== null) addIds(missingByProvider, key.apiKeyProvider, [key.id]);
   }
+  for (const key of movedKeys) addIds(movedByProvider, key.provider, [key.id]);
   // A provider the request wanted that no granted plan served.
   const linkUnavailable = grant === null
     ? {}

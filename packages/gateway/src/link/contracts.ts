@@ -62,6 +62,7 @@ export type LinkPlatform = {
     name: string;
     redirectUris: string[];
     confidential?: boolean;
+    keepModes?: LinkKeep[];
   }): Promise<LinkApp & { clientSecret?: string }>;
   /** The registered app, or null for an unknown client id. */
   app(clientId: string): Promise<LinkApp | null>;
@@ -257,6 +258,8 @@ export type LinkApprovalPage = {
   ): Promise<LinkPlanAdded>;
   /** The plans and API keys this user connected, which an approval chooses among. */
   subscriptions(subject: string): Promise<LinkSubscription[]>;
+  /** A registered app, such as a grant's; null for an unknown or disabled one. */
+  app(clientId: string): Promise<LinkApp | null>;
   /** Which `keep` modes this platform allows for each kind right now, in order. */
   keeps: LinkKeeps;
   /**
@@ -445,6 +448,10 @@ export type LinkApp = {
   // How a ChatGPT plan connected for this app signs in; Sign in with ChatGPT
   // when unset. The developer picks it on hosted Dari (see `ChatGPTSignIn`).
   chatgptSignIn?: ChatGPTSignIn;
+  // Where this app lets users' sign-ins be kept, in `device`, `app`, `dari`
+  // order; never empty. `device` covers both plans and local models on the
+  // user's computer. Link offers, approves, and serves only these.
+  keepModes: LinkKeep[];
 };
 
 /**

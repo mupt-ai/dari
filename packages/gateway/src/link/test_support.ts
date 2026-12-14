@@ -1,13 +1,24 @@
 /* Shortcuts for tests that need an app or a grant without the pages. */
 
-import { LINK_CLIENT_SECRET_PREFIX, LINK_CODE_PREFIX, LINK_CODE_TTL_MS, linkHash, linkSecret } from "./grants.js";
+import type { LinkKeep } from "./contracts.js";
+import { KEEP_MODES, LINK_CLIENT_SECRET_PREFIX, LINK_CODE_PREFIX, LINK_CODE_TTL_MS, linkHash, linkSecret } from "./grants.js";
 import type { SqliteLinkStore } from "./sqlite_store.js";
 
-/** Register an app straight into the store; a confidential one gets its secret back. */
-export function addTestApp(store: SqliteLinkStore, name: string, redirectUris: string[], confidential = false) {
+/**
+ * Register an app straight into the store; a confidential one gets its secret
+ * back. It keeps sign-ins every way unless `keepModes` says otherwise, as an
+ * app from before apps chose does.
+ */
+export function addTestApp(
+  store: SqliteLinkStore,
+  name: string,
+  redirectUris: string[],
+  confidential = false,
+  keepModes: LinkKeep[] = [...KEEP_MODES],
+) {
   const clientId = `lnk_${crypto.randomUUID().replaceAll("-", "")}`;
   const clientSecret = confidential ? linkSecret(LINK_CLIENT_SECRET_PREFIX) : undefined;
-  store.addApp({ clientId, name, redirectUris, confidential, clientSecretHash: clientSecret === undefined ? null : linkHash(clientSecret) });
+  store.addApp({ clientId, name, redirectUris, confidential, keepModes, clientSecretHash: clientSecret === undefined ? null : linkHash(clientSecret) });
   return { clientId, name, redirectUris, confidential, ...(clientSecret === undefined ? {} : { clientSecret }) };
 }
 

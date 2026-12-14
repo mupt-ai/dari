@@ -26,6 +26,7 @@
  * `anthropic`, `openai`, and `openrouter`: an API key of the page's user for each; default `openai`), `--models` (the default
  * router's models), `--key` (the gateway key), `--port` (the gateway's port; 0 or none picks a free one),
  * `--redirect-uri` (the redirect URI `app` is registered with),
+ * `--keep-modes` (comma-separated `device`, `app`, and `dari`: where `app` lets sign-ins be kept; default all three),
  * `--oauth-token-ttl` (lifetime in seconds for stand-in provider OAuth tokens; default 3600),
  * and `--allow-http-redirect-host` (repeatable: a host apps may register http
  * redirect URIs on, such as `*.example.ts.net`).
@@ -33,7 +34,7 @@
 import { startStubGateway, type StubGatewayOptions } from "./stub_gateway.js";
 
 const FLAGS = [
-  "plans", "link-plans", "keys", "models", "key", "port", "oauth-token-ttl", "redirect-uri", "allow-http-redirect-host",
+  "plans", "link-plans", "keys", "models", "key", "port", "oauth-token-ttl", "redirect-uri", "keep-modes", "allow-http-redirect-host",
 ] as const;
 
 function option(name: typeof FLAGS[number]): string | undefined {
@@ -77,6 +78,11 @@ if (oauthTokenTtl !== undefined && !/^\d+$/.test(oauthTokenTtl)) {
   process.exit(2);
 }
 const redirectUri = option("redirect-uri");
+const keepModes = list(option("keep-modes"));
+if (keepModes?.some((mode) => mode !== "device" && mode !== "app" && mode !== "dari")) {
+  console.error("--keep-modes takes device, app, and dari, comma-separated.");
+  process.exit(2);
+}
 const httpHosts = process.argv.flatMap((arg, index) => arg === "--allow-http-redirect-host" ? [process.argv[index + 1] ?? ""] : []);
 const gateway = await startStubGateway({
   ...(plans ? { plans: plans as NonNullable<StubGatewayOptions["plans"]> } : {}),
@@ -86,6 +92,7 @@ const gateway = await startStubGateway({
   ...(gatewayKey ? { gatewayKey } : {}),
   ...(port ? { port: Number(port) } : {}),
   ...(redirectUri ? { redirectUri } : {}),
+  ...(keepModes ? { keepModes: keepModes as NonNullable<StubGatewayOptions["keepModes"]> } : {}),
   ...(oauthTokenTtl ? { oauthTokenTtlSeconds: Number(oauthTokenTtl) } : {}),
   ...(httpHosts.length > 0 ? { allowHttpRedirectHosts: httpHosts } : {}),
 });

@@ -21,7 +21,9 @@ import {
   type LinkTokenKind,
   type LinkTokenRecord,
   type LinkUsageRecord,
+  KEEP_MODES,
   linkHash,
+  storedKeepModes,
 } from "./grants.js";
 import { LINK_PERSONAL_CLIENT_ID, type LinkGrantRecord, type LinkStore } from "./service.js";
 
@@ -30,6 +32,7 @@ type AppRow = {
   name: string;
   redirect_uris: string;
   client_secret_hash: string | null;
+  keep_modes: string;
 };
 
 type GrantRow = {
@@ -191,6 +194,11 @@ export class SqliteLinkStore implements LinkStore {
     // A personal endpoint's name, and each grant's monthly spend limits.
     if (!grantColumns.some((column) => column.name === "name")) db.run("ALTER TABLE link_grants ADD COLUMN name TEXT");
     if (!grantColumns.some((column) => column.name === "limits")) db.run("ALTER TABLE link_grants ADD COLUMN limits TEXT");
+    // Where each app lets sign-ins be kept; an app from before apps chose keeps every mode.
+    const appColumns = db.query<{ name: string }, []>("PRAGMA table_info(link_apps)").all();
+    if (!appColumns.some((column) => column.name === "keep_modes")) {
+      db.run(`ALTER TABLE link_apps ADD COLUMN keep_modes TEXT NOT NULL DEFAULT '${JSON.stringify(KEEP_MODES)}'`);
+    }
     const usageColumns = db.query<{ name: string }, []>("PRAGMA table_info(link_usage)").all();
     if (!usageColumns.some((column) => column.name === "status")) db.run("ALTER TABLE link_usage ADD COLUMN status TEXT");
     // What a request cost, and the plan or key that served it.
@@ -607,8 +615,8 @@ export class SqliteLinkStore implements LinkStore {
 
   addApp(app: LinkAppRecord, now = new Date()): void {
     this.db.run(
-      "INSERT INTO link_apps (client_id, name, redirect_uris, client_secret_hash, created_at) VALUES (?, ?, ?, ?, ?)",
-      [app.clientId, app.name, JSON.stringify(app.redirectUris), app.clientSecretHash, now.getTime()],
+      "INSERT INTO link_apps (client_id, name, redirect_uris, client_secret_hash, keep_modes, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      [app.clientId, app.name, JSON.stringify(app.redirectUris), app.clientSecretHash, JSON.stringify(app.keepModes), now.getTime()],
     );
   }
 
@@ -622,6 +630,7 @@ export class SqliteLinkStore implements LinkStore {
           redirectUris: JSON.parse(row.redirect_uris) as string[],
           confidential: row.client_secret_hash !== null,
           clientSecretHash: row.client_secret_hash,
+          keepModes: storedKeepModes(row.keep_modes),
         };
   }
 

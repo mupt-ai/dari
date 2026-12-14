@@ -240,6 +240,8 @@ test("a plan lists the models it runs for other makers, and the computer it is o
     usage: [],
   });
   const link = {
+    // An app from before apps chose where sign-ins are kept: every way.
+    app: async () => ({ keepModes: ["device", "app", "dari"] }),
     grant: async () => ({
       id: "lgr_1",
       clientId: "lnk_1",
@@ -293,6 +295,9 @@ test("a grant groups one account's plans by an opaque key", async () => {
     usage: [],
   });
   const link = {
+    keeps: { openai_codex: ["device", "dari"] },
+    // An app from before apps chose where sign-ins are kept: every way.
+    app: async () => ({ keepModes: ["device", "app", "dari"] }),
     grant: async () => ({
       id: "lgr_1",
       clientId: "lnk_1",
@@ -331,6 +336,8 @@ test("a grant groups one account's plans by an opaque key", async () => {
 // between models: without it the grant says it does not route, as the 402 does.
 test("a grant routes only when the user's plan allows Autorouting", async () => {
   const link = {
+    // An app from before apps chose where sign-ins are kept: every way.
+    app: async () => ({ keepModes: ["device", "app", "dari"] }),
     grant: async () => ({
       id: "lgr_1",
       clientId: "lnk_1",
@@ -363,6 +370,8 @@ test("a grant routes only when the user's plan allows Autorouting", async () => 
 // call it, and whether it serves the grant now.
 test("a grant lists the user's routers, each with its endpoint and whether it serves", async () => {
   const link = {
+    // An app from before apps chose where sign-ins are kept: every way.
+    app: async () => ({ keepModes: ["device", "app", "dari"] }),
     grant: async () => ({
       id: "lgr_1",
       clientId: "lnk_1",
@@ -409,6 +418,8 @@ test("a grant's models say whether they are deprecated and their standard-price 
   const CURRENT = "openai/gpt-6.3-astra";
   const DEPRECATED = "openai/gpt-6.2-astra";
   const link = {
+    // An app from before apps chose where sign-ins are kept: every way.
+    app: async () => ({ keepModes: ["device", "app", "dari"] }),
     grant: async () => ({
       id: "lgr_1",
       clientId: "lnk_1",
@@ -466,6 +477,7 @@ test("a plan on an offline computer is unavailable, and so is a grant with nothi
     name: "ChatGPT",
     label: null,
     accountEmail: null,
+    keptBy: "device",
     unavailableUntil: null,
     usage: [],
     ...extra,
@@ -473,6 +485,9 @@ test("a plan on an offline computer is unavailable, and so is a grant with nothi
   const offline = { device: { id: "dev_1", name: "Work Mac", online: false } };
   const grantOf = async (subscriptions: unknown[], extra: Record<string, unknown> = {}) => {
     const link = {
+      keeps: { openai_codex: ["device", "dari"] },
+      // An app from before apps chose where sign-ins are kept: every way.
+      app: async () => ({ keepModes: ["device", "app", "dari"] }),
       grant: async () => ({
         id: "lgr_1",
         clientId: "lnk_1",
@@ -561,6 +576,8 @@ test("a plan on an offline computer is unavailable, and so is a grant with nothi
   // A plan whose kept_by mode was turned off by the platform is unavailable with plan_moved.
   const movedLink = {
     keeps: { anthropic_claude_code: ["dari", "app"], openai_codex: ["device", "dari", "app"] },
+    // An app from before apps chose where sign-ins are kept: every way.
+    app: async () => ({ keepModes: ["device", "app", "dari"] }),
     grant: async () => ({
       id: "lgr_moved",
       clientId: "lnk_1",
@@ -610,6 +627,8 @@ test("a Claude plan's models are listed as Claude Code's, and a child token can 
   });
   const minted: unknown[] = [];
   const link = {
+    // An app from before apps chose where sign-ins are kept: every way.
+    app: async () => ({ keepModes: ["device", "app", "dari"] }),
     grant: async () => ({
       id: "lgr_1",
       clientId: "lnk_1",
@@ -683,6 +702,8 @@ test("a Claude plan's models are listed as Claude Code's, and a child token can 
 test("GET /v1/link/grant marks plans in a disabled keep mode plan_moved and missing app credentials credentials_missing", async () => {
   const link = {
     keeps: { api_key: ["app", "dari"], anthropic_claude_code: ["app", "dari"] },
+    // An app from before apps chose where sign-ins are kept: every way.
+    app: async () => ({ keepModes: ["device", "app", "dari"] }),
     grant: async () => ({
       id: "lgr_1",
       clientId: "lnk_1",
@@ -776,6 +797,8 @@ test("GET /v1/link/grant marks plans as plan_moved when disallowed by keeps and 
       anthropic_claude_code: ["dari"],
       api_key: ["dari"],
     },
+    // An app from before apps chose where sign-ins are kept: every way.
+    app: async () => ({ keepModes: ["device", "app", "dari"] }),
     grant: async () => ({
       id: "lgr_1",
       clientId: "lnk_1",

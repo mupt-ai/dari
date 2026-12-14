@@ -28,6 +28,7 @@ import type {
   LinkChildToken,
   LinkClient,
   LinkCodeExchange,
+  LinkKeep,
   LinkLimit,
   LinkTokenExchange,
   LinkTokens,
@@ -81,6 +82,22 @@ export type LinkTokenAuth =
 
 /** A registered app as stored: with the hash of a confidential client's secret. */
 export type LinkAppRecord = LinkApp & { clientSecretHash: string | null };
+
+/** Every place a sign-in can be kept, in the order apps list them. */
+export const KEEP_MODES: readonly LinkKeep[] = ["device", "app", "dari"];
+/**
+ * Omitted `keep` matches today's behavior: plans on the user's computer, keys
+ * (and self-hosted plans, where `device` is never allowed) by Dari. It is
+ * also where a new app may keep sign-ins when it registers without choosing:
+ * keeping them itself is opt-in. An app stored before apps chose has every mode.
+ */
+export const DEFAULT_KEEP: readonly LinkKeep[] = ["device", "dari"];
+
+/** An app's stored `keep_modes` (a JSON list, or one already parsed), in `KEEP_MODES` order. */
+export function storedKeepModes(stored: unknown): LinkKeep[] {
+  const list: unknown = typeof stored === "string" ? JSON.parse(stored) : stored;
+  return KEEP_MODES.filter((mode) => Array.isArray(list) && list.includes(mode));
+}
 
 const LOOPBACK_HOSTS = ["127.0.0.1", "[::1]"];
 

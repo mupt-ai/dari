@@ -325,7 +325,7 @@ test("a ChatGPT plan signs in the way the app it is connected for chose", async 
       if (!(clientId in apps)) return null;
       const chatgptSignIn = apps[clientId];
       return {
-        clientId, name: clientId, redirectUris: [], confidential: false, clientSecretHash: null,
+        clientId, name: clientId, redirectUris: [], confidential: false, clientSecretHash: null, keepModes: ["device"],
         ...(chatgptSignIn === undefined ? {} : { chatgptSignIn }),
       };
     },
@@ -341,10 +341,10 @@ test("a ChatGPT plan signs in the way the app it is connected for chose", async 
   const { approval } = linkPlatform(repo, users);
   await approval.startConnect("openai_codex", USER, "app_codex");
   await approval.startConnect("openai_codex", USER, "app_default");
-  // A plan added for no app, or for an app that is gone, takes the default.
+  // A plan added for no app takes the default; one for an app that is gone starts nowhere.
   await approval.startConnect("openai_codex", USER, null);
-  await approval.startConnect("openai_codex", USER, "app_gone");
-  expect(started).toEqual(["codex", "chatgpt", "chatgpt", "chatgpt"]);
+  await expect(approval.startConnect("openai_codex", USER, "app_gone")).rejects.toMatchObject({ status: 400, code: "invalid_client" });
+  expect(started).toEqual(["codex", "chatgpt", "chatgpt"]);
 });
 
 test("app-kept plans can only be granted to their owning app, and grantForRefreshToken authenticates the client", async () => {
@@ -403,4 +403,31 @@ test("app-kept plans can only be granted to their owning app, and grantForRefres
     clientSecret: appB.clientSecret!,
     refreshToken: tokens.refreshToken,
   }))).toBe("invalid_grant");
+});
+
+test("an app is granted, shared, and connects only what is kept where it allows", async () => {
+  const { store, users, link } = platform();
+  users.startConnect = async () => ({ session: "s", authorizationUrl: "https://auth.test", userCode: null });
+  // Keys kept by Dari only: the user's computer is not this app's.
+  const app = addTestApp(store, "Dari Only", ["https://dari.test/cb"], true, ["dari"]);
+  const challenge = pkceChallenge("v".repeat(43));
+  const approve = (credentialIds: string[]) => link.approval.approve({
+    subject: USER,
+    clientId: app.clientId,
+    redirectUri: "https://dari.test/cb",
+    codeChallenge: challenge,
+    credentialIds,
+    budget: [],
+    limits: [],
+  });
+  expect(await codeOf(() => approve(["key_openai", "ldp_chatgpt"]))).toBe("keep_not_allowed");
+  await approve(["key_openai"]);
+  const [grant] = await link.grants(KEY);
+  // Sharing more through the API is held to the same choice.
+  expect(await codeOf(() => link.updateGrant({ apiKey: KEY, grantId: grant!.id, credentialIds: ["key_openai", "ldp_chatgpt"] }))).toBe("keep_not_allowed");
+  expect(await link.updateGrant({ apiKey: KEY, grantId: grant!.id, credentialIds: ["key_openai", "key_anthropic"] })).toBe(true);
+  // A sign-in starts, or a key is added, for it only where it allows.
+  expect(await codeOf(() => link.approval.startConnect("openai_codex", USER, app.clientId, "device"))).toBe("keep_not_allowed");
+  const appOnly = addTestApp(store, "App Only", ["https://app.test/cb"], true, ["app"]);
+  expect(await codeOf(() => link.approval.addKey(USER, "openrouter", "sk-or", { keep: "dari", clientId: appOnly.clientId }))).toBe("keep_not_allowed");
 });

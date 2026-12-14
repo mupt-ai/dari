@@ -147,7 +147,7 @@ import { listedContextWindow } from "../models/context_limits.js";
 import { gatewayFor, isGatewayModel } from "../models/gateways.js";
 import { budgetBody, limitsBody, nextMonthStart, spendBody, validBudget, validLimits } from "./budget.js";
 import { catalogModelFor } from "./grant_access.js";
-import { registeredRedirect } from "./grants.js";
+import { DEFAULT_KEEP, KEEP_MODES, registeredRedirect } from "./grants.js";
 import { planProperties } from "./service.js";
 import { requestTags } from "../runtime/request_tags.js";
 import type { ClientHarness, SubscriptionKind } from "../types.js";
@@ -243,10 +243,6 @@ type OfferKind = SubscriptionKind | typeof API_KEY;
 const OFFER_KINDS: readonly OfferKind[] = [...PLAN_KINDS, API_KEY];
 // `plans=supported` offers every plan Link can, and every API key.
 const SUPPORTED = "supported";
-const KEEP_MODES: readonly LinkKeep[] = ["device", "app", "dari"];
-// Omitted `keep` matches today's behavior: plans on the user's computer,
-// keys (and self-hosted plans, where `device` is never allowed) by Dari.
-const DEFAULT_KEEP: readonly LinkKeep[] = ["device", "dari"];
 
 export const LINK_ROUTE_PREFIX = "/v1/link/";
 const LINK_TOKEN_CREATE_PATH = "/v1/link/link_token/create";
@@ -682,10 +678,13 @@ async function registerClient(link: LinkPlatform, request: Request): Promise<Res
     );
   }
   let client;
+  let keepModes;
   try {
-    client = validClient(link, body.client_name, body.redirect_uris, (message, param) => {
+    const refuse = (message: string, param: string): never => {
       throw new HttpError(400, message, param === "redirect_uris" ? "invalid_redirect_uri" : "invalid_client_metadata");
-    });
+    };
+    client = validClient(link, body.client_name, body.redirect_uris, refuse);
+    keepModes = appKeepModes(link, body.keep_modes, refuse);
   } catch (error) {
     if (error instanceof HttpError) return registrationError(error.code, error.message);
     throw error;
@@ -694,6 +693,7 @@ async function registerClient(link: LinkPlatform, request: Request): Promise<Res
   try {
     app = await link.registerApp({
       ...client,
+      ...(keepModes === undefined ? {} : { keepModes }),
       // No header is no key; a malformed one is refused.
       apiKey: request.headers.has("authorization") ? bearerToken(request.headers) : undefined,
       confidential: authMethod === "client_secret_basic",
@@ -719,6 +719,7 @@ async function registerClient(link: LinkPlatform, request: Request): Promise<Res
       ...(app.clientSecret === undefined ? {} : { client_secret: app.clientSecret, client_secret_expires_at: 0 }),
       client_name: app.name,
       redirect_uris: app.redirectUris,
+      keep_modes: app.keepModes,
       client_id_issued_at: Math.floor(now / 1000),
       token_endpoint_auth_method: authMethod,
       grant_types: ["authorization_code", "refresh_token", TOKEN_EXCHANGE_GRANT],
@@ -734,20 +735,46 @@ function registrationError(error: string, description: string): Response {
 }
 
 /**
- * An app's name, redirect URIs, and whether it is confidential, as every
- * registration takes them; HttpError(400) for anything else.
+ * An app's name, redirect URIs, whether it is confidential, and where it lets
+ * sign-ins be kept (undefined when not given), as every registration takes
+ * them; HttpError(400) for anything else.
  */
 export function linkAppMetadata(
-  link: Pick<LinkPlatform, "httpRedirectHosts">,
-  body: { name?: unknown; redirect_uris?: unknown; confidential?: unknown },
-): { name: string; redirectUris: string[]; confidential: boolean } {
-  const { name, redirectUris } = validClient(link, body.name, body.redirect_uris, (message, param) => {
+  link: Pick<LinkPlatform, "httpRedirectHosts" | "keeps">,
+  body: { name?: unknown; redirect_uris?: unknown; confidential?: unknown; keep_modes?: unknown },
+): { name: string; redirectUris: string[]; confidential: boolean; keepModes?: LinkKeep[] } {
+  const refuse = (message: string, param: string): never => {
     throw new HttpError(400, message, "invalid_request_error", param);
-  });
+  };
+  const { name, redirectUris } = validClient(link, body.name, body.redirect_uris, refuse);
   if (body.confidential !== undefined && typeof body.confidential !== "boolean") {
-    throw new HttpError(400, "confidential must be a boolean.", "invalid_request_error", "confidential");
+    refuse("confidential must be a boolean.", "confidential");
   }
-  return { name, redirectUris, confidential: body.confidential === true };
+  const keepModes = appKeepModes(link, body.keep_modes, refuse);
+  return { name, redirectUris, confidential: body.confidential === true, ...(keepModes === undefined ? {} : { keepModes }) };
+}
+
+/**
+ * An app's `keep_modes`, in `KEEP_MODES` order: undefined when not given.
+ * Refused when empty, when it names an unknown mode, or when this platform
+ * keeps sign-ins in none of them (a self-hosted gateway never on the user's
+ * computer), since such an app could connect nothing.
+ */
+function appKeepModes(
+  link: Pick<LinkPlatform, "keeps">,
+  raw: unknown,
+  refuse: (message: string, param: string) => never,
+): LinkKeep[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length === 0 || !raw.every(isKeepMode)) {
+    refuse("keep_modes must list one or more of \"device\", \"app\", and \"dari\".", "keep_modes");
+  }
+  const modes = KEEP_MODES.filter((mode) => (raw as unknown[]).includes(mode));
+  const offered = new Set(Object.values(link.keeps).flatMap((allowed) => allowed ?? []));
+  if (!modes.some((mode) => offered.has(mode))) {
+    refuse(`This gateway keeps sign-ins only as ${[...offered].map((mode) => `"${mode}"`).join(" or ") || "nothing"}; keep_modes must include one of them.`, "keep_modes");
+  }
+  return modes;
 }
 
 function validClient(
@@ -778,6 +805,7 @@ function appBody(app: LinkApp) {
     name: app.name,
     redirect_uris: app.redirectUris,
     token_endpoint_auth_method: app.confidential ? "client_secret_basic" : "none",
+    keep_modes: app.keepModes,
   };
 }
 
@@ -950,7 +978,7 @@ async function tokenResponse(
       ...(delivered === undefined ? {} : { credentials: encodeCredentials(delivered) }),
       ...(await grantBody(
         platform,
-        link.keeps,
+        link,
         request,
         tokens.accessToken,
         detail,
@@ -1157,7 +1185,7 @@ async function grant(platform: LinkExecution, link: LinkPlatform, request: Reque
     link.approval?.sessionSecret ? () => link.approval.sessionSecret() : undefined,
   );
   const detail = await link.grant(accessToken);
-  return Response.json(await grantBody(platform, link.keeps, request, accessToken, detail, linkCredentials), { headers: { "Cache-Control": "no-store" } });
+  return Response.json(await grantBody(platform, link, request, accessToken, detail, linkCredentials), { headers: { "Cache-Control": "no-store" } });
 }
 
 /**
@@ -1241,13 +1269,17 @@ function stringFields(body: Record<string, unknown>): Record<string, string> {
  */
 async function grantBody(
   platform: LinkExecution,
-  keeps: LinkKeeps | undefined,
+  link: LinkPlatform,
   request: Request,
   accessToken: string,
   detail: LinkGrantDetail,
   linkCredentials?: LinkRequestCredentialMap,
 ) {
   const now = Date.now();
+  // Where the platform and the app let each kind's sign-ins be kept now.
+  const appModes = (await link.app(detail.clientId))?.keepModes ?? [];
+  const keptWell = (kind: LinkKind, subscription: LinkSubscription) =>
+    appModes.includes(subscription.keptBy) && (subscription.provider === "local" || (link.keeps[kind] ?? []).includes(subscription.keptBy));
   const served = await servedRouter(platform, accessToken, undefined, linkCredentials);
   const servedModels = served?.link_models ?? served?.enabled_models ?? [];
   // What each client the grant's own-client plans serve is served now.
@@ -1285,7 +1317,7 @@ async function grantBody(
     const monthlyUsd = spend?.monthlyUsd ?? null;
     const router = client === null ? served : clientRouters.get(client) ?? null;
     return {
-      ...planState(subscription, spend, keeps, now, linkCredentials),
+      ...planState(subscription, spend, keptWell, now, linkCredentials),
       id: subscription.id,
       kind: keyFor === undefined ? kind : API_KEY,
       // What to call it on screen: "Vercel Token Pass", "OpenRouter".
@@ -1369,13 +1401,13 @@ function latest(times: readonly string[]): string | null {
 function planState(
   subscription: LinkSubscription,
   spend: LinkSpend | undefined,
-  keeps: LinkKeeps | undefined,
+  keptWell: (kind: LinkKind, subscription: LinkSubscription) => boolean,
   now: number,
   linkCredentials?: LinkRequestCredentialMap,
 ): LinkState {
   if (spend?.reached) return unavailable("grant_budget_exhausted", spend.resetsAt);
   const kind: LinkKind = subscription.apiKeyProvider === undefined ? (subscription.provider as SubscriptionKind) : API_KEY;
-  if (subscription.provider !== "local" && keeps !== undefined && !(keeps[kind] ?? []).includes(subscription.keptBy)) return unavailable("plan_moved", null);
+  if (!keptWell(kind, subscription)) return unavailable("plan_moved", null);
   if (subscription.device !== undefined && !subscription.device.online) return unavailable("link_device_offline", null);
   // Dari's copy of the sign-in was revoked at the provider.
   if (subscription.needsReconnect) return unavailable("credentials_missing", null);
@@ -1550,13 +1582,15 @@ async function createLinkToken(link: LinkPlatform, request: Request): Promise<Re
   const purpose = purposes.any_app;
   let keepField: string | undefined;
   if (body.keep !== undefined) {
-    const parsedKeep = parseKeepOption(body.keep);
+    const parsedKeep = parseKeepOption(body.keep, appDefaultKeep(app));
     if (parsedKeep === null) {
       return oauthError(
         "invalid_request",
         "keep must be \"device\", \"app\", \"dari\", a list of them, or an object mapping plan kinds (or \"default\") to lists of them.",
       );
     }
+    const refused = keepNotAllowed(app, parsedKeep);
+    if (refused !== null) return oauthError("keep_not_allowed", refused);
     keepField = JSON.stringify(parsedKeep);
   }
   const fields: Record<string, string> = {
@@ -1651,17 +1685,18 @@ function parseKeepList(value: unknown): LinkKeep[] | null {
 
 /**
  * Parse and normalize the developer's `keep` option into an ordered list per
- * kind. Omitted defaults to `["device", "dari"]`. Null for malformed input.
+ * kind. Omitted (and any kind a map leaves out) takes `fallback`, by default
+ * `["device", "dari"]`. Null for malformed input.
  */
-export function parseKeepOption(value: unknown): Record<LinkKind, LinkKeep[]> | null {
-  if (value === undefined) return uniformKeep(DEFAULT_KEEP);
+export function parseKeepOption(value: unknown, fallbackKeep: readonly LinkKeep[] = DEFAULT_KEEP): Record<LinkKind, LinkKeep[]> | null {
+  if (value === undefined) return uniformKeep(fallbackKeep);
   const list = parseKeepList(value);
   if (list !== null) return uniformKeep(list);
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const entries = Object.entries(value as Record<string, unknown>);
   const fallback = "default" in (value as Record<string, unknown>)
     ? parseKeepList((value as Record<string, unknown>).default)
-    : [...DEFAULT_KEEP];
+    : [...fallbackKeep];
   if (fallback === null) return null;
   const result = uniformKeep(fallback);
   for (const [key, raw] of entries) {
@@ -1678,17 +1713,32 @@ function uniformKeep(modes: readonly LinkKeep[]): Record<LinkKind, LinkKeep[]> {
   return Object.fromEntries(OFFER_KINDS.map((kind) => [kind, [...modes]])) as Record<LinkKind, LinkKeep[]>;
 }
 
-function parseKeepParam(value: string | null): Record<LinkKind, LinkKeep[]> | null {
-  if (value === null || value.trim() === "") return uniformKeep(DEFAULT_KEEP);
+function parseKeepParam(value: string | null, fallback: readonly LinkKeep[]): Record<LinkKind, LinkKeep[]> | null {
+  if (value === null || value.trim() === "") return uniformKeep(fallback);
   const trimmed = value.trim();
   if (trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.startsWith("\"")) {
     try {
-      return parseKeepOption(JSON.parse(trimmed));
+      return parseKeepOption(JSON.parse(trimmed), fallback);
     } catch {
       return null;
     }
   }
-  return parseKeepOption(listParam(trimmed));
+  return parseKeepOption(listParam(trimmed), fallback);
+}
+
+// What an omitted `keep` means for this app: today's default, narrowed to
+// where the app lets sign-ins be kept; the app itself only when that is all
+// it allows, since keeping them takes code on its side.
+function appDefaultKeep(app: LinkApp): LinkKeep[] {
+  const preferred = DEFAULT_KEEP.filter((mode) => app.keepModes.includes(mode));
+  return preferred.length > 0 ? preferred : [...app.keepModes];
+}
+
+// Why a `keep` preference names a mode the app did not choose; null when it names none.
+function keepNotAllowed(app: LinkApp, keep: Record<LinkKind, readonly LinkKeep[]>): string | null {
+  const refused = KEEP_MODES.filter((mode) => !app.keepModes.includes(mode) && Object.values(keep).some((modes) => modes.includes(mode)));
+  if (refused.length === 0) return null;
+  return `keep names ${refused.map((mode) => `"${mode}"`).join(" and ")}, which ${app.name} does not allow. Allowed: ${app.keepModes.map((mode) => `"${mode}"`).join(", ")}. Change the app's keep_modes to allow more.`;
 }
 
 // A space- or comma-separated list parameter.
@@ -1771,9 +1821,14 @@ async function authorizeRequest(link: LinkPlatform, params: URLSearchParams): Pr
     return badRequest("grant_id names one of the user's grants for this app.");
   }
   const rawKeep = params.get("keep");
-  const keep = parseKeepParam(rawKeep);
+  const keep = parseKeepParam(rawKeep, appDefaultKeep(app));
   if (keep === null) {
     return badRequest("keep must be \"device\", \"app\", \"dari\", a list of them, or a JSON map by kind.");
+  }
+  // The user sees this page, so it names no setting; the app's server gets the
+  // detail from `link_token/create`.
+  if (keepNotAllowed(app, keep) !== null) {
+    return badRequest(`${app.name} can't connect this way yet. Go back to ${app.name} and let them know.`, "Can't Connect");
   }
   return {
     app,
@@ -1822,7 +1877,7 @@ async function homePage(approval: LinkApprovalPage, authorize: AuthorizeRequest,
     return introPage(approval, authorize);
   }
   const subscriptions = await approval.subscriptions(session.subject);
-  const moved = movedPlans(approval, current, subscriptions);
+  const moved = movedPlans(approval, authorize.app, current, subscriptions);
   const choosing = shareable(approval, authorize, subscriptions).length > 0;
   track("link.page_viewed", { page: choosing ? "choose" : "intro", signed_in: true, plan_count: subscriptions.length });
   if (choosing) return await choosePage(approval, authorize, session, subscriptions, current, movedNotice(moved), added);
@@ -1833,15 +1888,18 @@ async function homePage(approval: LinkApprovalPage, authorize: AuthorizeRequest,
   return introPage(approval, authorize, empty ? { account: await approval.accountName?.(session.subject) ?? null } : undefined);
 }
 
-// Plans on an existing grant whose custody mode is no longer allowed by the platform.
+// Plans on an existing grant kept where the platform or the app no longer allows.
 function movedPlans(
   approval: LinkApprovalPage,
+  app: LinkApp,
   current: GrantToUpdate | null,
   subscriptions: readonly LinkSubscription[],
 ): LinkSubscription[] {
   if (current === null) return [];
   return subscriptions.filter((plan) => {
-    if (plan.provider === "local" || !current.credentialIds.includes(plan.id)) return false;
+    if (!current.credentialIds.includes(plan.id)) return false;
+    if (!app.keepModes.includes(plan.keptBy)) return true;
+    if (plan.provider === "local") return false;
     const kind: LinkKind = plan.apiKeyProvider === undefined ? (plan.provider as SubscriptionKind) : API_KEY;
     return !(approval.keeps[kind] ?? []).includes(plan.keptBy);
   });
@@ -2442,12 +2500,15 @@ async function addPlan(approval: LinkApprovalPage, request: Request, form: URLSe
 async function grantFlow(approval: LinkApprovalPage, session: Session, grantId: string): Promise<Flow | null> {
   const [grant, plans] = await Promise.all([approval.grant(session.subject, grantId), approval.subscriptions(session.subject)]);
   if (grant === null) return null;
+  // Only where the app lets sign-ins be kept.
+  const appModes = (await approval.app(grant.clientId))?.keepModes ?? [];
   const shared = plans.filter((plan) => grant.credentialIds.includes(plan.id));
   const open = (kind: string) => grant.endpoint || !shared.some((plan) => pool(plan) === kind);
   const name = `${grant.appName}${grant.endpoint ? " (Endpoint)" : ""}`;
   // Adding from the connections page has no code exchange to deliver an
   // `app`-kept secret, so new plans connected here use device or Dari.
-  const nonAppKeep = (kind: LinkKind): LinkKeep | undefined => (approval.keeps[kind] ?? []).find((mode) => mode !== "app");
+  const nonAppKeep = (kind: LinkKind): LinkKeep | undefined =>
+    (approval.keeps[kind] ?? []).find((mode) => mode !== "app" && appModes.includes(mode));
   return {
     action: CONNECTIONS_PATH,
     fields: `<input type="hidden" name="csrf" value="${session.csrf}">
@@ -2463,6 +2524,7 @@ async function grantFlow(approval: LinkApprovalPage, session: Session, grantId: 
     shareable: plans.filter((plan) =>
       !grant.credentialIds.includes(plan.id)
       && open(pool(plan))
+      && appModes.includes(plan.keptBy)
       && (plan.keptBy !== "app" || plan.appClientId === grant.clientId)),
     keepFor: nonAppKeep,
   };
@@ -2636,10 +2698,10 @@ function connectableKinds(approval: LinkApprovalPage): SubscriptionKind[] {
 }
 
 // Effective keep modes for one kind: the app's ordered preference filtered to
-// what the platform allows right now.
+// what the platform allows right now and where the app lets sign-ins be kept.
 function effectiveModes(approval: LinkApprovalPage, authorize: AuthorizeRequest, kind: LinkKind): LinkKeep[] {
   const allowed = approval.keeps[kind] ?? [];
-  return authorize.keep[kind].filter((mode) => allowed.includes(mode));
+  return authorize.keep[kind].filter((mode) => allowed.includes(mode) && authorize.app.keepModes.includes(mode));
 }
 
 // The kinds of plan the user can connect for this app: those it asked for that

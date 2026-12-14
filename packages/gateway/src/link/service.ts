@@ -54,6 +54,7 @@ import {
 } from "./errors.js";
 import {
   type ActiveLinkGrant,
+  DEFAULT_KEEP,
   LINK_CLIENT_SECRET_PREFIX,
   LINK_CODE_PREFIX,
   LINK_CODE_TTL_MS,
@@ -303,6 +304,25 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
     spend: (await standings(grant)).spend,
   });
 
+  // An app shares only plans and keys kept where it lets sign-ins be kept.
+  const requireKeptForApp = async (clientId: string, plans: readonly LinkSubscription[]) => {
+    const app = await store.appRecord(clientId);
+    const refused = plans.find((plan) => !(app?.keepModes ?? []).includes(plan.keptBy));
+    if (refused !== undefined) {
+      throw new HttpError(400, `${app?.name ?? "This app"} does not allow plans or keys kept ${keptWhere(refused.keptBy)}.`, "keep_not_allowed");
+    }
+  };
+
+  // The app, when it lets sign-ins be kept this way; HttpError(400) otherwise.
+  const requireAppKeep = async (clientId: string, keep: LinkKeep) => {
+    const app = await store.appRecord(clientId);
+    if (app === null) throw new HttpError(400, "Unknown app.", "invalid_client");
+    if (!app.keepModes.includes(keep)) {
+      throw new HttpError(400, `${app.name} does not allow sign-ins kept ${keptWhere(keep)}.`, "keep_not_allowed");
+    }
+    return app;
+  };
+
   // Plans and keys the user can grant to `clientId`, and limits only on them.
   // An `app`-kept plan belongs to one app and cannot be shared with another or
   // with a personal endpoint.
@@ -355,6 +375,11 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
       [],
       grant.clientId,
     );
+    // What it newly shares; one it shares already stays until the user drops it.
+    const added = new Set(granted.filter((id) => !grant.credentialIds.includes(id)));
+    if (added.size > 0) {
+      await requireKeptForApp(grant.clientId, (await users.plans(grant.subject)).filter((plan) => added.has(plan.id)));
+    }
     const kept = [...new Set([...granted, ...missing])].sort();
     return { credentialIds: kept, limits: grant.limits.filter((limit) => kept.includes(limit.credentialId)) };
   };
@@ -431,6 +456,12 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
       keyProviders: users.keyProviders,
       keeps: users.keeps,
       subscriptions: (subject) => users.plans(subject),
+      async app(clientId) {
+        const record = await store.appRecord(clientId);
+        if (record === null) return null;
+        const { clientSecretHash: _, ...app } = record;
+        return app;
+      },
       async addKey(subject, provider, apiKey, options) {
         if (!users.keyProviders.some((candidate) => candidate.id === provider)) {
           throw new HttpError(400, "Choose a provider to add a key for.", "invalid_request");
@@ -443,6 +474,7 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
         if (keep === "app" && clientId === null) {
           throw new HttpError(400, "App-kept API keys require an app.", "invalid_request");
         }
+        if (clientId !== null) await requireAppKeep(clientId, keep);
         return await users.addKey(subject, provider, apiKey, { keep, clientId });
       },
       startConnect: async (kind, subject, clientId, keep) => {
@@ -452,7 +484,7 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
         if (chosen === "app" && clientId === null) {
           throw new HttpError(400, "App-kept plans require an app.", "invalid_request");
         }
-        const app = clientId === null ? null : await store.appRecord(clientId);
+        const app = clientId === null ? null : await requireAppKeep(clientId, chosen);
         return await users.startConnect(kind, subject, {
           keep: chosen,
           clientId,
@@ -488,6 +520,7 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
         ) {
           throw new HttpError(400, "Choose one or more connected subscriptions.", "invalid_request");
         }
+        await requireKeptForApp(request.clientId, request.credentialIds.map((id) => byId.get(id)!));
         requireLimitsFit(request.limits, request.credentialIds, plans);
         const app = await store.appRecord(request.clientId);
         if (app === null || !registeredRedirect(app.redirectUris, request.redirectUri)) {
@@ -544,18 +577,28 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
         return await saveLimits(grant, limits);
       },
     },
-    async registerApp({ apiKey, name, redirectUris, confidential }) {
+    async registerApp({ apiKey, name, redirectUris, confidential, keepModes }) {
       if (apiKey === undefined && !users.openRegistration) {
         throw new HttpError(401, "Register with a Dari API key, so the app belongs to an organization.", "authentication_error");
       }
-      const { record, clientSecret } = newLinkApp({ name, redirectUris, confidential: confidential === true });
+      const { record, clientSecret } = newLinkApp({
+        name,
+        redirectUris,
+        confidential: confidential === true,
+        ...(keepModes === undefined ? {} : { keepModes }),
+      });
       await users.registerApp(record, apiKey);
       track({
         name: "link.app_registered",
         subject: null,
         clientId: record.clientId,
         session: null,
-        properties: { app_name: record.name, via: apiKey === undefined ? "open" : "api", confidential: record.confidential },
+        properties: {
+          app_name: record.name,
+          via: apiKey === undefined ? "open" : "api",
+          confidential: record.confidential,
+          keep_modes: record.keepModes,
+        },
       });
       const { clientSecretHash: _, ...app } = record;
       return { ...app, ...(clientSecret === undefined ? {} : { clientSecret }) };
@@ -755,7 +798,7 @@ function grantEvent(name: LinkEvent["name"], grant: LinkGrantRecord, properties:
  * returned this once, of which only the hash is kept. Every app is made here,
  * whichever way it registers (hosted Dari's console included).
  */
-export function newLinkApp(request: { name: string; redirectUris: string[]; confidential: boolean }): {
+export function newLinkApp(request: { name: string; redirectUris: string[]; confidential: boolean; keepModes?: LinkKeep[] }): {
   record: LinkAppRecord;
   clientSecret?: string;
 } {
@@ -766,6 +809,7 @@ export function newLinkApp(request: { name: string; redirectUris: string[]; conf
     redirectUris: request.redirectUris,
     confidential: secret !== null,
     clientSecretHash: secret?.hash ?? null,
+    keepModes: request.keepModes ?? [...DEFAULT_KEEP],
   };
   return { record, ...(secret === null ? {} : { clientSecret: secret.secret }) };
 }
@@ -852,4 +896,9 @@ async function inSeries<T, R>(items: readonly T[], each: (item: T) => Promise<R>
   const results: R[] = [];
   for (const item of items) results.push(await each(item));
   return results;
+}
+
+// Where a sign-in kept this way lives, for a refusal.
+function keptWhere(keep: LinkKeep): string {
+  return keep === "device" ? "on the user's computer" : keep === "app" ? "by the app" : "by Dari";
 }

@@ -20,6 +20,8 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         let name: String
         let limit: Int
         let installed: Bool
+        let minimumGB: Int
+        let downloadGB: Double
         var title: String {
             switch name {
             case "inkling-2-mini": "Inkling 2 Mini"
@@ -29,7 +31,6 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         }
     }
     private var localModels: [LocalModel] = []
-    private var contexts: [String: Int] = [:]
     private var localProcess: Process?
     private var activeModel: String?
     private var ready = false
@@ -160,7 +161,6 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         for view in [connectHelper, input, note, message, primary] as [NSView] {
             view.widthAnchor.constraint(equalTo: connectPane.widthAnchor).isActive = true
         }
-        buildPicker()
     }
 
     /// Shows the window in front, with the plans on this Mac.
@@ -204,17 +204,23 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         if !plans.isEmpty {
             add(LinkList(rows: plans.map { planRow($0, now: now) }), above: 20)
         }
-        let addPlan = QuietLink("Add A Plan", symbol: "plus") { [weak self] in self?.showPicker() }
+        let addPlan = QuietLink("Add A Plan", symbol: "plus") { [weak self] in self?.showPlanPicker() }
         add(addPlan, above: plans.isEmpty ? 6 : 10, fill: false)
 
         let modelError = localError ?? modelListError
         if !localModels.isEmpty || modelError != nil {
             add(Text.heading("Local Models"), above: 26)
-            if !localModels.isEmpty {
-                add(LinkList(rows: localModels.map(modelRow)), above: 14)
+            let installed = localModels.filter { $0.installed || $0.name == activeModel }
+            if !installed.isEmpty {
+                add(LinkList(rows: installed.map(modelRow)), above: 14)
             }
-            let note = modelError ?? "Enable one model at a time for approved apps. Requests go through Dari’s relay."
-            add(Text.wrapping(note, size: 12, color: modelError == nil ? Theme.faint : Theme.warning), above: 10)
+            if activeModel == nil, installed.count < localModels.count {
+                let addModel = QuietLink("Add A Model", symbol: "plus") { [weak self] in self?.showModelPicker() }
+                add(addModel, above: installed.isEmpty ? 6 : 10, fill: false)
+            }
+            if let modelError {
+                add(Text.wrapping(modelError, size: 12, color: Theme.warning), above: 10)
+            }
         }
 
         add(Text.label("This Mac", size: 12, weight: .regular, color: Theme.faint), above: 24)
@@ -329,40 +335,46 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
 
     private func loadModels() {
         Task {
-            do {
-                let data = try await DariCLI.run(["local", "options"])
-                localModels = try JSONDecoder().decode([LocalModel].self, from: data)
-                modelListError = nil
-            } catch {
-                modelListError = error.localizedDescription
-            }
+            await refreshModels()
             rebuildList()
         }
     }
 
+    private func refreshModels() async {
+        do {
+            let data = try await DariCLI.run(["local", "options"])
+            localModels = try JSONDecoder().decode([LocalModel].self, from: data)
+            modelListError = nil
+        } catch {
+            modelListError = error.localizedDescription
+        }
+    }
+
+    private func showModelPicker() {
+        let rows = localModels.filter { !$0.installed }.map { model in
+            var detail = "\(model.minimumGB) GB RAM minimum · \(model.downloadGB.formatted()) GB download"
+            let action: NSView
+            if model.limit == 0 {
+                action = Badge("Not Enough Memory", .warning)
+            } else {
+                detail += " · \(model.limit / 1024)K context"
+                let signedIn = status?.needsSignIn == false
+                action = RowButton(signedIn ? "Download & Enable" : "Sign In") { [weak self] in
+                    self?.showList()
+                    self?.enableModel(model.name)
+                }
+            }
+            return linkRow(icon: rowIcon(logo: nil, symbol: "cpu", label: nil), title: model.title,
+                           detail: detail, trailing: [action])
+        }
+        showPicker("Add A Model", rows: rows)
+    }
+
     private func modelRow(_ model: LocalModel) -> NSView {
         let active = activeModel == model.name
-        let detail = active ? (stopping ? "Stopping…" : ready ? "Running on this Mac" : "Preparing model…")
-            : model.installed ? "On this Mac" : "Not downloaded"
+        let detail = active ? (stopping ? "Stopping…" : ready ? "Running on this Mac" : "Preparing model…") : "On this Mac"
         var actions: [NSView] = []
-        if !active {
-            let context = NSPopUpButton()
-            context.isBordered = false
-            context.font = .systemFont(ofSize: 12)
-            context.setAccessibilityLabel("Context window for \(model.title)")
-            context.toolTip = "Combined input and output token budget"
-            context.addItem(withTitle: "Auto Context")
-            for size in [4096, 8192, 16384, 32768, 65536, 131072] where size <= model.limit {
-                context.addItem(withTitle: "\(size / 1024)K Context")
-                context.lastItem?.tag = size
-            }
-            context.identifier = NSUserInterfaceItemIdentifier(model.name)
-            context.selectItem(withTag: contexts[model.name] ?? 0)
-            context.target = self
-            context.action = #selector(setContext(_:))
-            actions.append(context)
-        }
-        if active || model.installed && status?.needsSignIn == false {
+        if active || status?.needsSignIn == false {
             let toggle = NSSwitch()
             toggle.controlSize = .small
             toggle.identifier = NSUserInterfaceItemIdentifier(model.name)
@@ -374,11 +386,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
             toggle.action = #selector(toggleModel(_:))
             actions.append(toggle)
         } else if activeModel == nil {
-            let signedIn = status?.needsSignIn == false
-            actions.append(QuietLink(signedIn ? "Download & Enable" : "Sign In", symbol: signedIn ? "arrow.down.circle" : nil) { [weak self] in
-                guard signedIn else { self?.onSignIn?(); return }
-                self?.enableModel(model.name)
-            })
+            actions.append(QuietLink("Sign In", symbol: nil) { [weak self] in self?.onSignIn?() })
         }
         return linkRow(icon: rowIcon(logo: nil, symbol: "cpu", label: nil), title: model.title,
                        detail: detail, trailing: actions)
@@ -391,21 +399,17 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
     }
 
     private func enableModel(_ name: String) {
-        guard localProcess == nil, status?.needsSignIn == false else { rebuildList(); return }
-        do { try share(name, window: contexts[name] ?? 0) }
+        guard localProcess == nil else { return }
+        guard status?.needsSignIn == false else { onSignIn?(); return }
+        do { try share(name) }
         catch { localError = error.localizedDescription; rebuildList() }
     }
 
-    @objc private func setContext(_ sender: NSPopUpButton) {
-        guard let name = sender.identifier?.rawValue else { return }
-        contexts[name] = sender.selectedTag()
-    }
-
-    private func share(_ name: String, window: Int) throws {
+    private func share(_ name: String) throws {
         let child = Process()
         child.executableURL = DariCLI.executable
         child.environment = ProcessInfo.processInfo.environment.merging(["PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"]) { _, path in path }
-        child.arguments = ["local", "share", name, "--pull", "--context-window", String(window)]
+        child.arguments = ["local", "share", name, "--pull"]
         child.standardInput = Pipe()
         let output = Pipe()
         child.standardOutput = output
@@ -439,11 +443,16 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
                 }
             }
             process.waitUntilExit()
-            DispatchQueue.main.async {
+            Task { @MainActor in
                 guard self.localProcess === process else { return }
                 if process.terminationStatus != 0 && !self.stopping {
                     self.localError = self.lastMessage ?? "Could not share this model."
                 }
+                // Keep the current row until the download state is known, even
+                // if sharing exited before becoming ready.
+                self.stopping = true
+                self.rebuildList()
+                await self.refreshModels()
                 self.lastMessage = nil
                 self.ready = false
                 self.stopping = false
@@ -464,8 +473,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
     // MARK: Add A Plan
 
     /// Link's Add A Plan: each kind with its seller, one click to sign in.
-    private func buildPicker() {
-        add(Text.heading("Add A Plan"), above: 0, to: pickPane)
+    private func showPlanPicker() {
         let rows: [NSView] = PlanKind.all.map { kind in
             let chevron = NSImageView(image: NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)!
                 .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))!)
@@ -475,6 +483,12 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
             row.edgeInsets.right = 14
             return PickRow(row, label: "Add \(kind.name)") { [weak self] in self?.connect(kind) }
         }
+        showPicker("Add A Plan", rows: rows)
+    }
+
+    private func showPicker(_ title: String, rows: [NSView]) {
+        for view in pickPane.arrangedSubviews { view.removeFromSuperview() }
+        add(Text.heading(title), above: 0, to: pickPane)
         add(LinkList(rows: rows), above: 20, to: pickPane)
         let back = LinkButton()
         back.title = "Cancel"
@@ -483,9 +497,6 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         let line = NSStackView(views: [back])
         line.alignment = .centerY
         add(line, above: 16, to: pickPane)
-    }
-
-    private func showPicker() {
         listPane.isHidden = true
         connectPane.isHidden = true
         pickPane.isHidden = false

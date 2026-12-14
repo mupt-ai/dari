@@ -19,14 +19,22 @@ func localOptionsCommand() *cobra.Command {
 			return err
 		}
 		type option struct {
-			Name      string `json:"name"`
-			Limit     int    `json:"limit"`
-			Installed bool   `json:"installed"`
+			Name       string  `json:"name"`
+			Limit      int     `json:"limit"`
+			Installed  bool    `json:"installed"`
+			MinimumGB  int     `json:"minimumGB"`
+			DownloadGB float64 `json:"downloadGB"`
 		}
 		options := []option{}
-		for _, model := range models {
-			if plan, err := planLocal(model); err == nil {
-				options = append(options, option{model.Name, plan.setting.ContextWindow, localInstalled(model)})
+		if _, memory, ok := thisMac(); ok {
+			for _, model := range models {
+				// Keep models that need more memory visible for comparison (zero limit).
+				setting, fits := model.For(memory)
+				options = append(options, option{
+					Name: model.Name, Limit: setting.ContextWindow,
+					Installed: fits && localInstalled(model),
+					MinimumGB: model.Settings[0].MemoryGB, DownloadGB: model.DownloadGB,
+				})
 			}
 		}
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(options)

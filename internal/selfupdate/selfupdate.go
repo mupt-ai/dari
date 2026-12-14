@@ -264,17 +264,33 @@ func Install(ctx context.Context, cliVersion, releaseURL, project, target string
 	if err := client.verifyChecksum(ctx, release, asset, data); err != nil {
 		return "", err
 	}
-	binary, mode, err := extractBinary(data, project)
-	if err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return "", err
-	}
-	if err := replaceExecutable(target, binary, mode); err != nil {
+	if err := installArchive(data, project, target); err != nil {
 		return "", err
 	}
 	return release.Version, nil
+}
+
+// InstallPinned installs one executable from an archive whose SHA-256 ships with the CLI.
+func (c *Client) InstallPinned(ctx context.Context, url, digest, target string) error {
+	data, err := c.download(ctx, url)
+	if err != nil {
+		return err
+	}
+	if fmt.Sprintf("%x", sha256.Sum256(data)) != digest {
+		return fmt.Errorf("checksum mismatch for %s", filepath.Base(target))
+	}
+	return installArchive(data, filepath.Base(target), target)
+}
+
+func installArchive(data []byte, name, target string) error {
+	binary, mode, err := extractBinary(data, name)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	return replaceExecutable(target, binary, mode)
 }
 
 // AssetForPlatform selects the GoReleaser archive for a GOOS/GOARCH pair.

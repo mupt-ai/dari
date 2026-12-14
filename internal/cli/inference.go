@@ -135,11 +135,26 @@ func inferenceRuntime(ctx context.Context, version string, stderr io.Writer, ins
 	}
 	uv, err := exec.LookPath("uv")
 	if err != nil {
-		return "", errors.New("install uv first (brew install uv), then retry `dari local pull`")
+		// Keep a private copy across engine releases. Never change the user's PATH.
+		const uvVersion = "0.13.15"
+		const digest = "fd5de59c5e2bb987ee79ecfc4176973a0ad0befa8a8833e2dbf09a17678a6c21"
+		const url = "https://github.com/astral-sh/uv/releases/download/" + uvVersion + "/uv-aarch64-apple-darwin.tar.gz"
+		uv = filepath.Join(filepath.Dir(root), "uv", uvVersion, "uv")
+		if _, err := exec.LookPath(uv); err != nil {
+			fmt.Fprintln(stderr, "Setting up local inference…")
+			if err := selfupdate.NewClient(version).InstallPinned(ctx, url, digest, uv); err != nil {
+				return "", fmt.Errorf("download local inference installer: %w", err)
+			}
+		}
 	}
-	source := "git+https://github.com/mupt-ai/dari-inference.git@" + tag
-	setup := exec.CommandContext(ctx, uv, "tool", "install", "--python", "3.12", source)
-	setup.Env = append(os.Environ(), "UV_TOOL_DIR="+filepath.Join(root, "tools"), "UV_TOOL_BIN_DIR="+filepath.Dir(engine))
+	source := "https://github.com/mupt-ai/dari-inference/archive/refs/tags/" + tag + ".tar.gz"
+	// Use the same mlx-lm commit as dari-inference/pyproject.toml without invoking
+	// Apple's Git shim (which prompts for developer tools). Archives lack SCM metadata.
+	const mlxLM = "mlx-lm @ https://github.com/ml-explore/mlx-lm/archive/e2b5bbd3bd9d186dea895e60802aa765e70b9d93.tar.gz"
+	setup := exec.CommandContext(ctx, uv, "tool", "install", "--quiet", "--python", "3.12", "--overrides", "-", source)
+	setup.Stdin = strings.NewReader(mlxLM + "\n")
+	setup.Env = append(os.Environ(), "UV_TOOL_DIR="+filepath.Join(root, "tools"), "UV_TOOL_BIN_DIR="+filepath.Dir(engine),
+		"SETUPTOOLS_SCM_PRETEND_VERSION_FOR_MLX_LM=0.32.2.post28+ge2b5bbd3")
 	setup.Stdout, setup.Stderr = stderr, stderr
 	if err := setup.Run(); err != nil {
 		return "", fmt.Errorf("install inference runtime for %s: %w", tag, err)

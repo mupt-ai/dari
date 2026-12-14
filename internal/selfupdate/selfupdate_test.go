@@ -4,6 +4,12 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -74,6 +80,26 @@ func TestChecksumForAsset(t *testing.T) {
 	got, ok := checksumForAsset(raw, "dari_1.2.3_macOS_arm64.tar.gz")
 	if !ok || got != "abc123" {
 		t.Fatalf("checksumForAsset = %q, %v", got, ok)
+	}
+}
+
+func TestInstallPinnedVerifiesArchiveBeforeReplacingTool(t *testing.T) {
+	archive := makeArchive(t, map[string]string{"release/uv": "verified"})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(archive) }))
+	defer server.Close()
+	target := filepath.Join(t.TempDir(), "bin", "uv")
+	client := NewClient("v1.0.0")
+	if err := client.InstallPinned(t.Context(), server.URL, fmt.Sprintf("%x", sha256.Sum256(nil)), target); err == nil {
+		t.Fatal("accepted untrusted archive")
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("unexpected target after mismatch: %v", err)
+	}
+	if err := client.InstallPinned(t.Context(), server.URL, fmt.Sprintf("%x", sha256.Sum256(archive)), target); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != "verified" {
+		t.Fatalf("got %q, %v", got, err)
 	}
 }
 

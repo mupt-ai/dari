@@ -99,7 +99,7 @@ See the [gateway quickstart](https://docs.dari.dev/gateway/quickstart) for runni
 
 ## Run Models Locally
 
-On an Apple silicon Mac with at least 24 GB of memory and [`uv`](https://docs.astral.sh/uv/) (`brew install uv`), run Inkling-2-Mini on Dari's own Metal engine. No account, API key, or Ollama is involved.
+On an Apple silicon Mac with at least 24 GB of memory, run Inkling-2-Mini on Dari's own Metal engine. No account, API key, or Ollama is involved.
 
 ```bash
 dari pi --local        # or: dari claude --local, dari codex --local, ...

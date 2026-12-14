@@ -19,6 +19,7 @@ import (
 	"github.com/mupt-ai/dari/internal/api"
 	"github.com/mupt-ai/dari/internal/auth"
 	"github.com/mupt-ai/dari/internal/cli/agents"
+	"github.com/mupt-ai/dari/internal/gateway"
 	"github.com/mupt-ai/dari/internal/state"
 )
 
@@ -47,6 +48,7 @@ func init() {
 }
 
 type agentLaunch struct {
+	auto       bool
 	localModel string
 	// localWindow and localWeights are the user's choice in the local setup
 	// page; zero values take the suggestion for this Mac.
@@ -272,7 +274,7 @@ func executeAgentCommand(ctx context.Context, name string, command agents.Comman
 			return 1
 		}
 	}
-	cmd := exec.CommandContext(ctx, command.Path, command.Args...)
+	cmd := agents.AgentCommand(ctx, command.Path, command.Args...)
 	cmd.Env = command.Env
 	cmd.Stdin = stdin
 	cmd.Stdout = stdout
@@ -308,6 +310,27 @@ func resolveAgentRouting(ctx context.Context, launch *agentLaunch, stdin io.Read
 	choice, err := takeAgentRouterChoice(launch)
 	if err != nil {
 		return "", "", agents.Models{}, err
+	}
+	if !launch.auto {
+		settings, _, err := gateway.Load()
+		if err != nil {
+			return "", "", agents.Models{}, err
+		}
+		if id := settings.OrderedRouters[launch.name]; id != "" {
+			if !strings.HasPrefix(id, orderedPrefix) || gatewayRouterIDPattern.MatchString(id) || choice.name != "" || launch.localModel != "" || launch.private || os.Getenv(gatewayURLEnv) != "" {
+				return "", "", agents.Models{}, fmt.Errorf("Ordered routing conflicts with this override; use `dari setup %s --mode auto` first", launch.name)
+			}
+			gw, err := computerGateway(ctx, stdin, stderr)
+			if err != nil {
+				return "", "", agents.Models{}, err
+			}
+			agentStep(stderr, "Ordered: "+id+"; change with `dari setup "+launch.name+" --mode ordered`")
+			_, err = readOrdered(gatewayClient(gw), ctx, id)
+			if err != nil {
+				return "", "", agents.Models{}, gatewayRouterError(err)
+			}
+			return gw.key, gw.url + "/" + id, orderedModels(), nil
+		}
 	}
 	gw, err := agentGateway(ctx, stdin, stderr)
 	if err != nil {

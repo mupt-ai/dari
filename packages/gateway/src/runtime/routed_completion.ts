@@ -99,7 +99,7 @@ export async function handleRoutedCompletion(args: {
     // Only auto-selection needs the plan: an explicitly requested model and
     // background work are served without the selector.
     const selects =
-      prepared.credentials.strict !== true &&
+      !prepared.credentials.ordered && prepared.credentials.strict !== true &&
       explicitModelId(prepared.interaction.model) === null &&
       !isBackgroundRequest(prepared.interaction) &&
       routerSelectsModels(prepared.credentials);

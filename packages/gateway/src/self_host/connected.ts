@@ -1,3 +1,4 @@
+import { ORDERED_PREFIX } from "./ordered.js";
 import { hostname } from "node:os";
 
 import type { ReasoningEffort } from "@mupt-ai/dari-router/policy-engine";
@@ -82,6 +83,7 @@ export function createConnectedPlatform(deps: SelfHostedPlatformDeps & {
   return {
     ...platform,
     async resolveRouter(request) {
+      if (request.routerId.startsWith(ORDERED_PREFIX)) return platform.resolveRouter(request);
       const router = (await deps.hostedRouter(request.routerId)).config;
       return await resolveSelfHostedRouter({
         ...deps,
@@ -238,6 +240,7 @@ export function connectedHandler(deps: {
     } catch (error) {
       return fail(error);
     }
+    if (pathname.startsWith(`/${ORDERED_PREFIX}`)) return await deps.gateway(request);
     if (!LOCAL_CALL.test(pathname) && !gemini) return await forward(request, deps, fail);
     // Custom routing rules run only on hosted Dari: it serves those routers'
     // calls whole.

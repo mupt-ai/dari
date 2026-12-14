@@ -430,6 +430,12 @@ func command(settings Settings, out io.Writer) (*exec.Cmd, error) {
 		// Launches with --private, and whether each may leave private mode.
 		"DARI_GATEWAY_PRIVATE_SESSIONS": privateSessionsDir(p),
 	}
+	cli, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	env["DARI_LOCAL_CLI"] = cli
+	env["DARI_CONFIG_DIR"] = filepath.Dir(filepath.Dir(p.db))
 	// The config file sets custom provider endpoints; it is optional.
 	if _, err := os.Stat(p.config); err == nil {
 		if err := moveConfigRouters(p.config); err != nil {

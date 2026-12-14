@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -27,9 +26,37 @@ const (
 	setupFile = "dari-setup.json"
 )
 
+// Only the fields Ordered replaces, not the rest of the agent's config.
+type modelSettings struct {
+	Model  json.RawMessage `json:"model"`
+	Policy json.RawMessage `json:"modelPolicy"`
+}
+type orderedSettings struct {
+	Defaults modelSettings            `json:"defaults"`
+	Entries  map[string]modelSettings `json:"entries"`
+}
+
+func (s orderedSettings) patch(ordered bool) (map[string]any, []string) {
+	flags := []string{}
+	settings := func(path string, old modelSettings) map[string]any {
+		flags = append(flags, "--replace-path", path+".model", "--replace-path", path+".modelPolicy")
+		if !ordered {
+			return map[string]any{"model": old.Model, "modelPolicy": old.Policy}
+		}
+		ref := providerID + "/" + agents.RoutingModel
+		return map[string]any{"model": map[string]any{"primary": ref, "fallbacks": []string{}}, "modelPolicy": map[string]any{"allow": []string{ref}}}
+	}
+	patch := map[string]any{"defaults": settings("agents.defaults", s.Defaults)}
+	if main, ok := s.Entries["main"]; ok {
+		patch["entries"] = map[string]any{"main": settings("agents.entries.main", main)}
+	}
+	return patch, flags
+}
+
 type savedSetup struct {
-	Primary  string `json:"primary"`
-	Activity bool   `json:"activity,omitempty"`
+	Ordered  *orderedSettings `json:"ordered,omitempty"`
+	Primary  string           `json:"primary"`
+	Activity bool             `json:"activity,omitempty"`
 }
 
 // Setup adds Dari as the "dari" provider offering the router's models and
@@ -76,6 +103,23 @@ func Setup(ctx context.Context, executable, baseURL, key string, models agents.M
 			return fmt.Errorf("OpenClaw already configures plugin %s", activityPlugin)
 		}
 	}
+	if models.Ordered && saved.Ordered == nil {
+		raw, found, err := get(ctx, executable, "agents")
+		if err != nil {
+			return err
+		}
+		saved.Ordered = &orderedSettings{}
+		if found {
+			if err = json.Unmarshal(raw, saved.Ordered); err != nil {
+				return err
+			}
+		}
+		for name := range saved.Ordered.Entries {
+			if name != "main" {
+				delete(saved.Ordered.Entries, name)
+			}
+		}
+	}
 	path, err := pluginPath(ctx, executable, config)
 	if err != nil {
 		return err
@@ -92,7 +136,32 @@ func Setup(ctx context.Context, executable, baseURL, key string, models agents.M
 		"plugins": map[string]any{"entries": map[string]any{activityPlugin: map[string]bool{"enabled": true}}},
 		"agents":  map[string]any{"defaults": map[string]any{"model": map[string]any{"primary": providerID + "/" + models.Default()}}},
 	}
-	return applyPatch(ctx, executable, patch, "--replace-path", "models.providers."+providerID)
+	flags := []string{"--replace-path", "models.providers." + providerID}
+	if saved.Ordered != nil {
+		targets, replace := saved.Ordered.patch(models.Ordered)
+		if !models.Ordered {
+			targets["defaults"].(map[string]any)["model"] = autoModel(saved.Ordered.Defaults.Model, providerID+"/"+models.Default())
+		}
+		patch["agents"] = targets
+		flags = append(flags, replace...)
+	}
+	if err = applyPatch(ctx, executable, patch, flags...); err != nil {
+		return err
+	}
+	if saved.Ordered != nil && !models.Ordered {
+		saved.Ordered = nil
+		return writeSaved(filepath.Dir(config), saved)
+	}
+	return nil
+}
+
+func autoModel(raw json.RawMessage, primary string) any {
+	var model map[string]any
+	if json.Unmarshal(raw, &model) != nil || model == nil {
+		model = map[string]any{}
+	}
+	model["primary"] = primary
+	return model
 }
 
 // RemoveSetup removes the Dari provider, restores the default model Setup
@@ -125,7 +194,20 @@ func RemoveSetup(ctx context.Context, executable string) (bool, error) {
 		}
 		patch["agents"] = map[string]any{"defaults": map[string]any{"model": map[string]any{"primary": restored}}}
 	}
-	if err := applyPatch(ctx, executable, patch); err != nil {
+	var flags []string
+	if saved.Ordered != nil && isDariModel(primary) {
+		targets, replace := saved.Ordered.patch(false)
+		var previous struct {
+			Primary string `json:"primary"`
+		}
+		_ = json.Unmarshal(saved.Ordered.Defaults.Model, &previous)
+		if isDariModel(previous.Primary) {
+			targets["defaults"].(map[string]any)["model"] = autoModel(saved.Ordered.Defaults.Model, saved.Primary)
+		}
+		patch["agents"] = targets
+		flags = replace
+	}
+	if err := applyPatch(ctx, executable, patch, flags...); err != nil {
 		return false, err
 	}
 	if saved.Activity {
@@ -226,7 +308,7 @@ func configPath(ctx context.Context, executable string) (string, error) {
 }
 
 func resolveConfigPath(ctx context.Context, executable string, env []string) (string, error) {
-	cmd := exec.CommandContext(ctx, executable, "config", "file")
+	cmd := agents.AgentCommand(ctx, executable, "config", "file")
 	cmd.Env = env
 	stdout, err := cmd.Output()
 	if err != nil {
@@ -254,7 +336,7 @@ func applyPatch(ctx context.Context, executable string, patch map[string]any, fl
 }
 
 func run(ctx context.Context, executable string, stdin []byte, args ...string) ([]byte, []byte, error) {
-	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd := agents.AgentCommand(ctx, executable, args...)
 	cmd.Stdin = bytes.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

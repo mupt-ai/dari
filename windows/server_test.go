@@ -731,3 +731,18 @@ func TestTrayDefersRelaunchWhileWindowIsOpen(t *testing.T) {
 		t.Fatal("tray did not relaunch when idle")
 	}
 }
+
+func TestOrderedSetupLaunch(t *testing.T) {
+	srv, _, web := start(t, &fakeCLI{})
+	var opened []string
+	srv.setup = func(name string) error { opened = append(opened, name); return nil }
+	for _, name := range []string{"openclaw", "pi", "--help", "codex & date"} {
+		status, _ := call(t, srv, web, "POST", "/api/setup", `{"agent":"`+name+`"}`)
+		if (status == 200) != (name == "openclaw" || name == "pi") {
+			t.Fatal(name, status)
+		}
+	}
+	if strings.Join(opened, ",") != "openclaw,pi" {
+		t.Fatal(opened)
+	}
+}

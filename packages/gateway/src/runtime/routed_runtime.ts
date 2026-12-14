@@ -39,7 +39,9 @@ import { scrubSecrets } from "../telemetry/scrub.js";
 import type { ResolvedRouter } from "../types.js";
 import type { PreparedRoutedCompletion } from "./prepare_routed_completion.js";
 import { auxiliaryDecision } from "./claude_code/auxiliary_routing.js";
-import { explicitModelDecision, strictModelDecision } from "./explicit_model.js";
+import { explicitModelId } from "../protocol/input/router_model.js";
+import { subscriptionUsageLimitFromFailure } from "../providers/subscription_limits.js";
+import { explicitModelDecision, pickCandidate, strictModelDecision } from "./explicit_model.js";
 import {
   clearPendingLease,
   leaseHoldDecision,
@@ -247,6 +249,8 @@ async function prepareRuntimeExecution(args: {
     return selectedExecutionPlan(prepared, pinned);
   }
 
+  if (prepared.credentials.ordered) return orderedExecutionPlan(prepared);
+
   // A requested `dari/model/<id>` is served as chosen, before any lease.
   const explicit = args.requireSelectorDecision ? null : explicitModelDecision(prepared);
   if (explicit) {
@@ -392,6 +396,44 @@ async function prepareRuntimeExecution(args: {
       speculative.transport === "stream"
         ? speculative.initialError
         : undefined,
+  };
+}
+
+// Use the router's capability/context-filtered candidates before cache-switch
+// pruning. A named model never crosses to another model, including in private
+// sessions. The normal attempt runner owns cancellation and the stream barrier.
+async function orderedExecutionPlan(prepared: PreparedRoutedCompletion): Promise<RuntimeExecutionPlan> {
+  const { credentials, routing } = prepared;
+  const named = explicitModelId(prepared.interaction.model);
+  const explicit = explicitModelDecision(prepared);
+  async function* attempts() {
+    for (const model of credentials.enabled_models) {
+      if (named && named !== model) continue;
+      const candidates = routing.candidateResolution.allCandidates.filter(c => c.model === model);
+      if (!candidates.length) continue;
+      const decision = explicit?.decision ?? {
+        selectedModel: model, reasoningEffort: pickCandidate(prepared, model, candidates).reasoningEffort,
+        reason: "First eligible ordered model and account.",
+      };
+      for (const load of credentials.ordered![model]!) {
+        const attempt = await load();
+        if (!attempt) continue;
+        const execution = providerExecution(prepared, decision, {
+          ...credentials,
+          ...(attempt.config ? { model_configs: { ...credentials.model_configs, [model]: attempt.config } } : {}),
+          ...(attempt.credential ? { provider_credentials: { ...credentials.provider_credentials, [model]: attempt.credential } } : {}),
+        });
+        prepared.reporter.attachServingDecision(decision);
+        yield { decision, execution };
+      }
+    }
+  }
+  const choices = attempts();
+  const primary = (await choices.next()).value;
+  if (!primary) throw new HttpError(424, "No ordered model can serve this request.", "model_unavailable");
+  return {
+    primary, primaryRetries: 0,
+    nextChoice: async (_, failure) => subscriptionUsageLimitFromFailure(failure) ? (await choices.next()).value ?? undefined : undefined,
   };
 }
 

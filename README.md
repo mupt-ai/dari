@@ -51,6 +51,8 @@ dari codex exec "Fix the failing tests"
 
 The agent must be on `PATH`, or set `DARI_<AGENT>_PATH`. Supported status lines show the serving model, thinking level, and lease turns left (turns before the routing choice is reconsidered).
 
+**Ordered routing.** Auto is the default. Choose Ordered in `dari setup <agent>` to rank models and the subscription accounts for each, without falling through to keys or credits. `dari setup openclaw --fallback-local` adds on-demand fallback to an already installed local model. The same flags work across agents. See [Ordered routing](https://docs.dari.dev/gateway/coding-agents#ordered-routing) for named policies, scripting, and undo.
+
 **Another organization.** A launch runs in your current organization, which `dari org switch` changes for every command, and every launch goes through this computer's gateway, which is connected to that organization.
 
 **Running the agent without `dari`.** A launch routes only its own session and leaves the agent's config alone. To route the agent every time, write Dari into its own config:

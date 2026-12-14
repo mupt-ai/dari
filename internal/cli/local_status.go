@@ -43,6 +43,7 @@ func init() {
 				return nil
 			},
 		})
+		local.AddCommand(&cobra.Command{Use: "fallback-session <model> <window>", Hidden: true, Args: cobra.ExactArgs(2), RunE: fallbackSession})
 		addLocalSubcommands(local)
 		local.AddCommand(localShareCommand(), localOptionsCommand())
 		root.AddCommand(local)

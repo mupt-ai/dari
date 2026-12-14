@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -33,15 +32,16 @@ const (
 var replacedKeys = []string{"provider", "default", "base_url", "api_key", "api_mode", "context_length"}
 
 type savedSetup struct {
-	Model    map[string]any `json:"model"`
-	Activity *activitySetup `json:"activity,omitempty"`
+	Fallbacks map[string]any `json:"fallbacks,omitempty"`
+	Model     map[string]any `json:"model"`
+	Activity  *activitySetup `json:"activity,omitempty"`
 }
 
 // ConfigPath asks Hermes for its config file, which follows HERMES_HOME and
 // the active profile.
 func ConfigPath(ctx context.Context, executable string) (string, error) {
 	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, executable, "config", "path")
+	cmd := agents.AgentCommand(ctx, executable, "config", "path")
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -93,6 +93,23 @@ func Setup(path, baseURL, key string, models agents.Models) error {
 		return err
 	}
 	if err := set(mapping(root, "providers"), providerID, newProviderEntry(baseURL, key, models)); err != nil {
+		return err
+	}
+	if models.Ordered {
+		for _, key := range []string{"fallback_model", "fallback_providers"} {
+			if value := lookup(root, key); value != nil {
+				if saved.Fallbacks == nil {
+					saved.Fallbacks = map[string]any{}
+				}
+				var old any
+				if err := value.Decode(&old); err != nil {
+					return err
+				}
+				saved.Fallbacks[key] = old
+				remove(root, key)
+			}
+		}
+	} else if err := saved.restoreFallbacks(root); err != nil {
 		return err
 	}
 	if err := installActivity(filepath.Dir(path), root, &saved); err != nil {
@@ -147,6 +164,18 @@ func newProviderEntry(baseURL, key string, models agents.Models) providerEntry {
 	}
 }
 
+func (s *savedSetup) restoreFallbacks(root *yaml.Node) error {
+	for key, value := range s.Fallbacks {
+		if lookup(root, key) == nil {
+			if err := set(root, key, value); err != nil {
+				return err
+			}
+		}
+	}
+	s.Fallbacks = nil
+	return nil
+}
+
 // RemoveSetup removes the Dari provider, restores the main-model settings
 // Setup replaced, and reports whether Dari was set up.
 func RemoveSetup(path string) (bool, error) {
@@ -181,6 +210,9 @@ func RemoveSetup(path string) (bool, error) {
 		if len(model.Content) == 0 {
 			remove(root, "model")
 		}
+	}
+	if err := saved.restoreFallbacks(root); err != nil {
+		return false, err
 	}
 	if err := removeActivity(filepath.Dir(path), root, saved.Activity); err != nil {
 		return false, err

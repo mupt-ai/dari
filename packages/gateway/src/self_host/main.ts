@@ -18,6 +18,8 @@ import { checkForUpdate, claimUpdate } from "./updates.js";
 import { drainBackgroundTelemetryFor } from "../telemetry/background.js";
 import { DeviceRelay } from "./device_relay.js";
 import { devicePlatform } from "./device_plan.js";
+import { orderedOptions } from "./ordered.js";
+import { CLIENT_HARNESSES, type ClientHarness } from "../harnesses/index.js";
 import { connectedHandler, createConnectedPlatform, hostedConnectionFromEnv, hostedRouters, type HostedConnection } from "./connected.js";
 import { HostedSync } from "./hosted_sync.js";
 import { createSelfHostedPlatform } from "./platform.js";
@@ -197,6 +199,7 @@ export async function startSelfHostedGateway(
   // A model without a credential is dropped at request time, so a missing key
   // would otherwise surface only as a 424 on the first request.
   const warnWithoutCredentials = async (routerId: string, router: RouterConfig) => {
+    if (router.ordered) return;
     const missing = await providersWithoutCredentials({ config, subscriptions, providerApiKey, env }, router);
     if (missing.length > 0) {
       console.warn(
@@ -271,6 +274,7 @@ export async function startSelfHostedGateway(
     const { pathname } = new URL(request.url);
     const manages = pathname === SUBSCRIPTION_ROUTES
       || pathname.startsWith(`${SUBSCRIPTION_ROUTES}/`)
+      || pathname === "/v1/ordered-options"
       || pathname === CANONICAL_MODELS_ROUTE
       || ROUTER_MODELS_ROUTE.test(pathname)
       || ROUTERS_ROUTE.test(pathname)
@@ -290,6 +294,11 @@ export async function startSelfHostedGateway(
         : errorResponse(new HttpError(405, "Method not allowed", "method_not_allowed"));
     }
     if (pathname === PRIVATE_MODE_ROUTE) return await handlePrivateModeRequest(request, privateMode).catch(errorResponse);
+    if (pathname === "/v1/ordered-options" && request.method === "GET") {
+      const name = new URL(request.url).searchParams.get("harness");
+      const harness = CLIENT_HARNESSES.find((client): client is ClientHarness => client === name);
+      return Response.json({ models: orderedOptions(subscriptions, harness) }, { headers: { "Cache-Control": "no-store" } });
+    }
     if (pathname === CANONICAL_MODELS_ROUTE && request.method === "GET") {
       return Response.json({ data: CANONICAL_MODELS }, { headers: { "Cache-Control": "no-store" } });
     }
@@ -438,7 +447,7 @@ async function checkConfiguredProviderKeys(
   providerApiKey: (provider: string) => Promise<string | undefined>,
 ): Promise<void> {
   const providers = new Set(
-    routers.flatMap((router) => allRouterModels(router).flatMap(keyProviders)),
+    routers.flatMap((router) => router.ordered ? [] : allRouterModels(router).flatMap(keyProviders)),
   );
   const checks = await Promise.all([...providers].map(async (provider) => {
     const endpoint = config.providers[provider];

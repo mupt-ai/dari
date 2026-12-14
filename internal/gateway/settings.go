@@ -20,6 +20,7 @@ import (
 // ProviderKeys, provider API keys by environment variable name, serve it only
 // while nobody is signed in to Dari: signed in, Dari's account supplies both.
 type Settings struct {
+	OrderedRouters map[string]string `json:"ordered_routers,omitempty"`
 	LocalKey       string            `json:"local_key,omitempty"`
 	AutoRoutingKey string            `json:"auto_routing_key,omitempty"`
 	ProviderKeys   map[string]string `json:"provider_keys,omitempty"`

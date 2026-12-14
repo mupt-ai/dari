@@ -150,3 +150,24 @@ func readYAML(t *testing.T, path string) map[string]any {
 	}
 	return config
 }
+
+func TestOrderedRemovesAndRestoresNativeFallbacks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("fallback_model: {provider: paid, model: test}\nfallback_providers: [paid]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := Setup(path, "http://127.0.0.1:7340/dari-ordered-work", "k", agents.Models{Routing: true, Ordered: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if data, err := os.ReadFile(path); err != nil || strings.Contains(string(data), "paid") {
+		t.Fatal(string(data), err)
+	}
+	if _, err := RemoveSetup(path); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || strings.Count(string(data), "paid") != 2 {
+		t.Fatal(string(data), err)
+	}
+}

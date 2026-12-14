@@ -143,6 +143,7 @@ function buildDari(): Promise<string> {
 export async function launch(agent: Agent, args: string[], options: {
   model: string;
   // The plans on this computer are at their usage limit.
+  ordered?: boolean;
   plansAtLimit?: boolean;
   // `dari setup <agent> --cli` runs first.
   setUp?: boolean;
@@ -467,7 +468,11 @@ export async function launch(agent: Agent, args: string[], options: {
 
   try {
     const setupOnly = agent === "hermes" || agent === "openclaw";
-    if (options.setUp || setupOnly) {
+    if (options.ordered) {
+      const plan = plans.list(options.model === ON_PLAN_CLAUDE ? "anthropic_claude_code" : "openai_codex")[0]!;
+      const setup = await run([dari, "setup", agent, "--policy", "test", "--order", `${options.model}=${plan.id}`]);
+      if (setup.exitCode !== 0) throw new Error(`Ordered setup: ${setup.stderr}${gatewayLog(gatewayDir)}`);
+    } else if (options.setUp || setupOnly) {
       // `dari setup <agent> --cli`, so the agent run directly routes through
       // Dari too, before the launch. Antigravity CLI's goes in the profile of
       // the shell it is told.

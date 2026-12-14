@@ -32,14 +32,19 @@ func init() {
 
 func newSetupCmd() *cobra.Command {
 	var cli, desktop, remove, makeDefault, refresh bool
+	var ordered orderedFlags
 	var router string
 	var pay []string
 	cmd := &cobra.Command{
 		Use:   "setup <agent>",
 		Short: "Choose an agent's router, models, and payment; --cli and --desktop set up the agent run directly",
 		Long: "Choose the router a coding agent uses, its models, and how each is paid for, hosted or on a\n" +
-			"gateway. Agents are " + strings.Join(agentNames(), ", ") + ".\n\n" +
-			"With no flags it opens the models picker on the agent's router. --router uses another:\n" +
+			"gateway. Agents are " + strings.Join(AgentNames(), ", ") + ".\n\n" +
+			"Choose Auto (default) or Ordered. Ordered ranks subscriptions only, with optional offline fallback:\n" +
+			"  dari setup openclaw --fallback-local\n" +
+			"  dari setup codex --policy work --order openai/gpt-6.3-astra=FIRST,SECOND\n" +
+			"  dari setup pi --policy work\n\n" +
+			"For Auto, --router uses another router:\n" +
 			"  dari setup claude --router opus-5-5-deepseek-subagents   # a template (`dari router experiments`)\n" +
 			"  dari setup claude --router ./router.yaml                  # a router spec file\n" +
 			"  dari setup claude --router rtr_123                        # one of your routers\n" +
@@ -55,7 +60,56 @@ func newSetupCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			if _, ok := agentNamed(name); !ok {
-				return fmt.Errorf("unknown agent %q; use one of %s", name, strings.Join(agentNames(), ", "))
+				return fmt.Errorf("unknown agent %q; use one of %s", name, strings.Join(AgentNames(), ", "))
+			}
+			launch := agentLaunch{name: name, setupCLI: cli, setupDesktop: desktop, removeSetup: remove, reconfigure: router == ""}
+			if cmd.Flags().NFlag() == 0 && agentInputIsTerminal(cmd.InOrStdin()) && agentInputIsTerminal(cmd.ErrOrStderr()) {
+				settings, _, err := gateway.Load()
+				if err != nil {
+					return err
+				}
+				current := settings.OrderedRouters[name]
+				picked, err := runAgentRootChoiceTUI(cmd.InOrStdin(), cmd.ErrOrStderr(), "Routing Mode", nil, []agentChoiceOption{
+					{label: "Auto", description: "Use your router's models and payment settings."},
+					{label: "Ordered", note: strings.TrimPrefix(current, orderedPrefix), description: "Rank models and subscription accounts. Optionally fall back to local inference."},
+				})
+				if errors.Is(err, errAgentChoiceCanceled) || errors.Is(err, errAgentQuit) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				if picked == 1 {
+					ordered.mode = "ordered"
+				} else if current != "" {
+					ordered.mode = "auto"
+				}
+			}
+			if ordered.mode != "" || ordered.policy != "" || ordered.fallback || ordered.local != "" || ordered.options || len(ordered.order) > 0 {
+				if refresh || remove || makeDefault || router != "" || len(pay) > 0 {
+					return errors.New("routing mode cannot be combined with --refresh, --remove, --default, --router or --pay")
+				}
+				if ordered.mode != "auto" {
+					err := ordered.setup(cmd, launch)
+					if errors.Is(err, errAgentChoiceCanceled) || errors.Is(err, errAgentQuit) {
+						return nil
+					}
+					return err
+				}
+				if ordered.policy != "" || ordered.fallback || ordered.local != "" || ordered.options || len(ordered.order) > 0 {
+					return errors.New("--mode auto takes no Ordered options")
+				}
+				launch.reconfigure = false
+				launch.auto = true
+				wasCLI, wasDesktop := agentSetUp(cmd.Context(), name)
+				launch.setupCLI = cli || wasCLI
+				launch.setupDesktop = desktop || wasDesktop
+				if launch.setup() {
+					if err := runAgentSetup(cmd.Context(), launch, cmd.InOrStdin(), cmd.ErrOrStderr()); err != nil {
+						return err
+					}
+				}
+				return assignOrdered(name, "")
 			}
 			if refresh {
 				if name != "codex" {
@@ -66,7 +120,6 @@ func newSetupCmd() *cobra.Command {
 				}
 				return runCodexRefresh(cmd.Context(), cmd.ErrOrStderr())
 			}
-			launch := agentLaunch{name: name, setupCLI: cli, setupDesktop: desktop, removeSetup: remove, reconfigure: router == ""}
 			if router != "" {
 				launch.args = append(launch.args, "--router", router)
 			}
@@ -80,11 +133,26 @@ func newSetupCmd() *cobra.Command {
 				agentSubtitle = "Setting up " + setup.Label
 			}
 			stdin, stderr := cmd.InOrStdin(), cmd.ErrOrStderr()
+			if agent, _ := agentNamed(name); agent.Setup == nil && remove && cmd.Flags().NFlag() == 1 {
+				settings, _, err := gateway.Load()
+				if err != nil {
+					return err
+				}
+				if settings.OrderedRouters[name] != "" {
+					return assignOrdered(name, "")
+				}
+			}
 			if launch.setup() || launch.removeSetup {
 				if launch.removeSetup && len(launch.args) > 0 {
 					return errors.New("--remove takes no other flags")
 				}
-				return runAgentSetup(cmd.Context(), launch, stdin, stderr)
+				if err := runAgentSetup(cmd.Context(), launch, stdin, stderr); err != nil {
+					return err
+				}
+				if remove {
+					return assignOrdered(name, "")
+				}
+				return nil
 			}
 			_, _, _, err := resolveAgentRouting(cmd.Context(), &launch, stdin, stderr)
 			if errors.Is(err, errAgentQuit) {
@@ -93,6 +161,7 @@ func newSetupCmd() *cobra.Command {
 			return err
 		},
 	}
+	ordered.register(cmd)
 	cmd.Flags().BoolVar(&cli, "cli", false, "Also make the agent run directly use Dari")
 	cmd.Flags().BoolVar(&desktop, "desktop", false, "Also make the agent's desktop app use Dari")
 	cmd.Flags().BoolVar(&remove, "remove", false, "Remove Dari from the agent run directly and its desktop app")

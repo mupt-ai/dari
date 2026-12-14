@@ -39,8 +39,8 @@ func agentNamed(name string) (agents.Agent, bool) {
 	return agents.Agent{}, false
 }
 
-// agentNames are the agents' names, sorted.
-func agentNames() []string {
+// AgentNames are the agents' names, sorted.
+func AgentNames() []string {
 	names := make([]string, len(agentList))
 	for i, agent := range agentList {
 		names[i] = agent.Name

@@ -6,19 +6,19 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/mupt-ai/dari/internal/cli/agents"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/mupt-ai/dari/internal/cli/agents"
 )
 
 // codexStatusBridge owns one launcher session. Its HTTP proxy captures routing
@@ -56,7 +56,7 @@ func PrepareStatus(ctx context.Context, command *agents.Command, launchArgs []st
 	}
 	versionCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	versionCommand := exec.CommandContext(versionCtx, command.Path, "--version")
+	versionCommand := agents.AgentCommand(versionCtx, command.Path, "--version")
 	versionCommand.Env = command.Env
 	version, err := versionCommand.Output()
 	if err != nil {

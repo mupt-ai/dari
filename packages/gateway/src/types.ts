@@ -192,6 +192,9 @@ export type RouterRoleModels = Partial<Record<RouterRole, string | null>>;
 export type RouterRolePrompts = Partial<Record<RouterRole, string | null>>;
 
 export type ResolvedRouter = {
+  // Ordered routes recheck holds just before each attempt; never rotate
+  // through the unranked provider pool, even within a single model.
+  ordered?: Record<string, (() => Promise<{ config?: ResolvedRouterModelConfig; credential?: ProviderCredential } | null>)[]>;
   router_id: string;
   organization_id: string;
   api_key_id: string | null;

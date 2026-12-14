@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { DONE, LOCAL_MODEL } from "../lib/model.ts";
-import { launch, ON_PLAN_GPT } from "../lib/stack.ts";
+import { CHATGPT_PLAN_TOKEN, launch, ON_PLAN_GPT } from "../lib/stack.ts";
 import { expectAnswer, expectUnpaid, PICKED_EFFORT } from "../lib/suite.ts";
 
 test.concurrent("hermes setup routes a native session into Activity", async () => {
@@ -60,4 +60,11 @@ test.concurrent("hermes --local runs on the local model through this computer's 
 
 test.concurrent("hermes setup stops when nothing can pay for its router's models", async () => {
   expectUnpaid(await launch("hermes", ["chat", "-Q", "-q", "hello"], { model: ON_PLAN_GPT, unpaid: true }));
+}, 180_000);
+
+test("hermes uses an Ordered policy", async () => {
+  const result = await launch("hermes", ["chat", "-Q", "-q", "hello"], { model: ON_PLAN_GPT, ordered: true });
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(result.calls.length).toBeGreaterThan(0);
+  for (const call of result.calls) expect(call.token).toBe(CHATGPT_PLAN_TOKEN);
 }, 180_000);

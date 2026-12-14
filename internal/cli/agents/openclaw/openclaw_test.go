@@ -22,6 +22,7 @@ case "$1 $2" in
 "config file") echo "$dir/openclaw.json" ;;
 "config get")
   case "$3" in
+  agents) [ -f "$dir/agents.json" ] && cat "$dir/agents.json" || unset_path "$3" ;;
   plugins) [ -f "$dir/plugins.json" ] && cat "$dir/plugins.json" || unset_path "$3" ;;
   agents.defaults.model) [ -f "$dir/model.json" ] && cat "$dir/model.json" || unset_path "$3" ;;
   models.providers.dari) [ -f "$dir/provider" ] && echo '{}' || unset_path "$3" ;;
@@ -158,4 +159,47 @@ func readFile(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(body)
+}
+
+func TestOrderedSetupOwnsMainAndRestoresModelPolicy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	dir := t.TempDir()
+	executable := filepath.Join(dir, "openclaw")
+	original := `{"defaults":{"model":{"primary":"openai/a","fallbacks":["paid/b"]},"modelPolicy":{"allow":["openai/a"]}},"entries":{"main":{"model":"paid/c","modelPolicy":{"allow":["paid/c"]}}}}`
+	for file, body := range map[string]string{"openclaw": fakeOpenClaw, "agents.json": original, "model.json": `"openai/a"`} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	for i := 0; i < 2; i++ {
+		if err := Setup(ctx, executable, "http://127.0.0.1:7340/dari-ordered-work", "k", agents.Models{Routing: true, Ordered: true}); err != nil {
+			t.Fatal(err)
+		}
+		var patch struct {
+			Agents orderedSettings `json:"agents"`
+		}
+		readJSON(t, filepath.Join(dir, "patch-0.json"), &patch)
+		for _, s := range []modelSettings{patch.Agents.Defaults, patch.Agents.Entries["main"]} {
+			if string(s.Model) != `{"fallbacks":[],"primary":"dari/dari/routing"}` || string(s.Policy) != `{"allow":["dari/dari/routing"]}` {
+				t.Fatal(s)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, "model.json"), patch.Agents.Defaults.Model, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := RemoveSetup(ctx, executable); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Agents any `json:"agents"`
+	}
+	var want any
+	readJSON(t, filepath.Join(dir, "patch-2.json"), &got)
+	if err := json.Unmarshal([]byte(original), &want); err != nil || !reflect.DeepEqual(got.Agents, want) {
+		t.Fatal(got)
+	}
 }

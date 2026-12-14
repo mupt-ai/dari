@@ -65,7 +65,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+
 import { zstdDecompressSync } from "node:zlib";
 import { builtinModels } from "@mupt-ai/pi-ai/providers/all";
 
@@ -119,6 +119,7 @@ export type StubUpstreamCall = {
 };
 
 export type StubGatewayOptions = {
+  localCli?: string;
   // One plan of the gateway owner's per entry, in order, serving the gateway
   // key. Default: none.
   plans?: Array<"vercel_token_pass" | "anthropic_claude_code" | "openai_codex">;
@@ -498,7 +499,7 @@ ${keys.filter((key) => key === "openrouter").map((key) => `  ${key}:\n    baseUr
   const port = options.port || await freePort();
   const sessionSecret = randomBytes(32).toString("base64url");
   // The stub gateway's own runner, beside this file as source or as built.
-  const stubEntrypoint = fileURLToPath(import.meta.url);
+  const stubEntrypoint = import.meta.url;
   // The gateway exits once its stdin closes: when this process dies, however
   // it dies, the gateway goes with it.
   const child = `process.stdin.on("end", () => process.exit(0)).resume(); `
@@ -507,6 +508,7 @@ ${keys.filter((key) => key === "openrouter").map((key) => `  ${key}:\n    baseUr
     env: {
       PATH: process.env.PATH ?? "",
       DARI_GATEWAY_KEYS: gatewayKey,
+      ...(options.localCli ? { DARI_LOCAL_CLI: options.localCli } : {}),
       DARI_GATEWAY_CONFIG: configPath,
       DARI_GATEWAY_DB: dbPath,
       DARI_LINK_SESSION_SECRET: sessionSecret,

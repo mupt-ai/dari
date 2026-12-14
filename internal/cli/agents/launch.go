@@ -31,6 +31,7 @@ const (
 // dari/routing when the organization has the Autorouting plan, then each
 // model enabled on the router.
 type Models struct {
+	Ordered bool
 	Routing bool
 	Enabled []string
 	// Unavailable are models the user chose that no connected account or API

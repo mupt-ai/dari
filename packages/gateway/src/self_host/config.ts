@@ -7,7 +7,7 @@ import {
 
 import { CLIENT_HARNESSES } from "../harnesses/index.js";
 import { checkSources, DEFAULT_RESET_MIN_HOURS, type Source } from "../models/sources.js";
-import { modelKeyProviders, otherModelProviders, providerModel } from "../models/canonical.js";
+import { CANONICAL_MODELS, modelKeyProviders, otherModelProviders, providerModel } from "../models/canonical.js";
 import { DEVICE_PLAN_KINDS } from "../models/subscriptions.js";
 import type { ClientHarness, RouterRole, RouterRoleModels, RouterRolePrompts, SubscriptionKind } from "../types.js";
 
@@ -76,7 +76,13 @@ export type ProviderEndpointConfig = {
 
 export type ModelInput = "text" | "image";
 
+export type OrderedPolicy = {
+  accounts: Record<string, string[]>;
+  local?: { model: string; window: number; image: boolean };
+};
+
 export type RouterConfig = {
+  ordered?: OrderedPolicy;
   models: RouterModelConfig[];
   // A coding agent's own models, served to it in place of `models`.
   agentModels: Partial<Record<ClientHarness, RouterModelConfig[]>>;
@@ -454,9 +460,30 @@ export function parseRouterSpec(id: string, raw: unknown): RouterSpec {
   );
   const roleValues = (key: string) =>
     Object.fromEntries(ROUTER_ROLES.map((role) => [role, roleSpecs[role]![key] ?? null]));
-  const routing = specMap("routing", spec.routing, ["session_pinning", "retries", "rules"]);
+  const routing = specMap("routing", spec.routing, ["session_pinning", "retries", "rules", "ordered"]);
   if (routing.rules != null && (!Array.isArray(routing.rules) || routing.rules.length > 0)) {
     throw new Error("routing.rules runs only on hosted Dari; remove it to serve this router on a self-hosted gateway.");
+  }
+  let ordered: OrderedPolicy | undefined;
+  if (routing.ordered !== undefined) {
+    const policy = specMap("routing.ordered", routing.ordered, ["accounts", "local"]);
+    if (!isRecord(policy.accounts) || !models.length || spec.agents || spec.roles || routing.session_pinning) {
+      throw new Error("Ordered routing requires models and accounts without overrides or pins.");
+    }
+    ordered = { accounts: {} };
+    for (const model of models) {
+      const ids = policy.accounts[model.id];
+      if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== "string" || !id) || new Set(ids).size !== ids.length || !CANONICAL_MODELS.some(({ id }) => id === model.id) || model.provider) {
+        throw new Error(`Expected distinct subscription IDs for ${model.id}.`);
+      }
+      ordered.accounts[model.id] = ids;
+      model.sources = ["plan"];
+    }
+    if (policy.local !== undefined) {
+      const { model, window, image } = specMap("ordered.local", policy.local, ["model", "window", "image"]);
+      if (typeof model !== "string" || !/^[a-zA-Z0-9][\w.-]*$/.test(model) || typeof window !== "number" || !Number.isSafeInteger(window) || window < 1 || typeof image !== "boolean") throw new Error("Invalid ordered local model.");
+      ordered.local = { model, window, image };
+    }
   }
   const payment = specMap("payment", spec.payment, ["allow"]);
   const allow = payment.allow ?? PAYMENT_KINDS;
@@ -473,7 +500,8 @@ export function parseRouterSpec(id: string, raw: unknown): RouterSpec {
       roleModels: parseRoleMap("roles", roleValues("model"), (field, model) =>
         roleModel(`${field}.model`, model, [models, ...Object.values(agentModels)].flat())),
       rolePrompts: parseRoleMap("roles", roleValues("prompt"), (field, prompt) => rolePrompt(`${field}.prompt`, prompt)),
-      retries: optionalRetries(routing.retries ?? undefined, "routing.retries") ?? 1,
+      ...(ordered ? { ordered } : {}),
+      retries: ordered ? 0 : optionalRetries(routing.retries ?? undefined, "routing.retries") ?? 1,
       resetMinHours: optionalResetMinHours(spec.reset_min_hours ?? undefined, "reset_min_hours"),
       sessionPinning: optionalBoolean(routing.session_pinning ?? undefined, "routing.session_pinning") ?? false,
       nativeCompaction: optionalBoolean(spec.native_compaction ?? undefined, "native_compaction") ?? false,
@@ -496,7 +524,7 @@ export function routerSpecFor(name: string, router: RouterConfig): Record<string
     reset_min_hours: router.resetMinHours,
     models: router.models.map(specModel),
     ...(Object.keys(roles).length > 0 ? { roles } : {}),
-    routing: { session_pinning: router.sessionPinning, retries: router.retries },
+    routing: { session_pinning: router.sessionPinning, retries: router.retries, ...(router.ordered ? { ordered: router.ordered } : {}) },
     // The gateway pays with plans and API keys; it has no credits.
     payment: { allow: ["subscription", "key"] },
     native_compaction: router.nativeCompaction,

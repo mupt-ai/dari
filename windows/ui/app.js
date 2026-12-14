@@ -245,6 +245,14 @@ const alertBox = () => {
     h("button", { class: "close", type: "button", "aria-label": "Dismiss", on: { click: close } }, "×"))];
 };
 
+let agentNames = [];
+let setupAgent = "";
+call("/api/agents").then((agents) => {
+  agentNames = agents;
+  setupAgent = agents[0];
+  if (status && !connect && !dialog) render();
+}).catch((failure) => { error = failure.message; });
+
 function listPane() {
   if (!status) return [...alertBox(), error ? null : h("p", { class: "note" }, "Starting…")].filter(Boolean);
   const plans = status.plans ?? [];
@@ -254,6 +262,10 @@ function listPane() {
     h("h1", {}, "Your Plans"),
     plans.length ? h("div", { class: "list" }, plans.map(planRow)) : null,
     h("button", { class: "quiet", type: "button", on: { click: () => { picking = true; render(); } } }, ...svg(PLUS), "Add A Plan"),
+    agentNames.length ? h("div", { class: "row" },
+      h("select", { "aria-label": "Coding Agent", on: { change: (event) => { setupAgent = event.target.value; } } },
+        agentNames.map((agent) => h("option", { value: agent, selected: agent === setupAgent }, agent))),
+      h("button", { class: "quiet", type: "button", on: { click: () => act(() => call("/api/setup", { agent: setupAgent })) } }, "Set Up Routing…")) : null,
     h("p", { class: "label" }, "This Computer"),
     h("div", { class: "list" }, computerRow(status), status.update ? updateRow(status.update) : null),
     status.sign_in === "waiting" && !signedIn ? waitingHelp() : null,

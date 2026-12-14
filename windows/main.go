@@ -46,6 +46,7 @@ func main() {
 		fail(err)
 	}
 	srv := newServer(execRunner(cli), openBrowser)
+	srv.setup = func(agent string) error { return openSetup(cli, agent) }
 	if err := srv.listen(); err != nil {
 		fail(err)
 	}

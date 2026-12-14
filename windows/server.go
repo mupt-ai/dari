@@ -17,11 +17,14 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/mupt-ai/dari/internal/selfupdate"
+
+	"github.com/mupt-ai/dari/internal/cli"
 )
 
 //go:embed ui
@@ -80,6 +83,7 @@ func friendly(stderr string, fallback error) string {
 // can use it: each request carries the token this run made up, from a Host
 // that is the server's own.
 type server struct {
+	setup    func(string) error
 	run      runner
 	open     func(url string) error                              // opens a page in the user's browser
 	account  func(ctx context.Context, base, code string) string // whose account a pairing code is
@@ -179,6 +183,19 @@ func (s *server) handler() http.Handler {
 		})
 	}
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) { reply(w, r, s.status) })
+	mux.HandleFunc("GET /api/agents", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, r, func(*http.Request) (any, error) { return cli.AgentNames(), nil })
+	})
+	post("/api/setup", func(r *http.Request) (any, error) {
+		var body struct{ Agent string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			return nil, err
+		}
+		if !slices.Contains(cli.AgentNames(), body.Agent) || s.setup == nil {
+			return nil, errors.New("Unknown coding agent")
+		}
+		return struct{}{}, s.setup(body.Agent)
+	})
 	post("/api/plans/connect", s.connect)
 	post("/api/plans/finish", s.finish)
 	post("/api/plans/open", s.openPlanPage)

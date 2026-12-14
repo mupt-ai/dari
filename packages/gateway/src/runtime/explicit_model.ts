@@ -49,7 +49,7 @@ export function explicitModelDecision(
   return { decision };
 }
 
-function pickCandidate(
+export function pickCandidate(
   prepared: PreparedRoutedCompletion,
   modelId: string,
   candidates: RoutingCandidate[],

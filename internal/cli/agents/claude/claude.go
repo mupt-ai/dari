@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -179,7 +178,7 @@ func SignedInToClaudeAI(executable string) bool {
 		defer os.Remove(path)
 		cleared = path
 	}
-	output, err := exec.CommandContext(ctx, executable, "--settings", cleared, "auth", "status", "--json").Output()
+	output, err := agents.AgentCommand(ctx, executable, "--settings", cleared, "auth", "status", "--json").Output()
 	if err != nil {
 		return false
 	}

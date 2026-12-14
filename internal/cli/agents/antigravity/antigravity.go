@@ -7,10 +7,11 @@
 package antigravity
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
+
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -171,7 +172,7 @@ func SavedModel(home string) string {
 // own tool permission prompt asks instead.
 func LeavePrivate(command *agents.Command, tool agents.PrivateTool) error {
 	server := agents.PrivateTool{Executable: tool.Executable}
-	add := exec.Command(command.Path, append([]string{"mcp", "add", agents.PrivateToolServer, "--", tool.Executable}, server.MCPArgs(true)...)...)
+	add := agents.AgentCommand(context.Background(), command.Path, append([]string{"mcp", "add", agents.PrivateToolServer, "--", tool.Executable}, server.MCPArgs(true)...)...)
 	add.Env = command.Env
 	if output, err := add.CombinedOutput(); err != nil {
 		return fmt.Errorf("add Dari's leave_private_mode tool to Antigravity CLI: %v: %s", err, strings.TrimSpace(string(output)))

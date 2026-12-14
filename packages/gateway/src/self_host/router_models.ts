@@ -50,6 +50,9 @@ export async function handleRouterModelsRequest(
     }
     let router = spec.router;
     if (request.method === "PUT" || (request.method === "DELETE" && agent !== undefined)) {
+      if (router.ordered) {
+        throw new HttpError(400, "Change ordered models and account rankings together in the router spec.", "invalid_router_spec");
+      }
       const models = request.method === "PUT" ? await requestedModels(request, routerId) : undefined;
       router = withModels(router, agent, models);
       deps.routerSpecs.saveRouter(routerId, spec.name, router);

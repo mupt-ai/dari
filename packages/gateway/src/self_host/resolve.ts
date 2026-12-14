@@ -57,6 +57,7 @@ import type { LinkAppCredential, SqliteLinkStore } from "../link/sqlite_store.js
 import { linkPlanCredentials, linkPlansWithIds } from "../link/self_hosted.js";
 import { linkTokenGrant } from "../link/service.js";
 import { deviceGrant } from "./device_plan.js";
+import { ORDERED_PREFIX, availablePlan, localEndpoint } from "./ordered.js";
 import { readLocalModels } from "./local_models.js";
 import type { LinkCredentialVault } from "./credential_store.js";
 import { refreshedAccessToken } from "./subscriptions/access.js";
@@ -159,10 +160,14 @@ export async function resolveSelfHostedRouter(
     throw new HttpError(404, `Router ${request.routerId} is not configured on this gateway.`, "router_not_found");
   }
 
+  const ordered = router?.ordered;
+  if (request.routerId.startsWith(ORDERED_PREFIX) && !ordered) {
+    throw new HttpError(404, "Ordered policy not configured.", "router_not_found");
+  }
   // Only a signed device attempt for this exact shared model may reach its engine.
   const attempt = deps.devicePlan;
   const shared = attempt !== undefined && attempt.plan.startsWith("local/");
-  const local = grant === null || shared ? readLocalModels(deps.localModels, shared) : null;
+  const local = !ordered && (grant === null || shared) ? readLocalModels(deps.localModels, shared) : null;
   if (shared && (attempt.plan !== attempt.model || !local?.models.some(({ id }) => id === attempt.plan))) {
     throw new HttpError(404, "That model is not shared on this Mac.", "link_device_plan_missing");
   }
@@ -287,7 +292,7 @@ export async function resolveSelfHostedRouter(
     // the plan used nor refreshes its token.
     if (request.provisional === true) return Promise.resolve(plan.accessToken);
     if (!tokens.has(plan.id)) {
-      tokens.set(plan.id, conversationPlans.get(plan.provider)?.id === plan.id
+      tokens.set(plan.id, ordered || conversationPlans.get(plan.provider)?.id === plan.id
         ? freshAccessToken(deps.subscriptions, plan, { fetch: deps.fetch })
         // A model-only failover must not move the provider-wide rotation anchor.
         : refreshedAccessToken(deps.subscriptions, plan, { fetch: deps.fetch }));
@@ -309,7 +314,8 @@ export async function resolveSelfHostedRouter(
     api_key_id: grant === null ? `gateway_key_${keyIndex! + 1}` : grant.id,
     attributed_user_id: SELF_HOSTED_USER_ID,
     enabled_models: [],
-    routing_listed: deps.autoRouting,
+    routing_listed: ordered ? true : deps.autoRouting,
+    ...(ordered ? { ordered: {} } : {}),
     provider_keys: {},
     provider_key_sources: {},
     provider_credentials: {},
@@ -350,6 +356,35 @@ export async function resolveSelfHostedRouter(
   };
   const models: RouterModelConfig[] = [];
   for (const model of listed) {
+    if (ordered) {
+      const attempts = ordered.accounts[model.id]!.flatMap(id => {
+        const plan = availablePlan(deps.subscriptions, id, model.id, request.clientHarness);
+        if (!plan) return [];
+        const provider = subscriptionModelProvider(plan.provider);
+        const config = candidateConfig(deps, model.id, { provider, plan }) ?? registryConfig(model.id, provider);
+        if (!config) return [];
+        const catalog = CANONICAL_MODELS.find(({ id }) => id === model.id);
+        config.context_window ??= catalog?.context_window ?? undefined;
+        config.standard_context_limit ??= catalog?.standard_context_limit ?? undefined;
+        return [{ plan, config }];
+      });
+      const first = attempts[0];
+      if (!first) continue;
+      models.push(model);
+      resolved.model_configs![model.id] = first.config;
+      resolved.model_sources![model.id] = ["plan"];
+      resolved.provider_credentials![model.id] = { apiKey: first.plan.accessToken, subscription: first.plan.provider, credentialId: first.plan.id };
+      resolved.ordered![model.id] = attempts.map(({ plan, config }) => async () => {
+        // A previous model may just have exhausted this account.
+        const current = availablePlan(deps.subscriptions, plan.id, model.id, request.clientHarness);
+        if (!current) return null;
+        return { config, credential: {
+          apiKey: await planToken(current), subscription: current.provider, credentialId: current.id,
+          ...planAccount(current), ...(current.accountId === null ? {} : { accountId: current.accountId }),
+        } };
+      });
+      continue;
+    }
     const base = modelProvider(model);
     const heldKinds: SubscriptionProvider[] = [];
     const modelHolds: Date[] = [];
@@ -505,6 +540,23 @@ export async function resolveSelfHostedRouter(
       return [{ config }];
     });
     if (fallbacks.length > 0) resolved.model_fallbacks![model.id] = fallbacks;
+  }
+
+  if (ordered?.local) {
+    const { model, window, image } = ordered.local;
+    const id = `local/${model}`;
+    models.push({ id });
+    resolved.provider_keys.local = "no-key";
+    resolved.provider_key_sources!.local = "user";
+    resolved.model_sources![id] = ["key"];
+    const config: ResolvedRouterModelConfig = {
+      provider: "local", native_model_id: model, api: "openai-completions", base_url: "http://127.0.0.1:0/v1",
+      cost: { input: 0, output: 0 }, context_window: window, max_output_tokens: Math.max(1, Math.min(8192, Math.floor(window / 4))),
+      input: image ? ["text", "image"] : ["text"],
+    };
+    resolved.model_configs![id] = config;
+    resolved.model_thinking_levels![id] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+    resolved.ordered![id] = [async () => ({ config: { ...config, base_url: await localEndpoint(deps.env.DARI_LOCAL_CLI, model, window) } })];
   }
 
   // A grant's keys are all the user's: a gateway key serves any model of its

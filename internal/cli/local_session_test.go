@@ -19,7 +19,7 @@ import (
 )
 
 func TestLocalHarnessLaunchSyntax(t *testing.T) {
-	for _, name := range agentNames() {
+	for _, name := range AgentNames() {
 		for _, tc := range []struct {
 			args   []string
 			model  string

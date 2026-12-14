@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { DONE, LOCAL_MODEL } from "../lib/model.ts";
-import { launch, ON_PLAN_GPT } from "../lib/stack.ts";
+import { CHATGPT_PLAN_TOKEN, launch, ON_PLAN_GPT } from "../lib/stack.ts";
 import { expectAnswer, expectUnpaid, PICKED_EFFORT } from "../lib/suite.ts";
 
 test.concurrent("openclaw setup routes a native session into Activity", async () => {
@@ -49,4 +49,11 @@ test.concurrent("openclaw --local runs on the local model through this computer'
 
 test.concurrent("openclaw setup stops when nothing can pay for its router's models", async () => {
   expectUnpaid(await launch("openclaw", ["agent", "--local", "--agent", "main", "--message", "hello"], { model: ON_PLAN_GPT, unpaid: true }));
+}, 180_000);
+
+test("openclaw uses an Ordered policy", async () => {
+  const result = await launch("openclaw", ["agent", "--local", "--agent", "main", "--message", "hello"], { model: ON_PLAN_GPT, ordered: true });
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(result.calls.length).toBeGreaterThan(0);
+  for (const call of result.calls) expect(call.token).toBe(CHATGPT_PLAN_TOKEN);
 }, 180_000);

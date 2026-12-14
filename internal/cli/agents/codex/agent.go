@@ -3,7 +3,6 @@ package codex
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -104,7 +103,7 @@ var Version = func(ctx context.Context) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, executable, "--version").Output()
+	out, err := agents.AgentCommand(ctx, executable, "--version").Output()
 	if err != nil {
 		return "", fmt.Errorf("run %s --version: %w", executable, err)
 	}

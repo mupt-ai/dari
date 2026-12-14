@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -54,7 +53,7 @@ func (b *codexStatusBridge) connectBackend() (*websocket.Conn, error) {
 		}
 		args := append([]string{}, b.serverArgs...)
 		args = append(args, "--listen", address, "--ws-auth", "capability-token", "--ws-token-file", path)
-		command := exec.CommandContext(b.ctx, b.command.Path, args...)
+		command := agents.AgentCommand(b.ctx, b.command.Path, args...)
 		command.Env = b.command.Env
 		command.Dir = b.directory
 		command.Stderr = io.Discard

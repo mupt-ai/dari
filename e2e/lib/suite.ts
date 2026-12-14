@@ -73,6 +73,13 @@ export const PICKED_EFFORT = "high";
 const TIMEOUT_MS = 180_000;
 
 export function agentSuite(spec: AgentSpec): void {
+  test.concurrent(`${spec.agent} uses an Ordered policy for a tool turn`, async () => {
+    const session = await launch(spec.agent, spec.args("e2e:tool", "computer"), { model: spec.onPlan.model, ordered: true });
+    expectAnswer(session, `${DONE} ${TOOL_OUTPUT}`);
+    expect(session.calls.length).toBeGreaterThan(0);
+    for (const call of session.calls) expect(call.token).toBe(spec.onPlan.token);
+  }, TIMEOUT_MS);
+
   // A router nothing can pay for stops the launch, saying what would pay,
   // before the agent starts and fails every request.
   test.concurrent(`${spec.agent} stops before it starts when nothing can pay for its router's models`, async () => {

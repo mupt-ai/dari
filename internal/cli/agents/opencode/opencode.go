@@ -4,11 +4,11 @@
 package opencode
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -267,7 +267,7 @@ func LeavePrivate(command *agents.Command, tool agents.PrivateTool) error {
 		return nil
 	}
 	server := agents.PrivateTool{Executable: tool.Executable}
-	add := exec.Command(command.Path, append([]string{"mcp", "add", "--global", agents.PrivateToolServer, "--", tool.Executable}, server.MCPArgs(true)...)...)
+	add := agents.AgentCommand(context.Background(), command.Path, append([]string{"mcp", "add", "--global", agents.PrivateToolServer, "--", tool.Executable}, server.MCPArgs(true)...)...)
 	add.Env = command.Env
 	if output, err := add.CombinedOutput(); err != nil {
 		return fmt.Errorf("add Dari's leave_private_mode tool to OpenCode: %v: %s", err, strings.TrimSpace(string(output)))

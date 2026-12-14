@@ -6,7 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
+
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,9 +18,7 @@ import (
 	"testing"
 )
 
-// releaseServer serves one GitHub-style release at version, with the
-// gateway's archive and the dari CLI's, counting the gateway archive
-// downloads; fail makes both archives unavailable.
+// releaseServer counts gateway downloads and optionally fails them.
 func releaseServer(t *testing.T, version string, fail bool) (*int, func()) {
 	t.Helper()
 	osName := map[string]string{"darwin": "macOS", "linux": "linux", "windows": "windows"}[runtime.GOOS]
@@ -29,11 +27,8 @@ func releaseServer(t *testing.T, version string, fail bool) (*int, func()) {
 		t.Skip("no gateway release for this platform")
 	}
 	archiveName := fmt.Sprintf("dari-gateway_%s_%s_%s.tar.gz", version, osName, arch)
-	cliArchiveName := fmt.Sprintf("dari_%s_%s_%s.tar.gz", version, osName, arch)
 	archive := tarball(binaryName, "#!/bin/sh\necho gateway "+version+"\n")
-	cliArchive := tarball("dari", "#!/bin/sh\necho dari "+version+"\n")
 	sum := sha256.Sum256(archive)
-	cliSum := sha256.Sum256(cliArchive)
 	downloads := 0
 
 	mux := http.NewServeMux()
@@ -44,27 +39,20 @@ func releaseServer(t *testing.T, version string, fail bool) (*int, func()) {
 			"html_url": server.URL,
 			"assets": []map[string]string{
 				{"name": archiveName, "browser_download_url": server.URL + "/archive"},
-				{"name": cliArchiveName, "browser_download_url": server.URL + "/cli-archive"},
 				{"name": "dari_" + version + "_checksums.txt", "browser_download_url": server.URL + "/sums"},
 			},
 		})
 	})
-	serve := func(body []byte, counted bool) http.HandlerFunc {
-		return func(w http.ResponseWriter, _ *http.Request) {
-			if counted {
-				downloads++
-			}
-			if fail {
-				http.Error(w, "unavailable", http.StatusServiceUnavailable)
-				return
-			}
-			_, _ = w.Write(body)
+	mux.HandleFunc("/archive", func(w http.ResponseWriter, _ *http.Request) {
+		downloads++
+		if fail {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
 		}
-	}
-	mux.HandleFunc("/archive", serve(archive, true))
-	mux.HandleFunc("/cli-archive", serve(cliArchive, false))
+		_, _ = w.Write(archive)
+	})
 	mux.HandleFunc("/sums", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintf(w, "%s  %s\n%s  %s\n", hex.EncodeToString(sum[:]), archiveName, hex.EncodeToString(cliSum[:]), cliArchiveName)
+		fmt.Fprintf(w, "%x  %s\n", sum, archiveName)
 	})
 	previous := releasesURL
 	releasesURL = server.URL
@@ -86,29 +74,6 @@ func tarball(name, body string) []byte {
 	return archive.Bytes()
 }
 
-// runningCLI points the running dari at a file in a temporary directory
-// (inside a Dari.app when bundled), for the tests to see it replaced.
-func runningCLI(t *testing.T, bundled bool) string {
-	t.Helper()
-	dir := t.TempDir()
-	if bundled {
-		dir = filepath.Join(dir, "Dari.app", "Contents", "Resources")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	path := filepath.Join(dir, "dari")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\necho dari old\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	previous := cliPath
-	cliPath = func() (string, error) { return path, nil }
-	t.Cleanup(func() { cliPath = previous })
-	return path
-}
-
-// installedGateway puts a gateway binary in place, recording version when it
-// is not empty, as an install before version recording would leave none.
 func installedGateway(t *testing.T, version string) localPaths {
 	t.Helper()
 	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
@@ -171,62 +136,17 @@ func TestEnsureInstalledKeepsAMatchingGateway(t *testing.T) {
 	}
 }
 
-// A gateway newer than the CLI, as Dari.app installs, is never put back to
-// the CLI's version: the CLI updates itself to the gateway's instead.
-func TestEnsureInstalledKeepsANewerGatewayAndCatchesTheCLIUp(t *testing.T) {
-	p := installedGateway(t, "1.0.292")
-	cli := runningCLI(t, false)
+// An older CLI must not undo a newer gateway or bypass the signed updater.
+func TestEnsureInstalledKeepsANewerGateway(t *testing.T) {
+	installedGateway(t, "1.0.292")
 	downloads, stop := releaseServer(t, "1.0.292", false)
 	defer stop()
-
-	var progress []string
-	updated, err := ensureInstalled(context.Background(), "1.0.291", func(line string) { progress = append(progress, line) })
-	if err != nil || updated || *downloads != 0 {
+	updated, err := ensureInstalled(context.Background(), "1.0.291", func(line string) { t.Errorf("unexpected update: %s", line) })
+	if err != nil || updated || *downloads != 0 || InstalledVersion() != "1.0.292" {
 		t.Fatalf("updated=%v err=%v downloads=%d", updated, err, *downloads)
 	}
-	if InstalledVersion() != "1.0.292" {
-		t.Errorf("recorded version = %q", InstalledVersion())
-	}
-	if binary, _ := os.ReadFile(p.binary); !strings.Contains(string(binary), "echo old") {
-		t.Errorf("gateway replaced: %q", binary)
-	}
-	if binary, _ := os.ReadFile(cli); !strings.Contains(string(binary), "dari 1.0.292") {
-		t.Errorf("CLI not updated: %q", binary)
-	}
-	if !strings.Contains(strings.Join(progress, "\n"), "Updating dari to v1.0.292 to match Dari Gateway") {
-		t.Errorf("progress = %q", progress)
-	}
 }
 
-// The dari inside Dari.app updates only with the app, and a CLI that cannot
-// reach the release goes on as it is; neither puts back an older gateway.
-func TestEnsureInstalledLeavesTheCLIWhenItCannotCatchUp(t *testing.T) {
-	for _, tc := range []struct {
-		name          string
-		bundled, fail bool
-	}{{"bundled", true, false}, {"offline", false, true}} {
-		t.Run(tc.name, func(t *testing.T) {
-			p := installedGateway(t, "1.0.292")
-			cli := runningCLI(t, tc.bundled)
-			downloads, stop := releaseServer(t, "1.0.292", tc.fail)
-			defer stop()
-
-			updated, err := ensureInstalled(context.Background(), "1.0.291", func(string) {})
-			if err != nil || updated || *downloads != 0 {
-				t.Fatalf("updated=%v err=%v downloads=%d", updated, err, *downloads)
-			}
-			if binary, _ := os.ReadFile(p.binary); !strings.Contains(string(binary), "echo old") {
-				t.Errorf("gateway replaced: %q", binary)
-			}
-			if binary, _ := os.ReadFile(cli); !strings.Contains(string(binary), "dari old") {
-				t.Errorf("CLI replaced: %q", binary)
-			}
-		})
-	}
-}
-
-// Offline, or with the release unavailable, the launch goes on with the
-// installed gateway.
 func TestEnsureInstalledKeepsTheGatewayWhenTheUpdateFails(t *testing.T) {
 	p := installedGateway(t, "1.0.290")
 	_, stop := releaseServer(t, "1.0.291", true)

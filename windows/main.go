@@ -23,7 +23,15 @@ func main() {
 	args := os.Args[1:]
 	// Opened again, or by a dari://pair link: the running copy takes it. Two
 	// launches at once cannot both start, the first to ask owns the tray.
-	if !firstInstance() {
+	if len(args) == 1 && args[0] == "--after-update" {
+		deadline := time.Now().Add(30 * time.Second)
+		for !firstInstance() {
+			if time.Now().After(deadline) {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	} else if !firstInstance() {
 		yieldForeground()
 		for range 10 {
 			if forward(args) {
@@ -199,7 +207,7 @@ func (s *server) tend(ctx context.Context) (linkStatus, error) {
 		s.stopped = ""
 		return status, nil
 	}
-	if s.quitting || s.starting || s.signIn == "working" || time.Since(s.started) < time.Minute {
+	if s.quitting || s.starting || s.updating || s.signIn == "working" || time.Since(s.started) < time.Minute {
 		return status, nil
 	}
 	s.starting = true

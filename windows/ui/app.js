@@ -174,7 +174,7 @@ const BADGES = {
   off: ["Offline", ""],
 };
 
-/** A newer Dari is out: this app does not update itself, so it says how. */
+/** A manual download is available when the automatic update did not run. */
 function updateRow(version) {
   return h("div", { class: "row" }, h("span", { class: "glyph" }, ...svg(DOWNLOAD)),
     h("span", { class: "text" },

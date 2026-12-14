@@ -137,6 +137,15 @@ fi
 mkdir -p "$install_dir"
 install -m 0755 "${tmpdir}/dari" "${install_dir}/dari"
 
+# Only a floating install belongs to the automatic updater. A pin replaces
+# any previous enrollment, including when reinstalling in the same folder.
+marker="${install_dir}/dari.auto-update"
+rm -f "$marker"
+if [[ -z "${DARI_CLI_VERSION:-}" && -z "${CI:-}" ]]; then
+  install -m 0644 /dev/null "$marker"
+  echo "Automatic updates enabled for this install unless disabled with dari update --disable-auto."
+fi
+
 echo "Dari CLI ${version} installed at ${install_dir}/dari"
 if [[ -n "${GITHUB_PATH:-}" ]]; then
   echo "$install_dir" >> "$GITHUB_PATH"

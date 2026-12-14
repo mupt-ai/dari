@@ -5,11 +5,15 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/mupt-ai/dari/internal/gateway"
 	"github.com/mupt-ai/dari/internal/selfupdate"
 )
 
 func maybePrintUpdateNotice(cmd *cobra.Command, version string) {
 	if shouldSkipUpdateNotice(cmd) {
+		return
+	}
+	if gateway.ScheduleUpdate(version) {
 		return
 	}
 	selfupdate.Notice(cmd.Context(), cmd.ErrOrStderr(), version)

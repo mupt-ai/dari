@@ -187,10 +187,13 @@ func TestStatusPassesPlansThroughWithSignInState(t *testing.T) {
 	}
 }
 
-// The app does not update itself: the status says when a newer Dari is out,
+// Without automatic updates the status says when a newer Dari is out,
 // asked of the CLI once in a while and not on every read, and Download opens
 // the page that has it.
 func TestStatusSaysWhenANewerDariIsOut(t *testing.T) {
+	for _, name := range []string{"CI", "DARI_CLI_VERSION", "DARI_DISABLE_UPDATE_CHECK", "DARI_NO_UPDATE_CHECK"} {
+		t.Setenv(name, "")
+	}
 	cli := &fakeCLI{out: map[string]string{
 		"link status":    `{"paired":true}`,
 		"update --check": `{"current_version":"1.0.410","latest_version":"v1.0.411","update_available":true}`,
@@ -660,5 +663,71 @@ func TestQuitStopsTendingTheGateway(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if cli.ran("gateway start") {
 		t.Fatalf("the gateway was started after Quit: %v", cli.calls)
+	}
+}
+
+func TestAutoUpdateExitsOnlyAfterHandoff(t *testing.T) {
+	for _, tc := range []struct {
+		name, output  string
+		busy, updated bool
+	}{
+		{"active sign-in", "", true, false},
+		{"still current", `{"updated":false}`, false, false},
+		{"invalid result", "", false, false},
+		{"relaunch", `{"updated":true}`, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cli := &fakeCLI{out: map[string]string{"update --auto": tc.output}}
+			s := newServer(cli.run, nil)
+			defer s.stopWork()
+			s.canUpdate = func() bool { return true }
+			called := false
+			s.onUpdated = func() bool { called = true; return true }
+			if tc.busy {
+				s.signIn = "waiting"
+			}
+			if s.updateIdle() != tc.updated || called != tc.updated || s.quitting != tc.updated || s.updating {
+				t.Fatal("incorrect handoff")
+			}
+			if cli.ran("update --auto") == tc.busy {
+				t.Fatal("incorrect update attempt")
+			}
+		})
+	}
+}
+
+func TestQuitDuringUpdateDoesNotReopenTray(t *testing.T) {
+	var s *server
+	s = newServer(func(context.Context, ...string) ([]byte, error) {
+		s.quit()
+		return []byte(`{"updated":true}`), nil
+	}, nil)
+	defer s.stopWork()
+	s.canUpdate = func() bool { return true }
+	s.onUpdated = func() bool { t.Fatal("reopened after Quit"); return false }
+	if s.updateIdle() || !s.quitting || s.updating {
+		t.Fatal("expected the tray to stay closed")
+	}
+}
+
+func TestTrayDefersRelaunchWhileWindowIsOpen(t *testing.T) {
+	t.Setenv("CI", "")
+	idle := true
+	s := newServer(func(context.Context, ...string) ([]byte, error) {
+		idle = false
+		return []byte(`{"updated":true}`), nil
+	}, nil)
+	defer s.stopWork()
+	s.canUpdate = func() bool { return idle }
+	s.onUpdated = func() bool { return true }
+	if !s.updateIdle() || s.quitting || !s.pendingRelaunch {
+		t.Fatal("interrupted active window")
+	}
+	idle = true
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.relaunchWhenIdle()
+	if !s.quitting || s.pendingRelaunch {
+		t.Fatal("tray did not relaunch when idle")
 	}
 }

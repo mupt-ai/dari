@@ -27,7 +27,7 @@ func EnsureRoutingKey(scope string, issue func() (string, error)) (string, bool,
 		return "", false, fmt.Errorf("create state dir: %w", err)
 	}
 
-	unlock, err := lock(path + ".lock")
+	unlock, err := LockFile(path + ".lock")
 	if err != nil {
 		return "", false, fmt.Errorf("lock agent keys: %w", err)
 	}

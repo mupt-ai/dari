@@ -8,12 +8,14 @@ import { builtinModels } from "@mupt-ai/pi-ai/providers/all";
 import { bearerToken } from "../http/auth.js";
 import { errorResponse, HttpError } from "../http/errors.js";
 import { createGateway } from "../gateway.js";
-import { installShutdownHandlers, startServer } from "../http/serve.js";
+import { installShutdownHandlers, startServer, stopServerForShutdown } from "../http/serve.js";
 import { createAutoRoutingSelectorBackend } from "../strategies/auto_routing_selector.js";
 import { createPrioritySelectorBackend } from "../strategies/priority_selector.js";
 import type { SelectorBackend } from "../strategies/routing.js";
 import { ActivityStore } from "./activity_store.js";
 import { LinkCredentialVault, type CredentialStore } from "./credential_store.js";
+import { checkForUpdate, claimUpdate } from "./updates.js";
+import { drainBackgroundTelemetryFor } from "../telemetry/background.js";
 import { DeviceRelay } from "./device_relay.js";
 import { devicePlatform } from "./device_plan.js";
 import { connectedHandler, createConnectedPlatform, hostedConnectionFromEnv, hostedRouters, type HostedConnection } from "./connected.js";
@@ -338,12 +340,40 @@ export async function startSelfHostedGateway(
     void refreshStaleUsage(subscriptions, { fetch, baseUrls });
   }, IDLE_USAGE_INTERVAL_MS);
   idleUsage?.unref?.();
-  const close = () => {
+  const request = env.DARI_GATEWAY_UPDATE_REQUEST;
+  const cli = env.DARI_UPDATE_CLI;
+  const checks = request && cli ? setInterval(() => checkForUpdate(cli, env), 60 * 60_000) : null;
+  checks?.unref?.();
+  async function yieldToUpdater() {
+    // No requests remain, but idle keep-alive sockets can live indefinitely.
+    // Bound both stops and the drain well inside the CLI's 20 second wait.
+    try {
+      stopBackgroundWork();
+      await stopServerForShutdown(server, 2_000, 1_000, platform);
+      await drainBackgroundTelemetryFor(5_000);
+      db.close();
+    } finally {
+      process.exit(0);
+    }
+  }
+  // pendingRequests includes streaming HTTP responses. Link requests arrive
+  // on a separate socket. Stop both listeners in this same event-loop turn.
+  const handoff = request ? setInterval(() => {
+    if (!("pendingRequests" in server) || !claimUpdate(request, server.pendingRequests, () => deviceRelay.activeRequests())) return;
+    void yieldToUpdater();
+  }, 1_000) : null;
+  handoff?.unref?.();
+  function stopBackgroundWork() {
     closed = true;
     clearInterval(pruning);
+    if (handoff) clearInterval(handoff);
+    if (checks) clearInterval(checks);
     if (idleUsage !== null) clearInterval(idleUsage);
     sync?.stop();
     deviceRelay.stop();
+  }
+  const close = () => {
+    stopBackgroundWork();
     db.close();
   };
   return {

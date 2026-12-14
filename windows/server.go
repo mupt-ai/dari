@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mupt-ai/dari/internal/selfupdate"
 )
 
 //go:embed ui
@@ -106,8 +108,13 @@ type server struct {
 	checked  bool   // a try has worked since the app opened
 	atLogin  bool   // this computer is set to open at login
 
-	newer     string    // a release newer than this app, such as "1.0.412"; "" when there is none
-	newerRead time.Time // when it was last looked up
+	canUpdate       func() bool
+	onUpdated       func() bool
+	updating        bool
+	pendingUpdate   bool      // The window or first start was busy when a release appeared.
+	pendingRelaunch bool      // The window opened while we were downloading.
+	newer           string    // a release newer than this app, such as "1.0.412"; "" when there is none
+	newerRead       time.Time // when it was last looked up
 }
 
 func newServer(run runner, open func(string) error) *server {
@@ -370,18 +377,27 @@ func webURL(page string) string {
 
 // MARK: A newer Dari
 
-// Dari for Windows does not update itself: the window says when a newer one
-// is out, and its Download fetches the zip.
-const (
-	downloadURL = "https://dari.dev/download/windows"
-	updateEvery = 6 * time.Hour
-)
+// A manual download stays available when automatic installation is off,
+// unavailable or couldn't finish.
+const downloadURL = "https://dari.dev/download/windows"
 
 // lookForNewer asks, once in a while, whether a newer Dari is out. The window
 // and the tray both ask, so the tray knows with the window closed. Call it
 // holding mu.
 func (s *server) lookForNewer() {
-	if time.Since(s.newerRead) > updateEvery {
+	if selfupdate.ChecksDisabled() || s.quitting {
+		return
+	}
+	if s.pendingRelaunch {
+		s.relaunchWhenIdle()
+		return
+	}
+	if s.pendingUpdate && s.idleForUpdate() {
+		s.pendingUpdate = false
+		go s.updateIdle()
+		return
+	}
+	if time.Since(s.newerRead) > selfupdate.CheckInterval {
 		s.newerRead = time.Now()
 		go s.readNewer()
 	}
@@ -405,10 +421,15 @@ func (s *server) readNewer() {
 		Available bool   `json:"update_available"`
 	}
 	if err != nil || json.Unmarshal(out, &check) != nil {
+		// The signed feed remains available when the releases API is rate limited.
+		s.updateIdle()
 		return
 	}
 	newer := ""
 	if check.Available {
+		if s.updateIdle() {
+			return
+		}
 		newer = strings.TrimPrefix(check.Latest, "v")
 	}
 	s.mu.Lock()
@@ -417,6 +438,50 @@ func (s *server) readNewer() {
 	s.mu.Unlock()
 	if changed {
 		s.onChange()
+	}
+}
+
+// Don't interrupt pairing, replacing the gateway on first start, or a
+// user working in the window. Check again after the download. An explicit
+// Quit during an update must never bring the tray back.
+func (s *server) idleForUpdate() bool {
+	return s.canUpdate != nil && !s.quitting && !s.starting && !s.updating &&
+		s.signIn != "working" && s.signIn != "waiting" && s.pair == nil && s.pairing == "" && s.canUpdate()
+}
+
+func (s *server) updateIdle() bool {
+	s.mu.Lock()
+	if !s.idleForUpdate() {
+		s.pendingUpdate = s.canUpdate != nil && !s.quitting && !s.updating
+		s.mu.Unlock()
+		return false
+	}
+	s.pendingUpdate = false
+	s.updating = true
+	s.mu.Unlock()
+	// Do not cancel a file swap if the window closes during the download.
+	out, err := s.run(context.Background(), "update", "--auto")
+	var result struct {
+		Updated bool `json:"updated"`
+	}
+	applied := err == nil && json.Unmarshal(out, &result) == nil && result.Updated
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.updating = false
+	if !applied || s.quitting {
+		return false
+	}
+	s.newer = ""
+	s.pendingRelaunch = true
+	s.relaunchWhenIdle()
+	return true
+}
+
+// Only the tray that requested the update can relaunch it. Call holding mu.
+func (s *server) relaunchWhenIdle() {
+	if s.idleForUpdate() {
+		s.pendingRelaunch = false
+		s.quitting = s.onUpdated()
 	}
 }
 

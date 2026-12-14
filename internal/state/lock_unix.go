@@ -8,7 +8,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func lock(path string) (func(), error) {
+// LockFile holds an exclusive cross-process lock until the returned function is called.
+func LockFile(path string) (func(), error) {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err

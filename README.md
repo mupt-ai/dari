@@ -25,6 +25,8 @@ Dari sits between your coding agent and the model providers. Start your agent wi
 curl -fsSL https://dari.dev/install.sh | bash
 ```
 
+The installer enables background updates to stable releases on macOS and Linux. Run `dari update --disable-auto` to turn them off or `dari update --enable-auto` to turn them back on. For a fixed version, set `DARI_CLI_VERSION` when running the installer.
+
 ## Get Started
 
 Install your preferred coding agent, then launch it through Dari:

@@ -12,6 +12,7 @@ import (
 	"unsafe"
 
 	"fyne.io/systray"
+	"github.com/mupt-ai/dari/internal/selfupdate"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -42,6 +43,20 @@ func platformMain(srv *server, args []string) {
 		fail(err)
 	}
 	srv.onShow = showWindow(srv)
+	// Only the packaged CLI and its own tray can be replaced as a pair.
+	if cli, err := dariPath(); err == nil && os.Getenv("DARI_CLI") == "" &&
+		strings.EqualFold(exe, selfupdate.TrayPath(cli)) && selfupdate.Managed(cli) {
+		srv.canUpdate = func() bool { return openWindow() == 0 && selfupdate.Automatic() }
+		srv.onUpdated = func() bool {
+			cmd := exec.Command(exe, "--after-update")
+			if err := cmd.Start(); err != nil {
+				return false // The running tray stays available until the next login.
+			}
+			_ = cmd.Process.Release()
+			systray.Quit()
+			return true
+		}
+	}
 	srv.onPaired = func() { _ = runAtLogin(exe) }
 	changed := make(chan struct{}, 1)
 	srv.onChange = func() {
@@ -78,6 +93,10 @@ func ready(srv *server, args []string, changed <-chan struct{}) {
 		plans[i].Hide()
 	}
 	manage := systray.AddMenuItem("Manage…", "")
+	automatic := systray.AddMenuItemCheckbox("Automatic Updates", "", selfupdate.Automatic())
+	if srv.canUpdate == nil {
+		automatic.Hide()
+	}
 	systray.AddSeparator()
 	quit := systray.AddMenuItem("Quit Dari", "")
 
@@ -153,6 +172,15 @@ func ready(srv *server, args []string, changed <-chan struct{}) {
 					show()
 				case <-manage.ClickedCh:
 					show()
+				case <-automatic.ClickedCh:
+					enable := !selfupdate.Automatic()
+					if err := selfupdate.SetAutomatic(enable); err != nil {
+						message("Dari", err.Error())
+					} else if enable {
+						automatic.Check()
+					} else {
+						automatic.Uncheck()
+					}
 				case <-update.ClickedCh:
 					_ = srv.open(downloadURL)
 				case <-quit.ClickedCh:

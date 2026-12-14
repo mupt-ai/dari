@@ -92,6 +92,7 @@ func keepComputerGatewayRunning(ctx context.Context, executable string, stderr i
 		if now, err := os.Stat(executable); err != nil || !os.SameFile(started, now) || !now.ModTime().Equal(started.ModTime()) {
 			return nil
 		}
+		gateway.ScheduleUpdate(cliVersion)
 		if err := startComputerGateway(ctx); err != nil {
 			fmt.Fprintln(stderr, err)
 		}

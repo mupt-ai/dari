@@ -21,7 +21,13 @@ under `dari/`. One tag releases everything at one version.
    - **image** pushes `ghcr.io/mupt-ai/dari-gateway:vX.Y.Z` and `:latest`.
    - **macos-app** and **windows-app** attach Dari for Mac
      (`Dari-macos.zip`) and Dari for Windows (`Dari-windows-<amd64|arm64>.zip`)
-     to the release.
+     to the release. On stable tags the Mac runner uses the existing Sparkle
+     key to sign the version and build-produced SHA-256 hashes of the CLI,
+     gateway and versioned Windows zips. It uploads `dari-update.txt` last
+     for those clients. Missing or invalid signatures prevent unattended
+     installation. Keep the verifier key in `internal/selfupdate/signed.go`
+     in sync with `macos/Info.plist`. This feed is independent of Windows
+     Authenticode signing.
 
 `scripts/set-version.ts` applies the tag's version to both packages at release
 time; the committed manifests stay at `0.0.0-dev` and depend on each other

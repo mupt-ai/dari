@@ -16,6 +16,7 @@ import (
 	"github.com/mupt-ai/dari/internal/api"
 	"github.com/mupt-ai/dari/internal/auth"
 	"github.com/mupt-ai/dari/internal/cli/agents"
+	"github.com/mupt-ai/dari/internal/gateway"
 	"github.com/mupt-ai/dari/internal/state"
 )
 
@@ -26,6 +27,7 @@ func Execute(version string) int {
 		cliVersion = version
 	}
 	if launch, ok := parseAgentLaunch(os.Args[1:]); ok {
+		gateway.ScheduleUpdate(version)
 		ctx := context.Background()
 		if launch.localModel != "" && !agents.OnlyRequestsInfo(launch.args) {
 			if err := prepareLocal(ctx, &launch, os.Stdin, os.Stderr); err != nil {

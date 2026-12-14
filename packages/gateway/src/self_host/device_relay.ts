@@ -158,6 +158,10 @@ export class DeviceRelay {
     }
   }
 
+  activeRequests(): number {
+    return [...this.connections].reduce((count, c) => count + c.active.size, 0);
+  }
+
   status(): DeviceStatus {
     const { id, name } = this.options.gateway;
     return {
@@ -166,7 +170,7 @@ export class DeviceRelay {
       device: { id, name },
       plans: this.plans(),
       serving: {
-        active: [...this.connections].reduce((count, c) => count + c.active.size, 0),
+        active: this.activeRequests(),
         ...(this.lastServedAt === null ? {} : { last_at: this.lastServedAt.toISOString() }),
       },
       apps: [],

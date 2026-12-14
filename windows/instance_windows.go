@@ -6,8 +6,15 @@ import "golang.org/x/sys/windows"
 // launches at the same moment cannot both have it; it ends with the process.
 func firstInstance() bool {
 	name, _ := windows.UTF16PtrFromString(`Local\DariTray`)
-	_, err := windows.CreateMutex(nil, false, name)
-	return err != windows.ERROR_ALREADY_EXISTS
+	handle, err := windows.CreateMutex(nil, false, name)
+	if err == windows.ERROR_ALREADY_EXISTS {
+		// A waiting replacement must not keep the old mutex alive itself.
+		if handle != 0 {
+			_ = windows.CloseHandle(handle)
+		}
+		return false
+	}
+	return err == nil
 }
 
 // yieldForeground lets the running copy bring the Dari window forward for

@@ -132,7 +132,7 @@ func lockState() (string, func(), error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", nil, fmt.Errorf("create state dir: %w", err)
 	}
-	unlock, err := lock(path + ".lock")
+	unlock, err := LockFile(path + ".lock")
 	if err != nil {
 		return "", nil, fmt.Errorf("lock state: %w", err)
 	}

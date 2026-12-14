@@ -137,13 +137,22 @@ func gatewayReleaseURL(cliVersion string) string {
 
 // EnsureInstalled installs the gateway when it is missing.
 func EnsureInstalled(ctx context.Context, cliVersion string, progress func(string)) error {
-	_, err := ensureInstalled(ctx, cliVersion, progress)
+	p, err := paths()
+	if err != nil {
+		return err
+	}
+	release, err := lifecycleLock(p)
+	if err != nil {
+		return err
+	}
+	defer release()
+	_, err = ensureInstalled(ctx, cliVersion, progress)
 	return err
 }
 
 // ensureInstalled installs the gateway when it is missing, and replaces it
 // when a released CLI finds it on an older version, so `dari update` updates
-// both. A newer gateway is never replaced: the CLI updates itself to it.
+// both. A newer gateway is never replaced. Only the signed updater manages the CLI.
 // It reports whether it replaced an installed gateway. A failed update keeps
 // the installed gateway rather than failing the launch.
 func ensureInstalled(ctx context.Context, cliVersion string, progress func(string)) (bool, error) {
@@ -166,10 +175,8 @@ func ensureInstalled(ctx context.Context, cliVersion string, progress func(strin
 	if !selfupdate.IsReleaseVersion(cliVersion) || installed == bareVersion(cliVersion) {
 		return false, nil
 	}
-	// Dari.app, or another dari, put a newer gateway here: it stays, and this
-	// CLI catches up to it, so the two never swap the gateway back and forth.
+	// A newer app may share this gateway with a pinned or managed CLI.
 	if selfupdate.IsReleaseVersion(installed) && selfupdate.IsNewerVersion(installed, cliVersion) {
-		catchUpToGateway(ctx, cliVersion, installed, progress)
 		return false, nil
 	}
 	progress("Updating Dari Gateway to v" + bareVersion(cliVersion))
@@ -184,32 +191,6 @@ func ensureInstalled(ctx context.Context, cliVersion string, progress func(strin
 	}
 	progress("Dari Gateway " + version + " installed")
 	return true, nil
-}
-
-// cliPath is the running dari's own file.
-var cliPath = func() (string, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(exe)
-}
-
-// catchUpToGateway updates this dari to the installed gateway's newer
-// version; this command goes on as it is, and the next one runs the update.
-// The copy inside Dari.app updates only with the app. A failed update leaves
-// both as they are.
-func catchUpToGateway(ctx context.Context, cliVersion, gatewayVersion string, progress func(string)) {
-	target, err := cliPath()
-	if err != nil || strings.Contains(target, ".app/Contents/") {
-		return
-	}
-	progress("Updating dari to v" + gatewayVersion + " to match Dari Gateway")
-	if _, err := selfupdate.Install(ctx, cliVersion, gatewayReleaseURL(gatewayVersion), "dari", target); err != nil {
-		progress("Could not update dari (" + err.Error() + "); run `dari update`")
-		return
-	}
-	progress("dari v" + gatewayVersion + " installed")
 }
 
 // HasDatabase reports whether this computer's gateway has stored anything,
@@ -261,6 +242,11 @@ func EnsureRunning(ctx context.Context, settings Settings, cliVersion string, pr
 	if err != nil {
 		return err
 	}
+	release, err := lifecycleLock(p)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := EnsureIdentity(&settings); err != nil {
 		return err
 	}
@@ -298,7 +284,7 @@ func EnsureRunning(ctx context.Context, settings Settings, cliVersion string, pr
 		if !runsOldBinary(installed, RunningVersion()) && runningFingerprint() == fingerprint(settings) {
 			return nil
 		}
-		stopped, err := Stop(ctx)
+		stopped, err := stop(ctx)
 		if err != nil {
 			return err
 		}
@@ -315,10 +301,14 @@ func EnsureRunning(ctx context.Context, settings Settings, cliVersion string, pr
 	} else if err := ctx.Err(); err != nil {
 		// Out of time mid-probe, nothing is known: none is stopped.
 		return err
-	} else if _, err := Stop(ctx); err != nil {
+	} else if _, err := stop(ctx); err != nil {
 		// One that never takes the port is replaced.
 		return err
 	}
+	return startAndWait(ctx, p, settings, progress)
+}
+
+func startAndWait(ctx context.Context, p localPaths, settings Settings, progress func(string)) error {
 	if err := Start(settings); err != nil {
 		return err
 	}
@@ -479,6 +469,14 @@ func command(settings Settings, out io.Writer) (*exec.Cmd, error) {
 				env["DARI_GATEWAY_NAME"] = ComputerName()
 			}
 		}
+	}
+	env["DARI_GATEWAY_UPDATE_REQUEST"] = p.pid + ".update"
+	// Linux has no login item running the CLI. Let the local gateway check
+	// periodically even if no one runs another terminal command.
+	if runtime.GOOS == "linux" && selfupdate.Managed(updaterPath) && !selfupdate.ChecksDisabled() {
+		env["DARI_UPDATE_CLI"] = updaterPath
+		env["DARI_CONFIG_DIR"] = filepath.Dir(filepath.Dir(p.db))
+		env["DARI_ROUTING_URL"] = os.Getenv("DARI_ROUTING_URL")
 	}
 	cmd := exec.Command(p.binary)
 	cmd.Env = []string{}
@@ -641,6 +639,19 @@ func runningVersionPath(p localPaths) string {
 // Stop stops a local gateway started in the background. It reports whether
 // one was running.
 func Stop(ctx context.Context) (bool, error) {
+	p, err := paths()
+	if err != nil {
+		return false, err
+	}
+	release, err := lifecycleLock(p)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	return stop(ctx)
+}
+
+func stop(ctx context.Context) (bool, error) {
 	p, err := paths()
 	if err != nil {
 		return false, err

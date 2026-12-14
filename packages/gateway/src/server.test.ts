@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { startServer } from "./server.js";
+import { startServer } from "@mupt-ai/dari-gateway/bun";
 
 test("a listener delegates requests to its own gateway and preserves the response", async () => {
   const listen = (id: string) => startServer({

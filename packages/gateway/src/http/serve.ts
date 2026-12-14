@@ -14,21 +14,26 @@ type StoppableServer = {
   stop(force?: boolean): Promise<void>;
 };
 
-export function startServer(
-  listenPort: number,
-  handler: Gateway["fetch"],
-  options: { http2?: boolean; hostname?: string } = {},
-) {
-  if (options.http2) {
-    return startHttp2Server(listenPort, handler, options.hostname);
+export type ServerOptions = {
+  gateway: Gateway;
+  port: number;
+  hostname?: string;
+  http2?: boolean;
+};
+
+/** Serve an existing gateway with Bun. Bind to loopback unless explicitly exposed. */
+export function startServer({ gateway, port, hostname = "127.0.0.1", http2 }: ServerOptions) {
+  const handler = (request: Request) => gateway.fetch(request);
+  if (http2) {
+    return startHttp2Server(port, handler, hostname);
   }
 
   // The selector runs before the first response byte, and routed models can
   // remain silent while reasoning. Disable Bun's default 10s idle timeout;
   // clients and infrastructure still bound total request lifetime.
   return Bun.serve({
-    port: listenPort,
-    hostname: options.hostname,
+    port,
+    hostname,
     fetch: handler,
     idleTimeout: 0,
   });

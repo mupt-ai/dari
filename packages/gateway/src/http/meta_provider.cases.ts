@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 
-import { createGateway, type RequestSummary } from "../index.js";
+import { createGateway } from "../index.js";
 import { createRequestHandler } from "./handler.js";
-import type { RequestRecord } from "../platform/platform.js";
+import type { RequestRecord, RequestSummary } from "../platform.js";
 import { createPrioritySelectorBackend } from "../strategies/priority_selector.js";
 import { testPlatform } from "../test_support/platform.js";
 import type { ResolvedRouter } from "../types.js";

@@ -5,7 +5,7 @@
  * From a Bun test:
  *
  * ```ts
- * import { startStubGateway } from "@mupt-ai/dari-gateway/self_host/stub_gateway";
+ * import { startStubGateway } from "@mupt-ai/dari-gateway/bun";
  * const gateway = await startStubGateway(); // one stand-in OpenAI API key
  * // Your app's Dari Link settings in the test: gateway.app.
  * // The user clicks Connect with Dari and approves:
@@ -775,7 +775,7 @@ export async function runStubGatewayProcess(): Promise<void> {
       ?? errorResponse(new HttpError(404, "Not found", "not_found"));
   };
   const port = Number(env.PORT ?? "8080");
-  const server = startServer(port, handler, { hostname: "127.0.0.1" });
+  const server = startServer({ port, gateway: { fetch: handler } });
   console.info("dari-gateway listening", JSON.stringify({ hostname: "127.0.0.1", port: server.port }));
   installShutdownHandlers(server, async () => db.close(), platform);
 }

@@ -302,7 +302,7 @@ export async function startSelfHostedGateway(
   const port = Number(env.PORT ?? "8080");
   // Loopback unless DARI_GATEWAY_HOST says otherwise (see the doc comment).
   const hostname = (env.DARI_GATEWAY_HOST ?? "").trim() || "127.0.0.1";
-  const server = startServer(port, handler, { hostname });
+  const server = startServer({ port, hostname, gateway: { fetch: handler } });
   console.info(
     "dari-gateway listening",
     JSON.stringify({

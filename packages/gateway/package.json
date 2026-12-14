@@ -30,10 +30,35 @@
       "types": "./dist/bun.d.ts",
       "default": "./dist/bun.js"
     },
-    "./*": {
-      "bun": "./src/*.ts",
-      "types": "./dist/*.d.ts",
-      "default": "./dist/*.js"
+    "./platform": {
+      "bun": "./src/platform.ts",
+      "types": "./dist/platform.d.ts",
+      "default": "./dist/platform.js"
+    },
+    "./platform/relay": {
+      "bun": "./src/platform/relay.ts",
+      "types": "./dist/platform/relay.d.ts",
+      "default": "./dist/platform/relay.js"
+    },
+    "./platform/provider": {
+      "bun": "./src/providers/pi.ts",
+      "types": "./dist/providers/pi.d.ts",
+      "default": "./dist/providers/pi.js"
+    },
+    "./link": {
+      "bun": "./src/link.ts",
+      "types": "./dist/link.d.ts",
+      "default": "./dist/link.js"
+    },
+    "./link/client": {
+      "bun": "./src/link/client.ts",
+      "types": "./dist/link/client.d.ts",
+      "default": "./dist/link/client.js"
+    },
+    "./keys": {
+      "bun": "./src/keys.ts",
+      "types": "./dist/keys.d.ts",
+      "default": "./dist/keys.js"
     }
   },
   "bin": {

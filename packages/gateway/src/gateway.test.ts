@@ -1,8 +1,6 @@
 import { expect, test } from "bun:test";
-import {
-  createGateway, createPrioritySelectorBackend, HttpError,
-  type StrictGatewayOptions,
-} from "./index.js";
+import { createGateway, HttpError, type StrictGatewayOptions } from "@mupt-ai/dari-gateway";
+import { createPrioritySelectorBackend } from "@mupt-ai/dari-gateway/platform";
 import { testPlatform } from "./test_support/platform.js";
 
 const headers = { authorization: "Bearer caller" };

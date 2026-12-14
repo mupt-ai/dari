@@ -1,5 +1,5 @@
 import { createGateway, HttpError } from "@mupt-ai/dari-gateway";
-import { startStubGateway } from "@mupt-ai/dari-gateway/self_host/stub_gateway";
+import { startStubGateway } from "@mupt-ai/dari-gateway/bun";
 import { reply } from "./reply";
 
 // Public demo identities, not authentication. Both teams use the same model

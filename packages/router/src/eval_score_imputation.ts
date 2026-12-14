@@ -40,6 +40,7 @@ const PREVIOUS_GENERATION: Readonly<Record<string, string>> = {
   "moonshotai/Kimi-K3.1-Pro": "moonshotai/Kimi-K3",
   "zai-org/GLM-5.4": "zai-org/GLM-5.3",
   "zai-org/GLM-5.3": "zai-org/GLM-5.2",
+  "deepseek-ai/DeepSeek-V4.1-Flash-1214": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
   "xai/grok-4.7": "xai/grok-4.6",
 };
 

@@ -633,10 +633,26 @@
     ]
   },
   {
+    "id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "name": "DeepSeek V4.1 Flash 1214",
+    "maker": "DeepSeek",
+    "deprecated": false,
+    "thinking_levels": [
+      "off",
+      "high",
+      "max"
+    ],
+    "context_window": 1048576,
+    "standard_context_limit": null,
+    "providers": [
+      "openrouter"
+    ]
+  },
+  {
     "id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
     "name": "DeepSeek V4.1 Flash 1017",
     "maker": "DeepSeek",
-    "deprecated": false,
+    "deprecated": true,
     "thinking_levels": [
       "off",
       "high",

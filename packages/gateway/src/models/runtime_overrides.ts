@@ -132,6 +132,11 @@ const MODEL_COMPAT_OVERRIDES: Record<string, Record<string, unknown>> = {
     supportsReasoningEffort: true,
     requiresReasoningContentOnAssistantMessages: true,
   },
+  "deepseek-ai/DeepSeek-V4.1-Flash-1214": {
+    thinkingFormat: "deepseek",
+    supportsReasoningEffort: true,
+    requiresReasoningContentOnAssistantMessages: true,
+  },
 };
 
 // Serving-provider specific compat that replaces the model-level override
@@ -186,6 +191,7 @@ const MODEL_INPUT_OVERRIDES: Record<string, string[]> = {
   "openai/gpt-6-astra": ["text", "image"],
   "moonshotai/Kimi-K3": ["text", "image"],
   "deepseek-ai/DeepSeek-V4.1-Flash-1017": ["text", "image"],
+  "deepseek-ai/DeepSeek-V4.1-Flash-1214": ["text", "image"],
   "zai-org/GLM-5.4": ["text", "image"],
   "zai-org/GLM-5.3-Flash": ["text", "image"],
   // Grok 4.6 and 4.7 are registered for xAI's Responses API only; Foundry
@@ -201,6 +207,7 @@ const MODEL_OFF_WIRE_NONE: ReadonlySet<string> = new Set([
   "fireworks/deepseek-ai/DeepSeek-V4-Flash",
   "deepseek-ai/DeepSeek-V4-Flash-0731",
   "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+  "deepseek-ai/DeepSeek-V4.1-Flash-1214",
 ]);
 
 // Wire values a provider's API accepts for thinking levels the Pi registry

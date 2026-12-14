@@ -2,15 +2,17 @@ import { expect, test } from "bun:test";
 
 import { inputModalitiesOverride, offRequiresWireNone, runtimeCompat } from "./runtime_overrides.js";
 
-test("DeepSeek V4.1 Flash 1017 preserves image input and DeepSeek reasoning compat", () => {
-  expect(inputModalitiesOverride("deepseek-ai/DeepSeek-V4.1-Flash-1017")).toEqual([
-    "text",
-    "image",
-  ]);
-  expect(offRequiresWireNone("deepseek-ai/DeepSeek-V4.1-Flash-1017")).toBe(true);
-  expect(runtimeCompat("openrouter", undefined, "deepseek-ai/DeepSeek-V4.1-Flash-1017")).toMatchObject({
-    thinkingFormat: "openrouter",
-  });
+test("DeepSeek V4.1 Flash 1017 and 1214 preserve image input and DeepSeek reasoning compat", () => {
+  for (const modelId of [
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+  ]) {
+    expect(inputModalitiesOverride(modelId)).toEqual(["text", "image"]);
+    expect(offRequiresWireNone(modelId)).toBe(true);
+    expect(runtimeCompat("openrouter", undefined, modelId)).toMatchObject({
+      thinkingFormat: "openrouter",
+    });
+  }
 });
 
 test("gateways drop a model's native reasoning compat but keep its model traits", () => {

@@ -76,6 +76,11 @@ func runAgentSetup(ctx context.Context, launch agentLaunch, stdin io.Reader, std
 		syncLoginItem(ctx, stderr)
 		return nil
 	}
+	if launch.setupCLI {
+		if err := ensureSetupAgent(ctx, stdin, stderr, launch.name); err != nil {
+			return err
+		}
+	}
 	key, baseURL, models, err := resolveAgentRouting(ctx, &launch, stdin, stderr)
 	if err != nil {
 		return err

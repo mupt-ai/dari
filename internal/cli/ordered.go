@@ -274,6 +274,11 @@ func (o orderedFlags) setup(cmd *cobra.Command, l agentLaunch) error {
 	} else if external {
 		return errors.New("Ordered setup needs this computer's gateway; unset DARI_GATEWAY_URL")
 	}
+	if !o.options && (!l.setupDesktop || l.setupCLI) {
+		if err := ensureSetupAgent(ctx, in, out, l.name); err != nil {
+			return err
+		}
+	}
 	gw, err := computerGateway(ctx, in, out)
 	if err != nil {
 		return err

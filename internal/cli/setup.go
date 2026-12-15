@@ -40,6 +40,7 @@ func newSetupCmd() *cobra.Command {
 		Short: "Choose an agent's router, models, and payment; --cli and --desktop set up the agent run directly",
 		Long: "Choose the router a coding agent uses, its models, and how each is paid for, hosted or on a\n" +
 			"gateway. Agents are " + strings.Join(AgentNames(), ", ") + ".\n\n" +
+			"Interactive setup checks for the agent and offers to install a missing CLI with your approval.\n\n" +
 			"Choose Auto (default) or Ordered. Ordered ranks subscriptions only, with optional offline fallback:\n" +
 			"  dari setup openclaw --fallback-local\n" +
 			"  dari setup codex --policy work --order openai/gpt-6.3-astra=FIRST,SECOND\n" +
@@ -59,21 +60,35 @@ func newSetupCmd() *cobra.Command {
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
-			if _, ok := agentNamed(name); !ok {
+			agent, ok := agentNamed(name)
+			if !ok {
 				return fmt.Errorf("unknown agent %q; use one of %s", name, strings.Join(AgentNames(), ", "))
 			}
 			launch := agentLaunch{name: name, setupCLI: cli, setupDesktop: desktop, removeSetup: remove, reconfigure: router == ""}
 			if cmd.Flags().NFlag() == 0 && agentInputIsTerminal(cmd.InOrStdin()) && agentInputIsTerminal(cmd.ErrOrStderr()) {
+				if err := ensureSetupAgent(cmd.Context(), cmd.InOrStdin(), cmd.ErrOrStderr(), name); err != nil {
+					if setupCanceled(err) {
+						return nil
+					}
+					return err
+				}
 				settings, _, err := gateway.Load()
 				if err != nil {
 					return err
 				}
 				current := settings.OrderedRouters[name]
+				autoDescription := "Use your router's models and payment settings."
+				// These agents only route via their saved native config. Choosing Auto
+				// after installing one needs to set it up, not just edit a router.
+				if agent.RoutesOnlyWhenSetUp() {
+					launch.setupCLI = true
+					autoDescription = "Configure " + agent.Label + " to use your router's models and payment settings."
+				}
 				picked, err := runAgentRootChoiceTUI(cmd.InOrStdin(), cmd.ErrOrStderr(), "Routing Mode", nil, []agentChoiceOption{
-					{label: "Auto", description: "Use your router's models and payment settings."},
+					{label: "Auto", description: autoDescription},
 					{label: "Ordered", note: strings.TrimPrefix(current, orderedPrefix), description: "Rank models and subscription accounts. Optionally fall back to local inference."},
 				})
-				if errors.Is(err, errAgentChoiceCanceled) || errors.Is(err, errAgentQuit) {
+				if setupCanceled(err) {
 					return nil
 				}
 				if err != nil {
@@ -91,7 +106,7 @@ func newSetupCmd() *cobra.Command {
 				}
 				if ordered.mode != "auto" {
 					err := ordered.setup(cmd, launch)
-					if errors.Is(err, errAgentChoiceCanceled) || errors.Is(err, errAgentQuit) {
+					if setupCanceled(err) {
 						return nil
 					}
 					return err
@@ -102,10 +117,13 @@ func newSetupCmd() *cobra.Command {
 				launch.reconfigure = false
 				launch.auto = true
 				wasCLI, wasDesktop := agentSetUp(cmd.Context(), name)
-				launch.setupCLI = cli || wasCLI
+				launch.setupCLI = launch.setupCLI || wasCLI
 				launch.setupDesktop = desktop || wasDesktop
 				if launch.setup() {
 					if err := runAgentSetup(cmd.Context(), launch, cmd.InOrStdin(), cmd.ErrOrStderr()); err != nil {
+						if setupCanceled(err) {
+							return nil
+						}
 						return err
 					}
 				}
@@ -133,7 +151,7 @@ func newSetupCmd() *cobra.Command {
 				agentSubtitle = "Setting up " + setup.Label
 			}
 			stdin, stderr := cmd.InOrStdin(), cmd.ErrOrStderr()
-			if agent, _ := agentNamed(name); agent.Setup == nil && remove && cmd.Flags().NFlag() == 1 {
+			if agent.Setup == nil && remove && cmd.Flags().NFlag() == 1 {
 				settings, _, err := gateway.Load()
 				if err != nil {
 					return err
@@ -147,12 +165,23 @@ func newSetupCmd() *cobra.Command {
 					return errors.New("--remove takes no other flags")
 				}
 				if err := runAgentSetup(cmd.Context(), launch, stdin, stderr); err != nil {
+					if setupCanceled(err) {
+						return nil
+					}
 					return err
 				}
 				if remove {
 					return assignOrdered(name, "")
 				}
 				return nil
+			}
+			if cmd.Flags().NFlag() > 0 && agentInputIsTerminal(stdin) && agentInputIsTerminal(stderr) {
+				if err := ensureSetupAgent(cmd.Context(), stdin, stderr, name); err != nil {
+					if setupCanceled(err) {
+						return nil
+					}
+					return err
+				}
 			}
 			_, _, _, err := resolveAgentRouting(cmd.Context(), &launch, stdin, stderr)
 			if errors.Is(err, errAgentQuit) {

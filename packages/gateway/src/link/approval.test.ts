@@ -1388,3 +1388,65 @@ test("hosted update mode keeps grant_id across sign-in and single dari-kept plan
   expect(choose).toContain("<title>Manage ");
   expect(choose.match(/Kept By Dari/g)).toHaveLength(1);
 });
+
+// A local model on the user's computer, as hosted Dari lists one.
+const localModelOn = (device: LinkDevice): LinkSubscription => ({
+  id: "ldp_local",
+  provider: "local",
+  name: "local/inkling-2-mini",
+  label: null,
+  accountEmail: null,
+  keptBy: "device",
+  unavailableUntil: null,
+  usage: [],
+  usageObservedAt: null,
+  lastUsedAt: null,
+  device,
+});
+
+// What an app takes (`inference`) bounds what the page offers: an app that
+// takes only local models is never offered a plan or key, a request asks for
+// at most what the app takes, and asking for local models alone offers no
+// plan as a fallback, whatever else the app takes.
+test("an app is offered only the local models or plans and keys it takes", async () => {
+  const { browser, state, macbook } = computerPlatform();
+  state.computers = [macbook];
+  state.plans = [claudeOnMacbook(macbook), localModelOn(macbook)];
+  const page = async (clientId: string, extra: Record<string, string> = {}) => {
+    const response = await browser.get(`/v1/link/authorize?${new URLSearchParams({
+      response_type: "code",
+      client_id: clientId,
+      redirect_uri: REDIRECT_URI,
+      code_challenge: pkceChallenge("v".repeat(43)),
+      code_challenge_method: "S256",
+      ...extra,
+    })}`);
+    return { status: response.status, text: await response.text() };
+  };
+  const offers = (text: string) => [...text.matchAll(/name="credential_id" value="([^"]+)"/g)].map((match) => match[1]);
+
+  const localOnly = addTestApp(browser.links, "Notes", [REDIRECT_URI], false, ["device", "dari"], "local");
+  expect(offers((await page(localOnly.clientId)).text)).toEqual(["ldp_local"]);
+  // Naming plans or key providers for it is refused, not quietly answered with local models.
+  expect((await page(localOnly.clientId, { plans: "openai_codex" })).status).toBe(400);
+  expect((await page(localOnly.clientId, { key_providers: "openai" })).status).toBe(400);
+  for (const inference of ["cloud", "both"]) {
+    const refused = await page(localOnly.clientId, { inference });
+    expect(refused.status).toBe(400);
+    expect(refused.text).toContain("Notes can&#39;t connect this way yet.");
+  }
+
+  const both = addTestApp(browser.links, "Both", [REDIRECT_URI], false, ["device", "dari"], "both");
+  expect(offers((await page(both.clientId)).text).sort()).toEqual(["ldp_claude", "ldp_local"]);
+  expect(offers((await page(both.clientId, { inference: "local" })).text)).toEqual(["ldp_local"]);
+  expect(offers((await page(both.clientId, { inference: "cloud" })).text)).toEqual(["ldp_claude"]);
+
+  const cloudOnly = addTestApp(browser.links, "Cloud", [REDIRECT_URI], false, ["device", "dari"], "cloud");
+  expect(offers((await page(cloudOnly.clientId)).text)).toEqual(["ldp_claude"]);
+  expect((await page(cloudOnly.clientId, { inference: "local" })).status).toBe(400);
+
+  // An app from before apps chose: cloud unless it asks, and anything it asks.
+  const legacy = addTestApp(browser.links, "Legacy", [REDIRECT_URI], false);
+  expect(offers((await page(legacy.clientId)).text)).toEqual(["ldp_claude"]);
+  expect(offers((await page(legacy.clientId, { inference: "both" })).text).sort()).toEqual(["ldp_claude", "ldp_local"]);
+});

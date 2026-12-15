@@ -63,6 +63,7 @@ export type LinkPlatform = {
     redirectUris: string[];
     confidential?: boolean;
     keepModes?: LinkKeep[];
+    inference?: LinkInference;
   }): Promise<LinkApp & { clientSecret?: string }>;
   /** The registered app, or null for an unknown client id. */
   app(clientId: string): Promise<LinkApp | null>;
@@ -448,11 +449,19 @@ export type LinkApp = {
   // How a ChatGPT plan connected for this app signs in; Sign in with ChatGPT
   // when unset. The developer picks it on hosted Dari (see `ChatGPTSignIn`).
   chatgptSignIn?: ChatGPTSignIn;
-  // Where this app lets users' sign-ins be kept, in `device`, `app`, `dari`
-  // order; never empty. `device` covers both plans and local models on the
-  // user's computer. Link offers, approves, and serves only these.
+  // What users can connect to this app: `local`, models on their own
+  // computer; `cloud`, their subscriptions and API keys; or `both`. Link
+  // offers, approves, and serves only that. Null for an app from before apps
+  // chose: any, and a link token that does not say is `cloud`.
+  inference: LinkInference | null;
+  // Where this app lets users' subscription sign-ins and API keys be kept, in
+  // `device`, `app`, `dari` order; never empty. Local models are always on the
+  // user's computer, whatever this says.
   keepModes: LinkKeep[];
 };
+
+/** What an app serves: local models, subscriptions and API keys, or both. */
+export type LinkInference = "local" | "cloud" | "both";
 
 /**
  * How a ChatGPT plan signs in on the user's computer. `chatgpt`: Sign in with

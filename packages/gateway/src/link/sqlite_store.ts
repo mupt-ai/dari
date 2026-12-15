@@ -23,6 +23,7 @@ import {
   type LinkUsageRecord,
   KEEP_MODES,
   linkHash,
+  storedInference,
   storedKeepModes,
 } from "./grants.js";
 import { LINK_PERSONAL_CLIENT_ID, type LinkGrantRecord, type LinkStore } from "./service.js";
@@ -33,6 +34,7 @@ type AppRow = {
   redirect_uris: string;
   client_secret_hash: string | null;
   keep_modes: string;
+  inference: string | null;
 };
 
 type GrantRow = {
@@ -199,6 +201,8 @@ export class SqliteLinkStore implements LinkStore {
     if (!appColumns.some((column) => column.name === "keep_modes")) {
       db.run(`ALTER TABLE link_apps ADD COLUMN keep_modes TEXT NOT NULL DEFAULT '${JSON.stringify(KEEP_MODES)}'`);
     }
+    // What each app takes; null for an app from before apps chose.
+    if (!appColumns.some((column) => column.name === "inference")) db.run("ALTER TABLE link_apps ADD COLUMN inference TEXT");
     const usageColumns = db.query<{ name: string }, []>("PRAGMA table_info(link_usage)").all();
     if (!usageColumns.some((column) => column.name === "status")) db.run("ALTER TABLE link_usage ADD COLUMN status TEXT");
     // What a request cost, and the plan or key that served it.
@@ -615,8 +619,8 @@ export class SqliteLinkStore implements LinkStore {
 
   addApp(app: LinkAppRecord, now = new Date()): void {
     this.db.run(
-      "INSERT INTO link_apps (client_id, name, redirect_uris, client_secret_hash, keep_modes, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-      [app.clientId, app.name, JSON.stringify(app.redirectUris), app.clientSecretHash, JSON.stringify(app.keepModes), now.getTime()],
+      "INSERT INTO link_apps (client_id, name, redirect_uris, client_secret_hash, keep_modes, inference, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      [app.clientId, app.name, JSON.stringify(app.redirectUris), app.clientSecretHash, JSON.stringify(app.keepModes), app.inference, now.getTime()],
     );
   }
 
@@ -631,6 +635,7 @@ export class SqliteLinkStore implements LinkStore {
           confidential: row.client_secret_hash !== null,
           clientSecretHash: row.client_secret_hash,
           keepModes: storedKeepModes(row.keep_modes),
+          inference: storedInference(row.inference),
         };
   }
 

@@ -125,6 +125,7 @@ import type {
   LinkEventName,
   LinkPlanAdded,
   LinkGrantDetail,
+  LinkInference,
   LinkKeep,
   LinkKeeps,
   LinkKind,
@@ -147,7 +148,7 @@ import { listedContextWindow } from "../models/context_limits.js";
 import { gatewayFor, isGatewayModel } from "../models/gateways.js";
 import { budgetBody, limitsBody, nextMonthStart, spendBody, validBudget, validLimits } from "./budget.js";
 import { catalogModelFor } from "./grant_access.js";
-import { DEFAULT_KEEP, KEEP_MODES, registeredRedirect } from "./grants.js";
+import { appServes, DEFAULT_KEEP, INFERENCES, KEEP_MODES, registeredRedirect } from "./grants.js";
 import { planProperties } from "./service.js";
 import { requestTags } from "../runtime/request_tags.js";
 import type { ClientHarness, SubscriptionKind } from "../types.js";
@@ -679,12 +680,14 @@ async function registerClient(link: LinkPlatform, request: Request): Promise<Res
   }
   let client;
   let keepModes;
+  let inference;
   try {
     const refuse = (message: string, param: string): never => {
       throw new HttpError(400, message, param === "redirect_uris" ? "invalid_redirect_uri" : "invalid_client_metadata");
     };
     client = validClient(link, body.client_name, body.redirect_uris, refuse);
     keepModes = appKeepModes(link, body.keep_modes, refuse);
+    inference = appInference(link, body.inference, refuse);
   } catch (error) {
     if (error instanceof HttpError) return registrationError(error.code, error.message);
     throw error;
@@ -694,6 +697,7 @@ async function registerClient(link: LinkPlatform, request: Request): Promise<Res
     app = await link.registerApp({
       ...client,
       ...(keepModes === undefined ? {} : { keepModes }),
+      ...(inference === undefined ? {} : { inference }),
       // No header is no key; a malformed one is refused.
       apiKey: request.headers.has("authorization") ? bearerToken(request.headers) : undefined,
       confidential: authMethod === "client_secret_basic",
@@ -719,6 +723,7 @@ async function registerClient(link: LinkPlatform, request: Request): Promise<Res
       ...(app.clientSecret === undefined ? {} : { client_secret: app.clientSecret, client_secret_expires_at: 0 }),
       client_name: app.name,
       redirect_uris: app.redirectUris,
+      inference: app.inference,
       keep_modes: app.keepModes,
       client_id_issued_at: Math.floor(now / 1000),
       token_endpoint_auth_method: authMethod,
@@ -741,8 +746,8 @@ function registrationError(error: string, description: string): Response {
  */
 export function linkAppMetadata(
   link: Pick<LinkPlatform, "httpRedirectHosts" | "keeps">,
-  body: { name?: unknown; redirect_uris?: unknown; confidential?: unknown; keep_modes?: unknown },
-): { name: string; redirectUris: string[]; confidential: boolean; keepModes?: LinkKeep[] } {
+  body: { name?: unknown; redirect_uris?: unknown; confidential?: unknown; keep_modes?: unknown; inference?: unknown },
+): { name: string; redirectUris: string[]; confidential: boolean; keepModes?: LinkKeep[]; inference?: LinkInference } {
   const refuse = (message: string, param: string): never => {
     throw new HttpError(400, message, "invalid_request_error", param);
   };
@@ -751,7 +756,37 @@ export function linkAppMetadata(
     refuse("confidential must be a boolean.", "confidential");
   }
   const keepModes = appKeepModes(link, body.keep_modes, refuse);
-  return { name, redirectUris, confidential: body.confidential === true, ...(keepModes === undefined ? {} : { keepModes }) };
+  const inference = appInference(link, body.inference, refuse);
+  return {
+    name,
+    redirectUris,
+    confidential: body.confidential === true,
+    ...(keepModes === undefined ? {} : { keepModes }),
+    ...(inference === undefined ? {} : { inference }),
+  };
+}
+
+/** Whether this platform reaches users' computers, where local models run. */
+export function reachesComputers(link: Pick<LinkPlatform, "keeps">): boolean {
+  return Object.values(link.keeps).some((allowed) => allowed?.includes("device"));
+}
+
+/**
+ * An app's `inference`: undefined when not given. Refused when unknown, and
+ * `local` on a platform that reaches no computer (a self-hosted gateway),
+ * since such an app could connect nothing.
+ */
+function appInference(
+  link: Pick<LinkPlatform, "keeps">,
+  raw: unknown,
+  refuse: (message: string, param: string) => never,
+): LinkInference | undefined {
+  if (raw === undefined) return undefined;
+  if (!(INFERENCES as readonly unknown[]).includes(raw)) refuse("inference must be \"local\", \"cloud\", or \"both\".", "inference");
+  if (raw === "local" && !reachesComputers(link)) {
+    refuse("This gateway runs no local models; inference must be \"cloud\" or \"both\".", "inference");
+  }
+  return raw as LinkInference;
 }
 
 /**
@@ -805,6 +840,7 @@ function appBody(app: LinkApp) {
     name: app.name,
     redirect_uris: app.redirectUris,
     token_endpoint_auth_method: app.confidential ? "client_secret_basic" : "none",
+    inference: app.inference,
     keep_modes: app.keepModes,
   };
 }
@@ -1276,10 +1312,11 @@ async function grantBody(
   linkCredentials?: LinkRequestCredentialMap,
 ) {
   const now = Date.now();
-  // Where the platform and the app let each kind's sign-ins be kept now.
-  const appModes = (await link.app(detail.clientId))?.keepModes ?? [];
+  // What the app takes now, kept where the platform allows now.
+  const app = await link.app(detail.clientId);
   const keptWell = (kind: LinkKind, subscription: LinkSubscription) =>
-    appModes.includes(subscription.keptBy) && (subscription.provider === "local" || (link.keeps[kind] ?? []).includes(subscription.keptBy));
+    app !== null && appServes(app, subscription)
+    && (subscription.provider === "local" || (link.keeps[kind] ?? []).includes(subscription.keptBy));
   const served = await servedRouter(platform, accessToken, undefined, linkCredentials);
   const servedModels = served?.link_models ?? served?.enabled_models ?? [];
   // What each client the grant's own-client plans serve is served now.
@@ -1593,6 +1630,13 @@ async function createLinkToken(link: LinkPlatform, request: Request): Promise<Re
     if (refused !== null) return oauthError("keep_not_allowed", refused);
     keepField = JSON.stringify(parsedKeep);
   }
+  if (typeof body.inference === "string") {
+    const refused = inferenceNotAllowed(app, body.inference);
+    if (refused !== null) return oauthError("inference_not_allowed", refused);
+  }
+  if (app.inference === "local" && (list("plans") || list("key_providers"))) {
+    return oauthError("inference_not_allowed", localOnlyAsksForPlans(app));
+  }
   const fields: Record<string, string> = {
     client_id: app.clientId,
     redirect_uri: typeof body.redirect_uri === "string" ? body.redirect_uri : app.redirectUris[0] ?? "",
@@ -1726,6 +1770,25 @@ function parseKeepParam(value: string | null, fallback: readonly LinkKeep[]): Re
   return parseKeepOption(listParam(trimmed), fallback);
 }
 
+// What an omitted `inference` means for this app: what it chose, or for an
+// app from before apps chose, `cloud`, as it always was.
+function appDefaultInference(app: LinkApp): LinkInference {
+  return app.inference ?? "cloud";
+}
+
+// Why a request for this inference asks more than the app chose; null when it does not.
+function inferenceNotAllowed(app: LinkApp, inference: string): string | null {
+  const allowed = app.inference ?? "both";
+  if (allowed === "both" || allowed === inference || !(INFERENCES as readonly string[]).includes(inference)) return null;
+  return `inference "${inference}" asks for more than ${app.name} takes ("${allowed}"). Change the app's inference to allow more.`;
+}
+
+// Why a request naming plans or key providers is refused for an app that takes
+// only local models, rather than quietly offering local models instead.
+function localOnlyAsksForPlans(app: LinkApp): string {
+  return `${app.name} takes only local models, so plans and key_providers offer nothing. Register it with inference "cloud" or "both" through the API to offer subscriptions and API keys.`;
+}
+
 // What an omitted `keep` means for this app: today's default, narrowed to
 // where the app lets sign-ins be kept; the app itself only when that is all
 // it allows, since keeping them takes code on its side.
@@ -1801,16 +1864,21 @@ async function authorizeRequest(link: LinkPlatform, params: URLSearchParams): Pr
     return badRequest("key_providers lists the providers whose API keys the app can use, such as anthropic openrouter.");
   }
   const purpose = params.get("purpose_any_app")?.trim().slice(0, MAX_PURPOSE_CHARS) || undefined;
-  const inference = params.get("inference") ?? "cloud";
+  const inference = params.get("inference") ?? appDefaultInference(app);
   // On subsequent form submissions, use the signed request to check the mode.
   if (state?.startsWith(LINK_TOKEN_PREFIX) && codeChallenge === linkTokenChallenge(link, clientId)) {
     const signed = readLinkToken(link, state);
-    if (!signed || signed.client_id !== clientId || (signed.inference ?? "cloud") !== inference) {
+    if (!signed || signed.client_id !== clientId || (signed.inference ?? appDefaultInference(app)) !== inference) {
       return badRequest("The inference option does not match this Link request.");
     }
   }
   if (inference !== "cloud" && inference !== "local" && inference !== "both") {
     return badRequest("inference must be cloud, local, or both.");
+  }
+  // The user sees this page, so it names no setting; the app's server gets the
+  // detail from `link_token/create`.
+  if (inferenceNotAllowed(app, inference) !== null || (app.inference === "local" && (plans.length > 0 || keyProviders.length > 0))) {
+    return badRequest(`${app.name} can't connect this way yet. Go back to ${app.name} and let them know.`, "Can't Connect");
   }
   const allowPooling = params.get("allow_pooling");
   if (allowPooling !== null && allowPooling !== "true" && allowPooling !== "false") {
@@ -1880,8 +1948,9 @@ async function homePage(approval: LinkApprovalPage, authorize: AuthorizeRequest,
   const moved = movedPlans(approval, authorize.app, current, subscriptions);
   const choosing = shareable(approval, authorize, subscriptions).length > 0;
   track("link.page_viewed", { page: choosing ? "choose" : "intro", signed_in: true, plan_count: subscriptions.length });
-  if (choosing) return await choosePage(approval, authorize, session, subscriptions, current, movedNotice(moved), added);
-  if (moved.length > 0) return selectPage(approvalFlow(approval, authorize), movedNotice(moved));
+  const notice = movedNotice(authorize.app, moved);
+  if (choosing) return await choosePage(approval, authorize, session, subscriptions, current, notice, added);
+  if (moved.length > 0) return selectPage(approvalFlow(approval, authorize), notice);
   // Signed in to an account with nothing on it, the user may have meant
   // another one: the page says which, before it asks them to install Dari.
   const empty = session.account && subscriptions.length === 0 && (await approval.devices?.(session.subject) ?? []).length === 0;
@@ -1898,17 +1967,29 @@ function movedPlans(
   if (current === null) return [];
   return subscriptions.filter((plan) => {
     if (!current.credentialIds.includes(plan.id)) return false;
-    if (!app.keepModes.includes(plan.keptBy)) return true;
+    if (!appServes(app, plan)) return true;
     if (plan.provider === "local") return false;
     const kind: LinkKind = plan.apiKeyProvider === undefined ? (plan.provider as SubscriptionKind) : API_KEY;
     return !(approval.keeps[kind] ?? []).includes(plan.keptBy);
   });
 }
 
-function movedNotice(moved: readonly LinkSubscription[]): string | undefined {
-  if (moved.length === 0) return undefined;
-  const names = [...new Set(moved.map(planName))].join(", ");
-  return `${names} can no longer be kept where ${moved.length === 1 ? "it was" : "they were"}. Reconnect ${moved.length === 1 ? "it" : "them"} to keep serving.`;
+// Why the grant's moved plans stopped serving: the app no longer takes them,
+// or they are kept where it or the platform no longer allows.
+function movedNotice(app: LinkApp, moved: readonly LinkSubscription[]): string | undefined {
+  const names = (plans: readonly LinkSubscription[]) => [...new Set(plans.map(planName))].join(", ");
+  const dropped = moved.filter((plan) => {
+    const inference = app.inference ?? "both";
+    return plan.provider === "local" ? inference === "cloud" : inference === "local";
+  });
+  const kept = moved.filter((plan) => !dropped.includes(plan));
+  const notices = [
+    ...(dropped.length > 0 ? [`${app.name} no longer uses ${names(dropped)}.`] : []),
+    ...(kept.length > 0
+      ? [`${names(kept)} can no longer be kept where ${kept.length === 1 ? "it was" : "they were"}. Reconnect ${kept.length === 1 ? "it" : "them"} to keep serving.`]
+      : []),
+  ];
+  return notices.length === 0 ? undefined : notices.join(" ");
 }
 
 // In update mode, the grant being changed. A grant this browser's user does
@@ -2500,8 +2581,9 @@ async function addPlan(approval: LinkApprovalPage, request: Request, form: URLSe
 async function grantFlow(approval: LinkApprovalPage, session: Session, grantId: string): Promise<Flow | null> {
   const [grant, plans] = await Promise.all([approval.grant(session.subject, grantId), approval.subscriptions(session.subject)]);
   if (grant === null) return null;
-  // Only where the app lets sign-ins be kept.
-  const appModes = (await approval.app(grant.clientId))?.keepModes ?? [];
+  // Only what the app takes, kept where it allows.
+  const app = await approval.app(grant.clientId);
+  const appModes = app === null || app.inference === "local" ? [] : app.keepModes;
   const shared = plans.filter((plan) => grant.credentialIds.includes(plan.id));
   const open = (kind: string) => grant.endpoint || !shared.some((plan) => pool(plan) === kind);
   const name = `${grant.appName}${grant.endpoint ? " (Endpoint)" : ""}`;
@@ -2524,7 +2606,7 @@ async function grantFlow(approval: LinkApprovalPage, session: Session, grantId: 
     shareable: plans.filter((plan) =>
       !grant.credentialIds.includes(plan.id)
       && open(pool(plan))
-      && appModes.includes(plan.keptBy)
+      && app !== null && appServes(app, plan)
       && (plan.keptBy !== "app" || plan.appClientId === grant.clientId)),
     keepFor: nonAppKeep,
   };
@@ -2722,8 +2804,7 @@ function keyProviders(approval: LinkApprovalPage, authorize: AuthorizeRequest): 
 
 // Local inference is opt-in and only available with device support.
 function offersLocal(approval: LinkApprovalPage, authorize: AuthorizeRequest): boolean {
-  return authorize.inference !== "cloud" && connectableKinds(approval)
-    .some((kind) => effectiveModes(approval, authorize, kind).includes("device"));
+  return authorize.inference !== "cloud" && reachesComputers(approval);
 }
 
 function shareable(
@@ -3556,7 +3637,7 @@ function authorizeFields(authorize: AuthorizeRequest): Record<string, string> {
     ...(authorize.webMessage ? { response_mode: WEB_MESSAGE } : {}),
     ...(authorize.plans !== null ? { plans: authorize.plans.join(" ") } : {}),
     ...(authorize.keyProviders !== null ? { key_providers: authorize.keyProviders.join(" ") } : {}),
-    ...(authorize.inference !== "cloud" ? { inference: authorize.inference } : {}),
+    inference: authorize.inference,
     ...(authorize.allowPooling ? { allow_pooling: "true" } : {}),
     ...(authorize.purpose !== undefined ? { purpose_any_app: authorize.purpose } : {}),
     ...(authorize.grantId !== null ? { grant_id: authorize.grantId } : {}),

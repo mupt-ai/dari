@@ -431,3 +431,35 @@ test("an app is granted, shared, and connects only what is kept where it allows"
   const appOnly = addTestApp(store, "App Only", ["https://app.test/cb"], true, ["app"]);
   expect(await codeOf(() => link.approval.addKey(USER, "openrouter", "sk-or", { keep: "dari", clientId: appOnly.clientId }))).toBe("keep_not_allowed");
 });
+
+test("an app that takes only local models is granted no plan or key, and starts no sign-in", async () => {
+  const { store, users, plans, link } = platform();
+  users.startConnect = async () => ({ session: "s", authorizationUrl: "https://auth.test", userCode: null });
+  plans.push({ ...plan("ldp_local", "local", undefined, "device"), name: "local/inkling-2-mini" });
+  const app = addTestApp(store, "Notes", ["https://notes.test/cb"], true, ["device", "dari"], "local");
+  const approve = (credentialIds: string[]) => link.approval.approve({
+    subject: USER,
+    clientId: app.clientId,
+    redirectUri: "https://notes.test/cb",
+    codeChallenge: pkceChallenge("v".repeat(43)),
+    credentialIds,
+    budget: [],
+    limits: [],
+  });
+  expect(await codeOf(() => approve(["ldp_local", "ldp_chatgpt"]))).toBe("inference_not_allowed");
+  expect(await codeOf(() => approve(["key_openai"]))).toBe("inference_not_allowed");
+  await approve(["ldp_local"]);
+  expect(await codeOf(() => link.approval.startConnect("openai_codex", USER, app.clientId, "device"))).toBe("inference_not_allowed");
+  expect(await codeOf(() => link.approval.addKey(USER, "openrouter", "sk-or", { keep: "dari", clientId: app.clientId }))).toBe("inference_not_allowed");
+  // One that takes only plans and keys is granted no local model.
+  const cloud = addTestApp(store, "Cloud", ["https://cloud.test/cb"], true, ["device", "dari"], "cloud");
+  expect(await codeOf(() => link.approval.approve({
+    subject: USER,
+    clientId: cloud.clientId,
+    redirectUri: "https://cloud.test/cb",
+    codeChallenge: pkceChallenge("v".repeat(43)),
+    credentialIds: ["ldp_local"],
+    budget: [],
+    limits: [],
+  }))).toBe("inference_not_allowed");
+});

@@ -23,6 +23,7 @@ import type {
   LinkEvent,
   LinkGrant,
   LinkGrantDetail,
+  LinkInference,
   LinkKeep,
   LinkKeeps,
   LinkKeyProvider,
@@ -54,6 +55,7 @@ import {
 } from "./errors.js";
 import {
   type ActiveLinkGrant,
+  appServes,
   DEFAULT_KEEP,
   LINK_CLIENT_SECRET_PREFIX,
   LINK_CODE_PREFIX,
@@ -307,16 +309,19 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
   // An app shares only plans and keys kept where it lets sign-ins be kept.
   const requireKeptForApp = async (clientId: string, plans: readonly LinkSubscription[]) => {
     const app = await store.appRecord(clientId);
-    const refused = plans.find((plan) => !(app?.keepModes ?? []).includes(plan.keptBy));
-    if (refused !== undefined) {
-      throw new HttpError(400, `${app?.name ?? "This app"} does not allow plans or keys kept ${keptWhere(refused.keptBy)}.`, "keep_not_allowed");
-    }
+    const refused = plans.find((plan) => app === null || !appServes(app, plan));
+    if (refused === undefined) return;
+    if (app === null) throw new HttpError(400, "Unknown app.", "invalid_client");
+    if (refused.provider === "local") throw new HttpError(400, `${app.name} does not take local models.`, "inference_not_allowed");
+    if (app.inference === "local") throw new HttpError(400, `${app.name} takes only local models.`, "inference_not_allowed");
+    throw new HttpError(400, `${app.name} does not allow plans or keys kept ${keptWhere(refused.keptBy)}.`, "keep_not_allowed");
   };
 
   // The app, when it lets sign-ins be kept this way; HttpError(400) otherwise.
   const requireAppKeep = async (clientId: string, keep: LinkKeep) => {
     const app = await store.appRecord(clientId);
     if (app === null) throw new HttpError(400, "Unknown app.", "invalid_client");
+    if (app.inference === "local") throw new HttpError(400, `${app.name} takes only local models.`, "inference_not_allowed");
     if (!app.keepModes.includes(keep)) {
       throw new HttpError(400, `${app.name} does not allow sign-ins kept ${keptWhere(keep)}.`, "keep_not_allowed");
     }
@@ -577,7 +582,7 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
         return await saveLimits(grant, limits);
       },
     },
-    async registerApp({ apiKey, name, redirectUris, confidential, keepModes }) {
+    async registerApp({ apiKey, name, redirectUris, confidential, keepModes, inference }) {
       if (apiKey === undefined && !users.openRegistration) {
         throw new HttpError(401, "Register with a Dari API key, so the app belongs to an organization.", "authentication_error");
       }
@@ -586,6 +591,8 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
         redirectUris,
         confidential: confidential === true,
         ...(keepModes === undefined ? {} : { keepModes }),
+        // Local models by default, where the platform reaches users' computers.
+        inference: inference ?? (Object.values(users.keeps).some((allowed) => allowed?.includes("device")) ? "local" : "cloud"),
       });
       await users.registerApp(record, apiKey);
       track({
@@ -598,6 +605,7 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
           via: apiKey === undefined ? "open" : "api",
           confidential: record.confidential,
           keep_modes: record.keepModes,
+          inference: record.inference,
         },
       });
       const { clientSecretHash: _, ...app } = record;
@@ -798,7 +806,13 @@ function grantEvent(name: LinkEvent["name"], grant: LinkGrantRecord, properties:
  * returned this once, of which only the hash is kept. Every app is made here,
  * whichever way it registers (hosted Dari's console included).
  */
-export function newLinkApp(request: { name: string; redirectUris: string[]; confidential: boolean; keepModes?: LinkKeep[] }): {
+export function newLinkApp(request: {
+  name: string;
+  redirectUris: string[];
+  confidential: boolean;
+  keepModes?: LinkKeep[];
+  inference?: LinkInference;
+}): {
   record: LinkAppRecord;
   clientSecret?: string;
 } {
@@ -810,6 +824,8 @@ export function newLinkApp(request: { name: string; redirectUris: string[]; conf
     confidential: secret !== null,
     clientSecretHash: secret?.hash ?? null,
     keepModes: request.keepModes ?? [...DEFAULT_KEEP],
+    // Only local models unless it asks for subscriptions and keys too.
+    inference: request.inference ?? "local",
   };
   return { record, ...(secret === null ? {} : { clientSecret: secret.secret }) };
 }

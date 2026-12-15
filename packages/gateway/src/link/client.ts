@@ -269,10 +269,18 @@ const REFRESH_RACE_POLL_MS = 50;
  * Register an app openly (RFC 7591). A public client gets a client id; with
  * `confidential`, a server also gets its client secret, returned this once:
  * keep it in your secret manager. `keepModes` is where the app lets users'
- * sign-ins be kept; omitted, `["device", "dari"]`.
+ * sign-ins be kept; omitted, `["device", "dari"]`. `inference` is what it
+ * takes: `"local"` models on the user's computer (the default where the
+ * gateway reaches computers), `"cloud"` subscriptions and API keys, or `"both"`.
  */
 export async function registerClient(
-  args: Gateway & { clientName: string; redirectUris: string[]; confidential?: boolean; keepModes?: LinkKeep[] },
+  args: Gateway & {
+    clientName: string;
+    redirectUris: string[];
+    confidential?: boolean;
+    keepModes?: LinkKeep[];
+    inference?: "local" | "cloud" | "both";
+  },
 ): Promise<{ clientId: string; clientSecret?: string }> {
   const response = await (args.fetch ?? fetch)(endpoint(args.gatewayUrl, "/v1/link/register"), {
     method: "POST",
@@ -282,6 +290,7 @@ export async function registerClient(
       redirect_uris: args.redirectUris,
       ...(args.confidential ? { token_endpoint_auth_method: "client_secret_basic" } : {}),
       ...(args.keepModes === undefined ? {} : { keep_modes: args.keepModes }),
+      ...(args.inference === undefined ? {} : { inference: args.inference }),
     }),
   });
   const body = await json(response);
@@ -350,7 +359,12 @@ export type AuthorizeOptions = {
   // the user's own computer; a self-hosted gateway offers the plans its
   // operator lists in `link.plans`.
   plans?: string[] | "supported";
-  /** Defaults to cloud. Local models require explicit opt-in and user approval. */
+  /**
+   * What Link offers: `"local"` models on the user's computer, `"cloud"`
+   * subscriptions and API keys, or `"both"`; at most what the app registered.
+   * Defaults to what the app registered (`"cloud"` for an app registered
+   * before apps chose).
+   */
   inference?: "cloud" | "local" | "both";
   // The providers and gateways whose API keys the app can use, such as
   // ["anthropic", "openrouter"]; omit to offer every one.

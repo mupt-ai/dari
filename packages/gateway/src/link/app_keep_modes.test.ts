@@ -1,6 +1,7 @@
-/* Where an app lets users' sign-ins be kept (`keep_modes`), as Link holds it
-   to that choice: at registration, in what the popup offers, at the link
-   token and authorize request, and on every request a grant serves. */
+/* What an app takes (`inference`) and where it lets users' sign-ins be kept
+   (`keep_modes`), as Link holds it to that choice: at registration, in what
+   the popup offers, at the link token and authorize request, and on every
+   request a grant serves. */
 
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
@@ -27,7 +28,7 @@ async function stub(): Promise<StubGateway> {
 }
 
 // A server app registered with the gateway key.
-async function registerApp(gateway: StubGateway, keepModes?: unknown) {
+async function registerApp(gateway: StubGateway, keepModes?: unknown, inference?: unknown) {
   const response = await fetch(`${gateway.baseUrl}/v1/link/apps`, {
     method: "POST",
     headers: { authorization: "Bearer k", "content-type": "application/json" },
@@ -36,6 +37,7 @@ async function registerApp(gateway: StubGateway, keepModes?: unknown) {
       redirect_uris: [REDIRECT_URI],
       confidential: true,
       ...(keepModes === undefined ? {} : { keep_modes: keepModes }),
+      ...(inference === undefined ? {} : { inference }),
     }),
   });
   return { status: response.status, body: (await response.json()) as Record<string, unknown> };
@@ -98,6 +100,12 @@ async function chat(gateway: StubGateway, accessToken: string) {
 function setKeepModes(gateway: StubGateway, clientId: string, keepModes: string[]) {
   const db = new Database(gateway.dbPath);
   db.run("UPDATE link_apps SET keep_modes = ? WHERE client_id = ?", [JSON.stringify(keepModes), clientId]);
+  db.close();
+}
+
+function setInference(gateway: StubGateway, clientId: string, inference: string | null) {
+  const db = new Database(gateway.dbPath);
+  db.run("UPDATE link_apps SET inference = ? WHERE client_id = ?", [inference, clientId]);
   db.close();
 }
 
@@ -231,4 +239,67 @@ test("an app from before apps chose keeps every mode", async () => {
   for (const keep of [undefined, "app", ["app", "dari"]]) {
     expect((await linkToken(gateway, app, keep)).status).toBe(200);
   }
+});
+
+test("a self-hosted gateway, which runs no local models, registers apps for subscriptions and keys", async () => {
+  const gateway = await stub();
+  // Left out: subscriptions and keys here, as local models are hosted Dari's.
+  expect((await registerApp(gateway)).body.inference).toBe("cloud");
+  expect((await registerApp(gateway, undefined, "both")).body.inference).toBe("both");
+  for (const inference of ["local", "remote", 1]) {
+    const refused = await registerApp(gateway, undefined, inference);
+    expect(refused.status).toBe(400);
+    expect(JSON.stringify(refused.body)).toContain("inference");
+  }
+});
+
+test("a link token asks for at most what the app takes, and an app from before apps chose is unchanged", async () => {
+  const gateway = await stub();
+  const cloud = (await registerApp(gateway, undefined, "cloud")).body;
+  for (const inference of ["local", "both"]) {
+    const refused = await fetch(`${gateway.baseUrl}/v1/link/link_token/create`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: cloud.client_id, secret: cloud.client_secret, inference }),
+    });
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { error: string }).error).toBe("inference_not_allowed");
+  }
+  expect((await linkToken(gateway, cloud)).status).toBe(200);
+
+  // An app that takes only local models refuses a link token naming plans or key providers.
+  setInference(gateway, cloud.client_id as string, "local");
+  for (const named of [{ plans: ["openai_codex"] }, { key_providers: ["openai"] }]) {
+    const refused = await fetch(`${gateway.baseUrl}/v1/link/link_token/create`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: cloud.client_id, secret: cloud.client_secret, ...named }),
+    });
+    expect(refused.status).toBe(400);
+    const body = (await refused.json()) as { error: string; error_description: string };
+    expect(body.error).toBe("inference_not_allowed");
+    expect(body.error_description).toContain("takes only local models");
+  }
+
+  // Before apps chose, an app took anything it asked for.
+  const legacy = (await registerApp(gateway)).body;
+  setInference(gateway, legacy.client_id as string, null);
+  const args = { gatewayUrl: gateway.baseUrl, clientId: legacy.client_id as string, clientSecret: legacy.client_secret as string };
+  expect((await createLinkToken(args)).linkToken).toStartWith("link-");
+  expect((await createLinkToken({ ...args, inference: "both" })).linkToken).toStartWith("link-");
+});
+
+test("an app that stops taking subscriptions and keys stops serving them at once", async () => {
+  const gateway = await stub();
+  const [dariKey] = gateway.keyIds;
+  const app = (await registerApp(gateway, ["dari"], "cloud")).body;
+  const { access_token: accessToken } = await connect(gateway, app, [dariKey!]);
+  expect((await chat(gateway, accessToken)).status).toBe(200);
+  // Local models only now: the key serves nothing, and no request falls back to it.
+  setInference(gateway, app.client_id as string, "local");
+  const refused = await chat(gateway, accessToken);
+  expect(refused.status).toBe(424);
+  expect(((await refused.json()) as { error: { code: string } }).error.code).toBe("plan_moved");
+  setInference(gateway, app.client_id as string, "both");
+  expect((await chat(gateway, accessToken)).status).toBe(200);
 });

@@ -70,7 +70,9 @@ export {
   type LinkGrantedPlan,
 } from "./link/errors.js";
 export {
+  appServes,
   linkHash,
+  storedInference,
   storedKeepModes,
   type ActiveLinkGrant,
   type LinkAppRecord,

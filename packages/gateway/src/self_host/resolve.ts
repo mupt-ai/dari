@@ -190,7 +190,9 @@ export async function resolveSelfHostedRouter(
   // Keys kept where the grant's app no longer lets sign-ins be kept.
   const movedKeys: Array<{ id: string; provider: string }> = [];
   // Where the grant's app lets sign-ins be kept now; one it stopped allowing serves nothing.
-  const appModes = grant === null ? [] : deps.links.appRecord(grant.clientId)?.keepModes ?? [];
+  // An app that takes only local models, which a self-hosted gateway never runs, serves none of them.
+  const grantApp = grant === null ? null : deps.links.appRecord(grant.clientId);
+  const appModes = grantApp === null || grantApp.inference === "local" ? [] : grantApp.keepModes;
   if (deps.devicePlan !== undefined) {
     granted = deps.subscriptions.withIds(grant!.credentialIds).filter((credential) => credential.owner === null);
   } else if (grant !== null) {

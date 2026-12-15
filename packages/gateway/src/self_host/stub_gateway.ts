@@ -145,6 +145,9 @@ export type StubGatewayOptions = {
   // Where `app` lets sign-ins be kept (its `keep_modes`), to test the choice
   // your real app registered with. Default: all three.
   keepModes?: LinkKeep[];
+  // What `app` takes (its `inference`). The stub runs no local models, so
+  // `"local"` is refused. Default: `"cloud"`, its stand-in plans and keys.
+  inference?: "cloud" | "both";
   // Lifetime in seconds for OAuth tokens issued by the stub's stand-in
   // provider on initial sign-in (for example `30` to trigger `401
   // credentials_expired` on the first `app`-kept call). Default: `3600`.
@@ -548,6 +551,7 @@ ${keys.filter((key) => key === "openrouter").map((key) => `  ${key}:\n    baseUr
       redirect_uris: [options.redirectUri ?? "https://app.test/dari/callback"],
       confidential: true,
       keep_modes: options.keepModes ?? ["device", "app", "dari"],
+      inference: options.inference ?? "cloud",
     }),
   });
   if (!registered.ok) throw new Error(`The stub app was not registered:\n${await registered.text()}`);

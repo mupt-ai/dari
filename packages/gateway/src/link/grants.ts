@@ -28,6 +28,7 @@ import type {
   LinkChildToken,
   LinkClient,
   LinkCodeExchange,
+  LinkInference,
   LinkKeep,
   LinkLimit,
   LinkTokenExchange,
@@ -92,6 +93,24 @@ export const KEEP_MODES: readonly LinkKeep[] = ["device", "app", "dari"];
  * keeping them itself is opt-in. An app stored before apps chose has every mode.
  */
 export const DEFAULT_KEEP: readonly LinkKeep[] = ["device", "dari"];
+
+export const INFERENCES: readonly LinkInference[] = ["local", "cloud", "both"];
+
+/** An app's stored `inference`; null for an app from before apps chose, or anything else. */
+export function storedInference(stored: unknown): LinkInference | null {
+  return (INFERENCES as readonly unknown[]).includes(stored) ? stored as LinkInference : null;
+}
+
+/**
+ * Whether a grant of this app may use this plan, key, or local model now: a
+ * local model when the app takes local models; a subscription or key when
+ * it takes those, kept where it allows.
+ */
+export function appServes(app: Pick<LinkApp, "inference" | "keepModes">, plan: { provider: string; keptBy: LinkKeep }): boolean {
+  const inference = app.inference ?? "both";
+  if (plan.provider === "local") return inference !== "cloud";
+  return inference !== "local" && app.keepModes.includes(plan.keptBy);
+}
 
 /** An app's stored `keep_modes` (a JSON list, or one already parsed), in `KEEP_MODES` order. */
 export function storedKeepModes(stored: unknown): LinkKeep[] {

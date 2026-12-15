@@ -151,6 +151,10 @@ func flagValue(args []string, flag string) string {
 }
 
 func offered(models agents.Models, model string) bool {
+	// A local model#variant still names the same offered model.
+	if strings.HasPrefix(model, agents.ExplicitModelPrefix+"local/") {
+		model, _, _ = strings.Cut(model, "#")
+	}
 	for _, candidate := range models.Menu() {
 		if candidate == model {
 			return true
@@ -197,7 +201,11 @@ func openCodeSettings(baseURL, pluginDirectory, apiKey string, models agents.Mod
 			capabilities["reasoning"] = map[string]bool{"supported": false}
 		} else {
 			variants := []map[string]any{}
-			for _, effort := range []string{"low", "medium", "high"} {
+			efforts := []string{"low", "medium", "high"}
+			if strings.HasPrefix(model, agents.ExplicitModelPrefix+"local/") {
+				efforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+			}
+			for _, effort := range efforts {
 				variants = append(variants, map[string]any{"id": effort, "settings": map[string]string{"reasoningEffort": effort}})
 			}
 			entry["variants"] = variants

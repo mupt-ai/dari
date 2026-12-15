@@ -1,3 +1,4 @@
+import { localToolTurn } from "../lib/local.ts";
 import { agentSuite } from "../lib/suite.ts";
 import { CHATGPT_PLAN_TOKEN, ON_PLAN_GPT } from "../lib/stack.ts";
 
@@ -34,3 +35,5 @@ agentSuite({
     ],
   },
 });
+
+localToolTurn("muse", ["--local", "inkling-2-mini", "exec", "--reasoning-effort", "low", "e2e:tool"], "low");

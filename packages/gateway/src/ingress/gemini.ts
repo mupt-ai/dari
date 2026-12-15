@@ -1,11 +1,10 @@
-import type { ReasoningEffort } from "@mupt-ai/dari-router/policy-engine";
-
-import { antigravityLabelHeaders } from "../harnesses/antigravity.js";
+import { ANTIGRAVITY_LEVELS, antigravityLabelHeaders, antigravityModel } from "../harnesses/antigravity.js";
 import { geminiToken } from "../http/auth.js";
 import { errorResponseHeaders, HttpError, normalizeError } from "../http/errors.js";
 import { LINK_GRANT_ERROR_CODES, LINK_TOKEN_ERROR_CODES } from "../link/errors.js";
 import { parseRequestCredentials } from "../link/kept_credentials.js";
 import { captureRequestError } from "../observability/errors.js";
+import { LOCAL_PROVIDER } from "../platform/routing_contract.js";
 import { gatewayPlatform } from "../platform/platform.js";
 import { geminiGenerateContentToInteraction } from "../protocol/input/gemini_generate_content.js";
 import { listedContextWindow } from "../models/context_limits.js";
@@ -35,7 +34,7 @@ export async function handleGeminiRequest(
     const apiKey = geminiToken(request.headers);
     const rawPayload = await parseJsonRequest<Record<string, unknown>>(request);
     if (route.method === "countTokens") return Response.json({ totalTokens: estimatedTokens(rawPayload) });
-    const named = modelAtLevel(route.model);
+    const named = antigravityModel(route.model);
     const model = String(linkTokenModel(apiKey, named.model));
     const interaction = geminiGenerateContentToInteraction({ ...rawPayload, model }, {
       stream: route.method === "streamGenerateContent",
@@ -51,7 +50,7 @@ export async function handleGeminiRequest(
     // router routes, Dari picks the effort. A level in the model's name is
     // the one the user picked, whatever thinking budget comes with it.
     const reasoning = explicitModelId(interaction.model) === null ? undefined
-      : named.effort === undefined ? interaction.reasoning : { effort: named.effort, enabled: true };
+      : named.effort === undefined ? interaction.reasoning : { effort: named.effort, enabled: named.effort !== "off" };
     const payload = {
       ...interaction,
       reasoning,
@@ -89,19 +88,6 @@ export async function handleGeminiRequest(
 const ANTIGRAVITY_OUTPUT_TOKENS = 64_000;
 const ANTIGRAVITY_CONVERSATION_TOKENS = 20_000;
 
-/* Antigravity CLI changes a model's thinking level only between models whose
-   names end in its own levels, as `dari/model/<id>-high` shown as
-   `<id> (High)`: it lists them as one model with an effort gauge in /model
-   and /effort, and shows the level beside the model. */
-const ANTIGRAVITY_LEVELS = { low: "Low", medium: "Medium", high: "High", xhigh: "XHigh", max: "Max" } as const satisfies Partial<Record<ReasoningEffort, string>>;
-const MODEL_AT_LEVEL = new RegExp(`^(.+)-(${Object.keys(ANTIGRAVITY_LEVELS).join("|")})$`);
-
-// The `dari/model/<id>` and thinking level a name from the model list holds.
-function modelAtLevel(model: string): { model: string; effort?: ReasoningEffort } {
-  const match = explicitModelId(model) === null ? null : MODEL_AT_LEVEL.exec(model);
-  return match === null ? { model } : { model: match[1]!, effort: match[2] as ReasoningEffort };
-}
-
 /**
  * The Gemini API's model list. Antigravity CLI reads it from its model
  * gateway and offers these models and no others: `dari/routing` when the
@@ -119,6 +105,7 @@ export function geminiModelsResponse(
     return {
       input: listedContextWindow(router, [model]),
       output: Number(known.maxTokens),
+      off: known.provider === LOCAL_PROVIDER && enabled.includes("off"),
       levels: supportedThinkingLevels.filter((level) => level !== "off" && enabled.includes(level)),
     };
   };
@@ -143,9 +130,10 @@ export function geminiModelsResponse(
       ...router.enabled_models.flatMap((model) => {
         // Antigravity starts on the first model listed when its saved pick is
         // not one of these, so each model's medium level comes first.
-        const levels = Object.entries(ANTIGRAVITY_LEVELS)
+        const levels: [string, string][] = Object.entries(ANTIGRAVITY_LEVELS)
           .filter(([level]) => limits(model).levels.includes(level))
           .sort(([a], [b]) => Number(b === "medium") - Number(a === "medium"));
+        if (limits(model).off) levels.push(["none", "None"]);
         return levels.length === 0
           ? [listed(explicitModelSlug(model), model, [model])]
           : levels.map(([level, label]) => listed(`${explicitModelSlug(model)}-${level}`, `${model} (${label})`, [model]));

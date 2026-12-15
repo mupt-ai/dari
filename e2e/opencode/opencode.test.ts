@@ -1,3 +1,4 @@
+import { localToolTurn } from "../lib/local.ts";
 import { expect, test } from "bun:test";
 
 import { DONE } from "../lib/model.ts";
@@ -47,3 +48,5 @@ test.concurrent("opencode serves a dari/model/<id> at the variant picked for it"
   const turn = session.calls.filter((call) => call.step === "shell" || call.step === "answer");
   expect(turn.map((call) => [call.step, call.effort])).toEqual([["shell", PICKED_EFFORT], ["answer", PICKED_EFFORT]]);
 }, 180_000);
+
+localToolTurn("opencode", ["--local", "qwen4-35b-a3b", "run", "-m", "dari/model/local/qwen4-35b-a3b#none", "e2e:tool"], "none");

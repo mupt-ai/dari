@@ -1,3 +1,4 @@
+import { localToolTurn } from "../lib/local.ts";
 import { test, expect } from "bun:test";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -97,3 +98,5 @@ test("claude serves the turn after /effort at the level it picks, which the stat
   expect(turn.map((call) => [call.step, call.effort])).toEqual([["shell", PICKED_EFFORT], ["answer", PICKED_EFFORT]]);
   expect(session.statusLine?.text).toStartWith(`${ON_PLAN_CLAUDE} · ${PICKED_EFFORT} · `);
 }, 180_000);
+
+localToolTurn("claude", ["--local", "qwen4-35b-a3b", "--effort", "low", "--dangerously-skip-permissions", "-p", "e2e:tool"], "low");

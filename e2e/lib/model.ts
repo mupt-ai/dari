@@ -60,7 +60,7 @@ type Turn = { userText: string[]; toolResults: string[]; tools: Tool[] };
 export type Model = { url: string; calls: ModelCall[]; stop(): Promise<void> };
 
 /** `atLimit` are the plan tokens whose every call is refused as over the plan's usage limit. */
-export function startModel(atLimit: readonly string[] = []): Model {
+export function startModel(atLimit: readonly string[] = [], localModel = LOCAL_MODEL): Model {
   const calls: ModelCall[] = [];
   const server = Bun.serve({
     port: 0,
@@ -71,7 +71,7 @@ export function startModel(atLimit: readonly string[] = []): Model {
       const { pathname } = new URL(request.url);
       // The engine's model, as a launch with --local looks for it.
       if (request.method === "GET" && pathname === "/v1/models") {
-        return Response.json({ data: [{ id: LOCAL_MODEL, context_window: 65_536 }] });
+        return Response.json({ data: [{ id: localModel, context_window: 65_536 }] });
       }
       // A key check (list models) and anything else an agent reads.
       if (request.method === "GET") return Response.json({ data: [] });
@@ -201,8 +201,8 @@ function script(turn: Turn, calls: readonly ModelCall[]): { step: ModelCall["ste
 }
 
 // Each agent names its shell tool, its subagent tool, and their arguments its
-// own way: Claude Code, Codex, OpenCode, Pi, and Muse Code, in that order.
-const SHELL_TOOLS = ["Bash", "exec_command", "shell", "bash", "muse__bash", "run_command"];
+// own way: Claude Code, Codex, OpenCode, Pi, Muse Code, Antigravity, Hermes and OpenClaw.
+const SHELL_TOOLS = ["Bash", "exec_command", "shell", "bash", "muse__bash", "run_command", "terminal", "exec"];
 const SUBAGENT_TOOLS = ["Agent", "multi_agent_v1__spawn_agent", "subagent", "invoke_subagent", "delegate_task"];
 const CODEX_WAIT_TOOL = "multi_agent_v1__wait_agent";
 

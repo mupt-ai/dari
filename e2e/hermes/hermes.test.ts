@@ -1,3 +1,4 @@
+import { localToolTurn } from "../lib/local.ts";
 import { expect, test } from "bun:test";
 
 import { DONE, LOCAL_MODEL } from "../lib/model.ts";
@@ -68,3 +69,5 @@ test("hermes uses an Ordered policy", async () => {
   expect(result.calls.length).toBeGreaterThan(0);
   for (const call of result.calls) expect(call.token).toBe(CHATGPT_PLAN_TOKEN);
 }, 180_000);
+
+localToolTurn("hermes", ["--private", "qwen4-35b-a3b", "chat", "-Q", "-q", "e2e:tool"], null);

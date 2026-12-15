@@ -1,5 +1,6 @@
-import { isRecord } from "@mupt-ai/dari-router/policy-engine";
+import { isRecord, type ReasoningEffort } from "@mupt-ai/dari-router/policy-engine";
 
+import { explicitModelId } from "../protocol/input/router_model.js";
 import type { HarnessConversationIdentity } from "../runtime/harness_identity/conversation.js";
 import type { AgentRequestContext } from "../interaction/types.js";
 import { boundedIdentity } from "../runtime/harness_identity/ids.js";
@@ -10,6 +11,20 @@ export const antigravity = {
   id: "antigravity",
   headers: ["x-dari-agy-cascade", "x-dari-agy-root", "x-dari-agy-source", "x-dari-agy-parent", "x-dari-agy-agent"],
 } as const satisfies Harness;
+
+/* Antigravity CLI changes a model's thinking level only between models whose
+   names end in its own levels, as `dari/model/<id>-high` shown as
+   `<id> (High)`: it lists them as one model with an effort gauge in /model
+   and /effort, and shows the level beside the model. */
+export const ANTIGRAVITY_LEVELS = { low: "Low", medium: "Medium", high: "High", xhigh: "XHigh", max: "Max" } as const satisfies Partial<Record<ReasoningEffort, string>>;
+const MODEL_AT_LEVEL = new RegExp(`^(.+)-(${Object.keys(ANTIGRAVITY_LEVELS).join("|")})$`);
+
+// The `dari/model/<id>` and thinking level a name from the model list holds.
+export function antigravityModel(model: string): { model: string; effort?: ReasoningEffort } {
+  if (explicitModelId(model)?.startsWith("local/") && model.endsWith("-none")) return { model: model.slice(0, -5), effort: "off" };
+  const match = explicitModelId(model) === null ? null : MODEL_AT_LEVEL.exec(model);
+  return match === null ? { model } : { model: match[1]!, effort: match[2] as ReasoningEffort };
+}
 
 // Gemini labels do not survive translation to Responses or Messages. Forward
 // only these bounded identifiers to Dari, not the client's whole label map.

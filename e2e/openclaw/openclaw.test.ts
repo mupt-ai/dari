@@ -1,3 +1,4 @@
+import { localToolTurn } from "../lib/local.ts";
 import { expect, test } from "bun:test";
 
 import { DONE, LOCAL_MODEL } from "../lib/model.ts";
@@ -57,3 +58,6 @@ test("openclaw uses an Ordered policy", async () => {
   expect(result.calls.length).toBeGreaterThan(0);
   for (const call of result.calls) expect(call.token).toBe(CHATGPT_PLAN_TOKEN);
 }, 180_000);
+
+localToolTurn("openclaw", ["--local", "inkling-2-mini", "agent", "--agent", "main", "--thinking", "off", "--message", "e2e:tool"], "none");
+localToolTurn("openclaw", ["--local", "qwen4-35b-a3b", "agent", "--agent", "main", "--thinking", "high", "--message", "e2e:tool"], "high");

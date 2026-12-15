@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { providerForModel } from "@mupt-ai/dari-router/policy-engine";
+import { antigravityModel } from "../harnesses/antigravity.js";
 import { HttpError } from "../http/errors.js";
 import { LOCAL_PROVIDER, PRIVATE_HEADER } from "../platform/routing_contract.js";
 import { explicitModelId } from "../protocol/input/router_model.js";
@@ -58,7 +59,13 @@ export async function privateSessionRequest(request: Request, session: PrivateSe
   // A Gemini API call names its model in its path.
   const gemini = GEMINI_MODEL_CALL.exec(rest);
   if (gemini !== null) {
-    const model = servedModel(session, decodeURIComponent(gemini[2]!));
+    // Keep the effort suffix only for this exact local model. Once the
+    // user leaves private mode, switch away from its variants as well.
+    const requested = decodeURIComponent(gemini[2]!);
+    const base = antigravityModel(requested).model;
+    const model = base === session.model
+      ? (session.escalated ? session.escalateTo : requested)
+      : servedModel(session, requested);
     url.pathname = `${gemini[1] ?? ""}/v1beta/models/${encodeURIComponent(model)}:${gemini[3]}`;
   }
   let body: string | undefined;

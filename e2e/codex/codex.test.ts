@@ -1,3 +1,4 @@
+import { localToolTurn } from "../lib/local.ts";
 import { expect, test } from "bun:test";
 import { DONE } from "../lib/model.ts";
 import { agentSuite, expectAnswer } from "../lib/suite.ts";
@@ -49,3 +50,5 @@ test("codex auto-compacts between tool calls in the same session", async () => {
   expect(main?.session).toBeTruthy();
   expect(session.activity.find(step => step.requestClass === "compaction")?.session).toBe(main!.session);
 }, 180_000);
+
+localToolTurn("codex", ["--local", "qwen4-35b-a3b", "exec", "--skip-git-repo-check", "--sandbox", "danger-full-access", "-c", 'model_reasoning_effort="none"', "e2e:tool"], "none");

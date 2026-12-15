@@ -17,10 +17,17 @@ import type {
 } from "../../interaction/types.js";
 import { toolsByWireName } from "../../interaction/tool_identity.js";
 import { decodeUntrustedProviderContinuationState } from "../../interaction/provider_continuation_state.js";
+import { explicitModelId } from "./router_model.js";
 import { validateChatCompletionsRequest } from "./chat_completions_validation.js";
 import { parsePdfDataUrl } from "../../interaction/document.js";
 
 export function chatCompletionsToInteraction(request: ChatCompletionRequest): InteractionRequest {
+  // Hermes offers Ultra above Max. Local engines top out at Max; keep the
+  // hosted effort contract unchanged.
+  const effort: unknown = request.reasoning_effort;
+  if (effort === "ultra" && explicitModelId(request.model)?.startsWith("local/")) {
+    request = { ...request, reasoning_effort: "max" };
+  }
   validateChatCompletionsRequest(request);
   return internalChatCompletionsToInteraction(request);
 }

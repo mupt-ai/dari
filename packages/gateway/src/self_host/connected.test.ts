@@ -155,6 +155,10 @@ providers:
   writeFileSync(join(localModels, "launch.json"), JSON.stringify({
     pid: process.pid, id: "local/qwen", baseUrl: `http://127.0.0.1:${stub.port}/local/v1`, contextWindow: 32768, maxOutputTokens: 4096,
   }));
+  writeFileSync(join(localModels, "inkling.json"), JSON.stringify({
+    pid: process.pid, id: "local/inkling-2-mini", baseUrl: `http://127.0.0.1:${stub.port}/local/v1`,
+    contextWindow: 32768, maxOutputTokens: 4096, thinking: ["off", "low", "max"],
+  }));
   const port = await freePort();
   gateway = Bun.spawn(["bun", join(import.meta.dir, "main.ts")], {
     env: {
@@ -625,3 +629,29 @@ async function waitFor(condition: () => boolean): Promise<void> {
   for (let attempt = 0; attempt < 100 && !condition(); attempt += 1) await Bun.sleep(50);
   expect(condition()).toBe(true);
 }
+
+test("local Inkling distinguishes explicit off from the engine default", async () => {
+  for (const effort of [undefined, "none", "low", "ultra"]) {
+    const response = await fetch(`${baseUrl}/rtr_1/v1/chat/completions`, {
+      method: "POST",
+      headers: { authorization: "Bearer local-key", "content-type": "application/json" },
+      body: JSON.stringify({ model: "dari/model/local/inkling-2-mini", reasoning_effort: effort, messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(response.status).toBe(200);
+    await response.text();
+    expect(JSON.parse(localBodies.at(-1)!).reasoning_effort).toBe(effort === "ultra" ? "max" : effort);
+  }
+});
+
+test("local model pickers offer explicit Off without forcing it on an omitted effort", async () => {
+  const headers = { authorization: "Bearer local-key", "x-goog-api-key": "local-key" };
+  const model = "dari/model/local/inkling-2-mini";
+  const gemini = await fetch(`${baseUrl}/rtr_1/v1beta/models`, { headers });
+  expect(await gemini.json()).toMatchObject({ models: expect.arrayContaining([expect.objectContaining({ name: `models/${model}-none` })]) });
+  const codex = await fetch(`${baseUrl}/rtr_1/v1/models?client_version=0.172.0`, { headers });
+  const catalog = await codex.json() as { models: Array<{ slug: string }> };
+  expect(catalog.models.find(entry => entry.slug === model)).toMatchObject({
+    default_reasoning_level: null,
+    supported_reasoning_levels: [{ effort: "none" }, { effort: "low" }, { effort: "max" }],
+  });
+});

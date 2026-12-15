@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import type { ReasoningEffort } from "@mupt-ai/dari-router/policy-engine";
+import { LOCAL_PROVIDER } from "../platform/routing_contract.js";
 import type { ResolvedRouter } from "../types.js";
 import { CANONICAL_ROUTER_MODEL, explicitModelSlug } from "../protocol/input/router_model.js";
 import { listedContextWindow } from "../models/context_limits.js";
@@ -179,6 +180,11 @@ function codexThinkingChoices(
   model: string,
 ): Pick<CodexCatalogEntry, "reasoningLevels" | "defaultReasoningLevel"> {
   const config = router.model_configs?.[model];
+  // Local launches register their levels on the router, not the provider
+  // config. Leave the default unset: the engine chooses it per request.
+  if (config?.provider === LOCAL_PROVIDER) {
+    return { reasoningLevels: router.model_thinking_levels?.[model]?.map(codexEffort) ?? [] };
+  }
   const supported = config?.supported_thinking_levels;
   if (!supported) {
     const fallback = config?.default_thinking_level;

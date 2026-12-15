@@ -5,6 +5,7 @@ import type { InteractionRequest, InteractionResponseFormat, InteractionToolChoi
 import { requiredCapabilitiesFor } from "../interaction/capabilities.js";
 import { toolWireName, toolsByWireName } from "../interaction/tool_identity.js";
 import { gatewayFor, payloadWithGatewayFields } from "../models/gateways.js";
+import { LOCAL_PROVIDER } from "../platform/routing_contract.js";
 import { offRequiresWireNone } from "../models/runtime_overrides.js";
 import { effectiveReasoningForModel, validateReasoningEffortForModel } from "./reasoning.js";
 import { isBedrockApi, isOpenAIResponsesApi } from "./model_capabilities.js";
@@ -192,8 +193,13 @@ export function buildOptions(
   const reasoning = providerReasoning(request, selectedModel, model, pi, selectedReasoningEffort);
   if (reasoning !== undefined && reasoning !== "off") {
     options.reasoning = reasoning;
-  } else if (reasoning === "off" && isCompletions(api) && offRequiresWireNone(selectedModel)) {
-    patches.push((payload) => payloadWithReasoningNone(payload, model));
+  } else if (reasoning === "off" && isCompletions(api)) {
+    // A local model's first candidate is off even when the client left the
+    // choice to the engine. Inkling distinguishes omission from explicit off.
+    const localOff = model.provider === LOCAL_PROVIDER && request.reasoning?.effort === "off";
+    if (localOff || offRequiresWireNone(selectedModel)) {
+      patches.push((payload) => payloadWithReasoningNone(payload, model));
+    }
   }
   if (reasoning === undefined && request.reasoning?.clientOnly === true && (isOpenAI(api) || isOpenAIResponsesApi(api))) {
     patches.push(payloadWithoutReasoningEffort);

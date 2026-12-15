@@ -142,6 +142,7 @@ function buildDari(): Promise<string> {
  */
 export async function launch(agent: Agent, args: string[], options: {
   model: string;
+  localModel?: string;
   // The plans on this computer are at their usage limit.
   ordered?: boolean;
   plansAtLimit?: boolean;
@@ -171,7 +172,7 @@ export async function launch(agent: Agent, args: string[], options: {
 }): Promise<Session> {
   const dari = await buildDari();
   const dir = mkdtempSync(join(tmpdir(), "dari-e2e-"));
-  const model = startModel(options.plansAtLimit ? [CLAUDE_PLAN_TOKEN, CHATGPT_PLAN_TOKEN] : []);
+  const model = startModel(options.plansAtLimit ? [CLAUDE_PLAN_TOKEN, CHATGPT_PLAN_TOKEN] : [], options.localModel);
 
   // Hosted Dari's own serving: a gateway on API keys, with Activity. Its
   // router is a spec beside its config (JSON is YAML).

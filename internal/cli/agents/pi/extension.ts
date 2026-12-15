@@ -91,6 +91,8 @@ export default function (pi: any) {
       id,
       name: id === "dari/routing" ? "Dari Router" : id.replace("dari/model/", ""),
       reasoning: id !== "dari/routing",
+      // Pi omits off and hides extended levels unless they have explicit wire values.
+      ...(id.startsWith("dari/model/local/") ? { thinkingLevelMap: { off: "none", xhigh: "xhigh", max: "max" } } : {}),
       input: ["text", "image"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: contextWindows[id] ?? 1000000,

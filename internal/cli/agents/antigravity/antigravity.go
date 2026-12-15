@@ -43,13 +43,15 @@ func runsSession(args []string) bool {
 // Configure sends Antigravity CLI's model calls to the router at baseURL with
 // the routing key. Antigravity CLI itself returns to the model and thinking
 // level the user last picked; a launch names the default model only when the
-// router no longer lists that pick.
+// router no longer lists that pick or --local overrides it. The launcher
+// puts the local model in Saved, but agy itself may remember a cloud model.
 func Configure(command *agents.Command, key, baseURL string, models agents.Models) error {
 	command.Env = agents.WithEnvironment(command.Env, map[string]string{
 		gatewayURLEnv: baseURL,
 		gatewayKeyEnv: key,
 	})
-	if runsSession(command.Args) && !agents.ArgsContainFlag(command.Args, "--model") && models.Default() != models.Saved {
+	if runsSession(command.Args) && !agents.ArgsContainFlag(command.Args, "--model") &&
+		(models.Default() != models.Saved || strings.HasPrefix(models.Default(), agents.ExplicitModelPrefix+"local/")) {
 		command.Args = agents.InsertBeforeDoubleDash(command.Args, []string{"--model", models.Default()})
 	}
 	return nil

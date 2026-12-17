@@ -88,6 +88,7 @@ export type ProviderExecution = {
   subscriptionAccountId?: string;
   // The Dari Link grant whose subscriptions alone may serve this call.
   subscriptionLinkGrantId?: string;
+  checkLinkPlan?: ResolvedRouter["checkLinkPlan"];
   // The Dari Link grant that made the request, whatever plan or key serves it.
   linkGrantId?: string;
   // The model's sources and the router's reset threshold, carried onto the
@@ -187,6 +188,7 @@ export function prepareProviderExecution(args: {
       : {}),
     provider,
     ...candidate,
+    ...(args.credentials.checkLinkPlan ? { checkLinkPlan: args.credentials.checkLinkPlan } : {}),
     // Keep the plan identity for reporting even when a delegate owns recovery.
     ...(providerKeySource === "subscription" && supplied?.credentialId !== undefined
       ? { subscriptionCredentialId: supplied.credentialId } : {}),
@@ -297,6 +299,9 @@ function providerRequest(
   customerAbort: ProviderAttemptAbort,
   responseCapture: ProviderResponseCapture | undefined,
 ) {
+  // Recheck on every stream, completion and retry, after any queue wait.
+  execution.checkLinkPlan?.(execution.model, execution.subscriptionCredentialId,
+    execution.target === "provider" ? subscriptionOAuthProviderFor(execution.provider, execution.providerKeySource) : null);
   return {
     model: execution.model,
     request: withSystemPromptSuffix(interaction, execution.systemPromptSuffix),

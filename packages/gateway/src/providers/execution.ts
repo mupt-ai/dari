@@ -998,7 +998,7 @@ async function recoverSubscription(
       refusedTokenSha256: createHash("sha256").update(execution.apiKey).digest("hex"),
     });
   // A plan already retried on a refreshed sign-in is not retried on another.
-  const nextSubscription = switched && !execution.ordered
+  const nextSubscription = switched && !execution.ordered && !execution.checkLinkPlan
     ? await nextSubscriptionFor(execution, { refreshed: refused && execution.subscriptionRefreshed !== true })
     : undefined;
   return {

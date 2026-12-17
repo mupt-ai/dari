@@ -6,7 +6,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 
 import { HttpError } from "../http/errors.js";
-import type { LinkKeeps, LinkPlatform, LinkSubscription } from "./contracts.js";
+import { linkHash } from "./grants.js";
+import type { BoundChildPlan, LinkChildPlan, LinkKeeps, LinkPlatform, LinkSubscription } from "./contracts.js";
 import { checkProviderKey } from "../providers/key_check.js";
 import { subscriptionUsageFromWindows, type SubscriptionUsage } from "../providers/subscription_limits.js";
 import { gatewayKeyIndex, type SelfHostedResolverDeps } from "../self_host/resolve.js";
@@ -64,7 +65,7 @@ export function selfHostedLink(deps: LinkDeps): LinkPlatform {
     }
   };
   const newSubject = () => `lu_${randomUUID().replaceAll("-", "")}`;
-  return linkPlatform(deps.links, {
+  const link = linkPlatform(deps.links, {
     httpRedirectHosts: deps.config.link?.allowHttpRedirectHosts ?? [],
     // A self-hosted gateway's operator owns its apps; registration stays open.
     openRegistration: true,
@@ -239,6 +240,25 @@ export function selfHostedLink(deps: LinkDeps): LinkPlatform {
     compareAndSwapRefreshHash: async (credentialId, expectedHash, nextHash) =>
       deps.links.compareAndSwapRefreshHash(credentialId, expectedHash, nextHash),
   });
+  return { ...link, bindChildPlan: (grantId, plan) => bindChildPlan(deps, grantId, plan) };
+}
+
+// The browser subject owns the subscription, not the registered app or the
+// gateway operator. A child cannot inherit a replacement or a second plan.
+export function bindChildPlan(deps: Pick<LinkDeps, "links" | "subscriptions" | "config">, grantId: string, plan: LinkChildPlan): BoundChildPlan {
+  const grant = deps.links.grant(grantId);
+  const app = grant && deps.links.appRecord(grant.clientId);
+  const current = deps.subscriptions.get(plan.id);
+  if (!grant || !app || app.inference === "local" || !app.keepModes.includes("dari")
+    || grant.credentialIds.length !== 1 || grant.credentialIds[0] !== plan.id
+    || !current || current.owner === null || current.owner !== grant.subject || current.provider !== plan.kind
+    || (!current.accountId && !current.accountEmail) || !deps.config.link?.plans.includes(plan.kind)) {
+    throw new HttpError(403, "The authorized subscription is no longer available.", "plan_not_granted");
+  }
+  // A reconnect can retain the credential id. Bind the actual account and
+  // subject, not its mutable display label or a rotating access token.
+  const accountHash = linkHash(JSON.stringify([current.owner, current.id, current.accountId, current.accountEmail?.toLowerCase()]));
+  return { ...plan, accountHash };
 }
 
 /**

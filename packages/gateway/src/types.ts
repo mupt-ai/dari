@@ -221,6 +221,8 @@ export type ResolvedRouter = {
   // Set when a Dari Link token authenticated the request: only that grant's
   // subscriptions serve it.
   link_grant_id?: string | null;
+  // Local check for a plan-bound child, repeated after waiting for a provider slot.
+  checkLinkPlan?: (model: string, credentialId: string | undefined, kind: string | null) => void;
   // The app that grant is for.
   link_app_id?: string | null;
   // Every model the grant can serve this client now, including catalog models

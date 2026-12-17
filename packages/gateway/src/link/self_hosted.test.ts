@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 
+import { stubClaudeCode } from "../self_host/subscription_test_gateway.js";
 import type { LinkPlan } from "./client.js";
 import { pkceChallenge } from "./endpoints.js";
 import {
@@ -1405,3 +1406,51 @@ test("a tab that loses a refresh race waits for the winner's tokens before it ca
 
 // /v1/link/usage as the wire carries it.
 type WireUsage = Record<string, unknown> & { requests: number; complete_through: string | null; by_tag?: unknown[] };
+
+for (const [planKind, model, key] of [
+  ["openai_codex", "dari/model/openai/gpt-6.1-sol", "openai"],
+  ["anthropic_claude_code", "dari/model/anthropic/claude-sonnet-5-5", "anthropic"],
+] as const) {
+  test(`${planKind}: a plan-bound child cannot switch to a key after a grant edit`, async () => {
+    const gateway = await startStubGateway({ linkPlans: [planKind], plans: [planKind], keys: [key], keepModes: ["dari"] });
+    stop = gateway.stop;
+    const { app } = gateway;
+    const request = { keep: "dari" as const, plans: [planKind] };
+    await expect(gateway.connect({ ...request, deny: true })).rejects.toMatchObject({ code: "access_denied" });
+    const approved = await gateway.connect(request);
+    const tokens = await exchange({ ...app, code: approved.code });
+    const planId = gateway.linkPlanIds[0]!;
+    expect(tokens.credentials).toBeUndefined();
+    expect(tokens.plans).toMatchObject([{ id: planId, kind: planKind, kept_by: "dari", state: "ready" }]);
+    await expect(refreshTokens({ ...app, clientSecret: "wrong", refreshToken: tokens.refreshToken })).rejects.toThrow();
+    const args = { ...app, refreshToken: tokens.refreshToken, models: [{ model }], expiresIn: 120 };
+    const pin = { ...args, planId, planKind };
+    await expect(childToken({ ...pin, planId: gateway.planIds[0] })).rejects.toThrow();
+    await expect(childToken({ ...pin, planKind: key === "openai" ? "anthropic_claude_code" : "openai_codex" })).rejects.toThrow();
+    const child = await childToken(pin);
+    expect(child).toMatchObject({ planId, planKind, models: [{ model, thinking: null }] });
+    const send = async (accessToken: string) => {
+      const response = key === "anthropic"
+        ? await stubClaudeCode(gateway.baseUrl, crypto.randomUUID(), "hello", model, accessToken)
+        : await chat(gateway, accessToken, model);
+      await response.text();
+      return response.status;
+    };
+    expect((await chat(gateway, child.accessToken)).ok).toBe(false);
+    if (key === "anthropic") expect((await chat(gateway, child.accessToken, model)).ok).toBe(false);
+    expect(gateway.calls).toHaveLength(0);
+    expect(await send(child.accessToken)).toBe(200);
+    expect(gateway.calls.map((call) => call.kind)).toEqual([planKind]);
+    const ordinary = await childToken(args);
+    await gateway.connect({ grantId: tokens.grantId, keep: "dari", plans: ["api_key"], credentialIds: gateway.keyIds });
+    await expect(childToken(pin)).rejects.toThrow();
+    expect(await send(child.accessToken)).toBe(401);
+    expect(gateway.calls).toHaveLength(1);
+    // Existing model-only children still follow explicit grant edits.
+    expect(await send(ordinary.accessToken)).toBe(200);
+    expect(gateway.calls.at(-1)?.kind).toBe("api_key");
+    await revokeToken({ ...app, token: tokens.refreshToken });
+    expect(await send(ordinary.accessToken)).toBe(401);
+    expect(await send(child.accessToken)).toBe(401);
+  });
+}

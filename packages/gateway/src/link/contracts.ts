@@ -10,6 +10,7 @@ export type LinkExecution = {
     routerId: string;
     apiKey: string;
     provisional: true;
+    linkInspection: true;
     clientHarness?: ClientHarness;
     linkCredentials?: LinkRequestCredentialMap;
   }): Promise<LinkAvailability>;
@@ -40,6 +41,8 @@ export type LinkAvailability = Pick<ResolvedRouter,
  * tokens stop at once.
  */
 export type LinkPlatform = {
+  // Only platforms enforcing the pin again at dispatch may offer plan-bound children.
+  bindChildPlan?(grantId: string, plan: LinkChildPlan): BoundChildPlan;
   /** What the gateway's approval and connections pages need. */
   approval: LinkApprovalPage;
   /** Which `keep` modes this platform allows for each kind right now, in order. */
@@ -553,7 +556,11 @@ export type LinkTokens = {
   expiresIn: number;
 };
 
+export type BoundChildPlan = LinkChildPlan & { accountHash: string };
+export type LinkChildPlan = { id: string; kind: "openai_codex" | "anthropic_claude_code" };
+
 export type LinkTokenExchange = LinkClient & {
+  plan?: BoundChildPlan;
   // The grant's access token.
   subjectToken: string;
   // The catalog models the child token serves, such as `openai/gpt-5.5`, each

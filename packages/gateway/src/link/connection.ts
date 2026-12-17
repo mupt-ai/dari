@@ -134,9 +134,10 @@ export async function linkConnection(app: LinkAppOptions, store: LinkConnectionS
     usage: (filters: { tags?: Record<string, string>; since?: Date; until?: Date; groupByTag?: string } = {}) =>
       usage({ ...filters, fetcher }),
     /** Only the child key and endpoint information go to the worker. */
-    async child(request: { models: { model: string; thinking?: string }[]; expiresIn?: number; tags?: Record<string, string> }) {
+    async child(request: { planId?: string; planKind?: string; models: { model: string; thinking?: string }[]; expiresIn?: number; tags?: Record<string, string> }) {
       const token = await childToken({
         ...args, expiresIn: request.expiresIn, tags: request.tags,
+        planId: request.planId, planKind: request.planKind,
         models: request.models.map(({ model, thinking }) => ({ model: linkRequestName(model), thinking })),
       });
       return {

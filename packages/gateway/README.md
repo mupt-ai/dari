@@ -342,7 +342,7 @@ A sandbox given a child token needs to reach only the gateway's host (for hosted
 
 Error text replaces anything shaped like an `sk-` key with `sk-…`, and responses replace the serving plan's own credential wherever it appears.
 
-**Client.** `@mupt-ai/dari-gateway/link/client` (fetch and Web Crypto only; browsers, Node, Bun, Deno; erasable TypeScript only, so `node` runs the `.ts` file as is) has `DariLink` (`open`, `callback`, `renderButton`), `createLinkToken` (takes `keep`, `plans`, `keyProviders`, `purposes`, `allowPooling`, `grantId`), `exchange`, `linkFetch`, `grant`, `childToken`, `usage`, `revoke`, `refresh`, `refreshCredentials`, `createAuthorization` (a PKCE pair and state made on your server), `registerClient`, and `authorizeUrl` (the approval URL without a popup; takes `plans`, `keyProviders`, `purposes`, `allowPooling`, and `grantId`). Every call takes `clientSecret` for a confidential client. `exchange`, `linkFetch`, `childToken`, and `grant` also take `credentials: { load, save }` for `keep: "app"` (the SDK treats the `dcr_…` bundle as an opaque string, sends `Dari-Credentials`, refreshes once on `401 credentials_expired` with single-flight per process per grant and `409 refresh_race` reload, and saves updated bundles).
+**Client.** `@mupt-ai/dari-gateway/link/client` (fetch and Web Crypto only; browsers, Node, Bun, Deno; erasable TypeScript only, so `node` runs the `.ts` file as is) has `DariLink` (`open`, `callback`, `renderButton`), `createLinkToken` (takes `keep`, `plans`, `keyProviders`, `purposes`, `allowPooling`, `grantId`), `exchange`, `linkFetch`, `grant`, `childToken`, `usage`, `revoke`, `refresh`, `refreshCredentials`, `createAuthorization` (a PKCE pair and state made on your server), `registerClient`, and `authorizeUrl` (the approval URL without a popup; takes `keep`, `plans`, `keyProviders`, `purposes`, `allowPooling`, and `grantId`). Every call takes `clientSecret` for a confidential client. `exchange`, `linkFetch`, `childToken`, and `grant` also take `credentials: { load, save }` for `keep: "app"` (the SDK treats the `dcr_…` bundle as an opaque string, sends `Dari-Credentials`, refreshes once on `401 credentials_expired` with single-flight per process per grant and `409 refresh_race` reload, and saves updated bundles).
 
 `linkFetch`, `grant`, `childToken`, and `usage` take one grant's tokens in either of two ways:
 
@@ -458,6 +458,36 @@ A child token is simpler still when the agent runs somewhere you control: give t
 ```
 
 **Users with their own gateway.** A user who runs their own gateway links it the same way: ask for its base URL, read `GET <base>/.well-known/oauth-authorization-server`, and register there with `POST /v1/link/register` (a server registers as a confidential client with `"token_endpoint_auth_method": "client_secret_basic"`). Keep each registration (client id, endpoints) keyed by the metadata's `issuer`, and show the issuer's host to the user wherever the link appears, so they can see which gateway an app is using.
+
+**Plan-bound workers (self-hosted).** For a grant with just one gateway-kept account, pass its `planId`, `planKind` (`openai_codex` or `anthropic_claude_code`) and exactly one catalog model to `connection.child` or `childToken`. The SDK rejects a missing or mismatched confirmation. Never retry without the pin. The gateway rechecks the grant, owner, account, kind and actual credential at dispatch. A worker receives only its short-lived child token, never the refresh token or client secret. The app still has to authenticate its own users and isolate their connections, jobs and results.
+
+For an isolated test, run the real self-hosted server with synthetic accounts and a loopback provider:
+
+```ts
+import { startStubGateway } from "@mupt-ai/dari-gateway/bun";
+
+const gateway = await startStubGateway({
+  restrictedLink: true, extraAccounts: true,
+  linkPlans: ["openai_codex", "anthropic_claude_code"],
+  redirectUri: "https://app.test/api/dari-link/callback",
+});
+try {
+  // Give only the app server these settings. Never log them.
+  const { gatewayUrl: issuer, clientId, clientSecret, redirectUri } = gateway.app;
+  const check = await fetch(`${issuer}/v1/link/check`, {
+    method: "POST", redirect: "error",
+    headers: { authorization: `Basic ${btoa(`${clientId}:${clientSecret}`)}`, "content-type": "application/json" },
+    body: JSON.stringify({ issuer, redirect_uri: redirectUri }),
+  });
+  if (!check.ok) throw new Error("Check the client, issuer and exact callback.");
+  // Verify issuer, client_id, redirect_uri, registration: "restricted",
+  // synthetic: true and plan_pins before starting a test authorization.
+} finally {
+  await gateway.stop();
+}
+```
+
+This mode provisions a single confidential client before listening. Registration and new credential intake are closed. Use `keep: "dari"` and one requested plan kind with PKCE. Test browser sessions use `gateway.userCookie` and `gateway.secondUserCookie`; `gateway.restart()` keeps the same database until `stop()`. The fixture is not a deployment recipe or permission to run third-party workloads on a subscription. No live provider sign-in is part of this setup.
 
 **Testing an integration.** `startStubGateway` from `@mupt-ai/dari-gateway/bun` (Bun) runs a self-hosted gateway whose user has stand-in API keys (`keys`, default `["openai"]`), whose provider calls go to a local stand-in that answers "hi" (or your `upstream`), so tests make no paid calls. `gateway.app` is a server app already registered on it (`gatewayUrl`, `clientId`, `clientSecret`, `redirectUri`: your app's Dari Link settings in the test), and `gateway.connect({ credentialIds?, deny?, plans?, keyProviders?, allowPooling?, grantId? })` is its user approving it (sharing what the page ticks unless `credentialIds`): it resolves with what `DariLink.open` hands your page, `{ code, codeVerifier, state }`, or rejects with the `LinkError` it would. For an app you registered yourself, `gateway.approve(authorizeUrl, { credentialIds?, deny? })` goes through the approval page as a user would and returns what it hands your app, `{message, targetOrigin}` (the popup's `web_message` post, or the redirect's query), also kept in `gateway.messages`. `plans` are stand-in plans of the gateway owner's, which serve the gateway key and never a Link grant; `gateway.setState({ limited: true })` holds them at their usage limit, and `{ five_hour: 0.4, weekly: 0.9 }` makes their replies report that usage. `gateway.calls` records each provider call's path, model, thinking settings, the effort it is served at (for Claude models that take a per-turn effort, the latest effort message, not the top-level `output_config.effort` that stays fixed for caching), and client headers, to assert on. Under any other test runner, run it as a process: `dari-gateway-stub --keys openai` (Bun runs it) prints one JSON line, `{"baseUrl", "gatewayKey", "planIds", "keyIds", "userCookie", "controlUrl", "app"}` (`userCookie` is the `Cookie` header that opens the approval page as the keys' user); `POST <controlUrl>/connect` takes `connect`'s options in snake case and answers `{"code", "code_verifier", "state"}`, `GET <controlUrl>/served` answers `{"calls": [...]}`, `POST <controlUrl>/approve` with `{"url", "credential_ids"?, "deny"?}` answers `{"message", "target_origin"}` (listed at `GET <controlUrl>/messages`), and `POST <controlUrl>/state` takes the same fields as `setState`. A gateway config can send ChatGPT plan traffic elsewhere the same way, with `providers.openai-codex.baseUrl`.
 

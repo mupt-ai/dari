@@ -8,7 +8,8 @@ import { linkGrantAccess } from "../link/grant_access.js";
 import type { ResolveRouterRequest } from "../platform/platform.js";
 import { parseGatewayConfig, parseRouterSpec } from "./config.js";
 import { providersWithoutCredentials, resolveSelfHostedRouter, type SelfHostedResolverDeps } from "./resolve.js";
-import { linkGrants } from "../link/grants.js";
+import { bindChildPlan } from "../link/self_hosted.js";
+import { linkGrants, linkHash } from "../link/grants.js";
 import { SqliteLinkStore } from "../link/sqlite_store.js";
 import type { RouterSpecStore } from "./router_specs.js";
 import { testRouters } from "./routers_test_support.js";
@@ -721,4 +722,45 @@ test("a grant with a Vercel Token Pass is served the models the plan runs", asyn
   // Off the operator's list, the user's plan stops serving its grants.
   resolver.config = parseGatewayConfig({ link: { plans: ["opencode_go"] } });
   expect((await rejection(resolve([plan.id]))).status).toBe(424);
+});
+
+test("a queued plan-bound child checks live ownership, model, kind and actual credential at dispatch", async () => {
+  const kind = "anthropic_claude_code";
+  const model = "anthropic/claude-sonnet-5-5";
+  const resolver = deps({ config: { link: { plans: [kind] } } });
+  const { links, subscriptions } = resolver;
+  const first = subscriptions.connect(tokens({ expiresAt: FUTURE }), null, new Date(), "alice")!;
+  const other = subscriptions.connect(tokens({ expiresAt: FUTURE, accountEmail: "bob@example.org" }), null, new Date(), "bob")!;
+  const redirectUri = "https://app.test/callback";
+  const { clientId } = addTestApp(links, "App", [redirectUri], false, ["dari"], "cloud");
+  const protocol = linkGrants(links);
+  const child = async (id: string) => {
+    const args = { clientId, redirectUri, codeChallenge: pkceChallenge("v".repeat(43)) };
+    const code = approveTestGrant(links, { ...args, subject: "alice", credentialIds: [id] });
+    const { accessToken } = await protocol.exchangeCode({ ...args, code });
+    const grantId = links.tokenRecord(linkHash(accessToken))!.grantId;
+    const plan = id === first.id ? bindChildPlan(resolver, grantId, { id, kind }) : { id, kind, accountHash: "wrong" } as const;
+    return protocol.exchangeToken({ clientId, subjectToken: accessToken, models: [{ model }], plan, expiresIn: 120, tags: {} });
+  };
+  const resolve = (apiKey: string) => resolveSelfHostedRouter(resolver, request({ apiKey, clientHarness: "claude_code" }));
+  // Even an inconsistent stored grant must not serve another subject's subscription.
+  await expect(resolve((await child(other.id)).accessToken)).rejects.toMatchObject({ code: "plan_not_granted" });
+  const { grantId, accessToken } = await child(first.id);
+  const resolved = await resolve(accessToken);
+  expect(resolved.provider_credentials?.[model]?.credentialId).toBe(first.id);
+  const check = resolved.checkLinkPlan!;
+  check(model, first.id, kind);
+  expect(() => check(model, first.id, "openai_codex")).toThrow();
+  expect(() => check(model, other.id, kind)).toThrow();
+  expect(() => check("anthropic/other", first.id, kind)).toThrow();
+  links.updateGrant(grantId, { credentialIds: [first.id, other.id] });
+  expect(() => check(model, first.id, kind)).toThrow();
+  links.updateGrant(grantId, { credentialIds: [first.id] });
+  const replacement = subscriptions.connect(tokens({ accountEmail: "other@example.org", expiresAt: FUTURE }), first.name, new Date(), "alice")!;
+  expect(replacement.id).toBe(first.id);
+  expect(() => check(model, first.id, kind)).toThrow("account changed");
+  await expect(resolve(accessToken)).rejects.toMatchObject({ code: "plan_not_granted" });
+  subscriptions.disconnect(first.name, "alice");
+  expect(() => check(model, first.id, kind)).toThrow();
+  await expect(resolve(accessToken)).rejects.toMatchObject({ code: "plan_not_granted" });
 });

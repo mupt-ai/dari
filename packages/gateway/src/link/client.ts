@@ -220,6 +220,8 @@ export type LinkCredentialsRefresh = {
 };
 
 export type LinkChildToken = {
+  planId?: string;
+  planKind?: string;
   accessToken: string;
   // Milliseconds since the epoch.
   expiresAt: number;
@@ -326,7 +328,6 @@ export async function authorizeUrl(args: AuthorizeOptions): Promise<{ url: strin
 export async function createLinkToken(
   args: Client & { clientSecret: string } & Omit<AuthorizeOptions, "gatewayUrl" | "clientId" | "redirectUri" | "state" | "responseMode"> & {
     redirectUri?: string;
-    keep?: LinkKeepOption;
   },
 ): Promise<{ linkToken: string; expiration: string }> {
   const response = await (args.fetch ?? fetch)(endpoint(args.gatewayUrl, "/v1/link/link_token/create"), {
@@ -350,6 +351,7 @@ export async function createLinkToken(
 }
 
 export type AuthorizeOptions = {
+  keep?: LinkKeepOption;
   gatewayUrl: string;
   clientId: string;
   redirectUri: string;
@@ -400,6 +402,7 @@ function authorizationUrl(args: AuthorizeOptions & { codeChallenge: string; stat
     code_challenge: args.codeChallenge,
     code_challenge_method: "S256",
     scope: "route",
+    ...(args.keep === undefined ? {} : { keep: typeof args.keep === "string" ? args.keep : JSON.stringify(args.keep) }),
     ...(args.responseMode === "web_message" ? { response_mode: "web_message" } : {}),
     ...(args.plans?.length ? { plans: [args.plans].flat().join(" ") } : {}),
     ...(args.keyProviders?.length ? { key_providers: args.keyProviders.join(" ") } : {}),
@@ -766,6 +769,9 @@ export async function refreshCredentials(
 export async function childToken(args: Client & ({ accessToken: string } | LinkTokens) & {
   // Such as `[{ model: "dari/model/openai/gpt-5.5", thinking: "high" }]`.
   models: Array<{ model: string; thinking?: string }>;
+  // Together, bind one exact model to the sole gateway-kept subscription.
+  planId?: string;
+  planKind?: string;
   // Seconds, 60 to 43200; an hour when omitted.
   expiresIn?: number;
   // Labels for the child token's requests, like the X-Dari-Tags header.
@@ -774,12 +780,18 @@ export async function childToken(args: Client & ({ accessToken: string } | LinkT
   credentials?: CredentialStore;
   now?: () => number;
 }): Promise<LinkChildToken> {
+  const { planId, planKind } = args;
+  const bound = planId !== undefined || planKind !== undefined;
+  if (bound && (!planId || !planKind || args.models.length !== 1)) {
+    throw new LinkError("invalid_target", "Supply one plan ID, plan kind and model together.", 400);
+  }
   const pinned = args.models.some((entry) => entry.thinking);
   const credSource = credentialSource(args);
   let creds = credSource ? await credSource.load() : null;
   const mint = async (accessToken: string, currentCreds: string | null) => await tokenCall(args, [
     ["grant_type", "urn:ietf:params:oauth:grant-type:token-exchange"],
     ["subject_token", accessToken],
+    ...(planId && planKind ? [["plan_id", planId], ["plan_kind", planKind]] as [string, string][] : []),
     ["subject_token_type", "urn:ietf:params:oauth:token-type:access_token"],
     ...args.models.map((entry): [string, string] => ["model", entry.model]),
     // One level per model, in order, when any is pinned.
@@ -818,7 +830,22 @@ export async function childToken(args: Client & ({ accessToken: string } | LinkT
       }
     }
   }
+  // Older issuers silently ignore unknown exchange parameters. Never hand
+  // their model-only token to a worker that asked for a plan boundary.
+  if (bound) {
+    const requested = args.models[0]!;
+    const name = requested.model.startsWith("dari/model/") ? requested.model : `dari/model/${requested.model}`;
+    const thinking = !requested.thinking || requested.thinking === "default" ? null : requested.thinking;
+    if (typeof payload.access_token !== "string" || !payload.access_token.trim()
+      || typeof payload.expires_in !== "number" || !Number.isSafeInteger(payload.expires_in) || payload.expires_in <= 0
+      || payload.plan_id !== planId || payload.plan_kind !== planKind || !Array.isArray(payload.models)
+      || payload.models.length !== 1 || payload.models[0]?.model !== name
+      || payload.models[0]?.thinking !== thinking) {
+      throw new LinkError("plan_pin_unconfirmed", "The gateway did not confirm the requested plan and model.", 502);
+    }
+  }
   return {
+    ...(bound ? { planId, planKind } : {}),
     accessToken: String(payload.access_token),
     expiresAt: Date.now() + Number(payload.expires_in) * 1000,
     models: payload.models as LinkChildToken["models"],

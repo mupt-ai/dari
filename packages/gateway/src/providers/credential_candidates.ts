@@ -36,6 +36,7 @@ export async function fallbackCredentials(
   fallback: ModelFallback,
   failure: Record<string, unknown>,
 ): Promise<ResolvedRouter | undefined> {
+  if (credentials.checkLinkPlan) return undefined;
   const { config, subscription, device, managed } = fallback;
   if (!subscription && credentials.credit_exhausted) return undefined;
   if (subscription && credentials.model_sources?.[model]?.includes("plan") === false) return undefined;

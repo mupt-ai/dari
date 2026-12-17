@@ -624,6 +624,11 @@ export class SqliteLinkStore implements LinkStore {
     );
   }
 
+  hasOtherApp(except?: string): boolean {
+    return this.db.query("SELECT 1 FROM link_apps WHERE client_id NOT IN (?, ?) LIMIT 1")
+      .get(except ?? LINK_PERSONAL_CLIENT_ID, LINK_PERSONAL_CLIENT_ID) !== null;
+  }
+
   appRecord(clientId: string): LinkAppRecord | null {
     const row = this.db.query<AppRow, [string]>("SELECT * FROM link_apps WHERE client_id = ?").get(clientId);
     return row === null

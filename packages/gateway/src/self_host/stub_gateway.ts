@@ -76,6 +76,7 @@ import { installShutdownHandlers, startServer } from "../http/serve.js";
 import { authorizeUrl, createLinkToken, LinkError, type LinkKeep, type LinkKeepOption } from "../link/client.js";
 import { linkUserCookie } from "../link/endpoints.js";
 import { devicesOffline } from "../link/errors.js";
+import { provisionRestrictedLink, validateRestrictedCallback } from "./restricted_link.js";
 import { SqliteLinkStore } from "../link/sqlite_store.js";
 import { CANONICAL_MODELS } from "../models/canonical.js";
 import type { LinkKeeps, LinkPlatform, LinkSubscription } from "../platform/platform.js";
@@ -118,7 +119,14 @@ export type StubUpstreamCall = {
   headers: Record<string, string>;
 };
 
+// The setup runner checks this before starting a disposable fixture.
+export const restrictedLinkVersion = 1;
+
 export type StubGatewayOptions = {
+  // Provision one confidential app before listening. No HTTP registration.
+  restrictedLink?: boolean;
+  /** Add a second account per kind to each restricted test user. */
+  extraAccounts?: boolean;
   localCli?: string;
   // One plan of the gateway owner's per entry, in order, serving the gateway
   // key. Default: none.
@@ -197,12 +205,15 @@ export type StubGateway = {
   planIds: string[];
   // The ids of the user's `dari`-kept Link plans, in the order of `linkPlans`.
   linkPlanIds: string[];
+  secondLinkPlanIds: string[];
+  restart(): Promise<void>;
   // The ids of the user's `device`-kept Link plans, in the order of `linkPlans`.
   devicePlanIds: string[];
   // The ids of the user's API keys, in the order of `keys`.
   keyIds: string[];
   // The `Cookie` header that makes a request to the approval page the keys' user's.
   userCookie: string;
+  secondUserCookie?: string;
   // The key the gateway's database is encrypted with (`DARI_GATEWAY_ENCRYPTION_KEY`).
   encryptionKey: string;
   // The plan token of each provider call, in order.
@@ -214,7 +225,7 @@ export type StubGateway = {
   dbPath: string;
   // What each `approve` handed the app, in order.
   messages: StubLinkMessage[];
-  approve(authorizeUrl: string, options?: { credentialIds?: string[]; deny?: boolean; disconnect?: boolean }): Promise<StubLinkMessage>;
+  approve(authorizeUrl: string, options?: { user?: 1 | 2; credentialIds?: string[]; deny?: boolean; disconnect?: boolean }): Promise<StubLinkMessage>;
   // A server app registered on the gateway, and its user approving it: what
   // `DariLink.open` resolves with.
   app: StubLinkApp;
@@ -229,6 +240,20 @@ const STUB_USER = "stub-user";
 export async function startStubGateway(options: StubGatewayOptions = {}): Promise<StubGateway> {
   const kinds = options.plans ?? [];
   const linkKinds = options.linkPlans ?? [];
+  const restricted = options.restrictedLink === true;
+  const redirectUri = options.redirectUri ?? "https://app.test/dari/callback";
+  if (restricted) {
+    validateRestrictedCallback(redirectUri);
+    if (options.inference === "both" || (options.keepModes && options.keepModes.join() !== "dari")) {
+      throw new Error('Restricted Link requires inference: "cloud" and keepModes: ["dari"].');
+    }
+    if (linkKinds.length !== 2 || !linkKinds.includes("openai_codex") || !linkKinds.includes("anthropic_claude_code")) {
+      throw new Error("Set linkPlans to openai_codex and anthropic_claude_code, once each.");
+    }
+    if (options.gatewayKey || options.localCli || options.upstream || options.allowHttpRedirectHosts?.length || kinds.length) {
+      throw new Error("Restricted Link uses only generated keys and local stand-ins. Remove custom credentials, CLI, plans and upstream.");
+    }
+  }
   const models = (options.models ?? ["moonshotai/Kimi-K3", "anthropic/claude-sonnet-5-5", "openai/gpt-6.3-astra"]).map((model) => model.replace(/^dari\/model\//, ""));
   const unknown = models.filter((model) => !CANONICAL_MODELS.some((entry) => entry.id === model));
   if (unknown.length > 0) {
@@ -236,7 +261,7 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
       `startStubGateway models must be canonical "provider/model" ids, such as "openai/gpt-6.1-sol"; unknown: ${unknown.join(", ")}.`,
     );
   }
-  const gatewayKey = options.gatewayKey ?? "k";
+  const gatewayKey = restricted ? randomBytes(32).toString("base64url") : options.gatewayKey ?? "k";
   const upstream = options.upstream;
   const served: string[] = [];
   const calls: StubUpstreamCall[] = [];
@@ -271,6 +296,9 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
     hostname: "127.0.0.1",
     async fetch(request) {
       const { pathname } = new URL(request.url);
+      if (restricted && ["/served", "/messages", "/state", "/approve", "/connect"].includes(pathname)) {
+        return new Response(null, { status: 404 });
+      }
       if (pathname === "/served" && request.method === "GET") return Response.json({ calls });
       if (pathname === "/messages" && request.method === "GET") return Response.json({ messages });
       if (pathname === "/state" && request.method === "POST") {
@@ -417,7 +445,9 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
   };
   const encryptionKey = randomBytes(32).toString("base64");
   const secrets = secretBoxFromEnv(encryptionKey);
-  const store = new SubscriptionStore(new Database(dbPath), secrets);
+  const seedDb = new Database(dbPath);
+  if (restricted) chmodSync(dbPath, 0o600);
+  const store = new SubscriptionStore(seedDb, secrets);
   const expiresAt = new Date(Date.now() + 86_400_000);
   const planIds = kinds.map((kind, index) => {
     const letter = String.fromCharCode(97 + index);
@@ -436,7 +466,7 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
       accountEmail: `${letter}@example.com`,
     }, null, new Date(), null)!.id;
   });
-  const seedLinkPlan = (kind: "vercel_token_pass" | "anthropic_claude_code" | "openai_codex", suffix: string) => {
+  const seedLinkPlan = (kind: "vercel_token_pass" | "anthropic_claude_code" | "openai_codex", suffix: string, owner = STUB_USER) => {
     const accessToken = kind === "openai_codex"
       ? codexToken(`acct_link_${suffix}`)
       : kind === "vercel_token_pass" ? `vtp-link-${suffix}` : `sk-ant-oat01-link-${suffix}`;
@@ -447,11 +477,17 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
       expiresAt,
       accountId: kind === "openai_codex" ? `acct_link_${suffix}` : null,
       accountEmail: `link-${suffix}@example.com`,
-    }, null, new Date(), STUB_USER)!.id;
+    }, null, new Date(), owner)!.id;
   };
   const linkPlanIds = linkKinds.map((kind, index) => seedLinkPlan(kind, `dari-${index}`));
-  const devicePlanIds = linkKinds.map((kind, index) => seedLinkPlan(kind, `dev-${index}`));
-  const allSeededPlanIds = [...planIds, ...linkPlanIds, ...devicePlanIds];
+  const secondUser = "stub-user-2";
+  const secondLinkPlanIds = restricted ? linkKinds.map((kind, i) => seedLinkPlan(kind, `second-${i}`, secondUser)) : [];
+  if (restricted && options.extraAccounts) {
+    linkPlanIds.push(...linkKinds.map((kind, i) => seedLinkPlan(kind, `extra-${i}`)));
+    secondLinkPlanIds.push(...linkKinds.map((kind, i) => seedLinkPlan(kind, `second-extra-${i}`, secondUser)));
+  }
+  const devicePlanIds = restricted ? [] : linkKinds.map((kind, index) => seedLinkPlan(kind, `dev-${index}`));
+  const allSeededPlanIds = [...planIds, ...linkPlanIds, ...secondLinkPlanIds, ...devicePlanIds];
   holdPlans = (until) => {
     for (const id of allSeededPlanIds) {
       if (until === null) store.markAvailable(store.get(id)!.name, new Date(), null);
@@ -467,8 +503,9 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
     const plan = allSeededPlanIds.map((id) => store.get(id)!).find((credential) => credential.accessToken === token);
     if (usage !== null && plan !== undefined) store.recordUsage(plan.id, usage, now);
   };
-  const keys = options.keys ?? ["openai"];
-  const links = new SqliteLinkStore(new Database(dbPath), secrets);
+  const keys = options.keys ?? (restricted ? [] : ["openai"]);
+  const links = new SqliteLinkStore(seedDb, secrets);
+  const bootstrap = restricted ? provisionRestrictedLink(links, "Test App", redirectUri) : undefined;
   const keyIds = keys.map((key) => links.addKey(STUB_USER, key, `stub-key-${key}`).id);
   const stubUrl = `http://127.0.0.1:${provider.port}`;
   const configPath = join(dir, "dari-gateway.yaml");
@@ -507,7 +544,7 @@ ${keys.filter((key) => key === "openrouter").map((key) => `  ${key}:\n    baseUr
   // it dies, the gateway goes with it.
   const child = `process.stdin.on("end", () => process.exit(0)).resume(); `
     + `await (await import(${JSON.stringify(stubEntrypoint)})).runStubGatewayProcess();`;
-  const gateway = Bun.spawn([process.execPath, "-e", child], {
+  const spawnGateway = () => Bun.spawn([process.execPath, ...(restricted ? ["--no-env-file"] : []), "-e", child], {
     env: {
       PATH: process.env.PATH ?? "",
       DARI_GATEWAY_KEYS: gatewayKey,
@@ -517,6 +554,7 @@ ${keys.filter((key) => key === "openrouter").map((key) => `  ${key}:\n    baseUr
       DARI_LINK_SESSION_SECRET: sessionSecret,
       DARI_GATEWAY_ENCRYPTION_KEY: encryptionKey,
       DARI_STUB_CONTROL_URL: stubUrl,
+      ...(bootstrap ? { DARI_STUB_RESTRICTED_CLIENT: bootstrap.record.clientId } : {}),
       ...(devicePlanIds.length > 0 ? { DARI_STUB_DEVICE_PLANS: JSON.stringify(devicePlanIds), DARI_STUB_OFFLINE_FLAG: offlineFlagPath } : {}),
       // The operator's own keys for the stand-in providers.
       ...Object.fromEntries(["anthropic", "openai", ...keys].map((key) => [`STUB_${key.toUpperCase().replaceAll("-", "_")}_API_KEY`, "stub-operator-key"])),
@@ -526,24 +564,41 @@ ${keys.filter((key) => key === "openrouter").map((key) => `  ${key}:\n    baseUr
     stdout: "pipe",
     stderr: "pipe",
   });
+  let gateway = spawnGateway();
+  let stopped = false;
   const killGateway = () => gateway.kill();
   process.on("exit", killGateway);
-  const stderr = echo(gateway.stderr as ReadableStream<Uint8Array>);
-  try {
-    await waitForLine(gateway.stdout as ReadableStream<Uint8Array>, "dari-gateway listening");
-  } catch {
+  const stop = async () => {
+    if (stopped) return;
+    stopped = true;
+    process.off("exit", killGateway);
+    gateway.kill();
     await gateway.exited;
     await provider.stop(true);
-    throw new Error(`The stub gateway did not start:\n${(await stderr).trim()}`);
-  }
+    seedDb.close();
+    if (restricted) rmSync(dir, { recursive: true, force: true });
+  };
+  const ready = async () => {
+    const stderr = restricted ? new Response(gateway.stderr).text() : echo(gateway.stderr);
+    try {
+      await waitForLine(gateway.stdout, "dari-gateway listening");
+    } catch {
+      await stop();
+      if (restricted) throw new Error("Restricted Link failed to start. Check the loopback port and fixture configuration.");
+      throw new Error(`The stub gateway did not start:\n${(await stderr).trim()}`);
+    }
+  };
+  await ready();
   const baseUrl = `http://127.0.0.1:${port}`;
   const userCookie = linkUserCookie(sessionSecret, STUB_USER);
   approve = async (authorizeUrl, approveOptions = {}) => {
-    const result = await driveApproval(baseUrl, userCookie, authorizeUrl, { ...approveOptions, stubKeys: keys, stubLinkPlans: linkKinds });
+    if (approveOptions.user === 2 && !restricted) throw new Error("Second user requires restricted Link.");
+    const cookie = approveOptions.user === 2 ? linkUserCookie(sessionSecret, secondUser) : userCookie;
+    const result = await driveApproval(baseUrl, cookie, authorizeUrl, { ...approveOptions, stubKeys: keys, stubLinkPlans: linkKinds });
     messages.push(result);
     return result;
   };
-  const registered = await fetch(`${baseUrl}/v1/link/apps`, {
+  const registered = bootstrap ? undefined : await fetch(`${baseUrl}/v1/link/apps`, {
     method: "POST",
     headers: { authorization: `Bearer ${gatewayKey}`, "content-type": "application/json" },
     body: JSON.stringify({
@@ -554,13 +609,15 @@ ${keys.filter((key) => key === "openrouter").map((key) => `  ${key}:\n    baseUr
       inference: options.inference ?? "cloud",
     }),
   });
-  if (!registered.ok) throw new Error(`The stub app was not registered:\n${await registered.text()}`);
-  const { client_id: clientId, client_secret: clientSecret } = (await registered.json()) as { client_id: string; client_secret: string };
+  if (registered && !registered.ok) throw new Error(`The stub app was not registered:\n${await registered.text()}`);
+  const { client_id: clientId, client_secret: clientSecret } = bootstrap
+    ? { client_id: bootstrap.record.clientId, client_secret: bootstrap.clientSecret! }
+    : (await registered!.json()) as { client_id: string; client_secret: string };
   const app: StubLinkApp = {
     gatewayUrl: baseUrl,
     clientId,
     clientSecret,
-    redirectUri: options.redirectUri ?? "https://app.test/dari/callback",
+    redirectUri,
   };
   connect = async ({ credentialIds, deny, disconnect, keep, ...request } = {}) => {
     const approveOpts = {
@@ -586,13 +643,15 @@ ${keys.filter((key) => key === "openrouter").map((key) => `  ${key}:\n    baseUr
   };
   return {
     baseUrl,
-    gatewayKey,
+    gatewayKey: restricted ? "" : gatewayKey,
+    secondLinkPlanIds,
     planIds,
     linkPlanIds,
     devicePlanIds,
     keyIds,
     userCookie,
-    encryptionKey,
+    ...(restricted ? { secondUserCookie: linkUserCookie(sessionSecret, secondUser) } : {}),
+    encryptionKey: restricted ? "" : encryptionKey,
     served,
     calls,
     controlUrl: stubUrl,
@@ -602,11 +661,13 @@ ${keys.filter((key) => key === "openrouter").map((key) => `  ${key}:\n    baseUr
     app,
     connect: (connectOptions) => connect(connectOptions),
     setState,
-    stop: async () => {
-      process.off("exit", killGateway);
+    stop,
+    restart: async () => {
+      if (!restricted || stopped) throw new Error("Restart requires a running restricted Link fixture.");
       gateway.kill();
       await gateway.exited;
-      await provider.stop(true);
+      gateway = spawnGateway();
+      await ready();
     },
   };
 }
@@ -629,10 +690,15 @@ function mapStubOAuthUrl(url: string, controlUrl: string): string | null {
  */
 export async function runStubGatewayProcess(): Promise<void> {
   const controlUrl = process.env.DARI_STUB_CONTROL_URL;
+  const restrictedClient = process.env.DARI_STUB_RESTRICTED_CLIENT;
   const realFetch = globalThis.fetch;
   const stubFetch: typeof fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     const mapped = controlUrl ? mapStubOAuthUrl(url, controlUrl) : null;
+    if (restrictedClient) {
+      if (new URL(mapped ?? url).origin !== controlUrl) throw new Error("Restricted fixture refused an external request.");
+      return await realFetch(mapped ?? input, { ...init, redirect: "error" });
+    }
     if (mapped !== null) return await realFetch(mapped, init);
     return await realFetch(input, init);
   }) as typeof fetch;
@@ -641,7 +707,9 @@ export async function runStubGatewayProcess(): Promise<void> {
   const devicePlanIds = new Set<string>(JSON.parse(process.env.DARI_STUB_DEVICE_PLANS ?? "[]") as string[]);
   if (devicePlanIds.size === 0) {
     const main = await import("./main.js");
-    await main.runSelfHostedGateway();
+    await main.runSelfHostedGateway(restrictedClient ? {
+      restrictedLink: { clientId: restrictedClient, issuer: `http://127.0.0.1:${process.env.PORT}`, syntheticUpstream: controlUrl! },
+    } : {});
     return;
   }
 
@@ -781,7 +849,7 @@ export async function runStubGatewayProcess(): Promise<void> {
       ?? errorResponse(new HttpError(404, "Not found", "not_found"));
   };
   const port = Number(env.PORT ?? "8080");
-  const server = startServer({ port, gateway: { fetch: handler } });
+  const server = startServer({ port, hostname: "127.0.0.1", gateway: { fetch: handler } });
   console.info("dari-gateway listening", JSON.stringify({ hostname: "127.0.0.1", port: server.port }));
   installShutdownHandlers(server, async () => db.close(), platform);
 }

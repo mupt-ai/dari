@@ -26,6 +26,7 @@ import { orderedOptions } from "./ordered.js";
 import { CLIENT_HARNESSES, type ClientHarness } from "../harnesses/index.js";
 import { connectedHandler, createConnectedPlatform, hostedConnectionFromEnv, hostedRouters, type HostedConnection } from "./connected.js";
 import { HostedSync } from "./hosted_sync.js";
+import { restrictLink, type RestrictedLink } from "./restricted_link.js";
 import { createSelfHostedPlatform } from "./platform.js";
 import { checkProviderKey } from "../providers/key_check.js";
 import { CANONICAL_MODELS } from "../models/canonical.js";
@@ -127,8 +128,8 @@ export async function startSelfHostedGateway(
     throw new Error("Set DARI_GATEWAY_KEYS to the comma-separated keys clients authenticate with.");
   }
   const prepaidKey = env.DARI_GATEWAY_PREPAID_KEY?.trim();
-  if (prepaidKey && (hosted || gatewayKeys.includes(prepaidKey))) {
-    throw new Error("Prepaid inference requires a standalone gateway and a separate key outside DARI_GATEWAY_KEYS.");
+  if (prepaidKey && (hosted || options.restrictedLink || gatewayKeys.includes(prepaidKey))) {
+    throw new Error("Prepaid inference requires an unrestricted standalone gateway and a separate key outside DARI_GATEWAY_KEYS.");
   }
   const secrets = secretBoxFromEnv(env.DARI_GATEWAY_ENCRYPTION_KEY);
   let vault: LinkCredentialVault | null = null;
@@ -137,6 +138,12 @@ export async function startSelfHostedGateway(
       throw new Error("A credential store needs DARI_GATEWAY_ENCRYPTION_KEY (openssl rand -base64 32): it holds only encrypted credentials.");
     }
     vault = new LinkCredentialVault(options.credentialStore, secrets);
+  }
+  const restricted = options.restrictedLink;
+  if (restricted && (vault || !secrets || !env.DARI_GATEWAY_DB || !env.DARI_GATEWAY_CONFIG || !env.DARI_LINK_SESSION_SECRET?.trim() || hosted || env.DARI_LINK_RELAY_URL
+    || env.DARI_AUTO_ROUTING_API_KEY || (env.DARI_GATEWAY_HOST?.trim() || "127.0.0.1") !== "127.0.0.1"
+    || restricted.issuer !== `http://127.0.0.1:${Number(env.PORT ?? "8080")}` || Number(env.PORT ?? "8080") === 0)) {
+    throw new Error("Restricted Link needs an exact loopback issuer, fixed port, encryption and session secrets, without a relay or hosted routing.");
   }
   const retentionDays = retentionDaysFromEnv(env.DARI_GATEWAY_RETENTION_DAYS);
   const configPath = env.DARI_GATEWAY_CONFIG?.trim() || undefined;
@@ -195,6 +202,7 @@ export async function startSelfHostedGateway(
   const hostedRouter = hosted === null ? null : hostedRouters(hosted, fetch);
   const baseUrls = providerBaseUrls(config.providers);
   const platformDeps = {
+    ...(restricted ? { restrictedClient: restricted.clientId } : {}),
     activity,
     config,
     routers: routerSpecs,
@@ -213,6 +221,8 @@ export async function startSelfHostedGateway(
   const platform = hosted === null || sync === null || hostedRouter === null
     ? createSelfHostedPlatform(platformDeps)
     : createConnectedPlatform({ ...platformDeps, hosted, sync, hostedRouter });
+  const restriction = restricted ? restrictLink(platform.link!, restricted, links, config) : null;
+  if (restriction) platform.link = restriction.link;
   // A model without a credential is dropped at request time, so a missing key
   // would otherwise surface only as a 424 on the first request.
   const warnWithoutCredentials = async (routerId: string, router: RouterConfig) => {
@@ -290,6 +300,10 @@ export async function startSelfHostedGateway(
   const handler = async (request: Request): Promise<Response> => {
     if (prepaid && isPrepaidRequest(request)) return prepaid.fetch(request);
     const { pathname } = new URL(request.url);
+    if (restriction && pathname === "/v1/link/check" && request.method === "POST") return restriction.check(request);
+    if (restriction && ["/v1/link/apps", "/v1/link/register"].includes(pathname)) {
+      return Response.json({ error: "registration_closed" }, { status: 403 });
+    }
     const manages = pathname === SUBSCRIPTION_ROUTES
       || pathname.startsWith(`${SUBSCRIPTION_ROUTES}/`)
       || pathname === "/v1/ordered-options"
@@ -299,6 +313,7 @@ export async function startSelfHostedGateway(
       || pathname === PRIVATE_MODE_ROUTE
       || pathname === DEVICE_STATUS_ROUTE;
     if (!manages) return await gateway(request);
+    if (restriction) return Response.json({ error: "management_disabled" }, { status: 403 });
     try {
       if (gatewayKeyIndex(gatewayKeys, bearerToken(request.headers)) === null) {
         throw new HttpError(401, "Missing or invalid gateway key.", "authentication_error");
@@ -488,6 +503,8 @@ async function checkConfiguredProviderKeys(
 }
 
 export type SelfHostedGatewayOptions = {
+  // Dedicated local integration tests only, with a loopback stand-in.
+  restrictedLink?: RestrictedLink;
   // Where Dari Link users' plans and API keys are kept, in place of only the
   // gateway's database file.
   credentialStore?: CredentialStore;

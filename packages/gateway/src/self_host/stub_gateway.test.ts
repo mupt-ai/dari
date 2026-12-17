@@ -1,12 +1,14 @@
 import { expect, test } from "bun:test";
 
 import {
+  authorizeUrl,
   childToken,
   createLinkToken,
   exchange,
   grant,
   linkFetch,
   refreshCredentials,
+  revoke,
   type LinkCredentialsStorage,
 } from "../link/client.js";
 import { startStubGateway } from "./stub_gateway.js";
@@ -259,4 +261,105 @@ test("stub supports keep: device (with deviceOffline) and keep: dari modes on li
   } finally {
     await gateway.stop();
   }
+});
+
+test("restricted bootstrap: exact callback, authenticated repeatable check and no registration", async () => {
+  const options = { restrictedLink: true, redirectUri: "https://bench.test/api/dari-link/callback", linkPlans: ["openai_codex", "anthropic_claude_code"] } as const;
+  const setup = (redirectUri = String(options.redirectUri)) => startStubGateway({ ...options, redirectUri, linkPlans: [...options.linkPlans] });
+  for (const invalid of ["http://bench.test/callback", "https://u:p@bench.test/callback", "https://*.test/callback", options.redirectUri + "?next=1"]) {
+    await expect(setup(invalid)).rejects.toThrow("HTTPS");
+  }
+  const g = await setup();
+  try {
+    const { clientId, clientSecret, redirectUri, gatewayUrl: issuer } = g.app;
+    const check = async (extra = {}, secret = clientSecret) => {
+      const response = await fetch(`${issuer}/v1/link/check`, { method: "POST", headers: {
+        authorization: `Basic ${Buffer.from(`${clientId}:${secret}`).toString("base64")}`, "content-type": "application/json",
+      }, body: JSON.stringify({ issuer, redirect_uri: redirectUri, ...extra }) });
+      const text = await response.text();
+      for (const value of [clientSecret]) expect(text).not.toContain(value);
+      return { status: response.status, body: JSON.parse(text) };
+    };
+    const first = await check();
+    expect(first).toEqual({ status: 200, body: { issuer, client_id: clientId, redirect_uri: redirectUri, inference: "cloud", keep_modes: ["dari"], registration: "restricted", synthetic: true, plan_pins: options.linkPlans } });
+    expect(await check()).toEqual(first);
+    expect((await check({}, "invalid")).status).toBe(401);
+    expect((await check({ issuer: "https://other.test" })).status).toBe(400);
+    expect((await check({ redirect_uri: redirectUri + "/" })).status).toBe(400);
+    for (const path of ["apps", "register"]) {
+      const response = await fetch(`${issuer}/v1/link/${path}`, { method: "POST", headers: { authorization: `Bearer ${g.gatewayKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ name: "Other", client_name: "Other", redirect_uris: [redirectUri] }) });
+      expect(response.status).toBe(403);
+    }
+    expect(g.gatewayKey).toBe("");
+    expect(g.encryptionKey).toBe("");
+    expect(g.calls).toHaveLength(0);
+    const code = await g.connect({ keep: "dari", plans: ["openai_codex"] });
+    const { refreshToken } = await exchange({ ...g.app, code: code.code });
+    const model = "openai/gpt-6.3-astra";
+    const mint = (planId: string) => childToken({ ...g.app, refreshToken, models: [{ model }], planId, planKind: "openai_codex" });
+    await expect(mint(g.secondLinkPlanIds[0]!)).rejects.toThrow();
+    const child = await mint(g.linkPlanIds[0]!);
+    await g.restart();
+    expect(await check()).toEqual(first);
+    const dispatch = () => fetch(`${issuer}/v1/chat/completions`, { method: "POST", headers: {
+      authorization: `Bearer ${child.accessToken}`, "content-type": "application/json",
+    }, body: JSON.stringify({ model: `dari/model/${model}`, messages: [{ role: "user", content: "hi" }] }) });
+    expect((await dispatch()).status).toBe(200);
+    expect(g.calls).toHaveLength(1);
+    await revoke({ ...g.app, token: refreshToken });
+    expect((await dispatch()).status).toBe(401);
+    expect(g.calls).toHaveLength(1);
+  } finally { await g.stop(); }
+  expect(await Bun.file(g.dbPath).exists()).toBe(false);
+});
+
+test("restricted runtime: PKCE selects one account per user and only a matching child can dispatch", async () => {
+  const g = await startStubGateway({
+    restrictedLink: true, extraAccounts: true, linkPlans: ["openai_codex", "anthropic_claude_code"],
+    keys: ["openai", "anthropic"], redirectUri: "https://app.test/api/dari-link/callback",
+  });
+  try {
+    const planKind = "openai_codex";
+    const model = "openai/gpt-6.3-astra";
+    const models = [{ model }];
+    const authorize = () => authorizeUrl({ ...g.app, keep: "dari", plans: [planKind] });
+    const send = async (token: string) => {
+      const response = await fetch(`${g.baseUrl}/v1/chat/completions`, {
+        method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ model: `dari/model/${model}`, messages: [{ role: "user", content: "hi" }] }),
+      });
+      await response.text();
+      return response.status;
+    };
+    expect(g.secondUserCookie).toBeDefined();
+    for (const user of [1, 2] as const) {
+      const { url, codeVerifier, state } = await authorize();
+      expect(new URL(url).searchParams.get("keep")).toBe("dari");
+      const ids = user === 1 ? g.linkPlanIds : g.secondLinkPlanIds;
+      const foreign = user === 1 ? g.secondLinkPlanIds : g.linkPlanIds;
+      const page = await (await fetch(url, { headers: { cookie: user === 1 ? g.userCookie : g.secondUserCookie! } })).text();
+      for (const id of [ids[0]!, ids[2]!]) expect(page.includes(id)).toBe(true);
+      for (const id of foreign) expect(page.includes(id)).toBe(false);
+      const planId = ids[2]!;
+      const { message } = await g.approve(url, { user, credentialIds: [planId] });
+      expect(message.state).toBe(state);
+      const args = { ...g.app, code: message.code!, codeVerifier };
+      const { accessToken, refreshToken, plans } = await exchange(args);
+      expect(plans.map(({ id }) => id)).toEqual([planId]);
+      await expect(exchange(args)).rejects.toThrow();
+      expect(await send(accessToken)).toBe(403);
+      await expect(childToken({ ...g.app, refreshToken, models })).rejects.toThrow();
+      for (const wrong of [ids[0]!, foreign[2]!, g.keyIds[0]!]) {
+        await expect(childToken({ ...g.app, refreshToken, models, planId: wrong, planKind })).rejects.toThrow();
+      }
+      const child = await childToken({ ...g.app, refreshToken, models, planId, planKind });
+      expect(await send(child.accessToken)).toBe(200);
+      await revoke({ ...g.app, token: child.accessToken });
+      expect(await send(child.accessToken)).toBe(401);
+      await revoke({ ...g.app, token: refreshToken });
+    }
+    expect(g.calls.map(({ kind }) => kind)).toEqual(["openai_codex", "openai_codex"]);
+    expect(new Set(g.served).size).toBe(2);
+  } finally { await g.stop(); }
 });

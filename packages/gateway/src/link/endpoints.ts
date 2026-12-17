@@ -125,6 +125,7 @@ import type {
   LinkEventName,
   LinkPlanAdded,
   LinkGrantDetail,
+  LinkChildPlan,
   LinkInference,
   LinkKeep,
   LinkKeeps,
@@ -1094,6 +1095,20 @@ async function childToken(
     if (error.code === "grant_revoked" || error.code === "link_token_expired") return refusedWith("invalid_grant", error);
     return oauthError("invalid_grant", "subject_token must be a live access token of this client's grant.");
   }
+  let plan: LinkChildPlan | undefined;
+  if (body.has("plan_id") || body.has("plan_kind")) {
+    const id = body.get("plan_id");
+    const kind = body.get("plan_kind");
+    if (!link.bindChildPlan || !id || body.getAll("plan_id").length !== 1 || body.getAll("plan_kind").length !== 1
+      || (kind !== "openai_codex" && kind !== "anthropic_claude_code") || names.length !== 1 || body.has("credentials")) {
+      return oauthError("invalid_target", "A plan-bound child requires one gateway-kept plan, its kind and one model on a supporting gateway.");
+    }
+    const only = detail.subscriptions[0];
+    if (detail.subscriptions.length !== 1 || only?.id !== id || only.provider !== kind || only.keptBy !== "dari") {
+      return oauthError("invalid_target", "The grant must contain only the requested gateway-kept subscription.");
+    }
+    plan = { id, kind };
+  }
   // The model must be one the grant serves some client now, by the names a
   // request may use (a catalog id, its bare form, or a dated snapshot), at a
   // level it offers. A model only Claude Code is served (a Claude plan's) can
@@ -1179,7 +1194,9 @@ async function childToken(
       tokenSuffix = sealChildTokenCredentials(link.approval.sessionSecret(), carried);
     }
   }
+  if (plan && models[0]?.model !== names[0]) return oauthError("invalid_target", "Use the exact catalog model ID.");
   const child = await link.exchangeToken({
+    ...(plan ? { plan: link.bindChildPlan!(detail.id, plan) } : {}),
     ...client,
     subjectToken,
     models,
@@ -1194,6 +1211,7 @@ async function childToken(
       token_type: "Bearer",
       expires_in: child.expiresIn,
       grant_id: child.grantId,
+      ...(plan ? { plan_id: plan.id, plan_kind: plan.kind } : {}),
       models: models.map((entry) => ({ model: explicitModelSlug(entry.model), thinking: entry.thinking ?? null })),
       ...(Object.keys(tags).length === 0 ? {} : { tags }),
     },
@@ -1543,6 +1561,7 @@ async function servedRouterOrRefusal(
       routerId,
       apiKey: accessToken,
       provisional: true,
+      linkInspection: true,
       ...(clientHarness === undefined ? {} : { clientHarness }),
       ...(linkCredentials === undefined ? {} : { linkCredentials }),
     });

@@ -139,6 +139,8 @@ export type ResolveRouterRequest = {
   // credentials, so none from it serve the request: a platform should not
   // mark a credential used or refresh it for this resolve.
   provisional?: boolean;
+  // Internal Link token / grant inspection, never an inference request.
+  linkInspection?: true;
   // Parsed `Dari-Credentials` or unsealed child-token credentials for a Dari
   // Link request carrying `app`-kept credentials (never carries refresh_token;
   // never logged or forwarded).

@@ -197,3 +197,29 @@ test("a replacement during provider refresh prevents both saving and retrying", 
   expect(current).toBe(replacement);
   expect(requests).toBe(1);
 });
+
+test("a plan-bound worker requires the issuer to echo the exact plan, kind and model", async () => {
+  const request = { planId: "p1", planKind: "openai_codex", models: [{ model: "openai/test" }] };
+  const models = [{ model: "dari/model/openai/test", thinking: null }];
+  const confirmed = { plan_id: request.planId, plan_kind: request.planKind, models };
+  let response: object = {};
+  const link = createLink(mock((_, init) => {
+    const form = init.body as URLSearchParams;
+    if (form.get("grant_type") === "refresh_token") return Response.json(tokens("a"));
+    expect(form.get("plan_id")).toBe(request.planId);
+    expect(form.get("plan_kind")).toBe(request.planKind);
+    return Response.json({ access_token: "child", expires_in: 120, ...response });
+  }));
+  const connection = await link.connection({ load: async () => secret("a"), update: async () => {} });
+  for (response of [{ ...confirmed, access_token: null }, { ...confirmed, expires_in: 0 }, { models }, { ...confirmed, plan_id: "p2" }, { ...confirmed, plan_kind: "api_key" },
+    { ...confirmed, models: [] }, { ...confirmed, models: [...models, ...models] },
+    { ...confirmed, models: [{ model: "dari/model/openai/other", thinking: null }] }]) {
+    await expect(connection.child(request)).rejects.toMatchObject({ code: "plan_pin_unconfirmed" });
+  }
+  response = confirmed;
+  await expect(connection.child({ ...request, planKind: undefined })).rejects.toMatchObject({ code: "invalid_target" });
+  const withThinking = (thinking: string) => connection.child({ ...request, models: [{ model: "openai/test", thinking }] });
+  expect((await withThinking("default")).models).toEqual(models);
+  await expect(withThinking("high")).rejects.toMatchObject({ code: "plan_pin_unconfirmed" });
+  expect(await connection.child(request)).toMatchObject({ planId: "p1", planKind: "openai_codex", models });
+});

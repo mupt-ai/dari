@@ -26,6 +26,7 @@ import type {
   LinkApp,
   LinkBudget,
   LinkChildToken,
+  BoundChildPlan,
   LinkClient,
   LinkCodeExchange,
   LinkInference,
@@ -59,7 +60,7 @@ export const LINK_CLIENT_SECRET_PREFIX = "dlk_cs_";
 
 export type LinkRevoker = "user" | "app" | "reuse_detected";
 export type LinkTokenKind = "access" | "refresh" | "child" | "key";
-export type LinkPin = { model: string; thinking: string | null };
+export type LinkPin = { model: string; thinking: string | null; plan?: BoundChildPlan };
 
 export type ActiveLinkGrant = {
   id: string;
@@ -256,12 +257,12 @@ export function linkGrants(repo: LinkRepo) {
     rotate?: string,
   ): Promise<string[]> => {
     const tokens = kinds.map((entry) => {
-      const secret = linkSecret(TOKEN_PREFIX[entry.kind]);
+      const secret = linkSecret(entry.pins?.[0]?.plan ? PLAN_CHILD_PREFIX : TOKEN_PREFIX[entry.kind]);
       return entry.suffix ? `${secret}.${entry.suffix}` : secret;
     });
     const result = await repo.issueTokens({
       grantId,
-      tokens: kinds.map(({ suffix: _, ...entry }, index) => ({ ...entry, tokenHash: linkHash(tokens[index]!) })),
+      tokens: kinds.map(({ suffix: _, ...entry }, index) => ({ ...entry, tokenHash: linkTokenHash(tokens[index]!) })),
       ...(rotate === undefined ? {} : { rotate }),
       now: now.getTime(),
       // Rotated refresh tokens stay while the grant lives (revoking it deletes
@@ -286,7 +287,7 @@ export function linkGrants(repo: LinkRepo) {
 
   const authenticate = async (token: string, now = new Date()): Promise<LinkTokenAuth | null> => {
     if (!isLinkToken(token)) return null;
-    return linkTokenAuth(await repo.tokenRecord(linkHash(token)), now);
+    return linkTokenAuth(await repo.tokenRecord(linkTokenHash(token)), now);
   };
 
   return {
@@ -360,12 +361,17 @@ export function linkGrants(repo: LinkRepo) {
       if (subject?.status !== "active" || subject.grant.pins !== undefined || subject.grant.clientId !== request.clientId) {
         throw invalidGrant("subject_token must be a live access token of this client's grant.");
       }
+      if (request.plan && (subject.grant.credentialIds.size !== 1 || !subject.grant.credentialIds.has(request.plan.id))) {
+        throw invalidGrant("The authorized plan changed.");
+      }
       const [accessToken] = await issue(
         subject.grant.id,
         [{
           kind: "child",
           expiresAt: now.getTime() + request.expiresIn * 1000,
-          pins: request.models.map((entry) => ({ model: entry.model, thinking: entry.thinking ?? null })),
+          pins: request.models.map((entry) => ({
+            model: entry.model, thinking: entry.thinking ?? null, ...(request.plan ? { plan: request.plan } : {}),
+          })),
           ...(Object.keys(request.tags).length === 0 ? {} : { tags: request.tags }),
           ...(request.tokenSuffix === undefined ? {} : { suffix: request.tokenSuffix }),
         }],
@@ -377,7 +383,7 @@ export function linkGrants(repo: LinkRepo) {
     /** Revoke the grant any of its tokens names, when the client owns it (RFC 7009). */
     async revokeToken(request: LinkClient & { token: string }, now = new Date()): Promise<void> {
       await client(request);
-      const tokenHash = linkHash(request.token);
+      const tokenHash = linkTokenHash(request.token);
       const record = await repo.tokenRecord(tokenHash);
       if (record === null || record.clientId !== request.clientId) return;
       // A child token ends only itself: a sandbox holding one cannot end the grant.
@@ -429,6 +435,8 @@ export function linkTokenAuth(record: LinkTokenRecord | null, now: Date): LinkTo
   const pins = record.kind === "child" ? record.pins ?? [] : undefined;
   // A child token that names no model serves nothing.
   if (pins?.length === 0) return null;
+  const plan = pins?.[0]?.plan;
+  if (plan && (record.credentialIds.length !== 1 || record.credentialIds[0] !== plan.id)) return null;
   return {
     status: "active",
     grant: {
@@ -507,6 +515,13 @@ export function summarizeLinkUsage(
 /** A new secret: a code, a token, or a client secret. */
 export function linkSecret(prefix: string): string {
   return `${prefix}${randomBytes(32).toString("base64url")}`;
+}
+
+// A gateway rolled back to a version that ignores plan pins must not find
+// these children under its ordinary token hash. The tilde is outside base64url.
+const PLAN_CHILD_PREFIX = `${LINK_CHILD_TOKEN_PREFIX}plan~`;
+export function linkTokenHash(token: string): string {
+  return linkHash(token.startsWith(PLAN_CHILD_PREFIX) ? `plan-bound:${token}` : token);
 }
 
 /** How a secret is stored. */

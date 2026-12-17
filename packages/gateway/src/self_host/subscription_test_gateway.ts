@@ -35,23 +35,7 @@ export async function startSubscriptionGateway(
     // One Claude Code request in the conversation `sessionId` starts, for
     // `model` or, by default, routed, with the gateway key or `key`.
     claudeCode: async (sessionId: string, text: string, model = "dari/model/anthropic/claude-sonnet-5-5", key = "k") =>
-      await fetch(`${baseUrl}/v1/messages`, {
-        method: "POST",
-        headers: {
-          "x-api-key": key,
-          "anthropic-version": "2023-06-01",
-          "content-type": "application/json",
-          "user-agent": "claude-cli/2.1.300 (external, cli)",
-          "x-app": "cli",
-          "x-claude-code-session-id": sessionId,
-        },
-        body: JSON.stringify({
-          model,
-          max_tokens: 64,
-          stream: true,
-          messages: [{ role: "user", content: text }],
-        }),
-      }),
+      stubClaudeCode(baseUrl, sessionId, text, model, key),
     stop: gateway.stop,
   };
 }
@@ -61,4 +45,25 @@ export async function waitFor(condition: () => boolean): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   expect(condition()).toBe(true);
+}
+
+// Synthetic request for the local stand-in only.
+export function stubClaudeCode(baseUrl: string, sessionId: string, text: string, model: string, key: string) {
+  return fetch(`${baseUrl}/v1/messages`, {
+    method: "POST",
+    headers: {
+      "x-api-key": key,
+      "anthropic-version": "2023-06-01",
+      "content-type": "application/json",
+      "user-agent": "claude-cli/2.1.300 (external, cli)",
+      "x-app": "cli",
+      "x-claude-code-session-id": sessionId,
+    },
+    body: JSON.stringify({
+      model,
+      max_tokens: 64,
+      stream: true,
+      messages: [{ role: "user", content: text }],
+    }),
+  });
 }

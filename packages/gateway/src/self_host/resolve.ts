@@ -51,10 +51,10 @@ import {
   type RouterConfig,
   type RouterModelConfig,
 } from "./config.js";
-import type { ActiveLinkGrant } from "../link/grants.js";
+import { linkTokenHash, linkTokenAuth, type ActiveLinkGrant } from "../link/grants.js";
 import type { HostedConnection } from "./connected.js";
 import type { LinkAppCredential, SqliteLinkStore } from "../link/sqlite_store.js";
-import { linkPlanCredentials, linkPlansWithIds } from "../link/self_hosted.js";
+import { bindChildPlan, linkPlanCredentials, linkPlansWithIds } from "../link/self_hosted.js";
 import { linkTokenGrant } from "../link/service.js";
 import { deviceGrant } from "./device_plan.js";
 import { ORDERED_PREFIX, availablePlan, localEndpoint } from "./ordered.js";
@@ -86,6 +86,7 @@ export type SelfHostedResolverDeps = {
   gatewayKeys: readonly string[];
   subscriptions: SubscriptionStore;
   links: SqliteLinkStore;
+  restrictedClient?: string;
   prefixHits: (args: {
     routerId: string;
     prefixHashes: readonly string[];
@@ -154,6 +155,29 @@ export async function resolveSelfHostedRouter(
   }
   if (grant !== null && request.routerId !== DEFAULT_ROUTER_ALIAS) {
     throw new HttpError(403, "Dari Link tokens serve only the default router.", "permission_denied");
+  }
+  const pin = grant?.pins?.[0];
+  if (deps.restrictedClient && (grant?.clientId !== deps.restrictedClient || (!pin?.plan && !(request.provisional && request.linkInspection)))) {
+    throw new HttpError(403, "Use a plan-bound child of the provisioned client.", "plan_required");
+  }
+  let checkLinkPlan: ResolvedRouter["checkLinkPlan"];
+  if (grant && pin?.plan) {
+    const plan = pin.plan;
+    const hash = linkTokenHash(request.apiKey);
+    const checkAccount = () => {
+      if (bindChildPlan(deps, grant.id, plan).accountHash !== plan.accountHash) {
+        throw new HttpError(403, "The authorized account changed.", "plan_not_granted");
+      }
+    };
+    checkAccount();
+    checkLinkPlan = (model, credentialId, kind) => {
+      const live = linkTokenAuth(deps.links.tokenRecord(hash), new Date());
+      if (live?.status !== "active" || live.grant.id !== grant.id || model !== pin.model
+        || credentialId !== plan.id || kind !== plan.kind) {
+        throw new HttpError(403, "This child requires its authorized plan and model.", "plan_not_granted");
+      }
+      checkAccount();
+    };
   }
   const router = grant === null ? deps.routers.router(request.routerId) : undefined;
   if (grant === null && router === undefined) {
@@ -323,6 +347,7 @@ export async function resolveSelfHostedRouter(
     provider_credentials: {},
     model_fallbacks: {},
     link_grant_id: grant?.id ?? null,
+    ...(checkLinkPlan ? { checkLinkPlan } : {}),
     link_app_id: grant?.clientId ?? null,
     zdr: router?.zdr ?? false,
     speculative_routing: false,
@@ -392,7 +417,7 @@ export async function resolveSelfHostedRouter(
     const modelHolds: Date[] = [];
     // A grant serves its plans, then its keys; a router model its own list.
     let sources: readonly Source[] = model.sources ?? SELF_HOSTED_DEFAULT_SOURCES;
-    if (grant !== null) sources = SELF_HOSTED_DEFAULT_SOURCES;
+    if (grant !== null) sources = checkLinkPlan ? ["plan"] : SELF_HOSTED_DEFAULT_SOURCES;
     const plans: PlanOption<Candidate>[] = [];
     for (const kind of modelSubscriptions(model.id)) {
       const client = subscriptionClient(kind);
@@ -443,7 +468,7 @@ export async function resolveSelfHostedRouter(
     // managed credits. It holds no plans, so a model only plans serve is left
     // out once this computer's are all at their limit, and the router routes
     // to its other models.
-    const hosted = deps.devicePlan === undefined && !localIds.has(model.id) ? deps.hosted : undefined;
+    const hosted = !checkLinkPlan && deps.devicePlan === undefined && !localIds.has(model.id) ? deps.hosted : undefined;
     if (hosted !== undefined) {
       // A ZDR router's request is private, so hosted Dari keeps only what billing needs.
       const dari = async () => hostedCandidate(hosted, { ...request, private: request.private === true || router?.zdr === true }, model.id);

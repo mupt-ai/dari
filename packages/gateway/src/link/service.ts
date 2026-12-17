@@ -56,6 +56,7 @@ import {
 import {
   type ActiveLinkGrant,
   appServes,
+  shareableDevicePlan,
   DEFAULT_KEEP,
   LINK_CLIENT_SECRET_PREFIX,
   LINK_CODE_PREFIX,
@@ -78,6 +79,7 @@ type MaybePromise<T> = T | Promise<T>;
 
 /** A live grant as stored. */
 export type LinkGrantRecord = {
+  subscriptionBlocked?: boolean;
   id: string;
   clientId: string;
   // The app's name, or a personal endpoint's own.
@@ -141,6 +143,8 @@ export type LinkStore = LinkRepo & {
 
 /** A platform's users: who a key is, and where their plans and keys live. */
 export type LinkUsers = {
+  /** Restrict new connections to a computer, without changing existing grants. */
+  deviceOnboarding?: { chatgpt: boolean };
   /** Signs the pages' cookies; throws HttpError(503, `link_not_configured`) without one. */
   sessionSecret(): string;
   /** See `LinkApprovalPage.signIn`. */
@@ -291,6 +295,7 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
     const subscriptions = await users.plansWithIds(grant.credentialIds);
     return {
       id: grant.id,
+      ...(grant.subscriptionBlocked && { subscriptionBlocked: true }),
       clientId: grant.clientId,
       appName: grant.appName,
       endpoint: grant.clientId === LINK_PERSONAL_CLIENT_ID,
@@ -301,8 +306,15 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
     };
   };
 
+  const takesLocal = async (clientId: string) => {
+    const app = await store.appRecord(clientId);
+    return app !== null && appServes(app, { provider: "local", keptBy: "device" });
+  };
   const managedGrant = async (grant: LinkGrantRecord): Promise<LinkManagedGrant> => ({
     ...publicGrant(grant),
+    ...(users.deviceOnboarding && grant.clientId !== LINK_PERSONAL_CLIENT_ID && {
+      canShareLocal: !grant.subscriptionBlocked && await takesLocal(grant.clientId),
+    }),
     spend: (await standings(grant)).spend,
   });
 
@@ -343,7 +355,7 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
       credentialIds.length === 0
       || !credentialIds.every((id) => {
         const plan = byId.get(id);
-        return plan !== undefined && (plan.keptBy !== "app" || (clientId !== undefined && plan.appClientId === clientId));
+        return plan !== undefined && (!users.deviceOnboarding || plan.provider === "local" || plan.provider === "api_key") && (plan.keptBy !== "app" || (clientId !== undefined && plan.appClientId === clientId));
       })
     ) {
       throw new HttpError(400, "Choose one or more of your connected plans or API keys.", "invalid_request");
@@ -367,6 +379,13 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
     return grant !== null && grant.clientId === LINK_PERSONAL_CLIENT_ID ? grant : null;
   };
 
+  const checkAdditions = (grant: LinkGrantRecord, plans: readonly LinkSubscription[]) => {
+    if (!users.deviceOnboarding || grant.clientId === LINK_PERSONAL_CLIENT_ID) return;
+    if (plans.some((plan) => !grant.credentialIds.includes(plan.id) && !shareableDevicePlan(plan))) {
+      throw new HttpError(400, "Choose an online local model in Dari for Mac.", "invalid_request");
+    }
+  };
+
   // A grant's new plans, checked, with the limits of the plans it keeps; its
   // missing plans stay. One it no longer shares keeps no limit.
   const plansOf = async (grant: LinkGrantRecord, credentialIds: readonly string[]) => {
@@ -383,7 +402,10 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
     // What it newly shares; one it shares already stays until the user drops it.
     const added = new Set(granted.filter((id) => !grant.credentialIds.includes(id)));
     if (added.size > 0) {
-      await requireKeptForApp(grant.clientId, (await users.plans(grant.subject)).filter((plan) => added.has(plan.id)));
+      const additions = (await users.plans(grant.subject)).filter((plan) => added.has(plan.id));
+      if (additions.length !== added.size) throw new HttpError(400, "A selected plan is no longer available.", "invalid_request");
+      checkAdditions(grant, additions);
+      await requireKeptForApp(grant.clientId, additions);
     }
     const kept = [...new Set([...granted, ...missing])].sort();
     return { credentialIds: kept, limits: grant.limits.filter((limit) => kept.includes(limit.credentialId)) };
@@ -420,7 +442,7 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
       if (!grant.credentialIds.includes(credentialId)) continue;
       const left = grant.credentialIds.filter((id) => id !== credentialId);
       if (left.length === 0) await revoke(grant.id);
-      else {
+      else if (!grant.subscriptionBlocked) {
         await store.updateGrant(grant.id, {
           credentialIds: left,
           limits: grant.limits.filter((limit) => limit.credentialId !== credentialId),
@@ -455,6 +477,7 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
     keeps: users.keeps,
     ...(users.oauthFetch === undefined ? {} : { oauthFetch: users.oauthFetch }),
     approval: {
+      ...(users.deviceOnboarding && { deviceOnboarding: users.deviceOnboarding }),
       track,
       sessionSecret: () => users.sessionSecret(),
       ...(users.signIn === undefined ? {} : { signIn: users.signIn }),
@@ -490,6 +513,9 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
           throw new HttpError(400, "App-kept plans require an app.", "invalid_request");
         }
         const app = clientId === null ? null : await requireAppKeep(clientId, chosen);
+        if (users.deviceOnboarding && (!users.deviceOnboarding.chatgpt || chosen !== "device" || kind !== "openai_codex" || app?.chatgptSignIn === "codex")) {
+          throw noPlansHere();
+        }
         return await users.startConnect(kind, subject, {
           keep: chosen,
           clientId,
@@ -520,12 +546,18 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
           request.credentialIds.length === 0
           || !request.credentialIds.every((id) => {
             const plan = byId.get(id);
-            return plan !== undefined && (plan.keptBy !== "app" || plan.appClientId === request.clientId);
+            return plan !== undefined && (!users.deviceOnboarding || plan.provider === "local" || plan.provider === "api_key") && (plan.keptBy !== "app" || plan.appClientId === request.clientId);
           })
         ) {
           throw new HttpError(400, "Choose one or more connected subscriptions.", "invalid_request");
         }
-        await requireKeptForApp(request.clientId, request.credentialIds.map((id) => byId.get(id)!));
+        const selected = request.credentialIds.map((id) => byId.get(id)!);
+        if (users.deviceOnboarding && request.grantId !== undefined) {
+          const current = await ownGrant(request.subject, request.grantId);
+          if (!current || current.subscriptionBlocked || current.clientId !== request.clientId) throw new HttpError(400, "Unknown grant.", "invalid_request");
+          checkAdditions(current, selected);
+        }
+        await requireKeptForApp(request.clientId, selected);
         requireLimitsFit(request.limits, request.credentialIds, plans);
         const app = await store.appRecord(request.clientId);
         if (app === null || !registeredRedirect(app.redirectUris, request.redirectUri)) {
@@ -563,6 +595,7 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
           const standing = await standings(grant, shared);
           return {
             id: grant.id,
+            ...(grant.subscriptionBlocked && { subscriptionBlocked: true }),
             clientId: grant.clientId,
             appName: grant.appName,
             endpoint: grant.clientId === LINK_PERSONAL_CLIENT_ID,
@@ -592,7 +625,7 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
         confidential: confidential === true,
         ...(keepModes === undefined ? {} : { keepModes }),
         // Local models by default, where the platform reaches users' computers.
-        inference: inference ?? (Object.values(users.keeps).some((allowed) => allowed?.includes("device")) ? "local" : "cloud"),
+        inference: inference ?? (users.deviceOnboarding || Object.values(users.keeps).some((allowed) => allowed?.includes("device")) ? "local" : "cloud"),
       });
       await users.registerApp(record, apiKey);
       track({

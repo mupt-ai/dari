@@ -463,3 +463,29 @@ test("an app that takes only local models is granted no plan or key, and starts 
     limits: [],
   }))).toBe("inference_not_allowed");
 });
+
+test("hosted Share Another preserves legacy access but only adds an online local model", async () => {
+  const { store, users, plans, link } = platform();
+  const redirectUri = "https://notes.test/cb";
+  const { clientId } = addTestApp(store, "Notes", [redirectUri]);
+  const request = { subject: USER, clientId, redirectUri, codeChallenge: pkceChallenge("v".repeat(43)), budget: [], limits: [] };
+  await link.approval.approve({ ...request, credentialIds: ["key_openai"] });
+  const hosted = linkPlatform(store, { ...users, deviceOnboarding: { chatgpt: false } });
+  const [grant] = await hosted.grants(KEY);
+  expect(grant?.canShareLocal).toBe(true);
+  const grantId = grant!.id;
+  const local = { ...plan("local", "local", undefined, "device"), device: { id: "mac", name: "Mac", online: true } };
+  plans.push(local, { ...local, id: "offline", device: { ...local.device, online: false } }, { ...local, id: "expired", needsReconnect: true });
+  const update = (credentialIds: string[]) => hosted.updateGrant({ apiKey: KEY, grantId, credentialIds });
+  for (const id of ["key_anthropic", "ldp_chatgpt", "offline", "expired"]) {
+    expect(await codeOf(() => update(["key_openai", id]))).toBe("invalid_request");
+    expect(await codeOf(() => hosted.approval.share(USER, grantId, [id]))).toBe("invalid_request");
+    expect(await codeOf(() => hosted.approval.approve({ ...request, grantId, credentialIds: [id] }))).toBe("invalid_request");
+  }
+  expect((await hosted.grants(KEY))[0]?.credentialIds).toEqual(["key_openai"]);
+  expect(await update(["key_openai", "local"])).toBe(true);
+  expect(await update(["local"])).toBe(true);
+  expect(await codeOf(() => update(["key_openai", "local"]))).toBe("invalid_request");
+  await hosted.approval.disconnect(USER, grantId);
+  expect(await hosted.grants(KEY)).toEqual([]);
+});

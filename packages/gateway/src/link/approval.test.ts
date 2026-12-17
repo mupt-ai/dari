@@ -698,7 +698,7 @@ test("a browser Link remembered before it had accounts signs in", async () => {
 // does: `computers` are the user's, and a sign-in for a plan that lives on
 // one starts only with one online. `connected` is what the sign-in under way
 // came to; null while the provider still waits on the user.
-function computerPlatform() {
+function computerPlatform(options: Partial<LinkApprovalPage> = {}, params: Record<string, string> = {}) {
   const macbook: LinkDevice = { id: "gw_mac", name: "Ada's MacBook", online: true };
   const state = {
     computers: [] as LinkDevice[],
@@ -751,7 +751,7 @@ function computerPlatform() {
       return true;
     },
   };
-  const browser = gateway([], undefined, {}, approval);
+  const browser = gateway([], undefined, params, { ...approval, ...options });
   browser.signInAs("usr_ada");
   return { browser, state, macbook };
 }
@@ -1370,8 +1370,9 @@ test("hosted update mode keeps grant_id across sign-in and single dari-kept plan
     signOutUrl: () => "https://link.dari.test/link/sign-out",
     redeem: async (ticket) => tickets.get(ticket) ?? null,
   }, { grant_id: "lgr_existing", keep: "dari" }, {
+    deviceOnboarding: { chatgpt: false },
     keeps: { openai_codex: ["dari"] },
-    subscriptions: async () => [dariPlan],
+    subscriptions: async () => [dariPlan, { ...dariPlan, id: "lkp_unshared", accountEmail: "other@example.test" }],
     grant: async (_subject: string, id: string) =>
       ({ id, clientId: browser.clientId, credentialIds: [dariPlan.id], budget: [], limits: [] }) as unknown as LinkGrant,
   });
@@ -1387,6 +1388,12 @@ test("hosted update mode keeps grant_id across sign-in and single dari-kept plan
   const choose = await (await browser.get(returned.headers.get("location")!)).text();
   expect(choose).toContain("<title>Manage ");
   expect(choose.match(/Kept By Dari/g)).toHaveLength(1);
+  expect(choose).toContain("Disconnect Notes App");
+  expect(choose).not.toContain("Connect Another");
+  expect(choose).not.toContain("lkp_unshared");
+  const csrf = /name="csrf" value="([^"]+)"/.exec(choose)![1]!;
+  const refused = await browser.submit({ decision: "approve", csrf, credential_id: "lkp_unshared" });
+  expect(await refused.text()).toContain("cannot use one of the plans you chose");
 });
 
 // A local model on the user's computer, as hosted Dari lists one.
@@ -1449,4 +1456,86 @@ test("an app is offered only the local models or plans and keys it takes", async
   const legacy = addTestApp(browser.links, "Legacy", [REDIRECT_URI], false);
   expect(offers((await page(legacy.clientId)).text)).toEqual(["ldp_claude"]);
   expect(offers((await page(legacy.clientId, { inference: "both" })).text).sort()).toEqual(["ldp_claude", "ldp_local"]);
+});
+
+function onboarding(chatgpt: boolean, params: Record<string, string> = {}) {
+  const approved: LinkApproval[] = [];
+  const { browser, state, macbook } = computerPlatform({
+    deviceOnboarding: { chatgpt },
+    approve: async (approval) => { approved.push(approval); return { code: "demo-code" }; },
+  }, { scope: "route", state: "demo-state", inference: "both", ...params });
+  state.computers = [macbook];
+  state.plans = [localModelOn(macbook), { ...claudeOnMacbook(macbook), id: "gpt", provider: "openai_codex" }];
+  const submit = async (fields: Record<string, string>) => {
+    const csrf = /name="csrf" value="([^"]+)"/.exec(await browser.connections())![1]!;
+    return browser.submit({ csrf, ...fields });
+  };
+  return { browser, state, macbook, approved, submit };
+}
+
+test("device onboarding needs explicit local consent, rechecks availability and returns state on cancellation", async () => {
+  const { browser, state, macbook, approved, submit } = onboarding(false, { inference: "local" });
+  const page = await browser.page();
+  expect(page).toContain("Sign in with ChatGPT");
+  expect(page).toContain('value="chatgpt" disabled');
+  expect(page).not.toContain("API Key");
+  expect(await (await submit({ decision: "local" })).text()).toContain("local/inkling-2-mini");
+  expect(await (await submit({ model: "ldp_local" })).text()).toContain("Allow Notes App?");
+  expect(approved).toHaveLength(0);
+  const deny = await submit({ decision: "deny" });
+  expect(deny.headers.get("location")).toContain("error=access_denied&state=demo-state");
+  const allow = () => submit({ decision: "approve", credential_id: "ldp_local" });
+  macbook.online = false;
+  expect(await (await allow()).text()).toContain("Check your Mac");
+  state.plans = [];
+  expect(await (await submit({ decision: "local" })).text()).toContain("Dari for Mac");
+  expect(approved).toHaveLength(0);
+  macbook.online = true;
+  state.plans = [localModelOn(macbook)];
+  expect((await allow()).headers.get("location")).toContain("code=demo-code&state=demo-state");
+  expect(approved[0]?.credentialIds).toEqual(["ldp_local"]);
+});
+
+test("a cloud-only client cannot fall back to local, a stored plan, or a managed login", async () => {
+  const { browser, state, approved, submit } = onboarding(false, { inference: "cloud", keep: "dari" });
+  expect(await browser.page()).toContain("ask its developer");
+  await submit({ connect: "openai_codex", grant_id: "missing" });
+  await submit({ decision: "chatgpt" });
+  for (const credential_id of ["ldp_local", "gpt"]) await submit({ decision: "approve", credential_id });
+  expect(approved).toHaveLength(0);
+  expect(state.startedFor).toEqual([]);
+});
+
+test("only a verified device ChatGPT sign-in can reach separate consent, never a Codex or stale device plan", async () => {
+  const { browser, state, approved, submit } = onboarding(true, { inference: "cloud", plans: "openai_codex", keep: "device" });
+  expect(await browser.page()).toContain("OpenAI runs the model");
+  const allow = () => submit({ decision: "approve", credential_id: "gpt" });
+  await allow();
+  for (const chatgptSignIn of [undefined, "codex", "chatgpt"] as const) {
+    state.connected = null;
+    expect((await submit({ decision: "chatgpt" })).status).toBe(303);
+    expect(await browser.page()).toContain("Finish Signing In");
+    state.connected = { subject: "usr_ada", credentialId: "gpt", chatgptSignIn };
+    const page = await browser.page();
+    if (chatgptSignIn !== "chatgpt") {
+      expect(page).toContain("Could not verify");
+      await allow();
+    } else expect(page).toContain("Allow Notes App?");
+  }
+  expect(approved).toHaveLength(0);
+  expect((await allow()).headers.get("location")).toContain("code=demo-code");
+  expect(approved[0]?.credentialIds).toEqual(["gpt"]);
+});
+
+test("device onboarding never offers a Codex code or a hosted sign-in when a device login fails", async () => {
+  const { state, submit, approved } = onboarding(true);
+  state.userCode = "DEMO-CODE";
+  const declined = await (await submit({ decision: "chatgpt" })).text();
+  expect(declined).not.toContain("DEMO-CODE");
+  expect(declined).toContain("up-to-date Dari");
+  state.down = true;
+  const offline = await (await submit({ decision: "chatgpt" })).text();
+  expect(offline).toContain("Try again");
+  expect(offline).toContain("Local Inference");
+  expect(approved).toHaveLength(0);
 });

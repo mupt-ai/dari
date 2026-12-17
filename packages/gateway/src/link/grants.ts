@@ -24,6 +24,7 @@ import { linkGrantRevoked, linkTokenExpired } from "./errors.js";
 import type { LinkUnavailable } from "../types.js";
 import type {
   LinkApp,
+  LinkSubscription,
   LinkBudget,
   LinkChildToken,
   BoundChildPlan,
@@ -111,6 +112,12 @@ export function appServes(app: Pick<LinkApp, "inference" | "keepModes">, plan: {
   const inference = app.inference ?? "both";
   if (plan.provider === "local") return inference !== "cloud";
   return inference !== "local" && app.keepModes.includes(plan.keptBy);
+}
+
+// Saved Codex records do not establish how the user signed in. Only the
+// fresh, verified device flow can authorize a new ChatGPT connection.
+export function shareableDevicePlan(plan: LinkSubscription): boolean {
+  return plan.provider === "local" && plan.keptBy === "device" && plan.device?.online === true && !plan.needsReconnect;
 }
 
 /** An app's stored `keep_modes` (a JSON list, or one already parsed), in `KEEP_MODES` order. */
@@ -326,7 +333,7 @@ export function linkGrants(repo: LinkRepo) {
       const app = await client(request);
       const presented = linkHash(request.refreshToken);
       const record = await repo.tokenRecord(presented);
-      if (record === null || record.kind !== "refresh" || record.clientId !== request.clientId || record.revokedAt !== null) {
+      if (record === null || !record.usable || record.kind !== "refresh" || record.clientId !== request.clientId || record.revokedAt !== null) {
         throw invalidGrant("The refresh token is invalid or revoked.");
       }
       if (record.rotatedAt !== null) {

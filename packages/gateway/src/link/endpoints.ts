@@ -149,7 +149,7 @@ import { listedContextWindow } from "../models/context_limits.js";
 import { gatewayFor, isGatewayModel } from "../models/gateways.js";
 import { budgetBody, limitsBody, nextMonthStart, spendBody, validBudget, validLimits } from "./budget.js";
 import { catalogModelFor } from "./grant_access.js";
-import { appServes, DEFAULT_KEEP, INFERENCES, KEEP_MODES, registeredRedirect } from "./grants.js";
+import { appServes, shareableDevicePlan, DEFAULT_KEEP, INFERENCES, KEEP_MODES, registeredRedirect } from "./grants.js";
 import { planProperties } from "./service.js";
 import { requestTags } from "../runtime/request_tags.js";
 import type { ClientHarness, SubscriptionKind } from "../types.js";
@@ -363,6 +363,8 @@ function withManagementCors(response: Response): Response {
 
 function managedGrantBody(grant: LinkManagedGrant) {
   return {
+    ...(grant.subscriptionBlocked && { subscription_blocked: true }),
+    ...(grant.canShareLocal !== undefined && { can_share_local: grant.canShareLocal }),
     id: grant.id,
     client_id: grant.clientId,
     app_name: grant.appName,
@@ -768,8 +770,9 @@ export function linkAppMetadata(
 }
 
 /** Whether this platform reaches users' computers, where local models run. */
-export function reachesComputers(link: Pick<LinkPlatform, "keeps">): boolean {
-  return Object.values(link.keeps).some((allowed) => allowed?.includes("device"));
+export function reachesComputers(link: Pick<LinkPlatform, "keeps"> & Partial<Pick<LinkPlatform, "approval"> & Pick<LinkApprovalPage, "deviceOnboarding">>): boolean {
+  return !!link.deviceOnboarding || !!link.approval?.deviceOnboarding
+    || Object.values(link.keeps).some((allowed) => allowed?.includes("device"));
 }
 
 /**
@@ -807,6 +810,7 @@ function appKeepModes(
   }
   const modes = KEEP_MODES.filter((mode) => (raw as unknown[]).includes(mode));
   const offered = new Set(Object.values(link.keeps).flatMap((allowed) => allowed ?? []));
+  if (reachesComputers(link)) offered.add("device");
   if (!modes.some((mode) => offered.has(mode))) {
     refuse(`This gateway keeps sign-ins only as ${[...offered].map((mode) => `"${mode}"`).join(" or ") || "nothing"}; keep_modes must include one of them.`, "keep_modes");
   }
@@ -906,6 +910,12 @@ async function token(platform: LinkExecution, link: LinkPlatform, request: Reque
   if (body === null) return oauthError("invalid_request", "The request body must be a form or a JSON object.");
   const client = clientFrom(request, body);
   if (client === null) return oauthError("invalid_request", "client_id is required.");
+  if (link.approval?.deviceOnboarding && body.get("credentials")) {
+    const entries = decodeCredentials(body.get("credentials")!);
+    if (Object.values(entries).some((entry) => entry.kind !== "api_key")) {
+      return oauthError("invalid_request", "Hosted Link does not accept subscription credentials.");
+    }
+  }
   const grantType = body.get("grant_type");
   if (grantType === "authorization_code") {
     const code = body.get("code") ?? "";
@@ -963,6 +973,7 @@ async function token(platform: LinkExecution, link: LinkPlatform, request: Reque
 
 // Refresh `app`-kept provider tokens in `credentials` that expire within 5 minutes.
 async function refreshCredentialsEndpoint(link: LinkPlatform, request: Request): Promise<Response> {
+  if (link.approval?.deviceOnboarding) return oauthError("invalid_grant", "Hosted Link does not refresh subscriptions.");
   try {
     const body = await formBody(request);
     if (body === null) return oauthError("invalid_request", "The request body must be a form or a JSON object.");
@@ -1946,18 +1957,96 @@ async function authorizePage(link: LinkPlatform, request: Request, params: URLSe
     approvalTrack(approval, authorize, null)("link.sign_in_started", { method: "dari" });
     return signInOnce(request, approval, approval.signIn, params, `${AUTHORIZE_PATH}?${authorizeQuery(authorize)}`);
   }
+  const current = await grantToUpdate(approval, authorize, session);
+  if (current instanceof Response) return current;
+  if (approval.deviceOnboarding && session && current === null) return deviceOnboarding(approval, request, authorize, session);
   // A fresh `link_token` opens a new Link flow and should not resume an abandoned connect cookie.
-  const under = params.has("link_token")
+  const under = approval.deviceOnboarding || params.has("link_token")
     ? null
     : await connectUnderWay(approval, request, approvalFlow(approval, authorize), approvalSteps(approval, request, authorize, session));
-  return under ?? await homePage(approval, authorize, session, params.get("added") ?? undefined);
+  return under ?? await homePage(approval, authorize, session, current, params.get("added") ?? undefined);
+}
+
+// New device connections share exactly one model or one freshly authenticated
+// ChatGPT plan. A provider name on an existing plan is not proof of its login.
+async function deviceOnboarding(
+  approval: LinkApprovalPage, request: Request, authorize: AuthorizeRequest, session: Session, form?: URLSearchParams,
+): Promise<Response> {
+  const app = escapeHtml(authorize.app.name);
+  const local = offersLocal(approval, authorize);
+  const chatgpt = approval.deviceOnboarding?.chatgpt === true && authorize.app.chatgptSignIn !== "codex"
+    && connectKinds(approval, authorize).includes("openai_codex")
+    && effectiveModes(approval, authorize, "openai_codex").includes("device");
+  const flow = approvalFlow(approval, authorize);
+  flow.fields += `<input type="hidden" name="csrf" value="${session.csrf}">`;
+  flow.kinds = chatgpt ? ["openai_codex"] : [];
+  flow.keys = [];
+  flow.keepFor = () => "device";
+  const end = clearCookie(request, CONNECT_COOKIE);
+  const home = (error?: string) => pane(flow, {
+    title: flow.title, step: "connect_subscription", error, cookies: [end],
+    body: `<h1>Connect ${app}</h1>
+<p class="lede">Choose how ${app} can run models. You’ll review access before connecting.</p>
+<div class="list device-choices">
+<button class="nrow" name="decision" value="chatgpt"${chatgpt ? "" : " disabled"}>${logo("openai_codex", "ChatGPT")}<span class="grow provider-copy"><strong>Sign in with ChatGPT</strong><small>${chatgpt ? "Sign in on your Mac. OpenAI runs the model." : "Unavailable for new connections through Dari’s relay."}</small></span>${chatgpt ? ICONS.right : ""}</button>
+<button class="nrow" name="decision" value="local"${local ? "" : " disabled"}>${ICONS.laptop}<span class="grow provider-copy"><strong>Local Inference</strong><small>${local ? "Run a model on your Mac while it’s online." : "This connection doesn’t support local models."}</small></span>${local ? ICONS.right : ""}</button>
+</div>${chatgpt || local ? "" : `<p class="notice">Return to ${app} and ask its developer to enable Local Inference.</p>`}`,
+    footer: `<button class="btn outline wide" name="decision" value="deny">Cancel</button>${session.account ? SIGN_OUT : ""}`,
+  });
+  const secret = approval.sessionSecret();
+  const binding = sign(secret, JSON.stringify([session.subject, authorizeFields(authorize)]));
+  const decision = form?.get("decision");
+  if (form && !sameText(form.get("csrf") ?? "", session.csrf)) return home("Approval expired. Start again.");
+  const cookie = readSigned(request, secret, CONNECT_COOKIE);
+  if (chatgpt && (decision === "chatgpt" || ((!form || decision === "pair") && cookie?.grant === binding))) {
+    const steps = approvalSteps(approval, request, authorize, session);
+    // Bind the pending login to this exact request, not just to the browser.
+    steps.grantId = binding;
+    steps.failed = home;
+    steps.added = async (plan) => {
+      if (plan.subject !== session.subject || plan.chatgptSignIn !== "chatgpt") return home("Could not verify Sign in with ChatGPT. Update Dari on your Mac and try again.");
+      return seeAuthorize(authorize, [signedCookie(request, secret, CONNECT_COOKIE, { binding, verified: plan.credentialId }, CONNECT_SECONDS)]);
+    };
+    if (decision === "chatgpt") return connectKind(approval, request, flow, steps, { kind: "openai_codex", pairing: null }, true);
+    if (decision === "pair" && cookie?.wait === true && approval.pairDevice) {
+      return steps.next([connectCookie(request, approval, steps, "openai_codex", { wait: true, pairing: await approval.pairDevice(session.subject) })]);
+    }
+    return await connectUnderWay(approval, request, flow, steps) ?? home();
+  }
+  const verified = chatgpt && cookie?.binding === binding && typeof cookie.verified === "string" ? cookie.verified : null;
+  if (!form && !verified) return home();
+  if (form && decision !== "approve" && decision !== "local" && !form.has("model")) return home();
+  const subscriptions = await approval.subscriptions(session.subject);
+  const models = subscriptions.filter((plan) => plan.keptBy === "device" && plan.provider === "local" && local);
+  if (decision === "local" && local) {
+    return pane(flow, {
+      title: "Local Inference", step: "choose_plans", back: "home", cookies: [end],
+      body: `<h1>Local Inference</h1>${models.length === 0
+        ? `<p>In Dari for Mac, open Manage and enable a model under Local Models. Then reload this list.</p>`
+        : `<p class="lede">Choose one model for ${app}. Keep its Mac online.</p><div class="list device-choices">${models.map((plan) => `<button class="nrow" name="model" value="${escapeHtml(plan.id)}"${plan.device?.online ? "" : " disabled"}>${ICONS.laptop}<span class="grow provider-copy"><strong>${escapeHtml(plan.name)}</strong><small>${escapeHtml(plan.device?.name ?? "Mac")}${plan.device?.online ? "" : " · Offline"}</small></span>${ICONS.right}</button>`).join("")}</div>`}`,
+      footer: `<button class="btn outline wide" name="decision" value="local">Reload</button>`,
+    });
+  }
+  const id = decision === "approve" ? form?.get("credential_id") : form?.get("model") ?? verified;
+  const plan = models.find((item) => item.id === id) ?? subscriptions.find((item) =>
+    item.id === verified && id === verified && item.provider === "openai_codex" && item.keptBy === "device");
+  if (!plan?.device?.online || plan.needsReconnect) return home("This connection isn’t available. Check your Mac and try again.");
+  if (decision === "approve") return approveSelection(approval, authorize, session, subscriptions, null, [plan.id], [], end, home);
+  const mac = escapeHtml(plan.device.name);
+  return pane(flow, {
+    title: flow.title, step: "choose_plans", back: "home",
+    body: `<h1>Allow ${app}?</h1><p>${plan.provider === "local"
+      ? `${app} can send requests through Dari to <strong>${escapeHtml(plan.name)}</strong> on ${mac}. The model runs on that Mac, not in the cloud.`
+      : `${app} can use your ChatGPT plan${plan.accountEmail ? ` (${escapeHtml(plan.accountEmail)})` : ""}. Requests pass through Dari to ${mac}, which sends them to OpenAI. Your sign-in stays on ${mac}.`}</p>
+${authorize.purpose ? `<p>${escapeHtml(authorize.purpose)}</p>` : ""}<p>Keep ${mac} online. You can disconnect ${app} any time in Connected Apps.</p>
+<input type="hidden" name="credential_id" value="${escapeHtml(plan.id)}">`,
+    footer: `<button class="btn primary" name="decision" value="approve">Allow</button><button class="link-alt" name="decision" value="deny">Cancel</button>`,
+  });
 }
 
 // Where the user stands without a sign-in under way: choosing among the plans
 // they connected, or at the start. `added`: the plan or key just connected.
-async function homePage(approval: LinkApprovalPage, authorize: AuthorizeRequest, session: Session | null, added?: string): Promise<Response> {
-  const current = await grantToUpdate(approval, authorize, session);
-  if (current instanceof Response) return current;
+async function homePage(approval: LinkApprovalPage, authorize: AuthorizeRequest, session: Session | null, current: GrantToUpdate | null, added?: string): Promise<Response> {
   const track = approvalTrack(approval, authorize, session?.subject ?? null);
   if (session === null) {
     track("link.page_viewed", { page: "intro", signed_in: false });
@@ -1965,10 +2054,19 @@ async function homePage(approval: LinkApprovalPage, authorize: AuthorizeRequest,
   }
   const subscriptions = await approval.subscriptions(session.subject);
   const moved = movedPlans(approval, authorize.app, current, subscriptions);
-  const choosing = shareable(approval, authorize, subscriptions).length > 0;
+  const choosing = shareable(approval, authorize, subscriptions, current).length > 0;
   track("link.page_viewed", { page: choosing ? "choose" : "intro", signed_in: true, plan_count: subscriptions.length });
   const notice = movedNotice(authorize.app, moved);
-  if (choosing) return await choosePage(approval, authorize, session, subscriptions, current, notice, added);
+  if (choosing && !current?.subscriptionBlocked) return await choosePage(approval, authorize, session, subscriptions, current, notice, added);
+  if (approval.deviceOnboarding && current) {
+    const app = escapeHtml(authorize.app.name);
+    return pane(approvalFlow(approval, authorize), {
+      title: `Manage ${authorize.app.name}`, step: "choose_plans",
+      body: `<h1>Manage ${app}</h1><p>${current.subscriptionBlocked ? "Subscriptions no longer work on hosted Link. Disconnect this app and connect again with Local Inference." : "No compatible connections are available. Check your Mac or ask the app to support Local Inference."}</p>
+<input type="hidden" name="csrf" value="${session.csrf}">`,
+      footer: `<button class="btn" name="decision" value="disconnect">Disconnect ${app}</button>`,
+    });
+  }
   if (moved.length > 0) return selectPage(approvalFlow(approval, authorize), notice);
   // Signed in to an account with nothing on it, the user may have meant
   // another one: the page says which, before it asks them to install Dari.
@@ -2028,7 +2126,7 @@ async function grantToUpdate(
   return grant;
 }
 
-type GrantToUpdate = { credentialIds: string[]; budget: LinkBudget[]; limits: LinkLimit[] };
+type GrantToUpdate = { subscriptionBlocked?: boolean; credentialIds: string[]; budget: LinkBudget[]; limits: LinkLimit[] };
 
 async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSearchParams): Promise<Response> {
   const approval = link.approval;
@@ -2054,6 +2152,12 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
     return redirect(back, { error: "access_denied" }, [endConnect]);
   }
   if (decision === "sign_out") return signOut(request, approval, `${AUTHORIZE_PATH}?${authorizeQuery(authorize)}`);
+  const current = await grantToUpdate(approval, authorize, session);
+  if (current instanceof Response) return current;
+  if (approval.deviceOnboarding && session && current === null) {
+    return deviceOnboarding(approval, request, authorize, session, form);
+  }
+  if (current?.subscriptionBlocked && !decision?.startsWith("disconnect")) return seeAuthorize(authorize, [endConnect]);
   const step = await connectStep(approval, request, form, approvalFlow(approval, authorize), approvalSteps(approval, request, authorize, session));
   if (step !== null) return step;
   const managing = decision?.startsWith("disconnect") || form.has("remove_id");
@@ -2062,11 +2166,9 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
   if (!sameText(form.get("csrf") ?? "", session.csrf)) {
     return page("Approval Expired", `<div class="body"><h1>Approval Expired</h1><p>This approval is no longer valid. Go back to the app and start again.</p></div>`, { status: 403 });
   }
-  const current = await grantToUpdate(approval, authorize, session);
-  if (current instanceof Response) return current;
   const subscriptions = await approval.subscriptions(session.subject);
   if (managing) return await manageStep(approval, authorize, session, subscriptions, current, form, endConnect);
-  const plans = shareable(approval, authorize, subscriptions);
+  const plans = shareable(approval, authorize, subscriptions, current);
   // One account on several computers is one account, and one quota. The page
   // ticks accounts, by their first plan's id: sharing one shares it from
   // every computer it is on and wherever else it is kept.
@@ -2103,6 +2205,17 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
     const monthlyUsd = dollarsOf.get(accountOf.get(id)!);
     return monthlyUsd === undefined || typed.some((other) => other.credentialId === id) ? [] : [{ credentialId: id, monthlyUsd }];
   })];
+  return approveSelection(approval, authorize, session, subscriptions, current, credentialIds, limits, endConnect,
+    (error) => choosePage(approval, authorize, session, subscriptions, current, error, undefined, { form, step: 0 }));
+}
+
+async function approveSelection(
+  approval: LinkApprovalPage, authorize: AuthorizeRequest, session: Session,
+  subscriptions: LinkSubscription[], current: GrantToUpdate | null, credentialIds: string[],
+  limits: LinkLimit[], endConnect: string, refused: (message: string) => Promise<Response> | Response,
+): Promise<Response> {
+  const back = { redirectUri: authorize.redirectUri, state: authorize.state, webMessage: authorize.webMessage };
+  const track = approvalTrack(approval, authorize, session.subject);
   try {
     const { code } = await approval.approve({
       subject: session.subject,
@@ -2125,7 +2238,7 @@ async function authorizeSubmit(link: LinkPlatform, request: Request, form: URLSe
     return redirect(back, { code }, [endConnect]);
   } catch (error) {
     if (error instanceof HttpError && error.status === 400) {
-      return await choosePage(approval, authorize, session, subscriptions, current, error.message, undefined, { form, step: 0 });
+      return refused(error.message);
     }
     throw error;
   }
@@ -2166,7 +2279,7 @@ async function manageStep(
       [endConnect],
     );
   }
-  const plan = shareable(approval, authorize, subscriptions).find((candidate) => candidate.id === form.get("remove_id"));
+  const plan = shareable(approval, authorize, subscriptions, current).find((candidate) => candidate.id === form.get("remove_id"));
   if (plan !== undefined && decision === null) {
     return pane(flow, {
       title: `Remove ${planName(plan)}`,
@@ -2220,6 +2333,7 @@ type ConnectSteps = {
   grantId: string | null;
   next: (cookies: string[]) => Response;
   added: (plan: LinkPlanAdded) => Promise<Response>;
+  failed?: (message: string) => Response;
   // Report a step to analytics; `subject` once a first plan makes the user.
   track: (name: LinkEventName, properties: LinkEvent["properties"], subject?: string) => void;
 };
@@ -2251,6 +2365,9 @@ async function connectStep(
 ): Promise<Response | null> {
   const endConnect = clearCookie(request, CONNECT_COOKIE);
   const kind = form.get("connect");
+  // Hosted management can share online local models, but cannot initiate
+  // provider OAuth or add keys. Device onboarding handles its own steps.
+  if (approval.deviceOnboarding) return null;
   const decision = form.get("decision");
   const keyProvider = flow.keys.find((provider) => provider.id === (form.get("key") ?? form.get("key_provider")));
   if (form.get("key") !== null && decision === null) {
@@ -2351,10 +2468,13 @@ async function connectKind(
     // A gateway that cannot take subscriptions says why; anything else is the provider.
     const reason = error.code === "link_not_configured" ? error.message : `Could not reach ${KINDS[kind].at}. Try again.`;
     steps.track("link.plan_connect_failed", { plan: kind, key_provider: null, reason: error.code ?? "provider_unreachable" });
-    return selectPage(flow, reason, [clearCookie(request, CONNECT_COOKIE)]);
+    return steps.failed?.(reason) ?? selectPage(flow, reason, [clearCookie(request, CONNECT_COOKIE)]);
   }
   if (clicked) steps.track("link.plan_connect_started", { plan: kind, key_provider: null });
   if ("session" in begun) {
+    if (steps.failed && (!begun.onDevice || begun.userCode !== null)) {
+      return steps.failed("Sign in with ChatGPT requires an up-to-date Dari app on your computer.");
+    }
     return steps.next([connectCookie(request, approval, steps, kind, {
       session: begun.session,
       url: begun.authorizationUrl,
@@ -2372,6 +2492,7 @@ async function connectKind(
 // sign-in that finishes without the user bringing anything back is asked
 // whether it has.
 async function connectUnderWay(approval: LinkApprovalPage, request: Request, flow: Flow, steps: ConnectSteps): Promise<Response | null> {
+  if (approval.deviceOnboarding && flow.adding) return null;
   const secret = approval.sessionSecret();
   const wait = deviceWaitFrom(request, secret, steps.grantId);
   if (wait !== null) {
@@ -2401,6 +2522,7 @@ async function finishConnect(
     // 400: the provider refused; 409: the user has this account already.
     if (!(error instanceof HttpError) || (error.status !== 400 && error.status !== 409)) throw error;
     steps.track("link.plan_connect_failed", { plan: connect.kind, key_provider: null, reason: error.code ?? "invalid_request" });
+    if (steps.failed) return steps.failed(error.message);
     // A pasted code can be pasted again; a sign-in the provider ended starts over.
     return finishesAlone(connect)
       ? selectPage(flow, error.message, [clearCookie(request, CONNECT_COOKIE)])
@@ -2468,7 +2590,7 @@ ${connections.map((connection) => connectionCard(connection, csrf, back, shown(c
 ${plans.length === 0 ? "" : `<div class="list">${removable.join("\n")}</div>`}
 ${devices.length === 0 ? "" : `<p class="label">Your Computers</p>
 <div class="list">${computers.join("\n")}</div>`}
-<div class="quiet"><a href="${ADD_PATH}">${ICONS.plus}Add A Plan</a></div></div></div>
+${approval.deviceOnboarding ? '<p>To connect a local model, enable it in Dari for Mac and open the app that needs it.</p>' : `<div class="quiet"><a href="${ADD_PATH}">${ICONS.plus}Add A Plan</a></div>`}</div></div>
 </div>`,
     { wide: true },
   );
@@ -2552,6 +2674,7 @@ async function connectDevice(approval: LinkApprovalPage, request: Request, param
  * null, a visit.
  */
 async function addPlan(approval: LinkApprovalPage, request: Request, form: URLSearchParams | null): Promise<Response> {
+  if (approval.deviceOnboarding) return seeOther(CONNECTIONS_PATH);
   if (form !== null && crossSite(request)) {
     return page("Request Refused", `<div class="body"><h1>Request Refused</h1><p>Open the connections page again.</p></div>`, { status: 403 });
   }
@@ -2599,7 +2722,7 @@ async function addPlan(approval: LinkApprovalPage, request: Request, form: URLSe
 // added again, since a new one would replace it for every app.
 async function grantFlow(approval: LinkApprovalPage, session: Session, grantId: string): Promise<Flow | null> {
   const [grant, plans] = await Promise.all([approval.grant(session.subject, grantId), approval.subscriptions(session.subject)]);
-  if (grant === null) return null;
+  if (grant === null || grant.subscriptionBlocked) return null;
   // Only what the app takes, kept where it allows.
   const app = await approval.app(grant.clientId);
   const appModes = app === null || app.inference === "local" ? [] : app.keepModes;
@@ -2618,12 +2741,13 @@ async function grantFlow(approval: LinkApprovalPage, session: Session, grantId: 
     appName: name,
     title: `Add To ${name}`,
     adding: true,
-    kinds: connectableKinds(approval).filter((kind) => open(kind) && nonAppKeep(kind) !== undefined),
-    keys: nonAppKeep(API_KEY) === undefined
+    kinds: approval.deviceOnboarding ? [] : connectableKinds(approval).filter((kind) => open(kind) && nonAppKeep(kind) !== undefined),
+    keys: approval.deviceOnboarding || nonAppKeep(API_KEY) === undefined
       ? []
       : approval.keyProviders.filter((provider) => !plans.some((plan) => plan.apiKeyProvider === provider.id && plan.keptBy === "dari")),
     shareable: plans.filter((plan) =>
       !grant.credentialIds.includes(plan.id)
+      && (!approval.deviceOnboarding || (grant.endpoint && plan.provider === "api_key") || shareableDevicePlan(plan))
       && open(pool(plan))
       && app !== null && appServes(app, plan)
       && (plan.keptBy !== "app" || plan.appClientId === grant.clientId)),
@@ -2632,6 +2756,7 @@ async function grantFlow(approval: LinkApprovalPage, session: Session, grantId: 
 }
 
 function connectionSummary(connection: LinkConnection): string {
+  if (connection.subscriptionBlocked) return "Unavailable";
   const limited = connection.spend.filter((entry) => entry.monthlyUsd !== null || entry.maxPercent !== null).length;
   const shared = connection.subscriptions.length;
   return shared === 0 ? "Shares nothing" : `${shared} shared${limited > 0 ? `, ${limited} limited` : ""}`;
@@ -2687,6 +2812,13 @@ function connectionCard(connection: LinkConnection, csrf: string, back: string, 
     return `<label class="trow">${logo(plan.apiKeyProvider ?? plan.provider, planName(plan))}<span class="grow"><strong>${name}${offline(plan)}</strong><small>${escapeHtml(plan.apiKeyProvider === undefined ? planLabel(plan) : redacted(plan))}${where(plan, connection.appName)}${spend?.reached ? ", at the limit" : ""}</small></span>${used}
 <span class="ub">${key ? "<i>$</i>" : ""}<input type="text" inputmode="decimal" name="${field}" value="${value ?? ""}" placeholder="None" aria-label="${name}${twice(plan) ? ` (${escapeHtml(planLabel(plan))})` : ""} ${key ? "Monthly Limit ($)" : "Most Of Plan (%)"}" autocomplete="off"><i>${key ? "/ Mo" : "%"}</i></span></label>`;
   };
+  if (connection.subscriptionBlocked) {
+    return `<form class="app${shown}" id="${escapeHtml(connection.id)}" method="post" action="${CONNECTIONS_PATH}">${csrf}
+<input type="hidden" name="grant_id" value="${escapeHtml(connection.id)}">${back}
+<div class="body"><h1>${escapeHtml(connection.appName)}</h1>${alert}<p>Subscriptions no longer work on hosted Link. Disconnect and connect again with Local Inference.</p>
+${connection.subscriptions.map((plan) => `<p>${escapeHtml(planName(plan))}${where(plan, connection.appName)}</p>`).join("")}</div>
+<div class="foot"><button class="btn outline wide" name="decision" value="disconnect">Disconnect</button></div></form>`;
+  }
   const shares = connection.subscriptions.length > 0;
   return `<form class="app${shown}" id="${escapeHtml(connection.id)}" method="post" action="${CONNECTIONS_PATH}">${csrf}
 <input type="hidden" name="grant_id" value="${escapeHtml(connection.id)}">${back}
@@ -2830,8 +2962,10 @@ function shareable(
   approval: LinkApprovalPage,
   authorize: AuthorizeRequest,
   subscriptions: LinkSubscription[],
+  current: GrantToUpdate | null,
 ): LinkSubscription[] {
   return subscriptions.filter((subscription) => {
+    if (approval.deviceOnboarding && current && !current.credentialIds.includes(subscription.id) && !shareableDevicePlan(subscription)) return false;
     if (subscription.provider === "local") {
       return subscription.keptBy === "device" && offersLocal(approval, authorize);
     }
@@ -3387,7 +3521,7 @@ async function choosePage(
   refused?: { form: URLSearchParams; step: 0 | 1 },
 ): Promise<Response> {
   const app = escapeHtml(authorize.app.name);
-  const plans = shareable(approval, authorize, subscriptions);
+  const plans = shareable(approval, authorize, subscriptions, current);
   // What the apps the user connected spent on each key this month.
   const spent = new Map<string, number>();
   if (plans.some((plan) => plan.apiKeyProvider !== undefined)) {
@@ -3440,7 +3574,7 @@ async function choosePage(
 <div data-step="0"><div class="dots" aria-hidden="true"><i class="on"></i><i></i><i></i></div>
 <h1>What Can ${app} Use?</h1>
 <div class="list">${accounts.map((account, index) => accountRow(authorize, account, nameOf(index), shared.includes(account))).join("")}</div>
-<div class="quiet"><button type="submit" name="decision" value="select" formnovalidate>${ICONS.plus}Connect Another</button>${session.account ? `<button type="submit" name="decision" value="sign_out" formnovalidate>Sign Out</button>` : ""}</div></div>
+<div class="quiet">${approval.deviceOnboarding ? "" : `<button type="submit" name="decision" value="select" formnovalidate>${ICONS.plus}Connect Another</button>`}${session.account ? `<button type="submit" name="decision" value="sign_out" formnovalidate>Sign Out</button>` : ""}</div></div>
 <div data-step="1" hidden><div class="dots" aria-hidden="true"><i class="past"></i><i class="on"></i><i></i></div>
 <h1>Set Limits</h1>
 <p class="lede">Optional. ${app} stops at a limit; change it any time.</p>
@@ -4000,7 +4134,8 @@ summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:n
 .nrow{display:flex;align-items:center;gap:12px;width:100%;min-height:48px;padding:10px 12px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;text-decoration:none;cursor:pointer;transition:background-color .15s}
 .list>*+*{border-top:1px solid var(--rule)}
 .nrow:hover{background:var(--hover)}.mo{display:none}.nrow:focus-visible{outline:1px solid var(--mint);outline-offset:-1px}
-.nrow .provider-copy small{white-space:normal}
+.device-choices .nrow{display:grid;grid-template-columns:20px minmax(0,1fr) 14px}.device-choices .nrow>:first-child{width:20px;height:20px}
+.nrow .provider-copy small{white-space:normal}.nrow:disabled{cursor:not-allowed;color:var(--muted);background:none}.nrow .provider-copy{overflow-wrap:anywhere}
 .nrow strong{display:block;font-size:14px;line-height:1.35}.nrow>small{flex:none}.nrow>.icon{width:14px;height:14px;color:var(--faint)}
 .stack{flex:none;display:flex;gap:6px}.stack .logo{width:14px;height:14px;color:var(--faint)}
 .tile.sm{flex:none;width:28px;height:28px;font-size:13px}.tile.sm .icon{width:14px;height:14px;color:var(--muted)}

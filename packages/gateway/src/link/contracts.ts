@@ -235,6 +235,8 @@ export type LinkEventName =
  * pages need no account, and a user's first plan makes their subject.
  */
 export type LinkApprovalPage = {
+  /** Restrict new connections to a computer, without changing existing grants. */
+  deviceOnboarding?: { chatgpt: boolean };
   /**
    * The secret that signs the pages' cookies. Throws HttpError(503,
    * `link_not_configured`) when the platform has none.
@@ -348,7 +350,7 @@ export type LinkSignIn = {
 };
 
 /** A plan or API key the user added, and who they are now. */
-export type LinkPlanAdded = { subject: string; credentialId: string };
+export type LinkPlanAdded = { subject: string; credentialId: string; chatgptSignIn?: ChatGPTSignIn };
 
 /** One of a user's grants on the connections page. */
 export type LinkConnection = LinkGrantDetail & { usage: LinkUsageTotals };
@@ -582,6 +584,7 @@ export type LinkChildToken = {
 };
 
 export type LinkGrant = {
+  subscriptionBlocked?: boolean;
   id: string;
   clientId: string;
   // The app's name, or a personal endpoint's own.
@@ -595,7 +598,7 @@ export type LinkGrant = {
 };
 
 /** A grant as its user manages it. */
-export type LinkManagedGrant = LinkGrant & { spend: LinkSpend[] };
+export type LinkManagedGrant = LinkGrant & { spend: LinkSpend[]; canShareLocal?: boolean };
 
 /** A grant as its app sees it: the granted subscriptions themselves. */
 export type LinkUsageQuery = {

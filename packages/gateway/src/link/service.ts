@@ -56,6 +56,8 @@ import {
 import {
   type ActiveLinkGrant,
   appServes,
+  localChatGPT,
+  nativeChatGPTClient,
   shareableDevicePlan,
   DEFAULT_KEEP,
   LINK_CLIENT_SECRET_PREFIX,
@@ -313,7 +315,8 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
   const managedGrant = async (grant: LinkGrantRecord): Promise<LinkManagedGrant> => ({
     ...publicGrant(grant),
     ...(users.deviceOnboarding && grant.clientId !== LINK_PERSONAL_CLIENT_ID && {
-      canShareLocal: !grant.subscriptionBlocked && await takesLocal(grant.clientId),
+      canShareLocal: !grant.subscriptionBlocked && await takesLocal(grant.clientId)
+        && !(await users.plansWithIds(grant.credentialIds)).some(localChatGPT),
     }),
     spend: (await standings(grant)).spend,
   });
@@ -391,6 +394,9 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
   const plansOf = async (grant: LinkGrantRecord, credentialIds: readonly string[]) => {
     if (grant.subject === null) {
       throw new HttpError(400, "This grant has no user whose plans it could share.", "invalid_request");
+    }
+    if (users.deviceOnboarding && (await users.plansWithIds(grant.credentialIds)).some(localChatGPT)) {
+      throw new HttpError(400, "Disconnect and approve a new connection to change accounts.", "invalid_request");
     }
     const { missing } = await splitPlans(grant);
     const granted = await ownedCredentials(
@@ -508,14 +514,11 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
       startConnect: async (kind, subject, clientId, keep) => {
         const allowed = users.keeps[kind] ?? [];
         const chosen = keep ?? allowed[0];
-        if (users.startConnect === undefined || chosen === undefined || !allowed.includes(chosen)) throw noPlansHere();
+        if (users.deviceOnboarding || users.startConnect === undefined || chosen === undefined || !allowed.includes(chosen)) throw noPlansHere();
         if (chosen === "app" && clientId === null) {
           throw new HttpError(400, "App-kept plans require an app.", "invalid_request");
         }
         const app = clientId === null ? null : await requireAppKeep(clientId, chosen);
-        if (users.deviceOnboarding && (!users.deviceOnboarding.chatgpt || chosen !== "device" || kind !== "openai_codex" || app?.chatgptSignIn === "codex")) {
-          throw noPlansHere();
-        }
         return await users.startConnect(kind, subject, {
           keep: chosen,
           clientId,
@@ -527,7 +530,7 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
       ...(users.pairDevice === undefined ? {} : { pairDevice: users.pairDevice }),
       ...(users.removeDevice === undefined ? {} : { removeDevice }),
       completeConnect: async (subject, session, response) => {
-        if (users.completeConnect === undefined) throw noPlansHere();
+        if (users.deviceOnboarding || users.completeConnect === undefined) throw noPlansHere();
         return await users.completeConnect(subject, session, response);
       },
       remove: removePlan,
@@ -546,7 +549,12 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
           request.credentialIds.length === 0
           || !request.credentialIds.every((id) => {
             const plan = byId.get(id);
-            return plan !== undefined && (!users.deviceOnboarding || plan.provider === "local" || plan.provider === "api_key") && (plan.keptBy !== "app" || plan.appClientId === request.clientId);
+            if (!plan) return false;
+            if (!users.deviceOnboarding) return plan.keptBy !== "app" || plan.appClientId === request.clientId;
+            if (request.grantId !== undefined) return plan.provider === "local" || plan.provider === "api_key";
+            return shareableDevicePlan(plan) || (users.deviceOnboarding.chatgpt && localChatGPT(plan)
+              && plan.device?.online === true && !plan.needsReconnect && !plan.unavailableUntil
+              && !request.budget.length && !request.limits.length && request.credentialIds.length === 1);
           })
         ) {
           throw new HttpError(400, "Choose one or more connected subscriptions.", "invalid_request");
@@ -555,6 +563,9 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
         if (users.deviceOnboarding && request.grantId !== undefined) {
           const current = await ownGrant(request.subject, request.grantId);
           if (!current || current.subscriptionBlocked || current.clientId !== request.clientId) throw new HttpError(400, "Unknown grant.", "invalid_request");
+          if ((await users.plansWithIds(current.credentialIds)).some(localChatGPT)) {
+            throw new HttpError(400, "Disconnect before changing a ChatGPT connection.", "invalid_request");
+          }
           checkAdditions(current, selected);
         }
         await requireKeptForApp(request.clientId, selected);
@@ -562,6 +573,9 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
         const app = await store.appRecord(request.clientId);
         if (app === null || !registeredRedirect(app.redirectUris, request.redirectUri)) {
           throw new HttpError(400, "Unknown app or redirect URI.", "invalid_client");
+        }
+        if (users.deviceOnboarding && selected.some(localChatGPT) && !nativeChatGPTClient(app, request.redirectUri)) {
+          throw new HttpError(400, "Use a native app with a loopback redirect for ChatGPT.", "invalid_request");
         }
         const code = linkSecret(LINK_CODE_PREFIX);
         const now = Date.now();
@@ -619,11 +633,14 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
       if (apiKey === undefined && !users.openRegistration) {
         throw new HttpError(401, "Register with a Dari API key, so the app belongs to an organization.", "authentication_error");
       }
+      if (users.deviceOnboarding && ((inference && inference !== "local") || (keepModes && keepModes.join() !== "device"))) {
+        throw new HttpError(400, "Managed Link accepts device connections only.", "invalid_client_metadata");
+      }
       const { record, clientSecret } = newLinkApp({
         name,
         redirectUris,
         confidential: confidential === true,
-        ...(keepModes === undefined ? {} : { keepModes }),
+        ...(users.deviceOnboarding ? { keepModes: ["device"] } : keepModes === undefined ? {} : { keepModes }),
         // Local models by default, where the platform reaches users' computers.
         inference: inference ?? (users.deviceOnboarding || Object.values(users.keeps).some((allowed) => allowed?.includes("device")) ? "local" : "cloud"),
       });
@@ -904,6 +921,7 @@ export async function linkTokenGrant(
   if (auth.status === "expired") throw linkTokenExpired();
   if (auth.status === "revoked") throw linkGrantRevoked(auth.revokedBy, auth.revokedAt);
   const { grant } = auth;
+  if (grant.localOnly) throw new HttpError(403, "Run ChatGPT on the connected Mac.", "local_execution_required");
   if (grant.budget.length === 0 && grant.limits.length === 0) return grant;
   const uses = await store.budgetUses(grant.id, usesSince(grant.budget, now));
   const back = overBudgetUntil(budgetStandings(grant.budget, uses, now));

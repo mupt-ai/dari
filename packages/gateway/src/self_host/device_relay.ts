@@ -11,13 +11,14 @@
    socket and waits for its pong before sending `moved` on the first. Each
    socket finishes the requests it received. */
 
+import { localChatGPTBinding } from "./local_chatgpt.js";
 import { Buffer } from "node:buffer";
 
 import { ATTEMPT_HEADER, DEVICE_PLAN_HEADER, DeviceAttempts } from "../link/device_attempt.js";
 import { readLocalModels } from "./local_models.js";
 import { isDevicePlanKind } from "../models/subscriptions.js";
 import { openBrowser, withLoopbackSignIn } from "./device_sign_in.js";
-import { currentUsage, type SubscriptionCredential, type SubscriptionStore } from "./subscriptions/index.js";
+import { currentUsage, isChatGPTSignIn, type SubscriptionCredential, type SubscriptionStore } from "./subscriptions/index.js";
 
 // The calls a relayed request may make: a plan serving a model, and the
 // subscription API's sign-in and removal (`/v1/subscriptions/...`).
@@ -179,10 +180,16 @@ export class DeviceRelay {
 
   // The plans on this computer Link may serve: the owner's own. API keys are
   // hosted Dari's.
-  private plans(): DevicePlan[] {
+  private plans(reporting = false): DevicePlan[] {
     const plans = this.options.subscriptions.list()
       .filter((credential) => credential.owner === null && isDevicePlanKind(credential.provider))
-      .map(devicePlan);
+      .map((credential) => {
+        const plan = devicePlan(credential);
+        // Keep the real id for local management. Give Link a distinct account
+        // binding, so old Codex grants never become local ChatGPT grants.
+        if (reporting) plan.id = localChatGPTBinding(this.options.subscriptions, credential) ?? plan.id;
+        return plan;
+      });
     for (const { id } of readLocalModels(this.options.localModels, true).models) {
       plans.push({
         id, provider: "local", name: id, label: "Dari Inference", account_email: null, account_id: null,
@@ -198,7 +205,7 @@ export class DeviceRelay {
     // A socket that is closing drops a frame without a word, so the plans
     // count as told only when it is open.
     if (this.state !== "connected" || primary === null || primary.socket.readyState !== WebSocket.OPEN) return;
-    const frame = JSON.stringify({ type: "plans", plans: this.plans() });
+    const frame = JSON.stringify({ type: "plans", plans: this.plans(true) });
     if (!force && frame === this.reportedPlans) return;
     this.reportedPlans = frame;
     primary.socket.send(frame);
@@ -396,6 +403,9 @@ export class DeviceRelay {
       const model = attempt === undefined || body === null ? null
         : this.attempts.accept(attempt, this.options.gateway.id, plan, frame.path, body);
       if (model === null) return refusal(403, "Invalid device attempt.", "permission_denied");
+      if (plan.startsWith("siwc_") || isChatGPTSignIn(this.options.subscriptions.get(plan)?.refreshToken ?? "")) {
+        return refusal(403, "Use the local ChatGPT endpoint.", "permission_denied");
+      }
       return await this.options.serve(new Request(url, init), plan, model);
     }
 
@@ -404,7 +414,10 @@ export class DeviceRelay {
     }
     const removing = url.pathname.startsWith(`${SUBSCRIPTIONS}/`) ? decodeURIComponent(url.pathname.slice(SUBSCRIPTIONS.length + 1)) : null;
     if (frame.method === "DELETE" && removing !== null && !removing.includes("/")) {
-      const credential = this.options.subscriptions.get(removing);
+      const store = this.options.subscriptions;
+      const credential = removing.startsWith("siwc_")
+        ? store.list().find((plan) => localChatGPTBinding(store, plan) === removing) ?? null
+        : store.get(removing);
       if (credential === null || credential.owner !== null) {
         return Response.json({ detail: "That plan is not on this computer." }, { status: 404 });
       }

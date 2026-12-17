@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { localChatGPTRequest } from "./local_chatgpt.js";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -272,26 +273,29 @@ export async function startSelfHostedGateway(
     fetch,
     baseUrls,
   });
+  function serve(request: Request, plan: string, model: string, binding?: string) {
+    const attemptKey = crypto.randomUUID();
+    request.headers.set("authorization", `Bearer ${attemptKey}`);
+    request.headers.set("x-api-key", attemptKey);
+    const delegate = devicePlatform(platform, {
+      attemptKey, subscriptions, resolver: { ...platformDeps, prefixHits: (args) => prefixes.hits(args) },
+    }, plan, model, binding);
+    return createGateway({ platform: delegate, selector: selectorBackend }).fetch(request);
+  }
+  const deviceId = hosted?.gatewayId ?? env.DARI_GATEWAY_ID?.trim();
+  const relay = deviceRelayFromEnv(env, hosted);
   const deviceRelay = new DeviceRelay({
-    relay: deviceRelayFromEnv(env, hosted),
+    relay,
     ...(env.DARI_GATEWAY_LOCAL_MODELS?.trim() ? { localModels: env.DARI_GATEWAY_LOCAL_MODELS.trim() } : {}),
     ...(env.DARI_LINK_USER_EMAIL?.trim() ? { userEmail: env.DARI_LINK_USER_EMAIL.trim() } : {}),
     gateway: {
-      id: hosted?.gatewayId ?? (env.DARI_GATEWAY_ID?.trim() || null),
+      id: deviceId || null,
       name: hosted?.gatewayName ?? (env.DARI_GATEWAY_NAME?.trim() || hostName()),
       version: env.DARI_GATEWAY_VERSION?.trim() || "dev",
     },
     subscriptions,
     // Only this in-process handler accepts the key, for this one verified attempt.
-    serve(request, plan, model) {
-      const attemptKey = crypto.randomUUID();
-      request.headers.set("authorization", `Bearer ${attemptKey}`);
-      request.headers.set("x-api-key", attemptKey);
-      const delegate = devicePlatform(platform, {
-        attemptKey, subscriptions, resolver: { ...platformDeps, prefixHits: (args) => prefixes.hits(args) },
-      }, plan, model);
-      return createGateway({ platform: delegate, selector: selectorBackend }).fetch(request);
-    },
+    serve,
     manage: subscriptionApi,
   });
 
@@ -300,6 +304,12 @@ export async function startSelfHostedGateway(
   const handler = async (request: Request): Promise<Response> => {
     if (prepaid && isPrepaidRequest(request)) return prepaid.fetch(request);
     const { pathname } = new URL(request.url);
+    if (pathname === "/v1/link/local/responses") {
+      if (restriction || hostname !== "127.0.0.1" || !deviceId || !relay || config.providers.chatgpt?.baseUrl) {
+        return Response.json({ error: "local_chatgpt_disabled" }, { status: 403 });
+      }
+      return localChatGPTRequest(request, subscriptions, deviceId, serve);
+    }
     if (restriction && pathname === "/v1/link/check" && request.method === "POST") return restriction.check(request);
     if (restriction && ["/v1/link/apps", "/v1/link/register"].includes(pathname)) {
       return Response.json({ error: "registration_closed" }, { status: 403 });

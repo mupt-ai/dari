@@ -489,3 +489,21 @@ test("hosted Share Another preserves legacy access but only adds an online local
   await hosted.approval.disconnect(USER, grantId);
   expect(await hosted.grants(KEY)).toEqual([]);
 });
+
+
+test("managed Link permits one signed-in account for native PKCE apps, never a server, key or Codex grant", async () => {
+  const { store, users, plans } = platform();
+  const hosted = linkPlatform(store, { ...users, deviceOnboarding: { chatgpt: true } });
+  const redirectUri = "http://127.0.0.1/cb";
+  const { clientId } = addTestApp(store, "Notes", [redirectUri], false, ["device"], "local");
+  const request = { subject: USER, clientId, redirectUri, codeChallenge: pkceChallenge("v".repeat(43)), budget: [], limits: [] };
+  const approve = (credentialIds: string[]) => hosted.approval.approve({ ...request, credentialIds });
+  expect(await codeOf(() => approve(["ldp_chatgpt"]))).toBe("invalid_request");
+  plans[2]!.localChatGPT = `siwc_${"f".repeat(64)}`;
+  expect(await codeOf(() => approve(["ldp_chatgpt", "key_openai"]))).toBe("invalid_request");
+  expect(await codeOf(() => approve(["key_openai"]))).toBe("invalid_request");
+  const server = addTestApp(store, "Server", [redirectUri], true, ["device"], "local");
+  expect(await codeOf(() => hosted.approval.approve({ ...request, clientId: server.clientId, credentialIds: ["ldp_chatgpt"] }))).toBe("invalid_request");
+  expect((await approve(["ldp_chatgpt"])).code).toStartWith("dlk_code_");
+  expect((await hosted.grants(KEY))[0]?.canShareLocal).toBe(false);
+});

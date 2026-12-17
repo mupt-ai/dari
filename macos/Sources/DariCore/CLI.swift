@@ -160,6 +160,11 @@ public struct LinkStatus: Decodable, Equatable {
 
 /// A kind of plan this Mac can sign in to: the gateway's provider, the name
 /// `dari accounts subscription connect` takes, and what people call it.
+public enum LinkSetup: String {
+    case chatgpt = "dari://setup/chatgpt"
+    case local = "dari://setup/local"
+}
+
 public struct PlanKind: Equatable {
     public let provider: String
     public let alias: String
@@ -244,6 +249,8 @@ public enum DariCLI {
                 var environment = ProcessInfo.processInfo.environment
                 // Apps start with a bare PATH; the gateway it starts gets the usual one.
                 environment["PATH"] = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+                // The menu bar app manages this computer, never a remote gateway.
+                environment.removeValue(forKey: "DARI_GATEWAY_URL")
                 process.environment = environment
                 let stdout = Pipe()
                 let stderr = Pipe()

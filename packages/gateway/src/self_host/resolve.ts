@@ -8,6 +8,7 @@ import {
   type RouterModelPrice,
   type RouterPrefixHit,
 } from "@mupt-ai/dari-router/policy-engine";
+import { localChatGPTBinding } from "./local_chatgpt.js";
 import { HttpError } from "../http/errors.js";
 import type { ResolveRouterRequest } from "../platform/platform.js";
 import { DEFAULT_ROUTER_ALIAS, HOSTED_DARI_PROVIDER, PRIVATE_HEADER } from "../platform/routing_contract.js";
@@ -106,7 +107,7 @@ export type SelfHostedResolverDeps = {
   vault?: LinkCredentialVault;
   // Serve a request that came over the device relay (device_plan.ts): on this
   // one local plan alone, with no router, API key, or hosted Dari.
-  devicePlan?: { plan: string; model: string };
+  devicePlan?: { plan: string; model: string; binding?: string };
   // A directory of the models engines on this computer serve (local_models.ts).
   localModels?: string;
 };
@@ -190,6 +191,16 @@ export async function resolveSelfHostedRouter(
   }
   // Only a signed device attempt for this exact shared model may reach its engine.
   const attempt = deps.devicePlan;
+  if (attempt?.binding) {
+    checkLinkPlan = (model, id, kind) => {
+      const current = deps.subscriptions.get(attempt.plan);
+      if (id !== attempt.plan || kind !== "openai_codex" || model !== attempt.model || !current
+        || current.signInRefused !== null || localChatGPTBinding(deps.subscriptions, current) !== attempt.binding) {
+        throw new HttpError(403, "The local ChatGPT account changed.", "plan_not_granted");
+      }
+    };
+    checkLinkPlan(attempt.model, attempt.plan, "openai_codex");
+  }
   const shared = attempt !== undefined && attempt.plan.startsWith("local/");
   const local = !ordered && (grant === null || shared) ? readLocalModels(deps.localModels, shared) : null;
   if (shared && (attempt.plan !== attempt.model || !local?.models.some(({ id }) => id === attempt.plan))) {

@@ -494,6 +494,8 @@ export type LinkKind = SubscriptionKind | "api_key";
 export type LinkKeeps = Partial<Record<LinkKind, readonly LinkKeep[]>>;
 
 export type LinkSubscription = {
+  // An opaque, device-specific binding, never a provider credential.
+  localChatGPT?: string;
   id: string;
   // The plan, such as `anthropic_claude_code` or `openai_codex`; `api_key`
   // for an API key.

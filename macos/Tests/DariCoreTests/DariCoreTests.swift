@@ -2,6 +2,14 @@ import DariCore
 import Foundation
 import Testing
 
+@Test func setupLinksOnlySelectTheTwoLocalChoices() {
+    #expect(LinkSetup(rawValue: "dari://setup/chatgpt") == .chatgpt)
+    #expect(LinkSetup(rawValue: "dari://setup/local") == .local)
+    for suffix in ["codex", "local?model=auto", "chatgpt?url=https://other.example", "chatgpt#token"] {
+        #expect(LinkSetup(rawValue: "dari://setup/" + suffix) == nil)
+    }
+}
+
 // Any web page can open a dari:// link, so a pairing link may name only
 // Dari's own services; anything else pairs with the default one.
 @Test func pairLinksPairOnlyWithDari() throws {

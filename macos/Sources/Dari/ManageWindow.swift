@@ -164,8 +164,13 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
     }
 
     /// Shows the window in front, with the plans on this Mac.
-    func present() {
-        loadModels()
+    func present(setup: LinkSetup? = nil) {
+        // Untrusted links only present choices. Starting OAuth or a download
+        // still takes a click in this window, and never replaces a pending flow.
+        if setup == .chatgpt && !listPane.isHidden {
+            showPlanPicker(chatGPTOnly: true)
+        }
+        loadModels(pickLocal: setup == .local)
         NSApp.activate(ignoringOtherApps: true)
         if window?.isVisible != true, let window, let screen = NSScreen.main ?? window.screen {
             fit()
@@ -333,10 +338,13 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
 
     // MARK: Local Models
 
-    private func loadModels() {
+    private func loadModels(pickLocal: Bool = false) {
         Task {
             await refreshModels()
             rebuildList()
+            if pickLocal && !listPane.isHidden && !localModels.isEmpty && !localModels.contains(where: { $0.installed }) {
+                showModelPicker()
+            }
         }
     }
 
@@ -473,8 +481,9 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
     // MARK: Add A Plan
 
     /// Link's Add A Plan: each kind with its seller, one click to sign in.
-    private func showPlanPicker() {
-        let rows: [NSView] = PlanKind.all.map { kind in
+    private func showPlanPicker(chatGPTOnly: Bool = false) {
+        let kinds = PlanKind.all.filter { !chatGPTOnly || $0.provider == "openai_codex" }
+        let rows: [NSView] = kinds.map { kind in
             let chevron = NSImageView(image: NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)!
                 .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))!)
             chevron.contentTintColor = Theme.faint
@@ -483,7 +492,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
             row.edgeInsets.right = 14
             return PickRow(row, label: "Add \(kind.name)") { [weak self] in self?.connect(kind) }
         }
-        showPicker("Add A Plan", rows: rows)
+        showPicker(chatGPTOnly ? "Sign in with ChatGPT" : "Add A Plan", rows: rows)
     }
 
     private func showPicker(_ title: String, rows: [NSView]) {

@@ -7,6 +7,7 @@ import {
   grant,
   LinkError,
   linkFetch,
+  localChatGPTResponse,
   refreshCredentials,
   type LinkCredentialsStorage,
 } from "./client.js";
@@ -65,6 +66,27 @@ function formBody(init?: RequestInit): URLSearchParams {
   if (init?.body instanceof URLSearchParams) return init.body;
   return new URLSearchParams(typeof init?.body === "string" ? init.body : "");
 }
+
+test("native ChatGPT sends only the Link access token to loopback, never follows a redirect", async () => {
+  const calls: string[] = [];
+  const mock = (async (input, init) => {
+    calls.push(String(input));
+    if (String(input).endsWith("/token")) {
+      const plan = grantPayload().plans[0];
+      return Response.json(tokenPayload({ plans: [{ ...plan, kept_by: "device", local_chatgpt: `siwc_${"a".repeat(64)}` }] }));
+    }
+    expect(init?.redirect).toBe("error");
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer dlk_at_1");
+    expect(JSON.stringify(init)).not.toContain("dlk_rt_");
+    return Response.json({ ok: true });
+  }) as typeof fetch;
+  const client = { gatewayUrl: "https://routing.dari.dev", clientId: "lnk_native", fetch: mock };
+  const tokens = await exchange({ ...client, code: "demo", codeVerifier: "demo", redirectUri: "http://127.0.0.1/cb" });
+  const args = { ...client, loadTokens: () => tokens, saveTokens: () => {} };
+  expect((await localChatGPTResponse(args, { model: "dari/model/openai/gpt-5.6-sol", input: "hi" })).status).toBe(200);
+  await expect(localChatGPTResponse(args, { model: "dari/routing", input: "hi" })).rejects.toThrow();
+  expect(calls).toEqual(["https://routing.dari.dev/v1/link/token", "http://127.0.0.1:7340/v1/link/local/responses"]);
+});
 
 test("createLinkToken forwards keep (string, list, per-kind map) and surfaces keep_unavailable", async () => {
   const sent: Array<Record<string, unknown>> = [];

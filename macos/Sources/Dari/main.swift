@@ -114,8 +114,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func handleURL(_ event: NSAppleEventDescriptor, reply _: NSAppleEventDescriptor) {
         guard let text = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
-              let url = URL(string: text), let link = PairLink(url) else { return }
-        pairWindow.present(link: link)
+              let url = URL(string: text) else { return }
+        if let setup = LinkSetup(rawValue: text) {
+            manageWindow.present(setup: setup)
+        } else if let link = PairLink(url) {
+            pairWindow.present(link: link)
+        }
     }
 
     /// Opening the app again, from Finder or Launchpad, shows it: the setup
@@ -133,7 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func showSomething(opened: Bool = false) {
         if opened {
             manageWindow.present()
-        } else if let status, !status.isSetUp {
+        } else if let status, !status.isSetUp, manageWindow.window?.isVisible != true {
             pairWindow.present()
         }
     }

@@ -64,6 +64,7 @@ export type LinkTokenKind = "access" | "refresh" | "child" | "key";
 export type LinkPin = { model: string; thinking: string | null; plan?: BoundChildPlan };
 
 export type ActiveLinkGrant = {
+  localOnly?: boolean;
   id: string;
   clientId: string;
   credentialIds: ReadonlySet<string>;
@@ -108,14 +109,19 @@ export function storedInference(stored: unknown): LinkInference | null {
  * local model when the app takes local models; a subscription or key when
  * it takes those, kept where it allows.
  */
-export function appServes(app: Pick<LinkApp, "inference" | "keepModes">, plan: { provider: string; keptBy: LinkKeep }): boolean {
+export function appServes(app: Pick<LinkApp, "inference" | "keepModes">, plan: { provider: string; keptBy: LinkKeep; localChatGPT?: string }): boolean {
   const inference = app.inference ?? "both";
+  if (plan.localChatGPT) return inference !== "cloud" && app.keepModes.includes("device") && plan.keptBy === "device";
   if (plan.provider === "local") return inference !== "cloud";
   return inference !== "local" && app.keepModes.includes(plan.keptBy);
 }
 
-// Saved Codex records do not establish how the user signed in. Only the
-// fresh, verified device flow can authorize a new ChatGPT connection.
+// A provider name on an old device row is not proof of Sign in with ChatGPT.
+export function localChatGPT(plan: LinkSubscription): boolean {
+  return plan.provider === "openai_codex" && plan.keptBy === "device" && /^siwc_[a-f0-9]{64}$/.test(plan.localChatGPT ?? "");
+}
+
+// Share Another can add local models, never change the account of a ChatGPT grant.
 export function shareableDevicePlan(plan: LinkSubscription): boolean {
   return plan.provider === "local" && plan.keptBy === "device" && plan.device?.online === true && !plan.needsReconnect;
 }
@@ -127,6 +133,14 @@ export function storedKeepModes(stored: unknown): LinkKeep[] {
 }
 
 const LOOPBACK_HOSTS = ["127.0.0.1", "[::1]"];
+
+// Only a native, public PKCE client can use a local Sign in with ChatGPT
+// grant. A hosted callback or a server secret cannot enable it.
+export function nativeChatGPTClient(app: LinkApp, redirectUri: string): boolean {
+  const url = new URL(redirectUri);
+  return !app.confidential && app.chatgptSignIn !== "codex" && app.inference !== "cloud"
+    && app.keepModes.includes("device") && url.protocol === "http:" && LOOPBACK_HOSTS.includes(url.hostname);
+}
 
 /**
  * Whether an app registered this redirect URI. A loopback one matches on any
@@ -155,6 +169,8 @@ export function registeredRedirect(redirectUris: readonly string[], redirectUri:
 
 /** A stored token with the grant it belongs to. Times are epoch milliseconds. */
 export type LinkTokenRecord = {
+  // Can inspect the connection, never run it here or delegate it.
+  localOnly?: boolean;
   kind: LinkTokenKind;
   expiresAt: number | null;
   rotatedAt: number | null;
@@ -365,7 +381,7 @@ export function linkGrants(repo: LinkRepo) {
     async exchangeToken(request: LinkTokenExchange, now = new Date()): Promise<LinkChildToken> {
       await client(request);
       const subject = await authenticate(request.subjectToken, now);
-      if (subject?.status !== "active" || subject.grant.pins !== undefined || subject.grant.clientId !== request.clientId) {
+      if (subject?.status !== "active" || subject.grant.localOnly || subject.grant.pins !== undefined || subject.grant.clientId !== request.clientId) {
         throw invalidGrant("subject_token must be a live access token of this client's grant.");
       }
       if (request.plan && (subject.grant.credentialIds.size !== 1 || !subject.grant.credentialIds.has(request.plan.id))) {
@@ -449,6 +465,7 @@ export function linkTokenAuth(record: LinkTokenRecord | null, now: Date): LinkTo
     grant: {
       id: record.grantId,
       clientId: record.clientId,
+      ...(record.localOnly && { localOnly: true }),
       credentialIds: new Set(record.credentialIds),
       budget: record.budget,
       limits: record.limits,

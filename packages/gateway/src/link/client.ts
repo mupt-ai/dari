@@ -66,6 +66,8 @@ export type LinkKeepOption =
   | Partial<Record<string, readonly LinkKeep[]>>;
 
 export type LinkPlan = {
+  /** Present only for a ChatGPT grant served on the consenting computer. */
+  local_chatgpt?: string;
   id: string;
   // "api_key", for an API key the user added; otherwise the kind of plan:
   // "anthropic_claude_code", "openai_codex", "xai_grok", "meta_muse",
@@ -917,6 +919,34 @@ export function linkFetch(args: Client & LinkTokens & {
     }
     return response;
   };
+}
+
+/** Native clients only. Send a Responses request to Dari on this Mac, never
+ * to the hosted model API or a URL supplied by the grant. */
+export async function localChatGPTResponse(
+  client: TokenStorage & { clientId: string; fetch?: Fetch; port?: number },
+  body: { model: string; input: unknown; [key: string]: unknown },
+  signal?: AbortSignal,
+): Promise<Response> {
+  const port = client.port ?? 7340;
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || !body.model.startsWith("dari/model/openai/")) {
+    throw new LinkError("invalid_request", "Use a local port and an explicit ChatGPT model.", 0);
+  }
+  const tokens = await tokenSource({
+    ...client, gatewayUrl: "https://routing.dari.dev",
+    async loadTokens() {
+      const current = await client.loadTokens();
+      if (!current || current.plans.length !== 1 || !current.plans[0]?.local_chatgpt) {
+        throw new LinkError("not_linked", "Connect ChatGPT on this Mac first.", 0);
+      }
+      return current;
+    },
+  }).fresh();
+  return (client.fetch ?? fetch)(`http://127.0.0.1:${port}/v1/link/local/responses`, {
+    method: "POST", redirect: "error", credentials: "omit", ...(signal && { signal }),
+    headers: { authorization: `Bearer ${tokens.accessToken}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
 }
 
 export type LinkUsageTotals = {

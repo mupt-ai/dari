@@ -58,13 +58,10 @@
                                  for no app yet, in the approval page's steps
    - POST /v1/link/connections/add  each of those steps
 
-   A plan Dari may not hold (Claude, ChatGPT, Grok, Meta Muse, OpenCode Go)
-   lives on the user's own computer, in the Dari app there. Connecting one
-   with no computer paired shows how to get the app and the code that pairs
-   it, and waits; with one online, the provider's sign-in runs there. A
-   self-hosted gateway instead keeps the kinds of plan its config lists
-   (`link.plans`): the provider's sign-in runs on the page, and the gateway
-   stores it.
+   Managed Link only shares a local model or a Sign in with ChatGPT
+   account already connected on the Mac. The latter works only for native
+   clients on that Mac; it cannot be served through the relay. Self-hosted
+   gateways keep the kinds of plan their operator configured.
 
    A confidential client authenticates at the token and revocation endpoints
    with HTTP Basic (`client_id:client_secret`); a public one sends `client_id`
@@ -149,7 +146,7 @@ import { listedContextWindow } from "../models/context_limits.js";
 import { gatewayFor, isGatewayModel } from "../models/gateways.js";
 import { budgetBody, limitsBody, nextMonthStart, spendBody, validBudget, validLimits } from "./budget.js";
 import { catalogModelFor } from "./grant_access.js";
-import { appServes, shareableDevicePlan, DEFAULT_KEEP, INFERENCES, KEEP_MODES, registeredRedirect } from "./grants.js";
+import { appServes, localChatGPT, nativeChatGPTClient, shareableDevicePlan, DEFAULT_KEEP, INFERENCES, KEEP_MODES, registeredRedirect } from "./grants.js";
 import { planProperties } from "./service.js";
 import { requestTags } from "../runtime/request_tags.js";
 import type { ClientHarness, SubscriptionKind } from "../types.js";
@@ -386,7 +383,7 @@ function planBody(plan: LinkSubscription) {
     kind: keyFor === undefined ? kind : API_KEY,
     title: keyFor === undefined ? KINDS[kind]?.name ?? kind : plan.name,
     ...(keyFor === undefined ? {} : { provider: keyFor }),
-    plan: keyFor === undefined ? SUBSCRIPTION_PLAN_LABELS[kind] ?? kind : `${plan.name} API Key`,
+    plan: localChatGPT(plan) ? "ChatGPT" : keyFor === undefined ? SUBSCRIPTION_PLAN_LABELS[kind] ?? kind : `${plan.name} API Key`,
     label: planLabel(plan),
     account_email: plan.accountEmail,
     kept_by: plan.keptBy,
@@ -416,7 +413,7 @@ function usageBody(plan: LinkSubscription) {
 // For a plan on one of the user's computers: which, and whether it is online
 // to serve.
 function deviceBody(plan: LinkSubscription) {
-  return plan.device === undefined ? {} : { device: { id: plan.device.id, name: plan.device.name, online: plan.device.online } };
+  return plan.device === undefined ? {} : { ...(localChatGPT(plan) && { local_chatgpt: plan.localChatGPT }), device: { id: plan.device.id, name: plan.device.name, online: plan.device.online } };
 }
 
 // The credential ids a request names: distinct, and not too many.
@@ -688,6 +685,9 @@ async function registerClient(link: LinkPlatform, request: Request): Promise<Res
     const refuse = (message: string, param: string): never => {
       throw new HttpError(400, message, param === "redirect_uris" ? "invalid_redirect_uri" : "invalid_client_metadata");
     };
+    if (link.approval?.deviceOnboarding && body.chatgpt_sign_in !== undefined && body.chatgpt_sign_in !== "chatgpt") {
+      refuse("Use Sign in with ChatGPT on the device.", "chatgpt_sign_in");
+    }
     client = validClient(link, body.client_name, body.redirect_uris, refuse);
     keepModes = appKeepModes(link, body.keep_modes, refuse);
     inference = appInference(link, body.inference, refuse);
@@ -748,12 +748,15 @@ function registrationError(error: string, description: string): Response {
  * them; HttpError(400) for anything else.
  */
 export function linkAppMetadata(
-  link: Pick<LinkPlatform, "httpRedirectHosts" | "keeps">,
-  body: { name?: unknown; redirect_uris?: unknown; confidential?: unknown; keep_modes?: unknown; inference?: unknown },
+  link: Pick<LinkPlatform, "httpRedirectHosts" | "keeps"> & Partial<Pick<LinkPlatform, "approval">>,
+  body: { name?: unknown; chatgpt_sign_in?: unknown; redirect_uris?: unknown; confidential?: unknown; keep_modes?: unknown; inference?: unknown },
 ): { name: string; redirectUris: string[]; confidential: boolean; keepModes?: LinkKeep[]; inference?: LinkInference } {
   const refuse = (message: string, param: string): never => {
     throw new HttpError(400, message, "invalid_request_error", param);
   };
+  if (link.approval?.deviceOnboarding && body.chatgpt_sign_in !== undefined && body.chatgpt_sign_in !== "chatgpt") {
+    refuse("Use Sign in with ChatGPT on the device.", "chatgpt_sign_in");
+  }
   const { name, redirectUris } = validClient(link, body.name, body.redirect_uris, refuse);
   if (body.confidential !== undefined && typeof body.confidential !== "boolean") {
     refuse("confidential must be a boolean.", "confidential");
@@ -781,11 +784,12 @@ export function reachesComputers(link: Pick<LinkPlatform, "keeps"> & Partial<Pic
  * since such an app could connect nothing.
  */
 function appInference(
-  link: Pick<LinkPlatform, "keeps">,
+  link: Pick<LinkPlatform, "keeps"> & Partial<Pick<LinkPlatform, "approval">>,
   raw: unknown,
   refuse: (message: string, param: string) => never,
 ): LinkInference | undefined {
   if (raw === undefined) return undefined;
+  if (link.approval?.deviceOnboarding && raw !== "local") refuse("Managed Link requires local inference.", "inference");
   if (!(INFERENCES as readonly unknown[]).includes(raw)) refuse("inference must be \"local\", \"cloud\", or \"both\".", "inference");
   if (raw === "local" && !reachesComputers(link)) {
     refuse("This gateway runs no local models; inference must be \"cloud\" or \"both\".", "inference");
@@ -800,7 +804,7 @@ function appInference(
  * computer), since such an app could connect nothing.
  */
 function appKeepModes(
-  link: Pick<LinkPlatform, "keeps">,
+  link: Pick<LinkPlatform, "keeps"> & Partial<Pick<LinkPlatform, "approval">>,
   raw: unknown,
   refuse: (message: string, param: string) => never,
 ): LinkKeep[] | undefined {
@@ -809,6 +813,7 @@ function appKeepModes(
     refuse("keep_modes must list one or more of \"device\", \"app\", and \"dari\".", "keep_modes");
   }
   const modes = KEEP_MODES.filter((mode) => (raw as unknown[]).includes(mode));
+  if (link.approval?.deviceOnboarding && modes.join() !== "device") refuse("Managed Link requires device sign-in.", "keep_modes");
   const offered = new Set(Object.values(link.keeps).flatMap((allowed) => allowed ?? []));
   if (reachesComputers(link)) offered.add("device");
   if (!modes.some((mode) => offered.has(mode))) {
@@ -1346,8 +1351,12 @@ async function grantBody(
   const keptWell = (kind: LinkKind, subscription: LinkSubscription) =>
     app !== null && appServes(app, subscription)
     && (subscription.provider === "local" || (link.keeps[kind] ?? []).includes(subscription.keptBy));
-  const served = await servedRouter(platform, accessToken, undefined, linkCredentials);
-  const servedModels = served?.link_models ?? served?.enabled_models ?? [];
+  const onMac = !!link.approval?.deviceOnboarding && detail.subscriptions.some(localChatGPT);
+  const served = onMac ? null : await servedRouter(platform, accessToken, undefined, linkCredentials);
+  const available = onMac && detail.subscriptions.length === 1 && detail.subscriptions.every(plan =>
+    planState(plan, detail.spend.find(entry => entry.credentialId === plan.id), keptWell, now).state === "ready");
+  const servedModels = available ? CANONICAL_MODELS.map(entry => entry.id)
+    .filter(id => id.startsWith("openai/") && modelSubscriptions(id).includes("openai_codex")) : served?.link_models ?? served?.enabled_models ?? [];
   // What each client the grant's own-client plans serve is served now.
   const clients = grantClients(detail);
   const clientRouters = new Map<ClientHarness, LinkAvailability | null>();
@@ -1391,7 +1400,7 @@ async function grantBody(
       ...(keyFor === undefined ? {} : { provider: keyFor }),
       // A gateway key serves any model named with this prefix; `models` lists none.
       ...(keyFor !== undefined && gatewayFor(keyFor) !== undefined ? { model_prefix: `${keyFor}/` } : {}),
-      plan: keyFor === undefined ? SUBSCRIPTION_PLAN_LABELS[kind] ?? kind : `${subscription.name} API Key`,
+      plan: onMac ? "ChatGPT" : keyFor === undefined ? SUBSCRIPTION_PLAN_LABELS[kind] ?? kind : `${subscription.name} API Key`,
       label: planLabel(subscription),
       account_email: subscription.accountEmail,
       // The id of that account's first plan here, never the provider's own id.
@@ -1409,7 +1418,7 @@ async function grantBody(
       limit_resets_at: monthlyUsd === null ? null : nextMonthStart(new Date(now)).toISOString(),
       // A key's provider's models; a plan's are the ones it has an offering
       // of, whoever makes them (every Vercel Token Pass model is another maker's).
-      models: (router?.link_models ?? router?.enabled_models ?? [])
+      models: (onMac ? servedModels : router?.link_models ?? router?.enabled_models ?? [])
         .filter((model) => subscription.provider === "local" ? model === subscription.name
           : keyFor === undefined ? modelSubscriptions(model).includes(kind) : providerForModel(model) === keyFor)
         .map((model) => namedModel(model, client, router)),
@@ -1437,7 +1446,7 @@ async function grantBody(
     // plan's) is listed under its plan, so an app's model picker never offers it.
     models: servedModels.map((model) => namedModel(model, null, served)),
     // False too when the user's plan refuses `dari/routing` (the 402).
-    routes: served !== null && linkRoutes(served),
+    routes: !link.approval?.deviceOnboarding && served !== null && linkRoutes(served),
     // The largest standard-price prompt `dari/routing` takes, to compact against.
     routing_context_window: listedContextWindow(served ?? {}, served?.enabled_models ?? []),
     // The user's own routers the grant is served on besides `dari/routing`:
@@ -1690,6 +1699,10 @@ async function createLinkToken(link: LinkPlatform, request: Request): Promise<Re
     code_challenge_method: "S256",
   }));
   if ("description" in checked) return oauthError("invalid_request", checked.description);
+  if (link.approval.deviceOnboarding && !checked.grantId && (checked.inference === "cloud" || checked.plans
+    || checked.keyProviders || checked.allowPooling || (keepField && Object.values(checked.keep).some(modes => modes.join() !== "device")))) {
+    return oauthError("invalid_request", "Use a local project without provider, pooling or storage options.");
+  }
   if (!offersLocal(link.approval, checked) && connectKinds(link.approval, checked).length === 0 && keyProviders(link.approval, checked).length === 0) {
     return oauthError(
       "keep_unavailable",
@@ -1973,9 +1986,11 @@ async function deviceOnboarding(
   approval: LinkApprovalPage, request: Request, authorize: AuthorizeRequest, session: Session, form?: URLSearchParams,
 ): Promise<Response> {
   const app = escapeHtml(authorize.app.name);
-  const local = offersLocal(approval, authorize);
-  const chatgpt = approval.deviceOnboarding?.chatgpt === true && authorize.app.chatgptSignIn !== "codex"
-    && connectKinds(approval, authorize).includes("openai_codex")
+  const local = offersLocal(approval, authorize) && !authorize.plans && !authorize.keyProviders && !authorize.allowPooling
+    && (!authorize.rawKeep || Object.values(authorize.keep).every(modes => modes.join() === "device"));
+  const chatgpt = approval.deviceOnboarding?.chatgpt === true && !authorize.webMessage
+    && nativeChatGPTClient(authorize.app, authorize.redirectUri)
+    && local
     && effectiveModes(approval, authorize, "openai_codex").includes("device");
   const flow = approvalFlow(approval, authorize);
   flow.fields += `<input type="hidden" name="csrf" value="${session.csrf}">`;
@@ -1988,56 +2003,41 @@ async function deviceOnboarding(
     body: `<h1>Connect ${app}</h1>
 <p class="lede">Choose how ${app} can run models. You’ll review access before connecting.</p>
 <div class="list device-choices">
-<button class="nrow" name="decision" value="chatgpt"${chatgpt ? "" : " disabled"}>${logo("openai_codex", "ChatGPT")}<span class="grow provider-copy"><strong>Sign in with ChatGPT</strong><small>${chatgpt ? "Sign in on your Mac. OpenAI runs the model." : "Unavailable for new connections through Dari’s relay."}</small></span>${chatgpt ? ICONS.right : ""}</button>
+<button class="nrow" name="decision" value="chatgpt"${chatgpt ? "" : " disabled"}>${logo("openai_codex", "ChatGPT")}<span class="grow provider-copy"><strong>Sign in with ChatGPT</strong><small>${chatgpt ? "Sign in on your Mac. OpenAI runs the model." : "Requires a supported native app on your Mac."}</small></span>${chatgpt ? ICONS.right : ""}</button>
 <button class="nrow" name="decision" value="local"${local ? "" : " disabled"}>${ICONS.laptop}<span class="grow provider-copy"><strong>Local Inference</strong><small>${local ? "Run a model on your Mac while it’s online." : "This connection doesn’t support local models."}</small></span>${local ? ICONS.right : ""}</button>
 </div>${chatgpt || local ? "" : `<p class="notice">Return to ${app} and ask its developer to enable Local Inference.</p>`}`,
     footer: `<button class="btn outline wide" name="decision" value="deny">Cancel</button>${session.account ? SIGN_OUT : ""}`,
   });
-  const secret = approval.sessionSecret();
-  const binding = sign(secret, JSON.stringify([session.subject, authorizeFields(authorize)]));
   const decision = form?.get("decision");
-  if (form && !sameText(form.get("csrf") ?? "", session.csrf)) return home("Approval expired. Start again.");
-  const cookie = readSigned(request, secret, CONNECT_COOKIE);
-  if (chatgpt && (decision === "chatgpt" || ((!form || decision === "pair") && cookie?.grant === binding))) {
-    const steps = approvalSteps(approval, request, authorize, session);
-    // Bind the pending login to this exact request, not just to the browser.
-    steps.grantId = binding;
-    steps.failed = home;
-    steps.added = async (plan) => {
-      if (plan.subject !== session.subject || plan.chatgptSignIn !== "chatgpt") return home("Could not verify Sign in with ChatGPT. Update Dari on your Mac and try again.");
-      return seeAuthorize(authorize, [signedCookie(request, secret, CONNECT_COOKIE, { binding, verified: plan.credentialId }, CONNECT_SECONDS)]);
-    };
-    if (decision === "chatgpt") return connectKind(approval, request, flow, steps, { kind: "openai_codex", pairing: null }, true);
-    if (decision === "pair" && cookie?.wait === true && approval.pairDevice) {
-      return steps.next([connectCookie(request, approval, steps, "openai_codex", { wait: true, pairing: await approval.pairDevice(session.subject) })]);
-    }
-    return await connectUnderWay(approval, request, flow, steps) ?? home();
-  }
-  const verified = chatgpt && cookie?.binding === binding && typeof cookie.verified === "string" ? cookie.verified : null;
-  if (!form && !verified) return home();
-  if (form && decision !== "approve" && decision !== "local" && !form.has("model")) return home();
+  if (!form) return home();
+  if (!sameText(form.get("csrf") ?? "", session.csrf)) return home("Approval expired. Start again.");
   const subscriptions = await approval.subscriptions(session.subject);
-  const models = subscriptions.filter((plan) => plan.keptBy === "device" && plan.provider === "local" && local);
-  if (decision === "local" && local) {
+  const choices = subscriptions.filter(plan => plan.keptBy === "device" &&
+    (plan.provider === "local" ? local : chatgpt && localChatGPT(plan)));
+  const ready = (plan: LinkSubscription) => plan.device?.online && !plan.needsReconnect && !plan.unavailableUntil;
+  if ((decision === "local" && local) || (decision === "chatgpt" && chatgpt)) {
+    const gpt = decision === "chatgpt";
+    const title = gpt ? "Sign in with ChatGPT" : "Local Inference";
+    const plans = choices.filter(plan => localChatGPT(plan) === gpt);
     return pane(flow, {
-      title: "Local Inference", step: "choose_plans", back: "home", cookies: [end],
-      body: `<h1>Local Inference</h1>${models.length === 0
-        ? `<p>In Dari for Mac, open Manage and enable a model under Local Models. Then reload this list.</p>`
-        : `<p class="lede">Choose one model for ${app}. Keep its Mac online.</p><div class="list device-choices">${models.map((plan) => `<button class="nrow" name="model" value="${escapeHtml(plan.id)}"${plan.device?.online ? "" : " disabled"}>${ICONS.laptop}<span class="grow provider-copy"><strong>${escapeHtml(plan.name)}</strong><small>${escapeHtml(plan.device?.name ?? "Mac")}${plan.device?.online ? "" : " · Offline"}</small></span>${ICONS.right}</button>`).join("")}</div>`}`,
-      footer: `<button class="btn outline wide" name="decision" value="local">Reload</button>`,
+      title, step: "choose_plans", back: "home", cookies: [end],
+      body: `<h1>${title}</h1><p>${gpt ? "Use the Mac running this app. Your sign-in stays there. OpenAI runs the model." : "Enable a model in Dari for Mac and keep your Mac online."}</p>
+<div class="list device-choices">${plans.map(plan => `<button class="nrow" name="model" value="${escapeHtml(plan.id)}"${ready(plan) ? "" : " disabled"}>${ICONS.laptop}<span class="grow provider-copy"><strong>${escapeHtml(gpt ? plan.accountEmail ?? "ChatGPT" : plan.name)}</strong><small>${escapeHtml(plan.device?.name ?? "Mac")}${ready(plan) ? "" : " · Unavailable"}</small></span>${ICONS.right}</button>`).join("")}</div>
+<p><a href="dari://setup/${decision}">Open Dari for Mac</a> · <a href="https://dari.dev/download/mac">Download</a></p>`,
+      footer: `<button class="btn outline wide" name="decision" value="${decision}">Reload</button>`,
     });
   }
-  const id = decision === "approve" ? form?.get("credential_id") : form?.get("model") ?? verified;
-  const plan = models.find((item) => item.id === id) ?? subscriptions.find((item) =>
-    item.id === verified && id === verified && item.provider === "openai_codex" && item.keptBy === "device");
-  if (!plan?.device?.online || plan.needsReconnect) return home("This connection isn’t available. Check your Mac and try again.");
+  const id = decision === "approve" ? form.get("credential_id") : form.get("model");
+  if (!id) return home();
+  const plan = choices.find(item => item.id === id);
+  if (!plan?.device || !ready(plan)) return home("This connection isn’t available. Check your Mac and try again.");
   if (decision === "approve") return approveSelection(approval, authorize, session, subscriptions, null, [plan.id], [], end, home);
   const mac = escapeHtml(plan.device.name);
   return pane(flow, {
     title: flow.title, step: "choose_plans", back: "home",
     body: `<h1>Allow ${app}?</h1><p>${plan.provider === "local"
       ? `${app} can send requests through Dari to <strong>${escapeHtml(plan.name)}</strong> on ${mac}. The model runs on that Mac, not in the cloud.`
-      : `${app} can use your ChatGPT plan${plan.accountEmail ? ` (${escapeHtml(plan.accountEmail)})` : ""}. Requests pass through Dari to ${mac}, which sends them to OpenAI. Your sign-in stays on ${mac}.`}</p>
+      : `${app} can use your ChatGPT plan${plan.accountEmail ? ` (${escapeHtml(plan.accountEmail)})` : ""}. Only the app running on ${mac} can send requests directly to OpenAI. Your sign-in stays on ${mac}.`}</p>
 ${authorize.purpose ? `<p>${escapeHtml(authorize.purpose)}</p>` : ""}<p>Keep ${mac} online. You can disconnect ${app} any time in Connected Apps.</p>
 <input type="hidden" name="credential_id" value="${escapeHtml(plan.id)}">`,
     footer: `<button class="btn primary" name="decision" value="approve">Allow</button><button class="link-alt" name="decision" value="deny">Cancel</button>`,
@@ -2054,7 +2054,8 @@ async function homePage(approval: LinkApprovalPage, authorize: AuthorizeRequest,
   }
   const subscriptions = await approval.subscriptions(session.subject);
   const moved = movedPlans(approval, authorize.app, current, subscriptions);
-  const choosing = shareable(approval, authorize, subscriptions, current).length > 0;
+  const onMac = approval.deviceOnboarding && current && subscriptions.some(plan => current.credentialIds.includes(plan.id) && localChatGPT(plan));
+  const choosing = !onMac && shareable(approval, authorize, subscriptions, current).length > 0;
   track("link.page_viewed", { page: choosing ? "choose" : "intro", signed_in: true, plan_count: subscriptions.length });
   const notice = movedNotice(authorize.app, moved);
   if (choosing && !current?.subscriptionBlocked) return await choosePage(approval, authorize, session, subscriptions, current, notice, added);
@@ -2062,7 +2063,7 @@ async function homePage(approval: LinkApprovalPage, authorize: AuthorizeRequest,
     const app = escapeHtml(authorize.app.name);
     return pane(approvalFlow(approval, authorize), {
       title: `Manage ${authorize.app.name}`, step: "choose_plans",
-      body: `<h1>Manage ${app}</h1><p>${current.subscriptionBlocked ? "Subscriptions no longer work on hosted Link. Disconnect this app and connect again with Local Inference." : "No compatible connections are available. Check your Mac or ask the app to support Local Inference."}</p>
+      body: `<h1>Manage ${app}</h1><p>${onMac ? "ChatGPT is connected on your Mac. Disconnect before changing accounts." : current.subscriptionBlocked ? "This older connection is disabled. Disconnect and connect again." : "No compatible connections are available. Check your Mac or ask the app to support Local Inference."}</p>
 <input type="hidden" name="csrf" value="${session.csrf}">`,
       footer: `<button class="btn" name="decision" value="disconnect">Disconnect ${app}</button>`,
     });
@@ -2333,7 +2334,6 @@ type ConnectSteps = {
   grantId: string | null;
   next: (cookies: string[]) => Response;
   added: (plan: LinkPlanAdded) => Promise<Response>;
-  failed?: (message: string) => Response;
   // Report a step to analytics; `subject` once a first plan makes the user.
   track: (name: LinkEventName, properties: LinkEvent["properties"], subject?: string) => void;
 };
@@ -2468,13 +2468,10 @@ async function connectKind(
     // A gateway that cannot take subscriptions says why; anything else is the provider.
     const reason = error.code === "link_not_configured" ? error.message : `Could not reach ${KINDS[kind].at}. Try again.`;
     steps.track("link.plan_connect_failed", { plan: kind, key_provider: null, reason: error.code ?? "provider_unreachable" });
-    return steps.failed?.(reason) ?? selectPage(flow, reason, [clearCookie(request, CONNECT_COOKIE)]);
+    return selectPage(flow, reason, [clearCookie(request, CONNECT_COOKIE)]);
   }
   if (clicked) steps.track("link.plan_connect_started", { plan: kind, key_provider: null });
   if ("session" in begun) {
-    if (steps.failed && (!begun.onDevice || begun.userCode !== null)) {
-      return steps.failed("Sign in with ChatGPT requires an up-to-date Dari app on your computer.");
-    }
     return steps.next([connectCookie(request, approval, steps, kind, {
       session: begun.session,
       url: begun.authorizationUrl,
@@ -2522,7 +2519,6 @@ async function finishConnect(
     // 400: the provider refused; 409: the user has this account already.
     if (!(error instanceof HttpError) || (error.status !== 400 && error.status !== 409)) throw error;
     steps.track("link.plan_connect_failed", { plan: connect.kind, key_provider: null, reason: error.code ?? "invalid_request" });
-    if (steps.failed) return steps.failed(error.message);
     // A pasted code can be pasted again; a sign-in the provider ended starts over.
     return finishesAlone(connect)
       ? selectPage(flow, error.message, [clearCookie(request, CONNECT_COOKIE)])
@@ -2727,6 +2723,7 @@ async function grantFlow(approval: LinkApprovalPage, session: Session, grantId: 
   const app = await approval.app(grant.clientId);
   const appModes = app === null || app.inference === "local" ? [] : app.keepModes;
   const shared = plans.filter((plan) => grant.credentialIds.includes(plan.id));
+  if (approval.deviceOnboarding && shared.some(localChatGPT)) return null;
   const open = (kind: string) => grant.endpoint || !shared.some((plan) => pool(plan) === kind);
   const name = `${grant.appName}${grant.endpoint ? " (Endpoint)" : ""}`;
   // Adding from the connections page has no code exchange to deliver an
@@ -2812,10 +2809,11 @@ function connectionCard(connection: LinkConnection, csrf: string, back: string, 
     return `<label class="trow">${logo(plan.apiKeyProvider ?? plan.provider, planName(plan))}<span class="grow"><strong>${name}${offline(plan)}</strong><small>${escapeHtml(plan.apiKeyProvider === undefined ? planLabel(plan) : redacted(plan))}${where(plan, connection.appName)}${spend?.reached ? ", at the limit" : ""}</small></span>${used}
 <span class="ub">${key ? "<i>$</i>" : ""}<input type="text" inputmode="decimal" name="${field}" value="${value ?? ""}" placeholder="None" aria-label="${name}${twice(plan) ? ` (${escapeHtml(planLabel(plan))})` : ""} ${key ? "Monthly Limit ($)" : "Most Of Plan (%)"}" autocomplete="off"><i>${key ? "/ Mo" : "%"}</i></span></label>`;
   };
-  if (connection.subscriptionBlocked) {
+  const onMac = connection.subscriptions.some(localChatGPT);
+  if (connection.subscriptionBlocked || onMac) {
     return `<form class="app${shown}" id="${escapeHtml(connection.id)}" method="post" action="${CONNECTIONS_PATH}">${csrf}
 <input type="hidden" name="grant_id" value="${escapeHtml(connection.id)}">${back}
-<div class="body"><h1>${escapeHtml(connection.appName)}</h1>${alert}<p>Subscriptions no longer work on hosted Link. Disconnect and connect again with Local Inference.</p>
+<div class="body"><h1>${escapeHtml(connection.appName)}</h1>${alert}<p>${onMac ? "ChatGPT requests go from your Mac to OpenAI. Disconnect before changing accounts." : "This older connection is disabled. Disconnect and connect again."}</p>
 ${connection.subscriptions.map((plan) => `<p>${escapeHtml(planName(plan))}${where(plan, connection.appName)}</p>`).join("")}</div>
 <div class="foot"><button class="btn outline wide" name="decision" value="disconnect">Disconnect</button></div></form>`;
   }

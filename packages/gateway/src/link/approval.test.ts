@@ -1506,36 +1506,23 @@ test("a cloud-only client cannot fall back to local, a stored plan, or a managed
   expect(state.startedFor).toEqual([]);
 });
 
-test("only a verified device ChatGPT sign-in can reach separate consent, never a Codex or stale device plan", async () => {
-  const { browser, state, approved, submit } = onboarding(true, { inference: "cloud", plans: "openai_codex", keep: "device" });
+test("ChatGPT consent only lists locally signed-in accounts, never starts a remote login", async () => {
+  const { browser, state, macbook, approved, submit } = onboarding(true, { inference: "local" });
   expect(await browser.page()).toContain("OpenAI runs the model");
   const allow = () => submit({ decision: "approve", credential_id: "gpt" });
+  const choose = async () => (await submit({ decision: "chatgpt" })).text();
+  expect(await choose()).toContain("dari://setup/chatgpt");
+  expect(await choose()).not.toContain('value="gpt"');
   await allow();
-  for (const chatgptSignIn of [undefined, "codex", "chatgpt"] as const) {
-    state.connected = null;
-    expect((await submit({ decision: "chatgpt" })).status).toBe(303);
-    expect(await browser.page()).toContain("Finish Signing In");
-    state.connected = { subject: "usr_ada", credentialId: "gpt", chatgptSignIn };
-    const page = await browser.page();
-    if (chatgptSignIn !== "chatgpt") {
-      expect(page).toContain("Could not verify");
-      await allow();
-    } else expect(page).toContain("Allow Notes App?");
-  }
+  state.plans[1]!.localChatGPT = `siwc_${"a".repeat(64)}`;
+  expect(await choose()).toContain('value="gpt"');
+  expect(await (await submit({ model: "gpt" })).text()).toContain("directly to OpenAI");
+  expect((await submit({ decision: "deny" })).headers.get("location")).toContain("access_denied");
+  macbook.online = false;
+  await allow();
+  expect(state.startedFor).toEqual([]);
   expect(approved).toHaveLength(0);
+  macbook.online = true;
   expect((await allow()).headers.get("location")).toContain("code=demo-code");
   expect(approved[0]?.credentialIds).toEqual(["gpt"]);
-});
-
-test("device onboarding never offers a Codex code or a hosted sign-in when a device login fails", async () => {
-  const { state, submit, approved } = onboarding(true);
-  state.userCode = "DEMO-CODE";
-  const declined = await (await submit({ decision: "chatgpt" })).text();
-  expect(declined).not.toContain("DEMO-CODE");
-  expect(declined).toContain("up-to-date Dari");
-  state.down = true;
-  const offline = await (await submit({ decision: "chatgpt" })).text();
-  expect(offline).toContain("Try again");
-  expect(offline).toContain("Local Inference");
-  expect(approved).toHaveLength(0);
 });

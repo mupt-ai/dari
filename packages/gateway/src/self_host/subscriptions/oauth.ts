@@ -117,9 +117,8 @@ const CHATGPT_ACCOUNT_CLAIM = "https://api.openai.com/auth";
 // registered, which every refresh must send: `siwc:<client id>:<token>`.
 const CHATGPT_REFRESH_PREFIX = "siwc:";
 
-// Hosted Dari's Cloud ChatGPT plans (and Dari Link's) still sign in with the
-// Codex CLI's device code and run on the Codex backend, until Link reaches the
-// plans on users' own computers. A sign-in with no agent host is one of those.
+// Separate Codex sign-in for clients that request it. Managed Link never
+// starts this flow or treats an existing Codex credential as local ChatGPT.
 const CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 const CODEX_AUTHORIZE_URL = "https://auth.openai.com/codex/device";
 const CODEX_DEVICE_AUTH_URL = "https://auth.openai.com/api/accounts/deviceauth";

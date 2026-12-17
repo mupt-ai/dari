@@ -28,6 +28,7 @@ export function devicePlatform(
   deps: { attemptKey: string; resolver: SelfHostedResolverDeps; subscriptions: SubscriptionStore },
   plan: string,
   model: string,
+  binding?: string,
 ): GatewayPlatform {
   return {
     // Allowlist shared runtime services. Never inherit account selection,
@@ -47,7 +48,7 @@ export function devicePlatform(
         throw new HttpError(403, "Invalid device attempt.", "permission_denied");
       }
       const { hosted: _, ...local } = deps.resolver;
-      return resolveSelfHostedRouter({ ...local, devicePlan: { plan, model } }, request);
+      return resolveSelfHostedRouter({ ...local, devicePlan: { plan, model, ...(binding && { binding }) } }, request);
     },
     async markSubscriptionUnavailable(hold) {
       if (hold.credentialId !== plan) return false;

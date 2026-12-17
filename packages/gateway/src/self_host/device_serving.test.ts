@@ -30,7 +30,7 @@ const CLAUDE_CODE = {
   "x-claude-code-session-id": "11111111-1111-4111-8111-111111111111",
 };
 
-async function startDevice() {
+async function startDevice(chatGPT = false) {
   const state = { limited: false };
   // The messages calls only: startup also checks the operator's key.
   const providerCalls: Array<{ token: string | null; path: string }> = [];
@@ -75,9 +75,32 @@ providers:
   const expiresAt = new Date(Date.now() + 3_600_000);
   const plan = subscriptions.connect({ ...tokens({ accessToken: "sk-ant-oat01-ada", accountEmail: "ada@example.com" }), expiresAt }, null)!;
   const pat = subscriptions.connect({ ...tokens({ accessToken: "sk-ant-oat01-pat", accountEmail: "pat@example.com" }), expiresAt }, null, new Date(), "lu_pat")!;
+  const preload = join(dir, "offline.ts");
+  const log = join(dir, "calls");
+  if (chatGPT) {
+    subscriptions.connect(tokens({ provider: "openai_codex", accountId: "workspace", accessToken: "local-test", expiresAt }), null);
+    // Intercept both fixed HTTPS destinations in the test process. No
+    // configurable issuer or provider override on the real local endpoint.
+    writeFileSync(preload, `
+      import { appendFileSync, readFileSync } from "node:fs";
+      import { codexReply } from ${JSON.stringify(fileURLToPath(new URL("./stub_gateway.ts", import.meta.url)))};
+      const original = fetch;
+      globalThis.fetch = Object.assign(async (input, init) => {
+        const req = new Request(input, init);
+        if (new URL(req.url).hostname === "127.0.0.1") return original(input, init);
+        if (req.url === "https://routing.dari.dev/v1/link/grant") {
+          if (req.headers.get("authorization") !== "Bearer dlk_at_test" || req.body) return new Response(null, {status:401});
+          return new Response(readFileSync(${JSON.stringify(join(dir, "grant"))}, "utf8"));
+        }
+        if (req.url !== "https://api.openai.com/v1/responses") throw Error("unexpected destination");
+        appendFileSync(${JSON.stringify(log)}, req.headers.get("authorization") + "\\n");
+        return codexReply("gpt-5.6-sol");
+      }, original);
+    `);
+  }
   db.close();
   const portFile = join(dir, "port");
-  const gateway = Bun.spawn([process.execPath, fileURLToPath(new URL("./main.ts", import.meta.url))], {
+  const gateway = Bun.spawn([process.execPath, ...(chatGPT ? ["--preload", preload] : []), fileURLToPath(new URL("./main.ts", import.meta.url))], {
     env: {
       PATH: process.env.PATH ?? "",
       DARI_GATEWAY_KEYS: "gw-key",
@@ -101,8 +124,30 @@ providers:
   });
   for (let attempt = 0; attempt < 500 && !existsSync(portFile); attempt += 1) await Bun.sleep(10);
   await relay.until(() => relay.plans());
-  return { relay, state, plan, pat, providerCalls, dbPath, baseUrl: `http://127.0.0.1:${readFileSync(portFile, "utf8")}` };
+  return { relay, state, plan, pat, dir, log, providerCalls, dbPath, baseUrl: `http://127.0.0.1:${readFileSync(portFile, "utf8")}` };
 }
+
+test("a native app reaches only its local ChatGPT plan via Responses and loses access on revocation", async () => {
+  const { relay, dir, log, baseUrl } = await startDevice(true);
+  const binding = relay.plans()!.find(p => p.provider === "openai_codex")!.id;
+  expect(binding).toMatch(/^siwc_[0-9a-f]{64}$/);
+  const model = "dari/model/openai/gpt-5.6-sol";
+  const grant = join(dir, "grant");
+  const call = (token: string) => fetch(`${baseUrl}/v1/link/local/responses`, {
+    method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ model, input: "hello", stream: true }),
+  });
+  writeFileSync(grant, JSON.stringify({ scope: "route", state: "ready", plans: [{
+    device: { id: "gw_ada", online: true }, kind: "openai_codex", kept_by: "device", local_chatgpt: binding,
+    state: "ready", models: [{ id: model }],
+  }] }));
+  const response = await call("dlk_at_test");
+  const reply = await response.text();
+  expect(response.status, reply).toBe(200);
+  expect(reply).toContain("hi");
+  expect((await call("dlk_at_revoked")).status).toBe(403);
+  expect(readFileSync(log, "utf8")).toBe("Bearer local-test\n");
+});
 
 const message = { model: "dari/model/anthropic/claude-sonnet-5-5", max_tokens: 16, stream: true, messages: [{ role: "user", content: "hi" }] };
 

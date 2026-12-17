@@ -31,9 +31,10 @@ export async function handleAnthropicMessages(
   request: Request,
   routerId: string,
   selectorBackend: SelectorBackend,
+  embeddedGrantId?: string,
 ): Promise<Response> {
   try {
-    const apiKey = anthropicToken(request.headers);
+    const apiKey = embeddedGrantId ?? anthropicToken(request.headers);
     const rawPayload = await parseJsonRequest<Record<string, unknown>>(request);
     const interaction = anthropicMessagesToInteraction({ ...rawPayload, model: linkTokenModel(apiKey, rawPayload.model) });
     // Pi's turns arrive as chat completions; the Dari extension's web search

@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
-import { anthropicReply } from "../self_host/stub_gateway.js";
+import { anthropicReply } from "../self_host/stub_gateway.fixtures.js";
 
 const MODEL = "anthropic/claude-sonnet-5-5";
 let providerCalls = 0;

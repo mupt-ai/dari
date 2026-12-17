@@ -28,9 +28,8 @@ import type { Database } from "bun:sqlite";
 import { randomBytes, randomUUID } from "node:crypto";
 
 import { subscriptionUsageFromWindows, type SubscriptionUsage } from "../../providers/subscription_limits.js";
-import type { LinkCredentialVault } from "../credential_store.js";
 import { type SecretBox, openWithoutKey } from "../secret_box.js";
-import type { OAuthTokens, SubscriptionProvider } from "./oauth.js";
+import type { OAuthTokens, SubscriptionProvider } from "../../sdk/oauth.js";
 
 // The share of a usage window past which conversations leave a subscription
 // at their next turn, before the provider starts refusing requests.
@@ -71,17 +70,6 @@ export type SubscriptionCredential = {
   updatedAt: Date;
   lastUsedAt: Date | null;
 };
-
-/**
- * What of a Link user's plan a credential store keeps: enough to serve it
- * again. Holds, reported usage, and the conversations it serves are learned
- * again from the provider.
- */
-export type SavedPlan = Pick<
-  SubscriptionCredential,
-  | "id" | "provider" | "name" | "label" | "accountEmail" | "accountId" | "owner"
-  | "accessToken" | "refreshToken" | "expiresAt" | "position" | "createdAt" | "updatedAt"
->;
 
 export type SubscriptionModelHold = {
   model: string;
@@ -211,9 +199,6 @@ export class SubscriptionStore {
   constructor(
     private readonly db: Database,
     private readonly box: SecretBox | null = null,
-    // Where Link users' plans are kept besides this database, when the
-    // gateway has a credential store.
-    private readonly vault: Pick<LinkCredentialVault, "saveRefreshed"> | null = null,
   ) {
     db.run(`CREATE TABLE IF NOT EXISTS subscription_credentials (
       id TEXT PRIMARY KEY,
@@ -345,82 +330,6 @@ export class SubscriptionStore {
   /** The subscriptions a Dari Link user connected. */
   owned(owner: string): SubscriptionCredential[] {
     return this.every().filter((credential) => credential.owner === owner);
-  }
-
-  /** Every subscription a Dari Link user connected. */
-  linkPlans(): SubscriptionCredential[] {
-    return this.every().filter((credential) => credential.owner !== null);
-  }
-
-  /**
-   * Whether this database has started with a credential store before
-   * (`markCredentialStoreUsed`).
-   */
-  credentialStoreUsed(): boolean {
-    return this.db.query("SELECT 1 FROM gateway_settings WHERE key = 'credential_store_used'").get() !== null;
-  }
-
-  markCredentialStoreUsed(): void {
-    this.db.run("INSERT OR IGNORE INTO gateway_settings (key, value) VALUES ('credential_store_used', '1')");
-  }
-
-  /**
-   * Make Link users' plans the ones a credential store holds: a plan it has
-   * is stored here, and a Link user's plan it does not have is removed. A
-   * plan already here keeps its holds and usage, and its tokens too when they
-   * are the newer ones (a refresh the store missed): those plans are returned,
-   * for the store to take.
-   */
-  restoreLinkPlans(plans: readonly SavedPlan[]): SubscriptionCredential[] {
-    const newerHere: SubscriptionCredential[] = [];
-    this.db.transaction(() => {
-      const kept = new Set(plans.map((plan) => plan.id));
-      for (const local of this.linkPlans()) {
-        if (kept.has(local.id)) continue;
-        this.db.run("DELETE FROM subscription_credentials WHERE id = ?", [local.id]);
-        this.db.run("DELETE FROM subscription_conversation_pins WHERE credential_id = ?", [local.id]);
-      }
-      for (const plan of plans) {
-        const tokens = [
-          this.seal(plan.accessToken, tokenPlace(plan.id, "access_token")),
-          this.seal(plan.refreshToken, tokenPlace(plan.id, "refresh_token")),
-          plan.expiresAt.getTime(),
-        ];
-        const local = this.get(plan.id);
-        if (local !== null && local.updatedAt > plan.updatedAt) {
-          newerHere.push(local);
-          continue;
-        }
-        if (local !== null) {
-          this.db.run(
-            `UPDATE subscription_credentials SET access_token = ?, refresh_token = ?, expires_at = ?, label = ?,
-               account_email = ?, account_id = ?, owner = ?, updated_at = ?, token_version = token_version + 1 WHERE id = ?`,
-            [...tokens, plan.label, plan.accountEmail, plan.accountId, plan.owner, plan.updatedAt.getTime(), plan.id],
-          );
-          continue;
-        }
-        this.db.run(
-          `INSERT INTO subscription_credentials (id, provider, name, label, account_email, account_id, owner,
-             access_token, refresh_token, expires_at, position, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            plan.id,
-            plan.provider,
-            // Its name, unless one of the owner's plans took it since.
-            this.freeName(plan.name),
-            plan.label,
-            plan.accountEmail,
-            plan.accountId,
-            plan.owner,
-            ...tokens,
-            plan.position,
-            plan.createdAt.getTime(),
-            plan.updatedAt.getTime(),
-          ],
-        );
-      }
-    })();
-    return newerHere;
   }
 
   /** The subscriptions with these ids, whoever connected them. */
@@ -639,8 +548,7 @@ export class SubscriptionStore {
   }
 
   /**
-   * Persist refreshed tokens, a Link user's in the gateway's credential store
-   * too. Keeps the stored account id when the refresh carries none.
+   * Persist refreshed tokens. Keeps the stored account id when the refresh carries none.
    */
   async updateTokens(id: string, tokens: OAuthTokens, now = new Date()): Promise<void> {
     this.db.run(
@@ -655,8 +563,6 @@ export class SubscriptionStore {
         id,
       ],
     );
-    const plan = this.vault === null ? null : this.get(id);
-    if (plan !== null && plan.owner !== null) await this.vault!.saveRefreshed(plan);
   }
 
   /**
@@ -687,8 +593,6 @@ export class SubscriptionStore {
       ],
     ).changes;
     if (changed === 0) return false;
-    const plan = this.vault === null ? null : this.get(id);
-    if (plan !== null && plan.owner !== null) await this.vault!.saveRefreshed(plan);
     return true;
   }
 
@@ -835,6 +739,12 @@ export class SubscriptionStore {
       owner: row.owner,
       expiresAt: new Date(row.expires_at),
     };
+  }
+
+  updateSessionFlow(token: string, flow: Record<string, string>): void {
+    this.db.run("UPDATE subscription_oauth_sessions SET flow_json = ? WHERE token = ?", [
+      this.seal(JSON.stringify(flow), flowPlace(token)), token,
+    ]);
   }
 
   deleteSession(token: string): void {

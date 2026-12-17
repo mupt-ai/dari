@@ -28,7 +28,7 @@ const CLI_CREDENTIAL_FIELDS = [
   "usage",
 ];
 
-function gateway(responses: Array<() => Response> = []) {
+function gateway(responses: Array<() => Response> = [], clock = () => now) {
   const store = new SubscriptionStore(new Database(":memory:"));
   const fetch = fakeFetch(responses);
   const call = async (method: string, path: string, body?: unknown) => {
@@ -37,7 +37,7 @@ function gateway(responses: Array<() => Response> = []) {
         method,
         ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }),
       }),
-      { store, fetch, now: () => now },
+      { store, fetch, now: clock },
     );
     return response === null ? null : { status: response.status, body: (await response.json()) as any };
   };
@@ -137,14 +137,16 @@ describe("connecting", () => {
   });
 
   test("a ChatGPT plan signed in with Codex's sign-in reports pending until approved, then connects", async () => {
+    let elapsed = 0;
     const g = gateway([
       jsonResponse({ device_auth_id: "dev-1", user_code: "ABCD-1234" }),
-      jsonResponse({}, 403),
+      jsonResponse({ error: "slow_down" }, 403),
       jsonResponse({ authorization_code: "code", code_verifier: "verifier" }),
       jsonResponse({ access_token: codexAccessToken("acct-1"), refresh_token: "rt", expires_in: 3600 }),
-    ]);
+    ], () => new Date(now.getTime() + elapsed));
     const started = await g.call("POST", "/oauth/sessions", { provider: "openai_codex", sign_in: "codex" });
     expect(started!.body).toMatchObject({
+      interval: 5,
       authorization_url: "https://auth.openai.com/codex/device",
       user_code: "ABCD-1234",
     });
@@ -155,6 +157,10 @@ describe("connecting", () => {
     // The CLI retries on exactly this prefix.
     expect(pending!.body.detail.startsWith("OpenAI approval is still pending.")).toBe(true);
 
+    elapsed = 9999;
+    expect(await g.call("POST", "/oauth/sessions/complete", complete)).toEqual(pending);
+    expect(g.fetch.calls).toHaveLength(2);
+    elapsed = 10000;
     const approved = await g.call("POST", "/oauth/sessions/complete", complete);
     expect(approved!.body).toMatchObject({
       name: "OPENAI_CODEX_OAUTH_TOKEN",

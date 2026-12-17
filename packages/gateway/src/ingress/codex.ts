@@ -15,9 +15,10 @@ export async function handleResponses(
   request: Request,
   routerId: string,
   selectorBackend: SelectorBackend,
+  embeddedGrantId?: string,
 ): Promise<Response> {
   try {
-    const apiKey = bearerToken(request.headers);
+    const apiKey = embeddedGrantId ?? bearerToken(request.headers);
     const rawPayload = await parseJsonRequest<Record<string, unknown>>(request);
     const interaction = openAIResponsesToInteraction({ ...rawPayload, model: linkTokenModel(apiKey, rawPayload.model) });
     // Pi's turns arrive as chat completions; the Dari extension's web search

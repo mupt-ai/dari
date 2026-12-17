@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { hostedConnectionFromEnv, hostedRouters } from "./connected.js";
 import { HostedSync } from "./hosted_sync.js";
 import { secretBoxFromEnv } from "./secret_box.js";
-import { anthropicReply, chatReply, codexReply } from "./stub_gateway.js";
+import { anthropicReply, chatReply, codexReply } from "./stub_gateway.fixtures.js";
 import { SubscriptionStore } from "./subscriptions/index.js";
 import { tokens } from "./subscriptions/test_support.js";
 import { writeRouterSpecs } from "./routers_test_support.js";
@@ -160,7 +160,7 @@ providers:
     contextWindow: 32768, maxOutputTokens: 4096, thinking: ["off", "low", "max"],
   }));
   const port = await freePort();
-  gateway = Bun.spawn(["bun", join(import.meta.dir, "main.ts")], {
+  gateway = Bun.spawn(["bun", join(import.meta.dir, "cli.ts")], {
     env: {
       PATH: process.env.PATH ?? "",
       DARI_GATEWAY_KEYS: "local-key",

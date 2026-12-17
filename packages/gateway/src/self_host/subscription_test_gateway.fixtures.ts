@@ -1,14 +1,14 @@
 import { Database } from "bun:sqlite";
 import { expect } from "bun:test";
 
-import { anthropicReply, startStubGateway } from "./stub_gateway.js";
+import { anthropicReply, startStubGateway } from "./stub_gateway.fixtures.js";
 import { secretBoxFromEnv } from "./secret_box.js";
 import { SubscriptionStore } from "./subscriptions/index.js";
 
 export { anthropicReply };
 
 /**
- * A stub gateway (see stub_gateway.ts) serving two Claude Code plans (access
+ * A stub gateway (see stub_gateway.fixtures.ts) serving two Claude Code plans (access
  * tokens `sk-ant-oat01-a` and `-b`) against a local stand-in for Anthropic,
  * with a helper for Claude Code requests. `upstream` answers each provider
  * call given the plan's token and the native model it asks for. The router
@@ -29,7 +29,6 @@ export async function startSubscriptionGateway(
     baseUrl,
     served: gateway.served,
     planIds: gateway.planIds,
-    userCookie: gateway.userCookie,
     // The plans as the gateway stored them.
     plan: (id: string) => new SubscriptionStore(new Database(gateway.dbPath), secretBoxFromEnv(gateway.encryptionKey)).get(id),
     // One Claude Code request in the conversation `sessionId` starts, for

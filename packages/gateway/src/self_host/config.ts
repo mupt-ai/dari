@@ -15,11 +15,6 @@ import type { ClientHarness, RouterRole, RouterRoleModels, RouterRolePrompts, Su
  * The self-hosted gateway's configuration file (YAML or JSON):
  *
  * ```yaml
- * link:                     # optional: Dari Link
- *   allowHttpRedirectHosts:  # http (not https) redirect URIs allowed on these
- *     - "*.example.ts.net"   # private dev hosts; `*.` matches any subdomain
- *   plans:                   # the plans users may connect, which this gateway
- *     - anthropic_claude_code # then keeps and serves; none unless listed
  * planConcurrency:         # optional: calls one plan account serves at once, by
  *   openai_codex: 16        # kind; the rest wait their turn (default:
  *                           # DEFAULT_PLAN_CONCURRENCY)
@@ -41,23 +36,10 @@ import type { ClientHarness, RouterRole, RouterRoleModels, RouterRolePrompts, Su
  */
 export type GatewayConfig = {
   providers: Record<string, ProviderEndpointConfig>;
-  link?: LinkConfig;
   // Calls one account of each kind of plan serves at once, for the kinds
   // named (GatewayPlatform.planConcurrency).
   planConcurrency?: Partial<Record<SubscriptionKind, number>>;
 };
-
-export type LinkConfig = {
-  // Hosts besides loopback an app may register an http redirect URI on: exact
-  // names, or `*.suffix`. Default none: https or loopback only.
-  allowHttpRedirectHosts: string[];
-  // The kinds of plan a Dari Link user may connect on the approval page, in
-  // the order offered. The gateway keeps each sign-in and serves it to the
-  // apps its user allows. Default none: Link takes API keys only.
-  plans: SubscriptionKind[];
-};
-
-const REDIRECT_HOST_PATTERN = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
 
 // An endpoint for a provider id, used by every model with that prefix. Known
 // providers need no entry; their endpoints and API keys come from the model
@@ -146,26 +128,10 @@ models:
   - openai/gpt-6.1-terra
 `;
 
-export const DEFAULT_CONFIG_PATH = "dari-gateway.yaml";
-
-/**
- * Load the config at `path`, which must exist. Without a path, load
- * `dari-gateway.yaml` from the working directory when present, and otherwise
- * use DEFAULT_GATEWAY_CONFIG.
- */
 export async function loadGatewayConfig(path: string | undefined): Promise<GatewayConfig> {
-  if (path === undefined) {
-    if (!(await Bun.file(DEFAULT_CONFIG_PATH).exists())) return DEFAULT_GATEWAY_CONFIG;
-    path = DEFAULT_CONFIG_PATH;
-  }
+  if (path === undefined) return DEFAULT_GATEWAY_CONFIG;
   const file = Bun.file(path);
-  if (!(await file.exists())) {
-    throw new Error(
-      `Gateway config not found at ${path}. Write one from dari-gateway.example.yaml, `
-        + "or unset DARI_GATEWAY_CONFIG to run without one "
-        + "(in the container image, mount it at /config/dari-gateway.yaml).",
-    );
-  }
+  if (!(await file.exists())) throw new Error(`Gateway config not found at ${path}.`);
   const text = await file.text();
   const raw: unknown = path.endsWith(".json") ? JSON.parse(text) : Bun.YAML.parse(text);
   return parseGatewayConfig(raw);
@@ -190,7 +156,6 @@ export function parseGatewayConfig(raw: unknown): GatewayConfig {
   }
   return {
     providers,
-    ...(raw.link === undefined ? {} : { link: parseLink(raw.link) }),
     ...(raw.planConcurrency === undefined ? {} : { planConcurrency: parsePlanConcurrency(raw.planConcurrency) }),
   };
 }
@@ -204,22 +169,6 @@ function parsePlanConcurrency(raw: unknown): Partial<Record<SubscriptionKind, nu
     }
   }
   return raw as Partial<Record<SubscriptionKind, number>>;
-}
-
-function parseLink(raw: unknown): LinkConfig {
-  if (!isRecord(raw)) throw new Error("`link` must be a map.");
-  const hosts = raw.allowHttpRedirectHosts ?? [];
-  if (!Array.isArray(hosts) || !hosts.every((host) => typeof host === "string" && REDIRECT_HOST_PATTERN.test(host.toLowerCase()))) {
-    throw new Error("link.allowHttpRedirectHosts must list host names, each optionally starting with `*.`.");
-  }
-  const plans = raw.plans ?? [];
-  if (!Array.isArray(plans) || !plans.every((plan) => (DEVICE_PLAN_KINDS as readonly unknown[]).includes(plan))) {
-    throw new Error(`link.plans must list kinds of plan: any of ${DEVICE_PLAN_KINDS.join(", ")}.`);
-  }
-  return {
-    allowHttpRedirectHosts: (hosts as string[]).map((host) => host.toLowerCase()),
-    plans: [...new Set(plans as SubscriptionKind[])],
-  };
 }
 
 function parseProvider(id: string, raw: unknown): ProviderEndpointConfig {

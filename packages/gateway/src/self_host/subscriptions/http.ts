@@ -13,7 +13,7 @@ import {
   startOAuth,
   type OAuthFetch,
   type SubscriptionProvider,
-} from "./oauth.js";
+} from "../../sdk/oauth.js";
 import { canonicalModelName } from "../../models/canonical.js";
 import type { SubscriptionUsageWindow } from "../../providers/subscription_limits.js";
 import {
@@ -165,7 +165,8 @@ async function startSession(deps: SubscriptionHttpDeps, body: Record<string, unk
   const session = deps.store.createSession(
     {
       provider: provider as SubscriptionProvider,
-      flow: authorization.flow,
+      flow: authorization.interval === undefined ? authorization.flow
+        : { ...authorization.flow, interval: String(authorization.interval) },
       credentialName,
       owner: null,
       expiresAt: authorization.expiresAt,
@@ -178,6 +179,7 @@ async function startSession(deps: SubscriptionHttpDeps, body: Record<string, unk
     authorization_url: authorization.authorizationUrl,
     expires_at: authorization.expiresAt.toISOString(),
     user_code: authorization.userCode,
+    interval: authorization.interval,
   };
 }
 
@@ -193,10 +195,27 @@ async function completeSession(deps: SubscriptionHttpDeps, body: Record<string, 
     deps.store.deleteSession(token);
     throw new HttpError(400, "Subscription authorization session has expired. Start again.");
   }
-  // A pending device approval keeps the session so the CLI can retry.
-  const tokens = await completeOAuth(session.provider, session.flow, authorizationResponse, {
+  // The CLI recognizes the pending message and may retry before the provider allows it.
+  const { flow } = session;
+  if (flow.pending && Number(flow.nextPoll) > now.getTime()) {
+    throw new SubscriptionOAuthInputError(flow.pending, "authorization_pending");
+  }
+  const tokens = await completeOAuth(session.provider, flow, authorizationResponse, {
     fetch: deps.fetch,
     now,
+  }).catch(error => {
+    if (error instanceof SubscriptionOAuthInputError) {
+      if (error.code === "authorization_pending" || error.code === "slow_down") {
+        const interval = Number(flow.interval ?? 5) + (error.code === "slow_down" ? 5 : 0);
+        deps.store.updateSessionFlow(token, {
+          ...flow, pending: error.message, interval: String(interval),
+          nextPoll: String((deps.now?.() ?? new Date()).getTime() + interval * 1000),
+        });
+      } else if (error.code === "authorization_denied" || error.code === "authorization_expired") {
+        deps.store.deleteSession(token);
+      }
+    }
+    throw error;
   });
   deps.store.deleteSession(token);
   const stored = deps.store.connect(tokens, session.credentialName, now);

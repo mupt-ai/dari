@@ -10,7 +10,7 @@ import { fakeRelay } from "./device_relay_test_support.js";
 import { secretBoxFromEnv } from "./secret_box.js";
 import { SubscriptionStore } from "./subscriptions/index.js";
 import { tokens } from "./subscriptions/test_support.js";
-import { anthropicReply } from "./stub_gateway.js";
+import { anthropicReply } from "./stub_gateway.fixtures.js";
 import { writeRouterSpecs } from "./routers_test_support.js";
 
 // End to end through the gateway as its own process, so no other test file's
@@ -83,7 +83,7 @@ providers:
     // configurable issuer or provider override on the real local endpoint.
     writeFileSync(preload, `
       import { appendFileSync, readFileSync } from "node:fs";
-      import { codexReply } from ${JSON.stringify(fileURLToPath(new URL("./stub_gateway.ts", import.meta.url)))};
+      import { codexReply } from ${JSON.stringify(fileURLToPath(new URL("./stub_gateway.fixtures.ts", import.meta.url)))};
       const original = fetch;
       globalThis.fetch = Object.assign(async (input, init) => {
         const req = new Request(input, init);
@@ -100,7 +100,7 @@ providers:
   }
   db.close();
   const portFile = join(dir, "port");
-  const gateway = Bun.spawn([process.execPath, ...(chatGPT ? ["--preload", preload] : []), fileURLToPath(new URL("./main.ts", import.meta.url))], {
+  const gateway = Bun.spawn([process.execPath, ...(chatGPT ? ["--preload", preload] : []), fileURLToPath(new URL("./cli.ts", import.meta.url))], {
     env: {
       PATH: process.env.PATH ?? "",
       DARI_GATEWAY_KEYS: "gw-key",
@@ -174,7 +174,6 @@ test("the owner alone records a delegated request, and replay cannot spend the p
   const db = new Database(dbPath, { readonly: true });
   try {
     expect(db.query("SELECT count(*) AS n FROM routing_requests").get()).toEqual({ n: 0 });
-    expect(db.query("SELECT count(*) AS n FROM link_usage").get()).toEqual({ n: 0 });
   } finally {
     db.close();
   }

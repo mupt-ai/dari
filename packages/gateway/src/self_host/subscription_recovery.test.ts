@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 
-import { SqliteLinkStore } from "../link/sqlite_store.js";
 import { ActivityStore } from "./activity_store.js";
 import { parseGatewayConfig } from "./config.js";
 import { createSelfHostedPlatform } from "./platform.js";
@@ -25,7 +24,6 @@ function gatewayWithTwoHeldPlans(policy: { sources: Source[]; resetMinHours: num
     activity: new ActivityStore(db),
     gatewayKeys: ["k"],
     subscriptions,
-    links: new SqliteLinkStore(db),
     prefixes: new PrefixStore(db),
     sessionPins: new SessionPinStore(db),
     providerApiKey: async () => undefined,
@@ -102,7 +100,6 @@ function gatewayWithCodexPlans(
     activity: new ActivityStore(db),
     gatewayKeys: ["k"],
     subscriptions,
-    links: new SqliteLinkStore(db),
     prefixes: new PrefixStore(db),
     sessionPins: new SessionPinStore(db),
     providerApiKey: async () => undefined,

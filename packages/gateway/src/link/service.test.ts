@@ -5,7 +5,7 @@ import { HttpError } from "../http/errors.js";
 import type { LinkEvent, LinkKeep, LinkLimit, LinkSubscription } from "./contracts.js";
 import { linkGrants } from "./grants.js";
 import { LINK_PERSONAL_CLIENT_ID, type LinkUsers, linkPlatform, linkTokenGrant } from "./service.js";
-import { SqliteLinkStore } from "./sqlite_store.js";
+import { SqliteLinkStore } from "./store.fixtures.js";
 import { pkceChallenge } from "./endpoints.js";
 import { addTestApp } from "./test_support.js";
 

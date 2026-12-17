@@ -5,7 +5,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { anthropicReply, chatReply, startStubGateway, type StubGateway } from "./stub_gateway.js";
+import { anthropicReply, chatReply, startStubGateway, type StubGateway } from "./stub_gateway.fixtures.js";
 
 const first = "anthropic/claude-fable-5";
 const second = "anthropic/claude-sonnet-5-5";

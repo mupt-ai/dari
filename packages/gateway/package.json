@@ -1,7 +1,7 @@
 {
   "name": "@mupt-ai/dari-gateway",
   "version": "0.0.0-dev",
-  "description": "Self-hostable LLM gateway for coding agents and APIs: one endpoint for Anthropic Messages, OpenAI Chat Completions, and OpenAI Responses, with subscription pooling, failover, and prompt-cache-aware routing.",
+  "description": "TypeScript SDK for provider authorization, inference and model routing.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -59,11 +59,12 @@
       "bun": "./src/keys.ts",
       "types": "./dist/keys.d.ts",
       "default": "./dist/keys.js"
+    },
+    "./sdk": {
+      "bun": "./src/sdk.ts",
+      "types": "./dist/sdk.d.ts",
+      "default": "./dist/sdk.js"
     }
-  },
-  "bin": {
-    "dari-gateway": "./dist/self_host/main.js",
-    "dari-gateway-stub": "./dist/self_host/stub_main.js"
   },
   "files": [
     "dist",
@@ -73,13 +74,10 @@
     "!src/**/*.cases.ts",
     "!src/test_support",
     "!src/**/test_support.ts",
-    "dari-gateway.example.yaml",
-    "router.example.yaml",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "start": "bun run src/self_host/main.ts",
     "compile": "bun scripts/compile.ts",
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",

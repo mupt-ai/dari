@@ -1,9 +1,9 @@
 /**
- * Personal subscriptions for a self-hosted, single-tenant gateway: Claude Code,
+ * Personal subscriptions for the Dari CLI: Claude Code,
  * ChatGPT, Muse Code, OpenCode Go, and Grok plans
  * connected over OAuth, and Vercel Token Pass keys, used in place of API keys.
  *
- * - `oauth.ts`: the providers' OAuth protocols (Claude Code PKCE with a
+ * - `../../sdk/oauth.ts`: the providers' OAuth protocols (Claude Code PKCE with a
  *   pasted `code#state`, Sign in with ChatGPT to a loopback the Dari CLI
  *   listens on, the others' device codes, a pasted Token Pass key) and token
  *   refresh.
@@ -45,7 +45,7 @@ export {
   type OAuthOptions,
   type OAuthTokens,
   type SubscriptionProvider,
-} from "./oauth.js";
+} from "../../sdk/oauth.js";
 export {
   SubscriptionAccountConnectedError,
   SubscriptionStore,

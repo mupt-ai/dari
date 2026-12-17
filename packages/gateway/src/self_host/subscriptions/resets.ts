@@ -16,7 +16,7 @@ import {
 import { codexUsageFromReport, fetchCodexUsageReport } from "../../providers/codex_usage.js";
 import { shouldSpendReset, type Source } from "../../models/sources.js";
 import { refreshedAccessToken } from "./access.js";
-import { isChatGPTSignIn, type OAuthFetch } from "./oauth.js";
+import { isChatGPTSignIn, type OAuthFetch } from "../../sdk/oauth.js";
 import { isHeld, type SubscriptionCredential, type SubscriptionStore } from "./store.js";
 
 /**

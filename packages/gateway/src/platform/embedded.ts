@@ -25,6 +25,7 @@ export interface EmbeddedGrant<T> {
 
 /** Trusted vault data only. Validate endpoint origins before returning a base URL. */
 export type EmbeddedCredential =
+  | { kind: "subscription"; subscription: NonNullable<ProviderCredential["subscription"]>; accessToken: string; id?: string; accountId?: string }
   | { kind: "direct"; apiKey: string; baseUrl?: string }
   | { kind: "custom"; apiKey: string; baseUrl: string; headers?: Record<string, string> }
   | { kind: "dari"; apiKey: string; baseUrl: string }
@@ -50,6 +51,10 @@ function authFor(credential: EmbeddedCredential, config?: ResolvedRouterModelCon
   if (credential.kind === "amazon-bedrock") {
     if (!credential.key || typeof credential.key !== "object" || checkKey("amazon-bedrock", credential.key)) throw new HttpError(401, "Invalid Bedrock credential.", "invalid_api_key");
     return bedrockAuth(credential.key);
+  }
+  if (credential.kind === "subscription") {
+    if (!credential.accessToken?.trim()) throw new HttpError(401, "Missing subscription access token.", "invalid_api_key");
+    return { subscription: credential.subscription, apiKey: credential.accessToken, credentialId: credential.id, accountId: credential.accountId };
   }
   const { apiKey, baseUrl } = credential;
   if (!apiKey?.trim()) throw new HttpError(401, "Missing provider key.", "invalid_api_key");

@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 
 import { HttpError } from "../http/errors.js";
 import { LINK_ACCESS_TOKEN_TTL_MS, LINK_REFRESH_RACE_MS, linkGrants, registeredRedirect } from "./grants.js";
-import { SqliteLinkStore } from "./sqlite_store.js";
+import { SqliteLinkStore } from "./store.fixtures.js";
 import { addTestApp, approveTestGrant } from "./test_support.js";
 
 const REDIRECT_URI = "https://app.example/callback";

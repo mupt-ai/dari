@@ -1,14 +1,9 @@
-import {
-  handleResponses,
-  handleResponsesWebSocketFallback,
-} from "../ingress/codex.js";
 import { handleActivityRequest } from "../activity/http.js";
 import { handleGitEvents } from "../ingress/git_events.js";
 import { handleLinkRequest, LINK_METADATA_PATH, LINK_ROUTE_PREFIX } from "../link/endpoints.js";
-import { handleModels } from "../ingress/models.js";
 import { handleMuseCodeModels } from "../ingress/muse_models.js";
-import { handleChatCompletions } from "../ingress/chat_completions.js";
-import { anthropicErrorResponse, handleAnthropicMessages } from "../ingress/anthropic_messages.js";
+import { anthropicErrorResponse } from "../ingress/anthropic_messages.js";
+import { serveEndpoint, type RoutedEndpoint } from "../sdk/execute.js";
 import { handleGeminiModels, handleGeminiRequest } from "../ingress/gemini.js";
 import { withGatewayPlatform, type GatewayPlatform } from "../platform/platform.js";
 import { DEFAULT_ROUTER_ALIAS } from "../platform/routing_contract.js";
@@ -106,32 +101,6 @@ export function createRequestHandler(options: GatewayHandlerOptions) {
 
     return errorResponse(new HttpError(404, "Not found", "not_found"));
   }
-}
-
-type RoutedEndpoint = {
-  routerId: string;
-  protocol: "chat" | "responses" | "messages" | "models";
-};
-
-async function serveEndpoint(
-  request: Request,
-  endpoint: RoutedEndpoint,
-  selectorBackend: SelectorBackend,
-): Promise<Response | null> {
-  if (endpoint.protocol === "chat" && request.method === "POST") {
-    return await handleChatCompletions(request, endpoint.routerId, selectorBackend);
-  }
-  if (endpoint.protocol === "responses") {
-    if (request.method === "GET") return handleResponsesWebSocketFallback();
-    if (request.method === "POST") return await handleResponses(request, endpoint.routerId, selectorBackend);
-  }
-  if (endpoint.protocol === "messages" && request.method === "POST") {
-    return await handleAnthropicMessages(request, endpoint.routerId, selectorBackend);
-  }
-  if (endpoint.protocol === "models" && request.method === "GET") {
-    return await handleModels(request, endpoint.routerId);
-  }
-  return null;
 }
 
 /**

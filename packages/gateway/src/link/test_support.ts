@@ -2,7 +2,7 @@
 
 import type { LinkInference, LinkKeep } from "./contracts.js";
 import { KEEP_MODES, LINK_CLIENT_SECRET_PREFIX, LINK_CODE_PREFIX, LINK_CODE_TTL_MS, linkHash, linkSecret } from "./grants.js";
-import type { SqliteLinkStore } from "./sqlite_store.js";
+import type { SqliteLinkStore } from "./store.fixtures.js";
 
 /**
  * Register an app straight into the store; a confidential one gets its secret

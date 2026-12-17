@@ -4,7 +4,7 @@ import { afterAll, expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 
 import { DEVICE_OFFLINE_COMMENT, RELAY_UNDELIVERED_HEADER } from "../platform/routing_contract.js";
-import { codexReply } from "../self_host/stub_gateway.js";
+import { codexReply } from "../self_host/stub_gateway.fixtures.js";
 
 // Hosted Dari reaches a plan on a user's computer as the `dari` provider,
 // through the relay. A computer that is offline answers 503

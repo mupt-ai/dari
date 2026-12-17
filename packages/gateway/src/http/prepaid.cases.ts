@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createGateway, createPrepaidGateway } from "../index.js";
-import { sqlitePrepaidStore, startSelfHostedGateway } from "../bun.js";
+import { sqlitePrepaidStore } from "../self_host/prepaid_store.fixtures.js";
 
 const id = crypto.randomUUID();
 const body = { model: "openai/gpt-6-luna", messages: [{ role: "user", content: "Hi" }], max_completion_tokens: 32 };
@@ -114,21 +114,4 @@ test("only bounded text and client function calls reach the provider", async () 
     expect((await gateway.fetch(request)).status).toBe(400);
   }
   expect(sends).toBe(0);
-});
-
-test("standalone gateway requires a distinct key and persists cancellation without a provider key", async () => {
-  const env = { DARI_GATEWAY_KEYS: "ordinary", DARI_GATEWAY_DB: file, PORT: "0", DARI_GATEWAY_PREPAID_KEY: "prepaid" };
-  await expect(startSelfHostedGateway({ ...env, DARI_GATEWAY_KEYS: "prepaid" })).rejects.toThrow("separate key");
-  const app = await startSelfHostedGateway(env);
-  try {
-    const base = `http://127.0.0.1:${app.server.port}/v1/prepaid`;
-    const cancel = `${base}/${id}/cancel`;
-    expect((await originalFetch(cancel, { method: "POST", headers: { authorization: "Bearer ordinary" } })).status).toBe(401);
-    const result = await originalFetch(cancel, { method: "POST", headers: { authorization } });
-    expect(await result.json()).toEqual({ id, status: "rejected", cost_microusd: 0 });
-    expect((await originalFetch(base, { headers: { authorization } })).status).toBe(403);
-  } finally {
-    await app.server.stop(true);
-    app.close();
-  }
 });

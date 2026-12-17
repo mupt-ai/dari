@@ -1,5 +1,6 @@
 // Contracts for applications supplying a platform and selector to createGateway.
 // Keep the runtime's ambient platform lookup private to the gateway.
+export { createRequestHandler as createPlatformHandler } from "./http/handler.js";
 export type * from "./platform/platform.js";
 export type * from "./types.js";
 export type { ActivityCaller, ActivityPlatform, SessionGitEvents } from "./activity/http.js";
@@ -144,4 +145,4 @@ export {
   isApprovalPending,
   startOAuth,
   type OAuthFetch,
-} from "./self_host/subscriptions/oauth.js";
+} from "./sdk/oauth.js";

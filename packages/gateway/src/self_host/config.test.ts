@@ -13,23 +13,6 @@ test("routers are router specs, not part of the config file", () => {
     .toThrow("write each as a router spec, routers/<id>.yaml beside the config file");
 });
 
-test("link.allowHttpRedirectHosts lists dev hosts, and nothing else is allowed by default", () => {
-  expect(parseGatewayConfig({}).link).toBeUndefined();
-  expect(parseGatewayConfig({ link: { allowHttpRedirectHosts: ["*.Example.ts.net", "dev.local"] } }).link)
-    .toEqual({ allowHttpRedirectHosts: ["*.example.ts.net", "dev.local"], plans: [] });
-  expect(() => parseGatewayConfig({ link: { allowHttpRedirectHosts: ["http://dev.local"] } })).toThrow("allowHttpRedirectHosts");
-  expect(() => parseGatewayConfig({ link: { allowHttpRedirectHosts: ["*"] } })).toThrow("allowHttpRedirectHosts");
-});
-
-test("link.plans lists the kinds of plan users may connect, and none by default", () => {
-  expect(parseGatewayConfig({ link: {} }).link!.plans).toEqual([]);
-  expect(parseGatewayConfig({ link: { plans: ["openai_codex", "anthropic_claude_code", "openai_codex"] } }).link!.plans)
-    .toEqual(["openai_codex", "anthropic_claude_code"]);
-  // A plan is named as Dari Link names it, not as the CLI does.
-  expect(() => parseGatewayConfig({ link: { plans: ["claude-code"] } })).toThrow("link.plans must list kinds of plan");
-  expect(() => parseGatewayConfig({ link: { plans: "anthropic_claude_code" } })).toThrow("link.plans");
-});
-
 const EXAMPLE_SPEC = `
 name: Opus 5.5 + DeepSeek Subagents
 models:

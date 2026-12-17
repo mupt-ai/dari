@@ -4,7 +4,7 @@ import { afterAll, beforeEach, expect, mock, test } from "bun:test";
 import { validateChatCompletionsRequest } from "../protocol/input/chat_completions_validation.js";
 import type { InteractionRequest } from "../interaction/types.js";
 
-const { registeredModelPrice: realRegisteredModelPrice } = await import("../providers/pi.js");
+const realProvider = { ...await import("../providers/pi.js") };
 
 let selectorMessage: Record<string, unknown>;
 let selectorMessageQueue: Array<Record<string, unknown>>;
@@ -35,7 +35,7 @@ mock.module("../providers/pi", () => ({
   },
   modelContextWindow: (modelId: string) => selectorContextWindows[modelId] ?? null,
   // mock.module is process-wide, so keep this export for later importers such as self_host/resolve.
-  registeredModelPrice: realRegisteredModelPrice,
+  registeredModelPrice: realProvider.registeredModelPrice,
   modelMetadataLookup: () => (modelId: string) => ({
     model: { id: modelId, reasoning: false },
     supportedThinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh"],
@@ -91,6 +91,8 @@ beforeEach(() => {
 });
 
 afterAll(() => {
+  // Bun restores spies but not module replacements. Other suites run real inference.
+  mock.module("../providers/pi", () => realProvider);
   mock.restore();
 });
 

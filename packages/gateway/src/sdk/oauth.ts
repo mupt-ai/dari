@@ -50,7 +50,7 @@ export type OAuthOptions = {
 /** The provider refused or could not be reached (HTTP 502 at the edge). */
 export class SubscriptionOAuthProviderError extends Error {
   // `errorCode` is the provider's OAuth `error` code, such as `authorization_pending`.
-  constructor(message: string, readonly status?: number, readonly errorCode?: string) {
+  constructor(message: string, readonly status?: number, readonly errorCode?: string, readonly networkError = false) {
     super(message);
     this.name = "SubscriptionOAuthProviderError";
   }
@@ -58,7 +58,9 @@ export class SubscriptionOAuthProviderError extends Error {
 
 /** The user's input or flow state is wrong (HTTP 400 at the edge). */
 export class SubscriptionOAuthInputError extends Error {
-  constructor(message: string) {
+  constructor(message: string, readonly code:
+    | "invalid_authorization" | "authorization_pending" | "slow_down"
+    | "authorization_denied" | "authorization_expired" = "invalid_authorization") {
     super(message);
     this.name = "SubscriptionOAuthInputError";
   }
@@ -69,6 +71,7 @@ export type OAuthAuthorization = {
   expiresAt: Date;
   // Shown to the user for the device-code flow only.
   userCode: string | null;
+  interval?: number;
   // Secret per-flow state the completion step needs.
   flow: Record<string, string>;
 };
@@ -200,11 +203,27 @@ const VERCEL_TOKEN_PASS_URL = "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-
 // A Token Pass key carries no expiry; this only keeps refresh idle.
 const VERCEL_KEY_LIFETIME_MS = 3650 * 24 * 60 * 60_000;
 
+function verificationUrl(value: string): string {
+  if (!URL.canParse(value) || new URL(value).protocol !== "https:") {
+    throw new SubscriptionOAuthProviderError(INCOMPLETE);
+  }
+  return value;
+}
+
+function deviceTiming(payload: Record<string, unknown>, now: number) {
+  const lifetime = payload.expires_in === undefined ? FLOW_TIMEOUT_MS : positiveInt(payload.expires_in) * 1000;
+  return {
+    expiresAt: new Date(now + Math.min(lifetime, FLOW_TIMEOUT_MS)),
+    interval: payload.interval === undefined ? 5 : positiveInt(payload.interval),
+  };
+}
+
 export async function startOAuth(
   provider: SubscriptionProvider,
   options: OAuthOptions,
 ): Promise<OAuthAuthorization> {
-  const expiresAt = new Date((options.now ?? new Date()).getTime() + FLOW_TIMEOUT_MS);
+  const now = (options.now ?? new Date()).getTime();
+  const expiresAt = new Date(now + FLOW_TIMEOUT_MS);
   if (provider === "vercel_token_pass") {
     return { authorizationUrl: VERCEL_TOKEN_PASS_URL, expiresAt, userCode: null, flow: {} };
   }
@@ -218,10 +237,10 @@ export async function startOAuth(
     );
     const complete = device.verification_uri_complete;
     return {
-      authorizationUrl: typeof complete === "string" && complete.startsWith("https://")
+      authorizationUrl: verificationUrl(typeof complete === "string" && complete.startsWith("https://")
         ? complete
-        : requiredString(device, "verification_uri"),
-      expiresAt,
+        : requiredString(device, "verification_uri")),
+      ...deviceTiming(device, now),
       userCode: requiredString(device, "user_code"),
       flow: { device_code: requiredString(device, "device_code") },
     };
@@ -235,8 +254,8 @@ export async function startOAuth(
     );
     const verification = requiredString(device, "verification_uri_complete");
     return {
-      authorizationUrl: verification.startsWith("/") ? `https://opencode.ai${verification}` : verification,
-      expiresAt,
+      authorizationUrl: verificationUrl(verification.startsWith("/") ? `https://opencode.ai${verification}` : verification),
+      ...deviceTiming(device, now),
       userCode: requiredString(device, "user_code"),
       flow: { device_code: requiredString(device, "device_code") },
     };
@@ -272,10 +291,10 @@ export async function startOAuth(
     );
     const complete = payload.verification_uri_complete;
     return {
-      authorizationUrl: typeof complete === "string" && complete.startsWith("https://")
+      authorizationUrl: verificationUrl(typeof complete === "string" && complete.startsWith("https://")
         ? complete
-        : requiredString(payload, "verification_uri"),
-      expiresAt,
+        : requiredString(payload, "verification_uri")),
+      ...deviceTiming(payload, now),
       userCode: requiredString(payload, "user_code"),
       flow: { device_code: requiredString(payload, "device_code") },
     };
@@ -290,7 +309,7 @@ export async function startOAuth(
     const userCode = requiredString({ user_code: payload.user_code || payload.usercode }, "user_code");
     return {
       authorizationUrl: CODEX_AUTHORIZE_URL,
-      expiresAt,
+      ...deviceTiming(payload, now),
       userCode,
       flow: { device_auth_id: requiredString(payload, "device_auth_id"), user_code: userCode },
     };
@@ -336,32 +355,16 @@ export async function completeOAuth(
     return deviceTokens(provider, token, now, null);
   }
   if (provider === "opencode_go") {
-    let token: Record<string, unknown>;
-    try {
-      token = await postJson(
-        options.fetch,
-        OPENCODE_TOKEN_URL,
-        {
-          grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-          device_code: requiredString(flow, "device_code"),
-          client_id: OPENCODE_CLIENT_ID,
-        },
-        "OpenCode device approval check",
-      );
-    } catch (error) {
-      if (error instanceof SubscriptionOAuthProviderError) {
-        if (error.errorCode === "authorization_pending" || error.errorCode === "slow_down") {
-          throw new SubscriptionOAuthInputError(OPENCODE_APPROVAL_PENDING);
-        }
-        if (error.errorCode === "access_denied") {
-          throw new SubscriptionOAuthInputError("The sign-in was declined on OpenCode. Start again to retry.");
-        }
-        if (error.errorCode === "expired_token") {
-          throw new SubscriptionOAuthInputError("The OpenCode sign-in code expired. Start again.");
-        }
-      }
-      throw error;
-    }
+    const token = await postJson(
+      options.fetch,
+      OPENCODE_TOKEN_URL,
+      {
+        grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+        device_code: requiredString(flow, "device_code"),
+        client_id: OPENCODE_CLIENT_ID,
+      },
+      "OpenCode device approval check",
+    ).catch(error => approvalFailure(error, "OpenCode"));
     return await opencodeGoTokens(token, null, options.fetch, now);
   }
   if (provider === "anthropic_claude_code") {
@@ -390,32 +393,16 @@ export async function completeOAuth(
     return claudeTokens(token, now, null);
   }
   if (provider === "meta_muse") {
-    let token: Record<string, unknown>;
-    try {
-      token = await postForm(
-        options.fetch,
-        META_TOKEN_URL,
-        {
-          grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-          device_code: requiredString(flow, "device_code"),
-          client_id: MUSE_CODE_CLIENT_ID,
-        },
-        "Meta device approval check",
-      );
-    } catch (error) {
-      if (error instanceof SubscriptionOAuthProviderError) {
-        if (error.errorCode === "authorization_pending" || error.errorCode === "slow_down") {
-          throw new SubscriptionOAuthInputError(META_APPROVAL_PENDING);
-        }
-        if (error.errorCode === "access_denied") {
-          throw new SubscriptionOAuthInputError("The sign-in was declined on Meta. Start again to retry.");
-        }
-        if (error.errorCode === "expired_token") {
-          throw new SubscriptionOAuthInputError("The Meta sign-in code expired. Start again.");
-        }
-      }
-      throw error;
-    }
+    const token = await postForm(
+      options.fetch,
+      META_TOKEN_URL,
+      {
+        grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+        device_code: requiredString(flow, "device_code"),
+        client_id: MUSE_CODE_CLIENT_ID,
+      },
+      "Meta device approval check",
+    ).catch(error => approvalFailure(error, "Meta"));
     return await museTokens(requiredString(token, "access_token"), museRefreshToken(token), options.fetch, now);
   }
 
@@ -460,7 +447,7 @@ export async function refreshOAuth(
       { grant_type: "refresh_token", refresh_token: credential.refreshToken, client_id: OPENCODE_CLIENT_ID },
       "OpenCode sign-in refresh",
     );
-    return await opencodeGoTokens(token, credential.accountId, options.fetch, now);
+    return await opencodeGoTokens(token, credential.accountId, options.fetch, now, credential.refreshToken);
   }
   if (credential.provider === "anthropic_claude_code") {
     const token = await postJson(
@@ -603,14 +590,16 @@ async function museTokens(
 // client id the sign-in registered.
 function chatgptCallback(authorizationResponse: string, expectedState: string): { code: string; clientId: string } {
   const value = authorizationResponse.trim();
-  if (!URL.canParse(value)) {
+  if (!URL.canParse(value) || value.split("?")[0] !== CHATGPT_REDIRECT_URI) {
     throw new SubscriptionOAuthInputError(`Paste the whole address the browser ends on, starting ${CHATGPT_REDIRECT_URI}.`);
   }
   const query = new URL(value).searchParams;
-  const error = query.get("error_description") || query.get("error");
-  if (error) throw new SubscriptionOAuthInputError(`ChatGPT did not connect: ${error}. Start again.`);
   if (query.get("state") !== expectedState) {
     throw new SubscriptionOAuthInputError("ChatGPT sign-in state does not match. Start again.");
+  }
+  if (query.has("error") || query.has("error_description")) {
+    throw new SubscriptionOAuthInputError("ChatGPT did not connect. Start again.",
+      query.get("error") === "access_denied" ? "authorization_denied" : "invalid_authorization");
   }
   const code = query.get("code");
   const clientId = query.get("client_id")?.trim();
@@ -629,10 +618,7 @@ async function completeCodexDevice(flow: Record<string, string>, fetch: OAuthFet
       "OpenAI device approval check",
     );
   } catch (error) {
-    if (error instanceof SubscriptionOAuthProviderError && (error.status === 403 || error.status === 404)) {
-      throw new SubscriptionOAuthInputError(CODEX_APPROVAL_PENDING);
-    }
-    throw error;
+    return approvalFailure(error, "OpenAI");
   }
   const token = await postForm(
     fetch,
@@ -725,13 +711,13 @@ function refreshTokenFrom(payload: Record<string, unknown>, fallback: string | n
 
 function requiredString(payload: Record<string, unknown>, name: string): string {
   const value = payload[name];
-  if (typeof value !== "string" || !value) throw new SubscriptionOAuthProviderError(INCOMPLETE);
+  if (typeof value !== "string" || !value.trim()) throw new SubscriptionOAuthProviderError(INCOMPLETE);
   return value;
 }
 
 function positiveInt(value: unknown): number {
   const parsed = typeof value === "string" && /^\s*[+-]?\d+\s*$/.test(value) ? Number(value) : value;
-  if (typeof parsed === "number" && Number.isInteger(parsed) && parsed > 0) return parsed;
+  if (typeof parsed === "number" && Number.isSafeInteger(parsed) && parsed > 0) return parsed;
   throw new SubscriptionOAuthProviderError(INCOMPLETE);
 }
 
@@ -776,6 +762,7 @@ async function requestJson(
   try {
     response = await fetch(url, {
       method: "POST",
+      redirect: "error",
       headers: {
         Accept: "application/json",
         "Content-Type": contentType,
@@ -786,12 +773,14 @@ async function requestJson(
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch {
-    throw new SubscriptionOAuthProviderError(`${operation} could not reach the provider.`);
+    throw new SubscriptionOAuthProviderError(`${operation} could not reach the provider.`, undefined, undefined, true);
   }
   if (!response.ok) {
-    // Only the RFC 6749 `error` code is kept; the rest may carry provider detail.
+    // Only the OAuth error code is kept; the rest may carry provider detail.
     const failure: unknown = await response.json().catch(() => undefined);
-    const errorCode = isRecord(failure) && typeof failure.error === "string" ? failure.error : undefined;
+    const error = isRecord(failure) ? failure.error : undefined;
+    const errorCode = typeof error === "string" ? error
+      : isRecord(error) && typeof error.code === "string" ? error.code : undefined;
     throw new SubscriptionOAuthProviderError(
       `${operation} failed with provider status ${response.status}.`,
       response.status,
@@ -805,6 +794,10 @@ async function requestJson(
     throw new SubscriptionOAuthProviderError(`${operation} returned an invalid response.`);
   }
   if (!isRecord(decoded)) throw new SubscriptionOAuthProviderError(`${operation} returned an invalid response.`);
+  // Some device endpoints return an OAuth error with a successful HTTP status.
+  if (typeof decoded.error === "string") {
+    throw new SubscriptionOAuthProviderError(`${operation} failed.`, response.status, decoded.error);
+  }
   return decoded;
 }
 
@@ -827,13 +820,14 @@ async function opencodeGoTokens(
   workspace: string | null,
   fetch: OAuthFetch,
   now: Date,
+  fallbackRefreshToken: string | null = null,
 ): Promise<OAuthTokens> {
   const accessToken = requiredString(token, "access_token");
   const orgId = typeof token.org_id === "string" && token.org_id ? token.org_id : workspace;
   return {
     provider: "opencode_go",
     accessToken,
-    refreshToken: requiredString(token, "refresh_token"),
+    refreshToken: refreshTokenFrom(token, fallbackRefreshToken),
     expiresAt: new Date(now.getTime() + positiveInt(token.expires_in) * 1000),
     accountId: orgId,
     accountEmail: await opencodeEmail(fetch, accessToken),
@@ -845,6 +839,7 @@ async function opencodeEmail(fetch: OAuthFetch, accessToken: string): Promise<st
   try {
     const response = await fetch(`${OPENCODE_CONSOLE_URL}/api/user`, {
       method: "GET",
+      redirect: "error",
       headers: { Accept: "application/json", Authorization: `Bearer ${accessToken}`, "User-Agent": "Dari/1.0" },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
@@ -863,36 +858,39 @@ async function deviceApproval(
   fetch: OAuthFetch,
 ): Promise<Record<string, unknown>> {
   const signIn: DeviceSignIn = DEVICE_SIGN_INS[provider];
-  let token: Record<string, unknown>;
-  let errorCode: string | undefined;
-  try {
-    token = await postForm(
-      fetch,
-      signIn.tokenUrl,
-      {
-        grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-        device_code: deviceCode,
-        client_id: signIn.clientId,
-      },
-      `${signIn.vendor} device approval check`,
-    );
-    errorCode = typeof token.error === "string" ? token.error : undefined;
-  } catch (error) {
-    if (!(error instanceof SubscriptionOAuthProviderError) || error.errorCode === undefined) throw error;
-    token = {};
-    errorCode = error.errorCode;
+  return postForm(
+    fetch,
+    signIn.tokenUrl,
+    {
+      grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+      device_code: deviceCode,
+      client_id: signIn.clientId,
+    },
+    `${signIn.vendor} device approval check`,
+  ).catch(error => approvalFailure(error, signIn.vendor));
+}
+
+function approvalFailure(error: unknown, vendor: string): never {
+  if (!(error instanceof SubscriptionOAuthProviderError) || error.status === 429 || (error.status ?? 0) >= 500) {
+    throw error;
   }
-  if (errorCode === undefined) return token;
-  if (errorCode === "authorization_pending" || errorCode === "slow_down") {
-    throw new SubscriptionOAuthInputError(approvalPending(signIn.vendor));
+  const code = vendor === "OpenAI" ? error.errorCode?.replace(/^deviceauth_/, "") : error.errorCode;
+  switch (code) {
+    case "authorization_pending":
+    case "slow_down":
+      throw new SubscriptionOAuthInputError(vendor === "OpenCode" ? OPENCODE_APPROVAL_PENDING : approvalPending(vendor), code);
+    case "access_denied":
+    case "authorization_denied":
+      throw new SubscriptionOAuthInputError(`The sign-in was declined on ${vendor}. Start again to retry.`, "authorization_denied");
+    case "authorization_expired":
+    case "expired_token":
+      throw new SubscriptionOAuthInputError(`The ${vendor} sign-in code expired. Start again.`, "authorization_expired");
   }
-  if (errorCode === "access_denied" || errorCode === "authorization_denied") {
-    throw new SubscriptionOAuthInputError(`The sign-in was declined on ${signIn.vendor}. Start again to retry.`);
+  // Codex uses 403/404 while waiting, without an OAuth error code.
+  if (vendor === "OpenAI" && !error.errorCode && (error.status === 403 || error.status === 404)) {
+    throw new SubscriptionOAuthInputError(CODEX_APPROVAL_PENDING, "authorization_pending");
   }
-  if (errorCode === "expired_token") {
-    throw new SubscriptionOAuthInputError(`The ${signIn.vendor} sign-in code expired. Start again.`);
-  }
-  throw new SubscriptionOAuthProviderError(`${signIn.vendor} device approval check failed.`, undefined, errorCode);
+  throw error;
 }
 
 // Grok tokens. A refresh that rotates no refresh token keeps the

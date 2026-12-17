@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 
-import { anthropicReply, startSubscriptionGateway, waitFor } from "./subscription_test_gateway.js";
+import { anthropicReply, startSubscriptionGateway, waitFor } from "./subscription_test_gateway.fixtures.js";
 
 let stop: (() => Promise<void>) | undefined;
 afterEach(async () => {

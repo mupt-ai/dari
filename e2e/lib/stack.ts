@@ -70,7 +70,7 @@ export const ROUTER_ID = "rtr_e2e";
 const GATEWAY_KEY = "e2e-gateway-key";
 const DARI_KEY = "dari_e2e_user_key";
 const ROOT = join(import.meta.dir, "..", "..");
-const GATEWAY_MAIN = join(ROOT, "packages/gateway/src/self_host/main.ts");
+const GATEWAY_MAIN = join(ROOT, "packages/gateway/src/self_host/cli.ts");
 
 export type Agent = "claude" | "codex" | "opencode" | "pi" | "muse" | "agy" | "hermes" | "openclaw" | "grok";
 
@@ -224,6 +224,9 @@ export async function launch(agent: Agent, args: string[], options: {
     maxRequestBodySize: 64 * 1024 * 1024,
     async fetch(request) {
       const url = new URL(request.url);
+      // This stand-in has no Link relay. Don't proxy a background WebSocket
+      // upgrade to the inference server while it may be shutting down.
+      if (url.pathname === "/v1/link/devices/relay") return new Response(null, { status: 404 });
       // The routing key a launch issues itself.
       if (url.pathname === "/v1/organizations/current/api-keys") return Response.json({ api_key: DARI_KEY });
       // The organization's one router, which every agent is assigned.
@@ -326,7 +329,7 @@ export async function launch(agent: Agent, args: string[], options: {
   // no command for a moment, and a CLI looking then takes the gateway for gone.
   writeFileSync(
     join(gatewayDir, "bin/dari-gateway"),
-    `#!${process.execPath}\nimport { runSelfHostedGateway } from ${JSON.stringify(GATEWAY_MAIN)};\nawait runSelfHostedGateway();\n`,
+    `#!${process.execPath}\nimport { runCli } from ${JSON.stringify(GATEWAY_MAIN)};\nawait runCli();\n`,
     { mode: 0o755 },
   );
   const encryptionKey = randomBytes(32).toString("base64");

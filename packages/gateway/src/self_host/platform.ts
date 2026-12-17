@@ -1,7 +1,6 @@
 import { activityError } from "../activity/params.js";
 import { bearerToken } from "../http/auth.js";
 import { errorCode } from "../http/errors.js";
-import { linkPlanCredentials, selfHostedLink } from "../link/self_hosted.js";
 import type { GatewayPlatform } from "../platform/platform.js";
 import { subscriptionOAuthProviderFor } from "../providers/subscription_limits.js";
 import { SELF_HOSTED_BLOB_BUCKET, type ActivityStore } from "./activity_store.js";
@@ -19,7 +18,7 @@ import { hasBankedResets, providerBaseUrls, recoverHeldPlans } from "./subscript
 
 /**
  * The self-hosted platform: routers from router specs,
- * subscriptions, Dari Link grants, prefix-cache state, session pins, and
+ * subscriptions, prefix-cache state, session pins, and
  * Activity in the gateway's SQLite database, and one content-free log line
  * per request.
  */
@@ -33,9 +32,6 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
     ...deps,
     prefixHits: (args) => deps.prefixes.hits(args),
   };
-  // The plans a Link grant may be served on (see linkPlanCredentials).
-  const grantPlans = (grantId: string): ReadonlySet<string> =>
-    new Set(linkPlanCredentials(deps, deps.links.credentialIds(grantId)).map((credential) => credential.id));
   return {
     ...(deps.config.planConcurrency === undefined ? {} : { planConcurrency: deps.config.planConcurrency }),
     resolveRouter: (request) => resolveSelfHostedRouter(resolver, request),
@@ -50,19 +46,15 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
       deps.sessionPins.write(write);
     },
     recordSubscriptionUsage: async (report) => {
-      if (deps.links.appCredential(report.credentialId) !== null) {
-        deps.links.recordAppCredentialUsage(report.credentialId, report.usage);
-      } else {
-        deps.subscriptions.recordUsage(report.credentialId, report.usage);
-      }
+      deps.subscriptions.recordUsage(report.credentialId, report.usage);
     },
     async nextSubscription(request) {
       const plan = subscriptionOAuthProviderFor(request.provider, "subscription");
-      let only = request.linkGrantId === undefined ? undefined : grantPlans(request.linkGrantId);
+      let only: Set<string> | undefined;
       if (plan === "openai_codex") {
         // The retry is built for one sign-in's endpoint, OpenAI's API or the
         // Codex backend, so only a plan signed in the same way can take it over.
-        const pool = only === undefined ? deps.subscriptions.list(plan) : deps.subscriptions.withIds(only, plan);
+        const pool = deps.subscriptions.list(plan);
         only = new Set(pool.filter((credential) => isChatGPTSignIn(credential.refreshToken) === (request.provider === "openai"))
           .map((credential) => credential.id));
       }
@@ -77,17 +69,8 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
         apiKey: await refreshedAccessToken(deps.subscriptions, next, { fetch: deps.fetch }),
       };
     },
-    async markSubscriptionUnavailable({ credentialId, limit, linkGrantId, sources, resetMinHours, signInRefused }) {
+    async markSubscriptionUnavailable({ credentialId, limit, sources, resetMinHours, signInRefused }) {
       if (credentialId === undefined) return false;
-      const appCred = deps.links.appCredential(credentialId);
-      if (appCred !== null) {
-        if (limit.model !== undefined) {
-          return deps.links.holdAppCredentialModel(credentialId, limit.model, limit.resetsAt, limit.reason);
-        }
-        deps.links.markAppCredentialUnavailable(credentialId, limit.resetsAt, limit.reason);
-        if (appCred.kind === "api_key" || linkGrantId === undefined) return false;
-        return deps.subscriptions.activeCredential(appCred.kind, new Date(), grantPlans(linkGrantId)) !== null;
-      }
       if (limit.model !== undefined) {
         return deps.subscriptions.holdModel(credentialId, limit.model, limit.resetsAt, limit.reason);
       }
@@ -95,45 +78,22 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
       // the retry on its new token, unheld.
       if (signInRefused && await refreshRefusedToken(deps.subscriptions, credentialId, { fetch: deps.fetch })) return true;
       const another = deps.subscriptions.markUnavailable(credentialId, limit.resetsAt, limit.reason);
-      if (linkGrantId === undefined) {
-        // The owner's plans may come back early: from the provider's own
-        // report, or by spending a banked reset (resets.ts).
-        const held = deps.subscriptions.get(credentialId);
-        if (held === null || held.owner !== null || !hasBankedResets(held)) return another;
-        if (held.provider === "anthropic_claude_code" && another) return another;
-        return await recoverHeldPlans({
-          store: deps.subscriptions,
-          fetch: deps.fetch,
-          baseUrls: providerBaseUrls(deps.config.providers),
-        }, held, { sources, resetMinHours });
-      }
-      // A grant's retry may use only its own subscriptions.
-      const provider = deps.subscriptions.get(credentialId)?.provider;
-      return provider !== undefined && deps.subscriptions.activeCredential(provider, new Date(), grantPlans(linkGrantId)) !== null;
+      // The owner's plans may come back early: from the provider's own
+      // report, or by spending a banked reset (resets.ts).
+      const held = deps.subscriptions.get(credentialId);
+      if (held === null || held.owner !== null || !hasBankedResets(held)) return another;
+      if (held.provider === "anthropic_claude_code" && another) return another;
+      return await recoverHeldPlans({
+        store: deps.subscriptions,
+        fetch: deps.fetch,
+        baseUrls: providerBaseUrls(deps.config.providers),
+      }, held, { sources, resetMinHours });
     },
     async recordUsage() {
       // Resolution never reports a "managed" key source here.
       throw new Error("The self-hosted gateway has no managed provider keys to account.");
     },
     recordRequest(record) {
-      if (record.link !== undefined) {
-        const { summary } = record;
-        deps.links.recordUsage({
-          requestId: summary.request_id,
-          grantId: record.link.grantId,
-          receivedAt: typeof record.row.received_at === "string" ? new Date(record.row.received_at) : new Date(),
-          model: summary.selected_model,
-          thinking: record.link.thinking,
-          tags: record.tags,
-          inputTokens: summary.input_tokens ?? 0,
-          outputTokens: summary.output_tokens ?? 0,
-          cacheReadTokens: summary.cache_read_tokens ?? 0,
-          cacheWriteTokens: summary.cache_write_tokens ?? 0,
-          status: summary.status,
-          costUsd: record.link.costUsd,
-          credentialId: record.link.credentialId,
-        });
-      }
       if (!record.private && record.row.zdr !== true) {
         console.info("routing request", JSON.stringify(record.summary));
         try {
@@ -167,7 +127,6 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
         }),
       );
     },
-    link: selfHostedLink(deps),
     // Any gateway key reads the gateway's Activity, as the one organization
     // it serves (`current`).
     activity: {

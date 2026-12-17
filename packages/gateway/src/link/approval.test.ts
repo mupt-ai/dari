@@ -1,234 +1,15 @@
-import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { randomBytes } from "node:crypto";
 
-import { handleLinkRequest, linkUserCookie, pkceChallenge } from "./endpoints.js";
-import { parseGatewayConfig } from "../self_host/config.js";
-import { SqliteLinkStore } from "./sqlite_store.js";
-import { createSelfHostedPlatform } from "../self_host/platform.js";
-import { PrefixStore } from "../self_host/prefix_store.js";
-import { SecretBox } from "../self_host/secret_box.js";
-import { SessionPinStore } from "../self_host/session_pin_store.js";
-import { SubscriptionStore } from "../self_host/subscriptions/index.js";
-import { fakeFetch, jsonResponse } from "../self_host/subscriptions/test_support.js";
-import { addTestApp, approveTestGrant } from "./test_support.js";
-import type { LinkApproval, LinkApprovalPage, LinkConnect, LinkDevice, LinkEvent, LinkGrant, LinkLimit, LinkPlanAdded, LinkSignIn, LinkSubscription } from "./contracts.js";
 import { HttpError } from "../http/errors.js";
-import { ActivityStore } from "../self_host/activity_store.js";
-import { testRouters } from "../self_host/routers_test_support.js";
-
-const BASE = "http://gateway.test";
-const REDIRECT_URI = "http://127.0.0.1:9999/callback";
-
-// A gateway whose provider sign-ins answer from `responses`, and a browser
-// that keeps the approval page's cookies; with `signIn`, a platform whose
-// users sign in with an account. `request` adds to the authorize request,
-// `approval` replaces what the platform's pages do, and `link` is the config's
-// `link` section.
-function gateway(
-  responses: Array<() => Response>,
-  signIn?: LinkSignIn,
-  request: Record<string, string> = {},
-  approval: Partial<LinkApprovalPage> = {},
-  link?: Record<string, unknown>,
-) {
-  const db = new Database(":memory:");
-  const secrets = new SecretBox([randomBytes(32)]);
-  const subscriptions = new SubscriptionStore(db, secrets);
-  const links = new SqliteLinkStore(db, secrets);
-  const selfHosted = createSelfHostedPlatform({
-    config: parseGatewayConfig(link === undefined ? {} : { link }),
-    routers: testRouters({ default: { models: ["anthropic/claude-sonnet-5-5", "openai/gpt-5.5"] } }, db),
-    activity: new ActivityStore(db),
-    gatewayKeys: ["k"],
-    subscriptions,
-    links,
-    prefixes: new PrefixStore(db),
-    sessionPins: new SessionPinStore(db),
-    providerApiKey: async () => undefined,
-    autoRouting: false,
-    env: {},
-    fetch: fakeFetch(responses),
-  });
-  // The steps the pages report to analytics.
-  const events: LinkEvent[] = [];
-  const track = (event: LinkEvent) => { events.push(event); };
-  const withSignIn = (signIn: LinkSignIn | undefined) => ({
-    ...selfHosted,
-    link: { ...selfHosted.link!, approval: { ...selfHosted.link!.approval, ...approval, track, ...(signIn === undefined ? {} : { signIn }) } },
-  });
-  let platform = withSignIn(signIn);
-  const app = addTestApp(links, "Notes App", [REDIRECT_URI], false);
-  const params = {
-    response_type: "code",
-    client_id: app.clientId,
-    redirect_uri: REDIRECT_URI,
-    code_challenge: pkceChallenge("v".repeat(43)),
-    code_challenge_method: "S256",
-    ...request,
-  };
-  const cookies = new Map<string, string>();
-  let userAgent: string | undefined;
-  const send = async (request: Request): Promise<Response> => {
-    if (userAgent !== undefined) request.headers.set("user-agent", userAgent);
-    request.headers.set("cookie", [...cookies].map(([name, value]) => `${name}=${value}`).join("; "));
-    const response = await handleLinkRequest(request, platform);
-    for (const cookie of response.headers.getSetCookie()) {
-      const [pair] = cookie.split(";");
-      const [name, ...value] = pair!.split("=");
-      if (value.join("=") === "") cookies.delete(name!);
-      else cookies.set(name!, value.join("="));
-    }
-    return response;
-  };
-  const visit = async () => {
-    const open = () => send(new Request(`${BASE}/v1/link/authorize?${new URLSearchParams(params)}`));
-    const response = await open();
-    return response.status === 303 ? await open() : response;
-  };
-  return {
-    clientId: app.clientId,
-    // The approval page as the app opens it, without following a redirect.
-    open: async () => await send(new Request(`${BASE}/v1/link/authorize?${new URLSearchParams(params)}`)),
-    subscriptions,
-    links,
-    cookies,
-    events,
-    // The same gateway with a sign-in added or taken away.
-    setSignIn: (next: LinkSignIn | undefined) => { platform = withSignIn(next); },
-    get: async (path: string) => await send(new Request(`${BASE}${path}`)),
-    // The browser is this user's, as after a first plan made them one.
-    signInAs: (subject: string) => {
-      const [name, value] = linkUserCookie(selfHosted.link!.approval.sessionSecret(), subject).split("=");
-      cookies.set(name!, value!);
-    },
-    // The browser says what it runs on.
-    setUserAgent: (next: string) => { userAgent = next; },
-    // The approval page as the browser lands on it, following its own redirect.
-    visit,
-    page: async () => await (await visit()).text(),
-    // Pairs repeat a field, as several ticked plans do.
-    submit: async (form: Record<string, string> | Array<[string, string]>, headers: Record<string, string> = {}) =>
-      await send(new Request(`${BASE}/v1/link/authorize`, {
-        method: "POST",
-        headers,
-        body: new URLSearchParams(Array.isArray(form) ? [...Object.entries(params), ...form] : { ...params, ...form }),
-      })),
-    connections: async () => await (await send(new Request(`${BASE}/v1/link/connections`))).text(),
-    addPlan: async (form: Record<string, string>) =>
-      await send(new Request(`${BASE}/v1/link/connections/add`, { method: "POST", body: new URLSearchParams(form) })),
-    manage: async (form: Record<string, string>) =>
-      await send(new Request(`${BASE}/v1/link/connections`, { method: "POST", body: new URLSearchParams(form) })),
-    // The management API, with the gateway key.
-    api: async (path: string, method: string, body: unknown) =>
-      await send(new Request(`${BASE}${path}`, { method, headers: { authorization: "Bearer k", "content-type": "application/json" }, body: JSON.stringify(body) })),
-  };
-}
-
-// A gateway whose config lists no plans offers only API keys:
-// `plans=supported` and `plans=api_key` offer every key, and a plan kind the
-// app asks for is not offered.
-test("a self-hosted gateway that lists no plans offers only API keys, whatever plans the app asks for", async () => {
-  for (const plans of ["supported", "api_key", "supported openai_codex"]) {
-    const browser = gateway([], undefined, { plans });
-    expect(await browser.page()).toContain("Add the API key you already have.");
-    const select = await (await browser.submit({ decision: "select" })).text();
-    expect(select).not.toContain('name="connect"');
-    expect(select).toContain('name="key" value="openai"');
-  }
-  expect(await gateway([], undefined, { plans: "not_a_plan" }).page()).toContain("plans lists the kinds to offer");
-});
-
-// A self-hosted gateway needs no account: the user adds a key and allows the
-// app; the cookie that remembers them makes the next app one click. No form
-// starts a plan's sign-in: Link offers none.
-test("a new user adds a key, then allows the app", async () => {
-  const browser = gateway([jsonResponse({ data: [] }), jsonResponse({ data: [] })]);
-
-  expect(await browser.page()).toContain("Notes App Uses Dari To Connect Your AI API Keys");
-  const select = await (await browser.submit({ decision: "select" })).text();
-  expect(select).not.toContain('name="connect"');
-  // A form naming a plan starts nothing: this gateway connects none.
-  for (const kind of ["vercel_token_pass", "opencode_go"]) {
-    expect(await (await browser.submit({ connect: kind })).text()).not.toContain("Sign In To");
-    expect(browser.cookies.size).toBe(0);
-  }
-  expect((await browser.submit({ decision: "add_key", key_provider: "openrouter", api_key: "sk-or-mine" })).status).toBe(303);
-
-  // The key is there, ticked, and another can be added too.
-  const first = await browser.page();
-  expect(first).toContain("What Can Notes App Use?");
-  // Without accounts the cookie is who they are: there is nothing to sign out of.
-  expect(first).not.toContain('value="sign_out"');
-  expect(first).toMatch(/name="credential_id" value="key_[0-9a-f]+" checked/);
-  expect((await browser.submit({ decision: "add_key", key_provider: "openai", api_key: "sk-openai-mine" })).status).toBe(303);
-
-  const choose = await browser.page();
-  const ids = [...choose.matchAll(/name="credential_id" value="(key_[0-9a-f]+)"/g)].map((match) => match[1]!);
-  expect(ids).toHaveLength(2);
-  const csrf = /name="csrf" value="([^"]+)"/.exec(choose)![1]!;
-  const allowed = await browser.submit({ decision: "approve", csrf, credential_id: ids[0]! });
-  expect(allowed.status).toBe(303);
-  expect(new URL(allowed.headers.get("location")!).searchParams.get("code")).toStartWith("dlk_code_");
-  expect(browser.links.grants(null)[0]!.credentialIds).toEqual([ids[0]!]);
-  // Nothing went to the gateway's own plans.
-  expect(browser.subscriptions.list()).toEqual([]);
-
-  // The user deletes what Dari holds from the approval page itself, once
-  // asked: it needs their form token, and a grant left with nothing is revoked.
-  expect(choose).not.toContain("/v1/link/connections");
-  expect(await (await browser.submit({ remove_id: ids[0]!, csrf })).text()).toContain("<title>Remove OpenRouter API Key</title>");
-  expect((await browser.submit({ decision: "remove_confirmed", remove_id: ids[0]!, csrf: "forged" })).status).toBe(403);
-  expect(browser.links.grants(null)).toHaveLength(1);
-  expect((await browser.submit({ decision: "remove_confirmed", remove_id: ids[0]!, csrf })).status).toBe(303);
-  expect(browser.links.keysWithIds(new Set([ids[0]!]))).toEqual([]);
-  expect(browser.links.grants(null)).toEqual([]);
-  // The connections page removes one too.
-  await browser.manage({ decision: "remove_confirmed", remove_id: ids[1]!, csrf: "forged" });
-  expect(browser.links.keysWithIds(new Set([ids[1]!]))).toHaveLength(1);
-  await browser.manage({ decision: "remove_confirmed", remove_id: ids[1]!, csrf });
-  expect(browser.links.keysWithIds(new Set([ids[1]!]))).toEqual([]);
-
-  browser.cookies.clear();
-  expect(await browser.page()).toContain("Uses Dari To Connect");
-});
-
-// Analytics count one opening of Link as one funnel, however many steps and
-// redirects it takes.
-test("the page reports each step of one approval under one session", async () => {
-  const browser = gateway([jsonResponse({ data: [] })]);
-  await browser.page();
-  await browser.submit({ key: "openai" });
-  await browser.submit({ decision: "add_key", key_provider: "openai", api_key: "sk-openai-mine" });
-  const choose = await browser.page();
-  const id = /name="credential_id" value="([^"]+)"/.exec(choose)![1]!;
-  await browser.submit({ decision: "approve", csrf: /name="csrf" value="([^"]+)"/.exec(choose)![1]!, credential_id: id });
-
-  expect(browser.events.map((event) => [event.name, event.properties.page ?? event.properties.plan ?? null])).toEqual([
-    ["link.page_viewed", "intro"],
-    ["link.plan_connect_started", "api_key"],
-    ["link.plan_connected", "api_key"],
-    ["link.page_viewed", "choose"],
-    ["link.approved", null],
-  ]);
-  expect(new Set(browser.events.map((event) => event.session)).size).toBe(1);
-  expect(browser.events[0]!.session).not.toBeNull();
-  // A user exists once their first key makes them.
-  expect(browser.events[0]!.subject).toBeNull();
-  expect(browser.events.at(-1)).toMatchObject({
-    subject: expect.stringMatching(/^lu_/),
-    properties: { app_name: "Notes App", key_providers: ["openai"], plan_count: 1, update: false },
-  });
-  // Another opening, with its own PKCE challenge, is another session.
-  const other = gateway([], undefined, { code_challenge: pkceChallenge("w".repeat(43)) });
-  await other.page();
-  expect(other.events[0]!.session).not.toBe(browser.events[0]!.session);
-});
+import { gateway, REDIRECT_URI } from "./approval.fixtures.js";
+import { pkceChallenge } from "./endpoints.js";
+import { addTestApp } from "./test_support.js";
+import type { LinkApproval, LinkApprovalPage, LinkConnect, LinkDevice, LinkGrant, LinkLimit, LinkPlanAdded, LinkSignIn, LinkSubscription } from "./contracts.js";
 
 // Another site's form arrives without the user's cookie; it must not replace
 // their identity, or plant a key of its own in a new one.
 test("the page takes no submission another site sends", async () => {
-  const browser = gateway([]);
+  const browser = gateway();
   await browser.page();
   const before = new Map(browser.cookies);
   const forged = await browser.submit({ decision: "add_key", key_provider: "openai", api_key: "sk-attacker" }, { "sec-fetch-site": "cross-site", origin: "https://evil.example" });
@@ -237,132 +18,9 @@ test("the page takes no submission another site sends", async () => {
   expect((await browser.submit({ decision: "select" }, { origin: "https://evil.example" })).status).toBe(403);
 });
 
-// A gateway whose operator lists plans (`link.plans`) connects them on the
-// page: the provider's sign-in runs there, the gateway keeps what it returns,
-// and the plan is the user's alone. A kind the operator did not list is not
-// offered and cannot be started.
-test("a gateway that lists plans signs users in on the page and keeps their plans", async () => {
-  const browser = gateway([
-    // Anthropic exchanges the pasted code.
-    jsonResponse({ access_token: "sk-ant-oat01-ada", refresh_token: "sk-ant-ort01-ada", expires_in: 3600, account: { email_address: "ada@example.com" } }),
-    // xAI gives a code to enter, waits on the user once, then approves.
-    jsonResponse({ device_code: "dev-1", user_code: "GROK-1234", verification_uri: "https://accounts.x.ai/device" }),
-    jsonResponse({ error: "authorization_pending" }, 400),
-    jsonResponse({ access_token: "xai-access-ada", refresh_token: "xai-refresh-ada", expires_in: 3600 }),
-  ], undefined, {}, {}, { plans: ["anthropic_claude_code", "xai_grok"] });
-
-  expect(await browser.page()).toContain("Use what you already pay for: Claude, Grok or an API key.");
-  const select = await (await browser.submit({ decision: "select" })).text();
-  expect(select).toContain('name="connect" value="anthropic_claude_code"');
-  expect(select).toContain('name="connect" value="xai_grok"');
-  expect(select).not.toContain('name="connect" value="openai_codex"');
-  expect(await (await browser.submit({ connect: "openai_codex" })).text()).not.toContain("Sign In To");
-
-  // Claude shows a code to paste back. The page says who keeps the sign-in.
-  expect((await browser.submit({ connect: "anthropic_claude_code" })).status).toBe(303);
-  const claude = await browser.page();
-  expect(claude).toContain("Paste the code Claude shows you.");
-  expect(claude).toContain("Dari keeps your sign-in and uses it only for the apps you allow.");
-  expect((await browser.submit({ decision: "complete", authorization_response: "code-1" })).status).toBe(303);
-  const [plan] = browser.subscriptions.linkPlans();
-  expect(plan).toMatchObject({ provider: "anthropic_claude_code", accountEmail: "ada@example.com", accessToken: "sk-ant-oat01-ada" });
-  expect(plan!.owner).toStartWith("lu_");
-  // Never one of the gateway owner's own plans.
-  expect(browser.subscriptions.list()).toEqual([]);
-
-  // Grok shows a code to enter, and the page waits until xAI says it was approved.
-  expect((await browser.submit({ connect: "xai_grok" })).status).toBe(303);
-  const waiting = await browser.page();
-  expect(waiting).toContain("GROK-1234");
-  expect(waiting).toContain("Waiting for your approval.");
-  expect(browser.subscriptions.linkPlans()).toHaveLength(1);
-  const choose = await browser.page();
-  expect(browser.subscriptions.owned(plan!.owner!).map((credential) => credential.provider).sort()).toEqual(["anthropic_claude_code", "xai_grok"]);
-
-  // Both are the user's to share, and the app is allowed on them.
-  const ids = [...choose.matchAll(/name="credential_id" value="(cred_[0-9a-f]+)"/g)].map((match) => match[1]!);
-  expect(ids).toHaveLength(2);
-  const csrf = /name="csrf" value="([^"]+)"/.exec(choose)![1]!;
-  const allowed = await browser.submit([["decision", "approve"], ["csrf", csrf], ...ids.map((id): [string, string] => ["credential_id", id])]);
-  expect(new URL(allowed.headers.get("location")!).searchParams.get("code")).toStartWith("dlk_code_");
-  expect(browser.links.grants(null)[0]!.credentialIds).toEqual([...ids].sort());
-
-  // Removing a plan on the connections page deletes its tokens here.
-  await browser.manage({ decision: "remove_confirmed", remove_id: plan!.id, csrf });
-  expect(browser.subscriptions.get(plan!.id)).toBeNull();
-  expect(browser.links.grants(null)[0]!.credentialIds).toEqual(ids.filter((id) => id !== plan!.id));
-});
-
-test("connecting a plan the user already has says so on the page", async () => {
-  const claude = () => jsonResponse({ access_token: "sk-ant-oat01-ada", refresh_token: "sk-ant-ort01-ada", expires_in: 3600, account: { email_address: "ada@example.com" } });
-  const browser = gateway([claude(), claude()], undefined, {}, {}, { plans: ["anthropic_claude_code"] });
-  await browser.submit({ connect: "anthropic_claude_code" });
-  await browser.submit({ decision: "complete", authorization_response: "code-1" });
-  await browser.submit({ connect: "anthropic_claude_code" });
-  const again = await browser.submit({ decision: "complete", authorization_response: "code-2" });
-  expect(again.status).toBe(200);
-  expect(await again.text()).toContain("already connected");
-  expect(browser.subscriptions.linkPlans()).toHaveLength(1);
-});
-
-// An app that offers one kind of plan skips the choice: Continue is its
-// sign-in, and Back from there goes to the start, not to a list of one.
-test("an app that offers one kind of plan goes straight to its sign-in", async () => {
-  const browser = gateway([], undefined, { plans: "anthropic_claude_code" }, {}, { plans: ["anthropic_claude_code", "openai_codex"] });
-  const started = await browser.submit({ decision: "select" });
-  expect(started.status).toBe(303);
-  const signIn = await browser.page();
-  expect(signIn).toContain("<title>Sign In To Claude</title>");
-  expect(signIn).toContain('name="decision" value="home"');
-  expect(signIn).not.toContain('name="decision" value="select" formnovalidate aria-label="Back"');
-  expect((await browser.submit({ decision: "home" })).status).toBe(303);
-  expect(await browser.page()).toContain("Uses Dari To Connect");
-});
-
-// A gateway that would store other people's tokens unencrypted takes none.
-test("without an encryption key the page connects nothing and says why", async () => {
-  const db = new Database(":memory:");
-  const subscriptions = new SubscriptionStore(db);
-  const links = new SqliteLinkStore(db);
-  const platform = createSelfHostedPlatform({
-    config: parseGatewayConfig({}),
-    routers: testRouters({ default: { models: ["openai/gpt-5.5"] } }, db),
-    activity: new ActivityStore(db),
-    gatewayKeys: ["k"],
-    subscriptions,
-    links,
-    prefixes: new PrefixStore(db),
-    sessionPins: new SessionPinStore(db),
-    providerApiKey: async () => undefined,
-    autoRouting: false,
-    env: {},
-    fetch: fakeFetch([]),
-  });
-  const app = addTestApp(links, "Notes App", [REDIRECT_URI], false);
-  const submit = async (form: Record<string, string>) =>
-    await (await handleLinkRequest(new Request(`${BASE}/v1/link/authorize`, {
-      method: "POST",
-      body: new URLSearchParams({
-        response_type: "code",
-        client_id: app.clientId,
-        redirect_uri: REDIRECT_URI,
-        code_challenge: pkceChallenge("v".repeat(43)),
-        code_challenge_method: "S256",
-        ...form,
-      }),
-    }), platform)).text();
-  expect(await submit({ decision: "add_key", key_provider: "openai", api_key: "sk-test" })).toContain("DARI_GATEWAY_ENCRYPTION_KEY");
-  expect(subscriptions.owned("lu_any")).toEqual([]);
-  expect(db.query("SELECT COUNT(*) AS n FROM link_api_keys").get()).toEqual({ n: 0 });
-});
-
-// The user manages what they connected on the connections page, known by the
-// same cookie: each app's spend limits, Disconnect, and their keys.
-test("the connections page sets a grant's spend limits, disconnects it, and removes keys", async () => {
-  const browser = gateway([jsonResponse({ data: [] })]);
-  expect(await browser.connections()).toContain("No apps are connected in this browser");
-
-  await browser.submit({ decision: "add_key", key_provider: "openai", api_key: "sk-openai-mine" });
+test("the connections page protects spend limits and disconnects a grant", async () => {
+  const browser = gateway();
+  browser.signInAs("usr_me");
   const choose = await browser.page();
   const id = /name="credential_id" value="([^"]+)"/.exec(choose)![1]!;
   const csrf = /name="csrf" value="([^"]+)"/.exec(choose)![1]!;
@@ -396,58 +54,6 @@ test("the connections page sets a grant's spend limits, disconnects it, and remo
   await browser.manage({ csrf, grant_id: grant!.id, decision: "disconnect" });
   expect(browser.links.grants(null)).toEqual([]);
   expect(await browser.connections()).toContain("No apps are connected.");
-
-  // Removing a key asks once.
-  expect(await (await browser.manage({ csrf, remove_id: id, decision: "remove" })).text()).toContain("Remove OpenAI");
-  await browser.manage({ csrf, remove_id: id, decision: "remove_confirmed" });
-  expect(browser.links.keysWithIds(new Set([id]))).toEqual([]);
-});
-
-// An app the user connected takes more from its pane on the connections page:
-// a key they have, with a click, or a new one they add for it.
-test("the connections page shares more with an app the user connected", async () => {
-  const browser = gateway([jsonResponse({ data: [] }), jsonResponse({ data: [] }), jsonResponse({ data: [] })]);
-  await browser.page();
-  expect((await browser.submit({ decision: "add_key", key_provider: "openrouter", api_key: "sk-or-mine" })).status).toBe(303);
-  expect((await browser.submit({ decision: "add_key", key_provider: "openai", api_key: "sk-openai-mine" })).status).toBe(303);
-  const choose = await browser.page();
-  const csrf = /name="csrf" value="([^"]+)"/.exec(choose)![1]!;
-  const [keyId, openaiId] = [...choose.matchAll(/name="credential_id" value="(key_[0-9a-f]+)"/g)].map((match) => match[1]!);
-  await browser.submit({ decision: "approve", csrf, credential_id: openaiId!, [`usd_${openaiId}`]: "25" });
-  const [grant] = browser.links.grants(null);
-  expect(grant!.credentialIds).toEqual([openaiId!]);
-
-  const adding = `/v1/link/connections?grant=${grant!.id}`;
-  expect(await browser.connections()).toContain(`href="${adding}"`);
-  const add = await (await browser.get(adding)).text();
-  expect(add).toContain(`Add To Notes App`);
-  // The key it does not share is a click away; a plan never is.
-  expect(add).toContain(`name="share" value="${keyId}"`);
-  expect(add).not.toContain('name="connect"');
-  expect(add).toContain('name="decision" value="keys"');
-
-  // A forged form shares nothing; the user's own adds the key and keeps the limit.
-  await browser.manage({ csrf: "forged", grant_id: grant!.id, share: keyId! });
-  expect(browser.links.grant(grant!.id)!.credentialIds).toEqual([openaiId!]);
-  const shared = await browser.manage({ csrf, grant_id: grant!.id, share: keyId! });
-  expect(shared.headers.get("location")).toBe(`/v1/link/connections#${grant!.id}`);
-  expect(browser.links.grant(grant!.id)!.credentialIds.sort()).toEqual([keyId!, openaiId!].sort());
-  expect(browser.links.grant(grant!.id)!.limits).toEqual([{ credentialId: openaiId!, monthlyUsd: 25 }]);
-
-  // Close returns to the app's pane.
-  expect((await browser.manage({ csrf, grant_id: grant!.id, decision: "deny" })).headers.get("location"))
-    .toBe(`/v1/link/connections#${grant!.id}`);
-
-  // The API changes an app's keys too, but not its name.
-  const put = await browser.api(`/v1/link/grants/${grant!.id}`, "PUT", { credential_ids: [keyId] });
-  expect(put.status).toBe(200);
-  expect(browser.links.grant(grant!.id)!).toMatchObject({ credentialIds: [keyId], limits: [] });
-  expect((await browser.api(`/v1/link/grants/${grant!.id}`, "PUT", { name: "Mine" })).status).toBe(400);
-
-  // A key added from the app's pane joins it.
-  const added = await browser.manage({ csrf, grant_id: grant!.id, decision: "add_key", key_provider: "anthropic", api_key: "sk-ant-mine" });
-  expect(added.headers.get("location")).toBe(`/v1/link/connections#${grant!.id}`);
-  expect(browser.links.grant(grant!.id)!.credentialIds).toHaveLength(2);
 });
 
 // A platform with accounts, as hosted Dari: its sign-in (link.dari.dev) hands
@@ -475,8 +81,7 @@ function accountSignIn() {
 // page sends it to the platform's sign-in, which sends it straight back.
 test("a browser already signed in at the platform comes back signed in, with no form to fill", async () => {
   const { signIn, signedInThere } = accountSignIn();
-  const browser = gateway([], signIn);
-  browser.links.addKey("usr_me", "openrouter", "sk-or-mine");
+  const browser = gateway(signIn);
 
   const opened = await browser.open();
   expect(opened.status).toBe(303);
@@ -500,14 +105,24 @@ test("a browser already signed in at the platform comes back signed in, with no 
   expect(choose).toContain("<small>••••mine</small>");
   expect(browser.events.find((event) => event.name === "link.signed_in")).toMatchObject({ subject: "usr_me", clientId: browser.clientId });
 
+  const csrf = /name="csrf" value="([^"]+)"/.exec(choose)![1]!;
+  const id = /name="credential_id" value="([^"]+)"/.exec(choose)![1]!;
+  const allowed = await browser.submit({ decision: "approve", csrf, credential_id: id });
+  expect(new URL(allowed.headers.get("location")!).searchParams.get("code")).toStartWith("dlk_code_");
+  expect(browser.events.at(-1)).toMatchObject({
+    name: "link.approved", subject: "usr_me",
+    properties: { app_name: "Notes App", key_providers: ["openrouter"], plan_count: 1, update: false },
+  });
+  expect(browser.events[0]!.session).not.toBeNull();
+  expect(new Set(browser.events.map((event) => event.session)).size).toBe(1);
+
   // The next app that asks finds them signed in, without going anywhere.
   expect(await browser.page()).toContain("What Can Notes App Use?");
 });
 
 test("a browser signed out at the platform signs in there, and only a fresh ticket for its own state signs it in here", async () => {
   const { signIn, tickets } = accountSignIn();
-  const browser = gateway([], signIn);
-  browser.links.addKey("usr_me", "openrouter", "sk-or-mine");
+  const browser = gateway(signIn);
 
   // Every step goes to the platform's sign-in first, including a number
   // posted from an older page's phone form: nothing is texted here.
@@ -562,8 +177,7 @@ test("a browser signed out at the platform signs in there, and only a fresh tick
 // the cookie: the page says so instead of sending it round again.
 test("a browser that does not keep the sign-in stops after one trip to the platform", async () => {
   const { signIn, signedInThere } = accountSignIn();
-  const browser = gateway([], signIn);
-  browser.links.addKey("usr_me", "openrouter", "sk-or-mine");
+  const browser = gateway(signIn);
 
   // Cookies blocked outright: the ticket has no state to match, and the page
   // that says so sends nowhere.
@@ -609,11 +223,10 @@ test("a sign-in that lands in an empty account says so and offers another accoun
   const { signIn, signedInThere } = accountSignIn();
   const computers: LinkDevice[] = [];
   const names: Record<string, string | null> = { usr_new: "+14155550100", usr_mine: "ada@example.com", usr_unnamed: null, usr_odd: "<b>odd</b>" };
-  const browser = gateway([], signIn, {}, {
+  const browser = gateway(signIn, {}, {
     devices: async () => computers,
     accountName: async (subject: string) => names[subject] ?? null,
-  });
-  browser.links.addKey("usr_mine", "openrouter", "sk-or-mine");
+  }, "usr_mine");
   const signInAt = async (subject: string) => {
     const back = await browser.get(signedInThere(await browser.open(), subject));
     return await (await browser.get(back.headers.get("location")!)).text();
@@ -655,8 +268,7 @@ test("a sign-in that lands in an empty account says so and offers another accoun
 
 test("signing out ends the platform's sign-in too, from the approval page or the connections page", async () => {
   const { signIn, signedInThere } = accountSignIn();
-  const browser = gateway([], signIn);
-  browser.links.addKey("usr_me", "openrouter", "sk-or-mine");
+  const browser = gateway(signIn);
   await browser.get(signedInThere(await browser.open(), "usr_me"));
 
   const signedOut = await browser.submit({ decision: "sign_out" });
@@ -682,13 +294,8 @@ test("signing out ends the platform's sign-in too, from the approval page or the
 
 test("a browser Link remembered before it had accounts signs in", async () => {
   const { signIn } = accountSignIn();
-  const browser = gateway([jsonResponse({ data: [] })]);
-  await browser.page();
-  expect((await browser.submit({ decision: "add_key", key_provider: "openrouter", api_key: "sk-or-before" })).status).toBe(303);
-  expect(await browser.connections()).toContain("••••fore");
-
-  // That user does not carry over.
-  browser.setSignIn(signIn);
+  const browser = gateway(signIn);
+  browser.signInAs("lu_before");
   expect(new URL((await browser.open()).headers.get("location")!).pathname).toBe("/link/sign-in");
   expect(new URL((await browser.submit({ decision: "select" })).headers.get("location")!).pathname).toBe("/link/sign-in");
   expect(await browser.connections()).toContain('value="sign_in"');
@@ -751,7 +358,7 @@ function computerPlatform(options: Partial<LinkApprovalPage> = {}, params: Recor
       return true;
     },
   };
-  const browser = gateway([], undefined, params, { ...approval, ...options });
+  const browser = gateway(undefined, params, { ...approval, ...options });
   browser.signInAs("usr_ada");
   return { browser, state, macbook };
 }
@@ -958,7 +565,7 @@ function accountsPlatform(grant?: { credentialIds: string[]; limits?: LinkLimit[
       chatgpt("ldp_old", mini),
     ],
   };
-  const browser = gateway([], undefined, grant === undefined ? {} : { grant_id: "lgr_1" }, {
+  const browser = gateway(undefined, grant === undefined ? {} : { grant_id: "lgr_1" }, {
     keeps: { openai_codex: ["device"] },
     subscriptions: async () => state.plans,
     devices: async () => [mini, macbook],
@@ -1132,39 +739,21 @@ test("the Mac app's sign-in hands the Mac a pairing code with its state", async 
 });
 
 test("link_token/create normalizes keep against platform allowance and fails keep_unavailable when nothing is left", async () => {
-  const browser = gateway([], undefined, {}, {}, { plans: ["anthropic_claude_code", "openai_codex"] });
+  const browser = gateway(undefined, {}, { keeps: { anthropic_claude_code: ["app"], openai_codex: ["app"] } });
   const app = addTestApp(browser.links, "MyApp", [REDIRECT_URI], true);
   const createToken = async (body: Record<string, unknown>) => {
-    const response = await handleLinkRequest(
-      new Request(`${BASE}/v1/link/link_token/create`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ client_id: app.clientId, secret: app.clientSecret, ...body }),
-      }),
-      { link: createSelfHostedPlatform({
-        config: parseGatewayConfig({ link: { plans: ["anthropic_claude_code", "openai_codex"] } }),
-        routers: testRouters({ default: { models: ["anthropic/claude-sonnet-5-5", "openai/gpt-5.5"] } }, new Database(":memory:")),
-        activity: new ActivityStore(new Database(":memory:")),
-        gatewayKeys: ["k"],
-        subscriptions: browser.subscriptions,
-        links: browser.links,
-        prefixes: new PrefixStore(new Database(":memory:")),
-        sessionPins: new SessionPinStore(new Database(":memory:")),
-        providerApiKey: async () => undefined,
-        autoRouting: false,
-        env: {},
-        fetch: fakeFetch([]),
-      }).link! } as unknown as Parameters<typeof handleLinkRequest>[1],
-    );
+    const response = await browser.send(new Request("http://gateway.test/v1/link/link_token/create", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: app.clientId, secret: app.clientSecret, ...body }),
+    }));
     return { status: response.status, body: await response.json() as Record<string, unknown> };
   };
 
-  // Self-hosted never allows `device`: requesting only `device` fails 400 keep_unavailable.
   const deviceOnly = await createToken({ keep: "device" });
   expect(deviceOnly.status).toBe(400);
   expect(deviceOnly.body.error).toBe("keep_unavailable");
 
-  // Falling through `["device", "app"]` succeeds on self-hosted (uses `app`).
   const fallthrough = await createToken({ keep: ["device", "app"], plans: ["anthropic_claude_code"] });
   expect(fallthrough.status).toBe(200);
   expect(typeof fallthrough.body.link_token).toBe("string");
@@ -1181,131 +770,6 @@ test("link_token/create normalizes keep against platform allowance and fails kee
   const badKind = await createToken({ keep: { bogus_kind: ["app"] } });
   expect(badKind.status).toBe(400);
   expect(badKind.body.error).toBe("invalid_request");
-});
-
-test("self-hosted keep=app runs in-popup, isolates plans to their app, and hands pending secrets once", async () => {
-  const browser = gateway(
-    [
-      jsonResponse({
-        access_token: "claude-at-1",
-        refresh_token: "claude-rt-1",
-        expires_in: 3600,
-        account: { email_address: "ada@example.com" },
-      }),
-      // API key check for OpenAI
-      () => new Response(JSON.stringify({ data: [] }), { status: 200 }),
-    ],
-    undefined,
-    { keep: "app" },
-    {},
-    { plans: ["anthropic_claude_code"] },
-  );
-
-  // Start connecting Claude in-popup under keep: "app".
-  expect((await browser.submit({ connect: "anthropic_claude_code" })).status).toBe(303);
-  const signInPage = await browser.page();
-  expect(signInPage).toContain("Kept By Notes App");
-  expect(signInPage).not.toContain("never sees it");
-
-  // Complete Claude OAuth in-popup.
-  const state = /state=([A-Za-z0-9_-]+)/.exec(signInPage)![1]!;
-  expect((await browser.submit({ decision: "complete", authorization_response: `auth-code#${state}` })).status).toBe(303);
-
-  // Choose page shows the newly connected app-kept plan as kept by this app.
-  const choose = await browser.page();
-  expect(choose).toContain("Kept By This App");
-  const planId = /name="credential_id" value="([^"]+)"/.exec(choose)![1]!;
-  // Plan secret is NOT stored in SubscriptionStore.
-  expect(browser.subscriptions.list("anthropic_claude_code")).toEqual([]);
-
-  // Also add an app-kept OpenAI API key.
-  expect((await browser.submit({ decision: "add_key", key_provider: "openai", api_key: "sk-app-key-9999" })).status).toBe(303);
-  const chooseWithKey = await browser.page();
-  expect(chooseWithKey.match(/Kept By This App/g)).toHaveLength(2);
-  expect(browser.links.allKeys()).toEqual([]);
-
-  const allAppCreds = browser.links.appCredentialsWithIds(new Set([planId]));
-  expect(allAppCreds).toHaveLength(1);
-  expect(allAppCreds[0]!.appClientId).toBe(browser.clientId);
-  const keyCred = browser.links.appCredentials(allAppCreds[0]!.subject).find((cred) => cred.kind === "api_key")!;
-
-  // Pending secrets are NOT delivered to another app.
-  expect(browser.links.takePendingCredentials("lnk_other_app", [planId, keyCred.id])).toEqual({});
-
-  // Pending secrets are delivered ONCE to the owning app, then deleted.
-  const taken = browser.links.takePendingCredentials(browser.clientId, [planId, keyCred.id]);
-  expect(taken[planId]).toMatchObject({
-    kind: "anthropic_claude_code",
-    access_token: "claude-at-1",
-    refresh_token: "claude-rt-1",
-  });
-  expect(taken[keyCred.id]).toEqual({ kind: "api_key", provider: "openai", key: "sk-app-key-9999" });
-  expect(browser.links.takePendingCredentials(browser.clientId, [planId, keyCred.id])).toEqual({});
-
-  // Delivered refresh token hash is recorded and CAS detects concurrent rotation.
-  const initialHash = browser.links.deliveredRefreshHash(planId);
-  expect(initialHash).not.toBeNull();
-  expect(browser.links.compareAndSwapRefreshHash(planId, "wrong-hash", "next-hash")).toBe(false);
-  expect(browser.links.compareAndSwapRefreshHash(planId, initialHash, "next-hash")).toBe(true);
-  expect(browser.links.compareAndSwapRefreshHash(planId, initialHash, "other-hash")).toBe(false);
-  expect(browser.links.deliveredRefreshHash(planId)).toBe("next-hash");
-
-  // Pending secrets expire after 1 hour.
-  const expiring = browser.links.addAppCredential({
-    subject: allAppCreds[0]!.subject,
-    appClientId: browser.clientId,
-    kind: "api_key",
-    apiKeyProvider: "openai",
-    name: "OpenAI",
-    label: "Key ending 1111",
-    accountEmail: null,
-    accountId: null,
-    secret: { kind: "api_key", provider: "openai", key: "sk-expire" },
-  }, new Date("2026-12-10T10:00:00Z"));
-  expect(browser.links.takePendingCredentials(browser.clientId, [expiring.id], new Date("2026-12-10T11:01:00Z"))).toEqual({});
-
-  // A decrypt/parse failure must not clear any pending secret: decrypt and
-  // parse happen before DELETE/UPDATE in one transaction.
-  const db = new Database(":memory:");
-  const rightBox = new SecretBox([randomBytes(32)]);
-  const wrongBox = new SecretBox([randomBytes(32)]);
-  const rightStore = new SqliteLinkStore(db, rightBox);
-  const wrongStore = new SqliteLinkStore(db, wrongBox);
-  const first = rightStore.addAppCredential({
-    subject: "lu_1",
-    appClientId: browser.clientId,
-    kind: "api_key",
-    apiKeyProvider: "openai",
-    name: "OpenAI",
-    label: "Key ending 2222",
-    accountEmail: null,
-    accountId: null,
-    secret: { kind: "api_key", provider: "openai", key: "sk-keep-intact" },
-  });
-  const second = wrongStore.addAppCredential({
-    subject: "lu_1",
-    appClientId: browser.clientId,
-    kind: "api_key",
-    apiKeyProvider: "anthropic",
-    name: "Anthropic",
-    label: "Key ending 3333",
-    accountEmail: null,
-    accountId: null,
-    secret: { kind: "api_key", provider: "anthropic", key: "sk-other-key" },
-  });
-  // Taking [first, second] with rightStore fails decrypting second and rolls
-  // back without clearing first or second.
-  expect(() => rightStore.takePendingCredentials(browser.clientId, [first.id, second.id])).toThrow();
-  expect(rightStore.takePendingCredentials(browser.clientId, [first.id])[first.id]).toEqual({
-    kind: "api_key",
-    provider: "openai",
-    key: "sk-keep-intact",
-  });
-  expect(wrongStore.takePendingCredentials(browser.clientId, [second.id])[second.id]).toEqual({
-    kind: "api_key",
-    provider: "anthropic",
-    key: "sk-other-key",
-  });
 });
 
 test("choose page hides another app's app-kept plans and update mode prompts reconnect for moved plans", async () => {
@@ -1336,7 +800,7 @@ test("choose page hides another app's app-kept plans and update mode prompts rec
   };
 
   // Platform switched `dari` off for openai_codex, leaving only `app`.
-  const browser = gateway([], undefined, { grant_id: "lgr_moved", keep: "app" }, {
+  const browser = gateway(undefined, { grant_id: "lgr_moved", keep: "app" }, {
     keeps: { openai_codex: ["app"] },
     subscriptions: async () => [otherAppPlan, movedDariPlan],
     grant: async (_subject: string, id: string) =>
@@ -1365,7 +829,7 @@ test("hosted update mode keeps grant_id across sign-in and single dari-kept plan
     lastUsedAt: null,
   };
   const tickets = new Map<string, { subject: string; state: string; issuedAt: number }>();
-  const browser = gateway([], {
+  const browser = gateway({
     url: () => "https://link.dari.test/link/sign-in",
     signOutUrl: () => "https://link.dari.test/link/sign-out",
     redeem: async (ticket) => tickets.get(ticket) ?? null,

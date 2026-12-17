@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 test("the SDK exposes named entry points, not its source tree", () => {
-  for (const path of ["", "/models", "/node", "/bun", "/platform", "/link", "/link/client", "/keys"]) {
+  for (const path of ["", "/sdk", "/models", "/node", "/bun", "/platform", "/link", "/link/client", "/keys"]) {
     expect(import.meta.resolveSync(`@mupt-ai/dari-gateway${path}`)).toBeTruthy();
   }
   for (const path of ["server", "gateway", "types", "providers/execution", "platform/platform"]) {
@@ -25,6 +25,7 @@ test("the root entry reaches no Bun APIs", () => {
     }
   };
   visit(join(import.meta.dir, "index.ts"));
+  visit(join(import.meta.dir, "sdk.ts"));
   expect(seen.size).toBeGreaterThan(50);
 });
 

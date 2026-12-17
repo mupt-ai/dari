@@ -7,9 +7,11 @@
 
 <h1 align="center">Dari</h1>
 
+---
+
 <p align="center">
-  <b>The model layer for coding agents.</b><br>
-  Use any model, pool your subscriptions, run locally, and see every request.
+  <b>Run your coding agent on your own plans or local models.</b><br>
+  Switch models and pool subscriptions without changing how your agent uses tools.
 </p>
 
 <p align="center">
@@ -17,7 +19,13 @@
   <a href="https://github.com/mupt-ai/dari/releases/latest"><img src="https://img.shields.io/github/v/release/mupt-ai/dari?style=for-the-badge&label=Download&color=16A34A" alt="Latest release"></a>
 </p>
 
-Dari sits between your coding agent and the model providers. Start your agent with `dari claude` instead of `claude` and it works exactly as before, except its model requests go through Dari: to a model Dari picks for each request, to one you choose, to whichever of your subscriptions has capacity, or to a model on your own computer. The agent still reads files, runs tools, and edits code itself.
+<p align="center">
+  <a href="https://github.com/mupt-ai/dari/actions/workflows/ci.yml"><img src="https://github.com/mupt-ai/dari/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-111111" alt="Apache-2.0 license"></a>
+</p>
+
+- **Using a coding agent?** [Install the CLI](#install) to connect a ChatGPT subscription or [run a model locally](#run-models-locally) on your Mac.
+- **Building an app?** Use [Dari Link](https://docs.dari.dev/link/overview) to reach a model on your user's Mac, or [embed the SDK](#self-hosted-typescript-sdk) to connect directly to providers from your backend.
 
 ## Install
 
@@ -36,7 +44,7 @@ dari claude
 # Or: dari codex, dari opencode, dari pi, dari agy
 ```
 
-The first launch signs you in if you choose to, and offers to connect a coding-agent subscription. Every launch goes through a gateway on this computer, so no server setup is needed. Grok Build, OpenClaw, and Hermes Agent use [saved setup](#use-your-agent) instead.
+On first launch, you can sign in to Dari and connect a subscription. Every launch goes through a gateway on this computer, so no server setup is needed. Grok Build, OpenClaw, and Hermes Agent use [saved setup](#use-your-agent) instead.
 
 With automatic routing, Dari chooses a model and reasoning level for each request. To choose yourself, use the agent's `/model` command.
 
@@ -51,7 +59,7 @@ dari codex exec "Fix the failing tests"
 
 The agent must be on `PATH`, or set `DARI_<AGENT>_PATH`. Supported status lines show the serving model, thinking level, and lease turns left (turns before the routing choice is reconsidered).
 
-**Ordered routing.** Auto is the default. Choose Ordered in `dari setup <agent>` to rank models and the subscription accounts for each, without falling through to keys or credits. `dari setup openclaw --fallback-local` lets you choose a local fallback and asks before installing missing files. Use `--local-model qwen4-35b-a3b` with `--fallback-local` to skip the model picker. The same flags work across agents. See [Ordered routing](https://docs.dari.dev/gateway/coding-agents#ordered-routing) for named policies, scripting, and undo.
+**Ordered routing.** Auto is the default. Choose Ordered in `dari setup <agent>` to rank models and the subscription accounts for each, without falling through to keys or credits. `dari setup openclaw --fallback-local` lets you choose a local fallback and asks before installing missing files. Use `--local-model qwen4-35b-a3b` with `--fallback-local` to skip the model picker. The same flags work across agents.
 
 **Another organization.** A launch runs in your current organization, which `dari org switch` changes for every command, and every launch goes through this computer's gateway, which is connected to that organization.
 
@@ -79,7 +87,9 @@ dari accounts
 
 Choose **Add a Subscription** for each account. Dari keeps a conversation on one account to preserve its prompt cache, and retries on another when one hits a usage limit. `dari accounts` also shows your plans and usage, and is where you add provider API keys and configure automatic routing.
 
-Subscription restrictions still apply: Claude Code subscriptions serve Claude Code only, ChatGPT subscriptions can serve other supported agents, and pooling does not raise provider limits. See [subscriptions](https://docs.dari.dev/gateway/subscriptions) for details. For scripts:
+Subscription restrictions still apply: Claude Code subscriptions serve Claude Code only, ChatGPT subscriptions can serve other supported agents, and pooling does not raise provider limits.
+
+To connect accounts from the command line, run:
 
 ```bash
 dari accounts subscription connect claude-code   # repeat for another Claude account
@@ -89,17 +99,10 @@ dari accounts subscription list
 
 ## Where Requests Go
 
-Every launch goes through a gateway on this computer; no server setup is required. Signed in with `dari auth login`, it serves your plans here and hands the rest to Dari. Signed out, it calls providers directly with the plans and keys you connect with `dari accounts`, and nothing reaches Dari. Check it with:
+The CLI starts a local gateway for your agent automatically. Run `dari gateway status` to inspect it.
 
-```bash
-dari gateway status
-```
-
-To use a gateway your team hosts instead, set `DARI_GATEWAY_URL` and `DARI_GATEWAY_KEY`.
-
-Activity, per-request costs, and usage analytics need a sign-in. Requests through your own gateway do not go through hosted Dari and are not recorded there.
-
-See the [gateway quickstart](https://docs.dari.dev/gateway/quickstart) for running a gateway yourself and the [self-hosting guide](https://docs.dari.dev/gateway/self-hosting) for running your own server. Signed out, the gateway uses credentials saved through `dari accounts`, not provider keys exported in your shell. Automatic routing while signed out requires a Dari API key.
+- **Signed out**, the CLI calls providers directly using plans and keys saved through `dari accounts`. It ignores provider keys exported in your shell. Automatic routing requires a Dari API key.
+- **Signed in** with `dari auth login`, the CLI serves connected plans on this computer and sends other requests to hosted Dari. Sign in to see Activity, per-request costs, and usage analytics.
 
 ## Run Models Locally
 
@@ -113,24 +116,27 @@ The first `--local` launch shows what this Mac can run, lets you adjust the cont
 
 `dari local` shows this Mac, the model, and the engine's status. `dari local run inkling-2-mini` serves an OpenAI-compatible API at `http://127.0.0.1:8081/v1`, and `dari local list` and `dari local show` list and inspect models. The engine is a separate open-source project, [dari-inference](https://github.com/mupt-ai/dari-inference), installed at the CLI's version. Its README covers context windows, weights, SSH forwarding, and development (`DARI_INFERENCE_SOURCE` points the CLI at a checkout).
 
-## Manage Routers And Activity
+## Self-Hosted TypeScript SDK
 
-These use the hosted Dari API. Sign in with `dari auth login`, or set `DARI_API_KEY` to a Management key for CI.
+Connect a user's ChatGPT subscription directly from Node.js or Bun. You don't need the CLI, a Dari account, or a separate service.
 
 ```bash
-dari router list
-dari router apply ./router.yaml
-dari accounts provider add openrouter "OpenRouter" --value-stdin
-dari activity overview --from 2026-07-01T00:00:00Z --to 2026-07-08T00:00:00Z
-dari eval create --name "SWE-bench" --min-score 0 --max-score 100 --file scores.csv
-dari api-keys create
+npm install @mupt-ai/dari-gateway
 ```
 
-Run `dari <command> --help` for every flag, and `dari --skill` for instructions a coding agent can follow. Full guides are at [docs.dari.dev](https://docs.dari.dev).
+```ts
+import { authorize } from "@mupt-ai/dari-gateway/sdk";
 
-## Libraries And Development
+const { authorization, state } = await authorize("openai_codex");
+```
 
-Building your own integration? This repository also includes the [Dari Gateway](packages/gateway) and [router framework](packages/router), each with its own guide. You do not need either to use the CLI. All three ship at one version; see [RELEASING.md](RELEASING.md).
+Keep `state` on your server, tied to the signed-in user. Send only `authorization` to the browser so the user can enter the device code on OpenAI's site. This is the Codex device flow, not Sign in with ChatGPT on the user's computer.
+
+The [SDK quickstart](packages/gateway/README.md#connect-chatgpt) completes sign-in and makes a request. The [routing examples](packages/gateway/README.md#pool-accounts-and-set-fallbacks) show how to try subscriptions before a paid API key.
+
+## Development
+
+The CLI, SDK, and [router framework](packages/router) ship at one version. See [RELEASING.md](RELEASING.md).
 
 ```bash
 go test ./... && go build ./cmd/dari

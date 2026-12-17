@@ -2,20 +2,13 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 
 import { HttpError } from "../http/errors.js";
-import { pkceChallenge } from "../link/endpoints.js";
-import type { InteractionRequest } from "../interaction/types.js";
-import { linkGrantAccess } from "../link/grant_access.js";
 import type { ResolveRouterRequest } from "../platform/platform.js";
 import { parseGatewayConfig, parseRouterSpec } from "./config.js";
 import { providersWithoutCredentials, resolveSelfHostedRouter, type SelfHostedResolverDeps } from "./resolve.js";
-import { bindChildPlan } from "../link/self_hosted.js";
-import { linkGrants, linkHash } from "../link/grants.js";
-import { SqliteLinkStore } from "../link/sqlite_store.js";
 import type { RouterSpecStore } from "./router_specs.js";
 import { testRouters } from "./routers_test_support.js";
 import { SubscriptionStore } from "./subscriptions/index.js";
 import { codexAccessToken, tokens } from "./subscriptions/test_support.js";
-import { addTestApp, approveTestGrant } from "../link/test_support.js";
 
 const FUTURE = new Date(Date.now() + 24 * 60 * 60_000);
 
@@ -38,7 +31,6 @@ function deps(overrides: {
     }, db),
     gatewayKeys: ["gw-1", "gw-2"],
     subscriptions: new SubscriptionStore(db),
-    links: new SqliteLinkStore(db),
     prefixHits: () => [],
     providerApiKey: async (provider) => overrides.apiKeys?.[provider],
     autoRouting: overrides.autoRouting ?? false,
@@ -568,33 +560,6 @@ test("routing is listed only with Dari Auto Routing", async () => {
 // Claude Code requests resolve twice and only the second resolve's
 // credentials serve. The first must not mark a plan used or refresh it: a
 // failed refresh there would fail a request whose own plan is fine.
-test("a grant with a gateway API key is served that gateway's models by name", async () => {
-  const resolver = deps();
-  const app = addTestApp(resolver.links, "App", ["http://127.0.0.1:1/callback"], false);
-  const key = resolver.links.addKey("lu_1", "openrouter", "sk-or-test");
-  const challenge = pkceChallenge("v".repeat(43));
-  const code = approveTestGrant(resolver.links, {
-    subject: "lu_1",
-    clientId: app.clientId,
-    redirectUri: "http://127.0.0.1:1/callback",
-    codeChallenge: challenge,
-    credentialIds: [key.id],
-  });
-  const tokens = await linkGrants(resolver.links).exchangeCode({ clientId: app.clientId, code, redirectUri: "http://127.0.0.1:1/callback", codeChallenge: challenge });
-  const resolved = await resolveSelfHostedRouter(resolver, request({ apiKey: tokens.accessToken }));
-  expect(resolved.provider_keys).toEqual({ openrouter: "sk-or-test" });
-  expect(resolved.link_key_gateways).toEqual({ openrouter: null });
-  expect(resolved.link_models).toEqual([]);
-
-  const interaction = { model: "dari/model/openrouter/anthropic/claude-sonnet-4.5" } as InteractionRequest;
-  const served = linkGrantAccess(resolved, interaction);
-  expect(served.credentials.enabled_models).toEqual(["openrouter/anthropic/claude-sonnet-4.5"]);
-  // Another gateway's model, and a provider's it holds no key for, are refused.
-  for (const model of ["dari/model/vercel-ai-gateway/openai/gpt-5", "dari/model/anthropic/claude-sonnet-4-5"]) {
-    expect(() => linkGrantAccess(resolved, { model } as InteractionRequest)).toThrow();
-  }
-});
-
 test("a provisional resolve neither marks a plan used nor refreshes it", async () => {
   const resolver = deps({ apiKeys: { openai: "sk-openai" } });
   // Expires within the refresh margin, and the deps' fetch fails any refresh.
@@ -651,116 +616,16 @@ test("a plan whose refresh failed transiently is not held", async () => {
   expect(resolver.subscriptions.get(plan.id)!.unavailableUntil).toBeNull();
 });
 
-// A Vercel Token Pass has no models of its own: each one it runs is another
-// maker's. A grant of the plan serves those on the plan, then on a granted key
-// of a provider that runs them. A grant is served only its user's plans of
-// the kinds the config's `link.plans` lists: never a kind the operator took
-// off the list, and never the gateway owner's own plan.
-test("a grant with a Vercel Token Pass is served the models the plan runs", async () => {
-  const routers = { default: { models: ["anthropic/claude-sonnet-4-5", { id: "openai/gpt-5.5", thinking: ["medium", "high"] }] } };
-  const resolver = deps({ routers, config: { link: { plans: ["vercel_token_pass", "opencode_go"] } } });
-  const app = addTestApp(resolver.links, "App", ["http://127.0.0.1:1/callback"], false);
-  const plan = resolver.subscriptions.connect(
-    tokens({ provider: "vercel_token_pass", accessToken: "vck-plan-key", expiresAt: FUTURE }),
-    null,
-    new Date(),
-    "lu_1",
-  )!;
-  const go = resolver.subscriptions.connect(
-    tokens({ provider: "opencode_go", accessToken: "go-plan-key", expiresAt: FUTURE }),
-    null,
-    new Date(),
-    "lu_1",
-  )!;
-  const fireworks = resolver.links.addKey("lu_1", "fireworks", "sk-fw-test");
-  const challenge = pkceChallenge("v".repeat(43));
-  const resolve = async (credentialIds: string[]) => {
-    const code = approveTestGrant(resolver.links, {
-      subject: "lu_1",
-      clientId: app.clientId,
-      redirectUri: "http://127.0.0.1:1/callback",
-      codeChallenge: challenge,
-      credentialIds,
-    });
-    const granted = await linkGrants(resolver.links).exchangeCode({ clientId: app.clientId, code, redirectUri: "http://127.0.0.1:1/callback", codeChallenge: challenge });
-    return await resolveSelfHostedRouter(resolver, request({ apiKey: granted.accessToken }));
-  };
-
-  const alone = await resolve([plan.id]);
-  expect(new Set(alone.link_models)).toEqual(new Set([
-    "moonshotai/Kimi-K3",
-    "moonshotai/Kimi-K3.1-Pro",
-    "zai-org/GLM-5.3",
-    "zai-org/GLM-5.3-Flash",
-    "deepseek-ai/DeepSeek-V4.1-Flash",
-  ]));
-  // Nothing of another provider's: the router's own Claude and GPT models have no plan here.
-  expect(new Set(Object.values(alone.model_configs ?? {}).map((config) => config.provider))).toEqual(new Set(["vercel-token-pass"]));
-  expect(alone.provider_credentials?.["moonshotai/Kimi-K3"]).toMatchObject({ apiKey: "vck-plan-key", subscription: "vercel_token_pass", credentialId: plan.id });
-  expect(alone.provider_keys).toEqual({});
-  expect(alone.model_fallbacks).toEqual({});
-
-  // With a Fireworks key granted too, the plan serves first and the key takes over in the request.
-  const keyed = await resolve([plan.id, fireworks.id]);
-  expect(keyed.model_configs?.["moonshotai/Kimi-K3"]?.provider).toBe("vercel-token-pass");
-  expect(keyed.provider_credentials?.["moonshotai/Kimi-K3"]?.subscription).toBe("vercel_token_pass");
-  expect(keyed.model_fallbacks?.["moonshotai/Kimi-K3"]).toMatchObject([{ config: { provider: "fireworks" } }]);
-  expect(keyed.model_fallbacks?.["moonshotai/Kimi-K3"]?.[0]?.subscription).toBeUndefined();
-  expect(keyed.provider_keys).toEqual({ fireworks: "sk-fw-test" });
-
-  // This gateway's operator holds the tokens, so a granted OpenCode Go plan serves too.
-  const goAlone = await resolve([go.id]);
-  expect(Object.values(goAlone.provider_credentials ?? {}).map((credential) => credential.credentialId)).toContain(go.id);
-
-  // The gateway owner's own plan serves no grant, even one that names it.
-  const owners = resolver.subscriptions.connect(
-    tokens({ provider: "vercel_token_pass", accessToken: "vck-owner-key", accountEmail: "owner@example.com", expiresAt: FUTURE }),
-    null,
-  )!;
-  expect((await rejection(resolve([owners.id]))).status).toBe(424);
-
-  // Off the operator's list, the user's plan stops serving its grants.
-  resolver.config = parseGatewayConfig({ link: { plans: ["opencode_go"] } });
-  expect((await rejection(resolve([plan.id]))).status).toBe(424);
-});
-
-test("a queued plan-bound child checks live ownership, model, kind and actual credential at dispatch", async () => {
-  const kind = "anthropic_claude_code";
-  const model = "anthropic/claude-sonnet-5-5";
-  const resolver = deps({ config: { link: { plans: [kind] } } });
-  const { links, subscriptions } = resolver;
-  const first = subscriptions.connect(tokens({ expiresAt: FUTURE }), null, new Date(), "alice")!;
-  const other = subscriptions.connect(tokens({ expiresAt: FUTURE, accountEmail: "bob@example.org" }), null, new Date(), "bob")!;
-  const redirectUri = "https://app.test/callback";
-  const { clientId } = addTestApp(links, "App", [redirectUri], false, ["dari"], "cloud");
-  const protocol = linkGrants(links);
-  const child = async (id: string) => {
-    const args = { clientId, redirectUri, codeChallenge: pkceChallenge("v".repeat(43)) };
-    const code = approveTestGrant(links, { ...args, subject: "alice", credentialIds: [id] });
-    const { accessToken } = await protocol.exchangeCode({ ...args, code });
-    const grantId = links.tokenRecord(linkHash(accessToken))!.grantId;
-    const plan = id === first.id ? bindChildPlan(resolver, grantId, { id, kind }) : { id, kind, accountHash: "wrong" } as const;
-    return protocol.exchangeToken({ clientId, subjectToken: accessToken, models: [{ model }], plan, expiresIn: 120, tags: {} });
-  };
-  const resolve = (apiKey: string) => resolveSelfHostedRouter(resolver, request({ apiKey, clientHarness: "claude_code" }));
-  // Even an inconsistent stored grant must not serve another subject's subscription.
-  await expect(resolve((await child(other.id)).accessToken)).rejects.toMatchObject({ code: "plan_not_granted" });
-  const { grantId, accessToken } = await child(first.id);
-  const resolved = await resolve(accessToken);
-  expect(resolved.provider_credentials?.[model]?.credentialId).toBe(first.id);
-  const check = resolved.checkLinkPlan!;
-  check(model, first.id, kind);
-  expect(() => check(model, first.id, "openai_codex")).toThrow();
-  expect(() => check(model, other.id, kind)).toThrow();
-  expect(() => check("anthropic/other", first.id, kind)).toThrow();
-  links.updateGrant(grantId, { credentialIds: [first.id, other.id] });
-  expect(() => check(model, first.id, kind)).toThrow();
-  links.updateGrant(grantId, { credentialIds: [first.id] });
-  const replacement = subscriptions.connect(tokens({ accountEmail: "other@example.org", expiresAt: FUTURE }), first.name, new Date(), "alice")!;
-  expect(replacement.id).toBe(first.id);
-  expect(() => check(model, first.id, kind)).toThrow("account changed");
-  await expect(resolve(accessToken)).rejects.toMatchObject({ code: "plan_not_granted" });
-  subscriptions.disconnect(first.name, "alice");
-  expect(() => check(model, first.id, kind)).toThrow();
-  await expect(resolve(accessToken)).rejects.toMatchObject({ code: "plan_not_granted" });
+test("a relayed request cannot fall back to another plan or the gateway's provider key", async () => {
+  const resolver = deps({ apiKeys: { anthropic: "sk-ant-test" } });
+  const plan = resolver.subscriptions.connect(tokens({ accountEmail: "ada@example.com", expiresAt: FUTURE }), null)!;
+  resolver.subscriptions.connect(tokens({ accountEmail: "pat@example.com", expiresAt: FUTURE }), null);
+  const devicePlan = { plan: plan.id, model: "anthropic/claude-sonnet-5-5" };
+  const resolve = () => resolveSelfHostedRouter({ ...resolver, devicePlan }, request({ apiKey: "attempt", clientHarness: "claude_code" }));
+  const resolved = await resolve();
+  expect(resolved.enabled_models).toEqual([devicePlan.model]);
+  expect(resolved.provider_credentials?.[devicePlan.model]?.credentialId).toBe(plan.id);
+  expect(resolved.provider_keys).toEqual({});
+  resolver.subscriptions.markUnavailable(plan.id, FUTURE, "usage_limit");
+  expect((await rejection(resolve())).code).toBe("subscription_exhausted");
 });

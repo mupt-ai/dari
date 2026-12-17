@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Compiles the self-hosted gateway into standalone binaries, one per platform,
+// Compiles the CLI runtime into companion binaries, one per platform,
 // packaged the way the Dari CLI installs them:
 //   release/dari-gateway_<version>_<macOS|linux|windows>_<x86_64|arm64>.tar.gz
 //   release/dari-gateway_<version>_checksums.txt
@@ -37,8 +37,8 @@ writeFileSync(
     ...readdirSync(promptsDir).map((name, i) =>
       `import prompt${i} from ${JSON.stringify(join(promptsDir, name))} with { type: "file" };`),
     `void [${readdirSync(promptsDir).map((_, i) => `prompt${i}`).join(", ")}];`,
-    `const { runSelfHostedGateway } = await import(${JSON.stringify(join(root, "src/self_host/main.ts"))});`,
-    "await runSelfHostedGateway();",
+    `const { runCli } = await import(${JSON.stringify(join(root, "src/self_host/cli.ts"))});`,
+    "await runCli();",
   ].join("\n"),
 );
 

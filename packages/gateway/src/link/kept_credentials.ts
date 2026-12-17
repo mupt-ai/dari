@@ -27,7 +27,7 @@ import {
   type OAuthFetch,
   type OAuthTokens,
   type SubscriptionProvider,
-} from "../self_host/subscriptions/oauth.js";
+} from "../sdk/oauth.js";
 import type { SubscriptionKind } from "../types.js";
 import {
   decodeCredentials,

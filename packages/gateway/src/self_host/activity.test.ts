@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 
 import { ActivityStore } from "./activity_store.js";
-import { startStubGateway } from "./stub_gateway.js";
+import { startStubGateway } from "./stub_gateway.fixtures.js";
 
 let stop: (() => Promise<void>) | undefined;
 afterEach(async () => {

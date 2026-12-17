@@ -6,7 +6,7 @@
 
 import { spawn } from "node:child_process";
 
-import { isApprovalPending } from "./subscriptions/oauth.js";
+import { isApprovalPending } from "../sdk/oauth.js";
 
 const SESSIONS = "/v1/organizations/current/credentials/oauth/sessions";
 const COMPLETE = `${SESSIONS}/complete`;

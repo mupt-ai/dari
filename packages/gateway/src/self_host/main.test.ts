@@ -69,7 +69,7 @@ providers:
     apiKeyEnv: LOCAL_API_KEY
 `);
   const port = await freePort();
-  gateway = Bun.spawn(["bun", join(import.meta.dir, "main.ts")], {
+  gateway = Bun.spawn(["bun", join(import.meta.dir, "fixture.cases.ts")], {
     env: {
       PATH: process.env.PATH ?? "",
       DARI_GATEWAY_KEYS: "gw-key-1, gw-key-2",
@@ -222,7 +222,7 @@ test("subscription routes list connected subscriptions for the gateway key", asy
 });
 
 test("a provider key the provider rejects stops the gateway from starting", async () => {
-  const rejected = Bun.spawn(["bun", join(import.meta.dir, "main.ts")], {
+  const rejected = Bun.spawn(["bun", join(import.meta.dir, "fixture.cases.ts")], {
     env: {
       PATH: process.env.PATH ?? "",
       DARI_GATEWAY_KEYS: "gw-key-1",
@@ -473,7 +473,7 @@ test("the canonical models are listed for the model picker", async () => {
 // someone has chosen models.
 test("without router specs the gateway serves default models nobody chose", async () => {
   const port = await freePort();
-  const unconfigured = Bun.spawn(["bun", join(import.meta.dir, "main.ts")], {
+  const unconfigured = Bun.spawn(["bun", join(import.meta.dir, "fixture.cases.ts")], {
     cwd: mkdtempSync(join(tmpdir(), "dari-gateway-empty-")),
     env: { PATH: process.env.PATH ?? "", DARI_GATEWAY_KEYS: "gw-key-1", DARI_GATEWAY_DB: ":memory:", PORT: String(port) },
     stdout: "pipe",
@@ -502,7 +502,7 @@ test("without router specs the gateway serves default models nobody chose", asyn
 });
 
 test("a config path that does not exist stops the gateway from starting", async () => {
-  const missing = Bun.spawn(["bun", join(import.meta.dir, "main.ts")], {
+  const missing = Bun.spawn(["bun", join(import.meta.dir, "fixture.cases.ts")], {
     env: {
       PATH: process.env.PATH ?? "",
       DARI_GATEWAY_KEYS: "gw-key-1",
@@ -531,7 +531,7 @@ test("with Dari Auto Routing a policy lease holds its model and counts down", as
     },
   });
   const port = await freePort();
-  const leased = Bun.spawn(["bun", join(import.meta.dir, "main.ts")], {
+  const leased = Bun.spawn(["bun", join(import.meta.dir, "fixture.cases.ts")], {
     env: {
       PATH: process.env.PATH ?? "",
       DARI_GATEWAY_KEYS: "gw-key-1",

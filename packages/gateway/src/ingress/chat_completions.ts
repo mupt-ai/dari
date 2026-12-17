@@ -14,9 +14,10 @@ export async function handleChatCompletions(
   request: Request,
   routerId: string,
   selectorBackend: SelectorBackend,
+  embeddedGrantId?: string,
 ): Promise<Response> {
   try {
-    const apiKey = bearerToken(request.headers);
+    const apiKey = embeddedGrantId ?? bearerToken(request.headers);
     const payload = await parseJsonRequest<ChatCompletionRequest>(request);
     const interaction = chatCompletionsToInteraction({
       ...payload,

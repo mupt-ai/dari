@@ -2,7 +2,7 @@ import { readCodexUsage } from "../../providers/codex_usage.js";
 import { openCodeGoUsageFromReport, tokenPassUsageFromCredits } from "../../providers/subscription_limits.js";
 import { claudeUsageFromReport, claudeUsageReport } from "../../providers/subscription_resets.js";
 import { refreshedAccessToken } from "./access.js";
-import type { OAuthFetch } from "./oauth.js";
+import type { OAuthFetch } from "../../sdk/oauth.js";
 import { codexSignIn, type ProviderBaseUrls } from "./resets.js";
 import type { SubscriptionCredential, SubscriptionStore } from "./store.js";
 

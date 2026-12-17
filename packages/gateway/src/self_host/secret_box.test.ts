@@ -2,7 +2,6 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 
-import { SqliteLinkStore } from "../link/sqlite_store.js";
 import { SecretBox, secretBoxFromEnv } from "./secret_box.js";
 import { SubscriptionStore } from "./subscriptions/index.js";
 import { tokens } from "./subscriptions/test_support.js";
@@ -13,11 +12,10 @@ function dump(db: Database): string {
   return JSON.stringify(tables.map((table) => db.query(`SELECT * FROM ${table.name}`).all()));
 }
 
-test("with a key, no token, pending sign-in, or API key is readable in the database file", async () => {
+test("with a key, no token or pending sign-in is readable in the database file", async () => {
   const db = new Database(":memory:");
   const box = new SecretBox([randomBytes(32)]);
   const subscriptions = new SubscriptionStore(db, box);
-  const links = new SqliteLinkStore(db, box);
   const plan = subscriptions.connect(tokens({ accessToken: "sk-ant-oat01-secret", refreshToken: "sk-ant-ort01-secret" }), null)!;
   const session = subscriptions.createSession({
     provider: "anthropic_claude_code",
@@ -26,16 +24,14 @@ test("with a key, no token, pending sign-in, or API key is readable in the datab
     owner: "lu_1",
     expiresAt: new Date(Date.now() + 60_000),
   });
-  const key = links.addKey("lu_1", "openrouter", "sk-or-secret");
 
   const stored = dump(db);
-  for (const secret of ["sk-ant-oat01-secret", "sk-ant-ort01-secret", "verifier-secret", "sk-or-secret"]) {
+  for (const secret of ["sk-ant-oat01-secret", "sk-ant-ort01-secret", "verifier-secret"]) {
     expect(stored).not.toContain(secret);
   }
   // The gateway itself reads them back.
   expect(subscriptions.get(plan.id)).toMatchObject({ accessToken: "sk-ant-oat01-secret", refreshToken: "sk-ant-ort01-secret" });
   expect(subscriptions.getSession(session.token)!.flow).toEqual({ code_verifier: "verifier-secret" });
-  expect(links.keysWithIds(new Set([key.id]))[0]!.apiKey).toBe("sk-or-secret");
   // Refreshed tokens are sealed too.
   await subscriptions.updateTokens(plan.id, tokens({ accessToken: "sk-ant-oat01-next", refreshToken: "sk-ant-ort01-next" }));
   expect(dump(db)).not.toContain("sk-ant-oat01-next");
@@ -66,16 +62,12 @@ test("turning encryption on seals what was stored, and a new first key re-seals 
   const db = new Database(":memory:");
   const plain = new SubscriptionStore(db);
   const plan = plain.connect(tokens({ accessToken: "sk-ant-oat01-old" }), null)!;
-  new SqliteLinkStore(db).addKey("lu_1", "openai", "sk-openai-old");
   expect(dump(db)).toContain("sk-ant-oat01-old");
 
   const first = randomBytes(32);
   const sealed = new SubscriptionStore(db, new SecretBox([first]));
-  const links = new SqliteLinkStore(db, new SecretBox([first]));
   expect(dump(db)).not.toContain("sk-ant-oat01-old");
-  expect(dump(db)).not.toContain("sk-openai-old");
   expect(sealed.get(plan.id)!.accessToken).toBe("sk-ant-oat01-old");
-  expect(links.keys("lu_1")[0]!.apiKey).toBe("sk-openai-old");
 
   // Rotation: the new key first, the old one kept for one start.
   const second = randomBytes(32);

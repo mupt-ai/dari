@@ -5,7 +5,7 @@ import {
   type KeptPlanTokenRecord,
   type KeptPlanTokenStore,
 } from "../../link/kept_credentials.js";
-import { SubscriptionOAuthProviderError, type OAuthFetch } from "./oauth.js";
+import { SubscriptionOAuthProviderError, type OAuthFetch } from "../../sdk/oauth.js";
 import type { SubscriptionCredential, SubscriptionStore } from "./store.js";
 
 // How long a plan whose refresh the provider refused sits out, as long as a

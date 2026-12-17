@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { join } from "node:path";
 
 import { fakeFetch, jsonResponse } from "../self_host/subscriptions/test_support.js";
 import type { LinkPlatform } from "./contracts.js";
@@ -455,15 +454,3 @@ test("child-token sealing round-trips access tokens only and rejects tampering o
   expect(() => openChildTokenCredentials("different-secret", token)).toThrow();
   expect(() => openChildTokenCredentials(SESSION_SECRET, `${token.slice(0, -2)}AA`)).toThrow();
 });
-
-// End-to-end HTTP cases drive the real Pi transport, which routing.test.ts replaces
-// with a process-wide mock.module, so run them in an isolated process like http/embedding.test.ts.
-test("kept_credentials.cases.ts pass in an isolated process", async () => {
-  const run = Bun.spawn(["bun", "test", `./${join("src", "link", "kept_credentials.cases.ts")}`], {
-    cwd: join(import.meta.dir, "..", ".."),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [exitCode, stderr] = await Promise.all([run.exited, new Response(run.stderr).text()]);
-  expect({ exitCode, failures: exitCode === 0 ? "" : stderr }).toEqual({ exitCode: 0, failures: "" });
-}, 30_000);

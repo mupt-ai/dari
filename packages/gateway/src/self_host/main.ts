@@ -1,6 +1,5 @@
 #!/usr/bin/env bun
 import { localChatGPTRequest } from "./local_chatgpt.js";
-import { createHash } from "node:crypto";
 import { chmodSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { hostname as hostName } from "node:os";
@@ -9,16 +8,12 @@ import { builtinModels } from "@mupt-ai/pi-ai/providers/all";
 
 import { bearerToken } from "../http/auth.js";
 import { errorResponse, HttpError } from "../http/errors.js";
-import { createPrepaidGateway } from "../prepaid.js";
-import { isPrepaidRequest } from "../http/handler.js";
-import { sqlitePrepaidStore } from "./prepaid_store.js";
-import { createGateway } from "../gateway.js";
+import { createRequestHandler } from "../http/handler.js";
 import { installShutdownHandlers, startServer, stopServerForShutdown } from "../http/serve.js";
 import { createAutoRoutingSelectorBackend } from "../strategies/auto_routing_selector.js";
 import { createPrioritySelectorBackend } from "../strategies/priority_selector.js";
 import type { SelectorBackend } from "../strategies/routing.js";
 import { ActivityStore } from "./activity_store.js";
-import { LinkCredentialVault, type CredentialStore } from "./credential_store.js";
 import { checkForUpdate, claimUpdate } from "./updates.js";
 import { drainBackgroundTelemetryFor } from "../telemetry/background.js";
 import { DeviceRelay } from "./device_relay.js";
@@ -27,18 +22,16 @@ import { orderedOptions } from "./ordered.js";
 import { CLIENT_HARNESSES, type ClientHarness } from "../harnesses/index.js";
 import { connectedHandler, createConnectedPlatform, hostedConnectionFromEnv, hostedRouters, type HostedConnection } from "./connected.js";
 import { HostedSync } from "./hosted_sync.js";
-import { restrictLink, type RestrictedLink } from "./restricted_link.js";
 import { createSelfHostedPlatform } from "./platform.js";
 import { checkProviderKey } from "../providers/key_check.js";
 import { CANONICAL_MODELS } from "../models/canonical.js";
-import { allRouterModels, DEFAULT_CONFIG_PATH, keyProviders, loadGatewayConfig, type GatewayConfig, type RouterConfig } from "./config.js";
+import { allRouterModels, keyProviders, loadGatewayConfig, type GatewayConfig, type RouterConfig } from "./config.js";
 import {
   configuredProviderApiKey,
   gatewayKeyIndex,
   providersWithoutCredentials,
   SELF_HOSTED_ORGANIZATION_ID,
 } from "./resolve.js";
-import { SqliteLinkStore } from "../link/sqlite_store.js";
 import { secretBoxFromEnv } from "./secret_box.js";
 import { PrefixStore } from "./prefix_store.js";
 import { handleRouterModelsRequest, migrateSavedModelLists, ROUTER_MODELS_ROUTE } from "./router_models.js";
@@ -62,97 +55,23 @@ const IDLE_USAGE_INTERVAL_MS = 5 * 60_000;
 const DEFAULT_RETENTION_DAYS = 7;
 const PRUNE_INTERVAL_MS = 60 * 60_000;
 
-/**
- * Start a self-hosted Dari Gateway from environment variables:
- *
- * - `DARI_GATEWAY_KEYS` (required): comma-separated bearer keys clients use.
- * - `DARI_GATEWAY_CONFIG`: config file (providers, Dari Link). Unset,
- *   `dari-gateway.yaml` is read when present.
- * - `DARI_GATEWAY_ROUTERS_DIR`: a directory of router specs, read at startup:
- *   each `<id>.yaml` (or `.yml`) is router `<id>`. Unset, `routers/` beside the
- *   config file is read when present. Specs saved through
- *   `PUT /v1/routers/<id>` are served in place of a file's, and without either
- *   `default` serves the built-in default router.
- * - `DARI_GATEWAY_LOCAL_MODELS`: a directory the Dari CLI registers the models
- *   engines on this computer serve in (local_models.ts); every router lists
- *   them after its own models.
- * - `DARI_GATEWAY_PRIVATE_SESSIONS`: a directory the Dari CLI registers its
- *   launches with --private in (private_sessions.ts), on a gateway connected
- *   to hosted Dari.
- * - `DARI_GATEWAY_DB`: SQLite database for subscriptions, Dari Link grants,
- *   saved router specs, prefix-cache state, and Activity: each request's log
- *   row and its request and response bodies, none for a private request, as
- *   every request on a ZDR router is (default `dari-gateway.db`). It holds
- *   subscription tokens.
- * - `DARI_GATEWAY_RETENTION_DAYS`: how many days of Activity, and of requests
- *   waiting to sync to hosted Dari, the database keeps (default 7).
- * - `DARI_GATEWAY_ENCRYPTION_KEY`: encrypts the subscription tokens and API
- *   keys in the database (`openssl rand -base64 32`; see secret_box.ts for
- *   rotation). Unset, they are stored as they are, and the Dari Link approval
- *   page takes nobody's subscriptions or keys.
- * - `DARI_LINK_SESSION_SECRET`: signs the cookie that remembers a Dari Link
- *   approval page's user. Unset, each process makes its own, so a restart
- *   forgets who connected which plans.
- * - `DARI_AUTO_ROUTING_API_KEY`: choose among a router's models with Dari
- *   Auto Routing; without it, `dari/routing` serves the first listed model.
- * - `PORT` (default 8080), `DARI_GATEWAY_HOST` (default 127.0.0.1; the container
- *   image sets 0.0.0.0), and each provider's standard API key variable.
- * - `DARI_HOSTED_URL` and `DARI_HOSTED_API_KEY`: connect the gateway to hosted
- *   Dari (connected.ts), with `DARI_GATEWAY_ID`, `DARI_GATEWAY_NAME`, and
- *   `DARI_GATEWAY_ENCRYPTION_KEY`. It then serves the user's hosted routers on
- *   its own plans and then on hosted Dari, and syncs its requests there unless
- *   private mode is on (`/v1/gateway/private`); Dari Link and Activity are
- *   hosted's.
- * - `DARI_LINK_RELAY_URL` and `DARI_LINK_DEVICE_TOKEN` (a computer paired to
- *   Dari Link), with `DARI_GATEWAY_ID`; or a gateway connected to hosted Dari,
- *   which asks hosted for the relay: keep this computer's plans reachable by
- *   Dari Link apps through the relay (device_relay.ts).
- *   `DARI_GATEWAY_VERSION` names the build to it; `DARI_LINK_USER_EMAIL` is
- *   who paired it, for `/v1/device/status`.
- *
- * `options.credentialStore` keeps Dari Link users' plans and API keys in the
- * operator's own storage (credential_store.ts).
- */
-export async function startSelfHostedGateway(
-  env: Record<string, string> = process.env as Record<string, string>,
-  options: SelfHostedGatewayOptions = {},
+type RuntimeSettings = {
+  gatewayKeys: string[];
+  databasePath: string;
+  port: number;
+};
+
+export async function startServerRuntime(
+  env: Record<string, string>,
+  { gatewayKeys, databasePath, port }: RuntimeSettings,
 ) {
   const hosted = hostedConnectionFromEnv(env);
-  if (hosted !== null && options.credentialStore !== undefined) {
-    throw new Error("A credential store is for a gateway that serves its own Dari Link, not one connected to hosted Dari.");
-  }
-  const gatewayKeys = (env.DARI_GATEWAY_KEYS ?? "")
-    .split(",")
-    .map((key) => key.trim())
-    .filter(Boolean);
-  if (gatewayKeys.length === 0) {
-    throw new Error("Set DARI_GATEWAY_KEYS to the comma-separated keys clients authenticate with.");
-  }
-  const prepaidKey = env.DARI_GATEWAY_PREPAID_KEY?.trim();
-  if (prepaidKey && (hosted || options.restrictedLink || gatewayKeys.includes(prepaidKey))) {
-    throw new Error("Prepaid inference requires an unrestricted standalone gateway and a separate key outside DARI_GATEWAY_KEYS.");
-  }
   const secrets = secretBoxFromEnv(env.DARI_GATEWAY_ENCRYPTION_KEY);
-  let vault: LinkCredentialVault | null = null;
-  if (options.credentialStore !== undefined) {
-    if (secrets === null) {
-      throw new Error("A credential store needs DARI_GATEWAY_ENCRYPTION_KEY (openssl rand -base64 32): it holds only encrypted credentials.");
-    }
-    vault = new LinkCredentialVault(options.credentialStore, secrets);
-  }
-  const restricted = options.restrictedLink;
-  if (restricted && (vault || !secrets || !env.DARI_GATEWAY_DB || !env.DARI_GATEWAY_CONFIG || !env.DARI_LINK_SESSION_SECRET?.trim() || hosted || env.DARI_LINK_RELAY_URL
-    || env.DARI_AUTO_ROUTING_API_KEY || (env.DARI_GATEWAY_HOST?.trim() || "127.0.0.1") !== "127.0.0.1"
-    || restricted.issuer !== `http://127.0.0.1:${Number(env.PORT ?? "8080")}` || Number(env.PORT ?? "8080") === 0)) {
-    throw new Error("Restricted Link needs an exact loopback issuer, fixed port, encryption and session secrets, without a relay or hosted routing.");
-  }
   const retentionDays = retentionDaysFromEnv(env.DARI_GATEWAY_RETENTION_DAYS);
   const configPath = env.DARI_GATEWAY_CONFIG?.trim() || undefined;
   const config = await loadGatewayConfig(configPath);
-  const namedRoutersDir = env.DARI_GATEWAY_ROUTERS_DIR?.trim();
-  const routersDir = namedRoutersDir || join(dirname(configPath ?? DEFAULT_CONFIG_PATH), "routers");
-  const specFiles = namedRoutersDir || existsSync(routersDir) ? await loadRouterSpecDirectory(routersDir) : undefined;
-  const databasePath = env.DARI_GATEWAY_DB ?? "dari-gateway.db";
+  const routersDir = join(dirname(configPath ?? databasePath), "routers");
+  const specFiles = existsSync(routersDir) ? await loadRouterSpecDirectory(routersDir) : undefined;
   const created = databasePath !== ":memory:" && !existsSync(databasePath);
   const db = new Database(databasePath, { create: true });
   if (created) chmodSync(databasePath, 0o600);
@@ -162,16 +81,7 @@ export async function startSelfHostedGateway(
       "dari-gateway stores subscription tokens unencrypted; set DARI_GATEWAY_ENCRYPTION_KEY (openssl rand -base64 32) to encrypt them",
     );
   }
-  const prepaid = prepaidKey ? createPrepaidGateway({
-    store: sqlitePrepaidStore(db),
-    providerKey: env.DARI_GATEWAY_PREPAID_OPENAI_KEY,
-    async authenticate(token) {
-      if (gatewayKeyIndex([prepaidKey], token) === null) return null;
-      // The database belongs to one tenant. Rotating its key must not reset the operation namespace.
-      return { organizationId: SELF_HOSTED_ORGANIZATION_ID, apiKeyId: createHash("sha256").update(token).digest("hex") };
-    },
-  }) : null;
-  const subscriptions = new SubscriptionStore(db, secrets, vault);
+  const subscriptions = new SubscriptionStore(db, secrets);
   const privateMode = new PrivateMode(db);
   // Plans marked private before private mode kept their requests out of
   // Activity; the gateway now keeps all of them out instead.
@@ -180,8 +90,6 @@ export async function startSelfHostedGateway(
   const sessionPins = new SessionPinStore(db);
   const routerSpecs = new RouterSpecStore(db, specFiles);
   migrateSavedModelLists(db, routerSpecs);
-  const links = new SqliteLinkStore(db, secrets);
-  await vault?.load(subscriptions, links);
   const activity = new ActivityStore(db);
   // Activity lists the routers served, so it follows each saved spec.
   const syncActivityRouters = () => activity.syncDirectory(
@@ -203,13 +111,11 @@ export async function startSelfHostedGateway(
   const hostedRouter = hosted === null ? null : hostedRouters(hosted, fetch);
   const baseUrls = providerBaseUrls(config.providers);
   const platformDeps = {
-    ...(restricted ? { restrictedClient: restricted.clientId } : {}),
     activity,
     config,
     routers: routerSpecs,
     gatewayKeys,
     subscriptions,
-    links,
     prefixes,
     sessionPins,
     providerApiKey,
@@ -217,13 +123,10 @@ export async function startSelfHostedGateway(
     ...(env.DARI_GATEWAY_LOCAL_MODELS?.trim() ? { localModels: env.DARI_GATEWAY_LOCAL_MODELS.trim() } : {}),
     env,
     fetch,
-    ...(vault === null ? {} : { vault }),
   };
   const platform = hosted === null || sync === null || hostedRouter === null
     ? createSelfHostedPlatform(platformDeps)
     : createConnectedPlatform({ ...platformDeps, hosted, sync, hostedRouter });
-  const restriction = restricted ? restrictLink(platform.link!, restricted, links, config) : null;
-  if (restriction) platform.link = restriction.link;
   // A model without a credential is dropped at request time, so a missing key
   // would otherwise surface only as a 424 on the first request.
   const warnWithoutCredentials = async (routerId: string, router: RouterConfig) => {
@@ -255,7 +158,7 @@ export async function startSelfHostedGateway(
           : env.DARI_AUTO_ROUTING_URL ? { endpoint: env.DARI_AUTO_ROUTING_URL } : {}),
       })
     : createPrioritySelectorBackend();
-  const routed = createGateway({ platform, selector: selectorBackend }).fetch;
+  const routed = createRequestHandler({ platform, selectorBackend });
   const gateway = hosted === null || sync === null || hostedRouter === null
     ? routed
     : connectedHandler({
@@ -280,7 +183,7 @@ export async function startSelfHostedGateway(
     const delegate = devicePlatform(platform, {
       attemptKey, subscriptions, resolver: { ...platformDeps, prefixHits: (args) => prefixes.hits(args) },
     }, plan, model, binding);
-    return createGateway({ platform: delegate, selector: selectorBackend }).fetch(request);
+    return createRequestHandler({ platform: delegate, selectorBackend })(request);
   }
   const deviceId = hosted?.gatewayId ?? env.DARI_GATEWAY_ID?.trim();
   const relay = deviceRelayFromEnv(env, hosted);
@@ -302,17 +205,12 @@ export async function startSelfHostedGateway(
   // Subscriptions, model lists, and router specs are managed with any gateway
   // key; every other path is the gateway's own.
   const handler = async (request: Request): Promise<Response> => {
-    if (prepaid && isPrepaidRequest(request)) return prepaid.fetch(request);
     const { pathname } = new URL(request.url);
     if (pathname === "/v1/link/local/responses") {
-      if (restriction || hostname !== "127.0.0.1" || !deviceId || !relay || config.providers.chatgpt?.baseUrl) {
+      if (!deviceId || !relay || config.providers.chatgpt?.baseUrl) {
         return Response.json({ error: "local_chatgpt_disabled" }, { status: 403 });
       }
       return localChatGPTRequest(request, subscriptions, deviceId, serve);
-    }
-    if (restriction && pathname === "/v1/link/check" && request.method === "POST") return restriction.check(request);
-    if (restriction && ["/v1/link/apps", "/v1/link/register"].includes(pathname)) {
-      return Response.json({ error: "registration_closed" }, { status: 403 });
     }
     const manages = pathname === SUBSCRIPTION_ROUTES
       || pathname.startsWith(`${SUBSCRIPTION_ROUTES}/`)
@@ -323,7 +221,6 @@ export async function startSelfHostedGateway(
       || pathname === PRIVATE_MODE_ROUTE
       || pathname === DEVICE_STATUS_ROUTE;
     if (!manages) return await gateway(request);
-    if (restriction) return Response.json({ error: "management_disabled" }, { status: 403 });
     try {
       if (gatewayKeyIndex(gatewayKeys, bearerToken(request.headers)) === null) {
         throw new HttpError(401, "Missing or invalid gateway key.", "authentication_error");
@@ -351,9 +248,7 @@ export async function startSelfHostedGateway(
       ?? errorResponse(new HttpError(404, "Not found", "not_found"));
   };
 
-  const port = Number(env.PORT ?? "8080");
-  // Loopback unless DARI_GATEWAY_HOST says otherwise (see the doc comment).
-  const hostname = (env.DARI_GATEWAY_HOST ?? "").trim() || "127.0.0.1";
+  const hostname = "127.0.0.1";
   const server = startServer({ port, hostname, gateway: { fetch: handler } });
   console.info(
     "dari-gateway listening",
@@ -512,22 +407,10 @@ async function checkConfiguredProviderKeys(
   }
 }
 
-export type SelfHostedGatewayOptions = {
-  // Dedicated local integration tests only, with a loopback stand-in.
-  restrictedLink?: RestrictedLink;
-  // Where Dari Link users' plans and API keys are kept, in place of only the
-  // gateway's database file.
-  credentialStore?: CredentialStore;
-};
-
-/** Run the gateway as a process: the `dari-gateway` bin and compiled binary. */
-export async function runSelfHostedGateway(options: SelfHostedGatewayOptions = {}): Promise<void> {
-  // Startup errors are configuration mistakes: print the message, not a stack.
-  const started = await startSelfHostedGateway(undefined, options).catch((error: unknown) => {
+export async function runRuntime(start: Promise<Awaited<ReturnType<typeof startServerRuntime>>>): Promise<void> {
+  const started = await start.catch((error: unknown) => {
     console.error(`dari-gateway: ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);
   });
   started.installShutdown();
 }
-
-if (import.meta.main) await runSelfHostedGateway();

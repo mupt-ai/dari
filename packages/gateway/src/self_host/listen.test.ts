@@ -7,7 +7,7 @@ import { join } from "node:path";
 // reach it, and the bind address comes from its real startup log.
 async function listeningHostname(extraEnv: Record<string, string>): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), "dari-gateway-listen-"));
-  const gateway = Bun.spawn(["bun", join(import.meta.dir, "main.ts")], {
+  const gateway = Bun.spawn(["bun", join(import.meta.dir, "cli.ts")], {
     cwd: dir,
     env: {
       PATH: process.env.PATH ?? "",
@@ -49,6 +49,6 @@ test("listens on loopback by default", async () => {
   expect(await listeningHostname({})).toBe("127.0.0.1");
 }, 30_000);
 
-test("DARI_GATEWAY_HOST sets the bind address", async () => {
-  expect(await listeningHostname({ DARI_GATEWAY_HOST: "0.0.0.0" })).toBe("0.0.0.0");
+test("the runtime cannot be exposed outside loopback", async () => {
+  expect(await listeningHostname({ DARI_GATEWAY_HOST: "0.0.0.0" })).toBe("127.0.0.1");
 }, 30_000);

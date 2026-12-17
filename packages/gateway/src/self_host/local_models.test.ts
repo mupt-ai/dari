@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 
-import { SqliteLinkStore } from "../link/sqlite_store.js";
 import { parseGatewayConfig } from "./config.js";
 import { readLocalModels } from "./local_models.js";
 import { resolveSelfHostedRouter, type SelfHostedResolverDeps } from "./resolve.js";
@@ -54,7 +53,6 @@ test("a connected gateway serves a local model from its engine, not hosted Dari"
     routers: testRouters({ default: { models: ["anthropic/claude-sonnet-5-5"] } }, db),
     gatewayKeys: ["gw"],
     subscriptions: new SubscriptionStore(db),
-    links: new SqliteLinkStore(db),
     prefixHits: () => [],
     providerApiKey: async () => undefined,
     autoRouting: false,

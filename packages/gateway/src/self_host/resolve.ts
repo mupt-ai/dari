@@ -1,7 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 
 import {
-  isReasoningEffort,
   nativeModelId,
   providerForModel,
   type ReasoningEffort,
@@ -21,24 +20,11 @@ import {
   subscriptionClient,
   subscriptionModelProvider,
 } from "../models/subscriptions.js";
-import { CANONICAL_MODELS, otherModelProviders, providerModel } from "../models/canonical.js";
-import { gatewayFor } from "../models/gateways.js";
+import { CANONICAL_MODELS, providerModel } from "../models/canonical.js";
 import { candidatesFor, DEFAULT_RESET_MIN_HOURS, SELF_HOSTED_DEFAULT_SOURCES, type PlanOption, type Source } from "../models/sources.js";
-import {
-  credentialsExpired,
-  credentialsMissing,
-  linkNothingServed,
-  mergeLinkUnavailable,
-  mostTelling,
-  planMoved,
-  plansExhausted,
-  providersUnavailable,
-  withUserLimits,
-} from "../link/errors.js";
-import { isAppCredentialExpired } from "../link/kept_credentials.js";
+import { modelNotServed, plansExhausted } from "../link/errors.js";
 import { buildModel, pi, registeredModelPrice } from "../providers/pi.js";
 import type {
-  LinkUnavailable,
   ModelFallback,
   ResolvedRouter,
   ResolvedRouterModelConfig,
@@ -46,21 +32,15 @@ import type {
 import {
   allRouterModels,
   keyProviders,
-  modelProvider,
   routerModelsFor,
   type GatewayConfig,
   type RouterConfig,
   type RouterModelConfig,
 } from "./config.js";
-import { linkTokenHash, linkTokenAuth, type ActiveLinkGrant } from "../link/grants.js";
 import type { HostedConnection } from "./connected.js";
-import type { LinkAppCredential, SqliteLinkStore } from "../link/sqlite_store.js";
-import { bindChildPlan, linkPlanCredentials, linkPlansWithIds } from "../link/self_hosted.js";
-import { linkTokenGrant } from "../link/service.js";
 import { deviceGrant } from "./device_plan.js";
 import { ORDERED_PREFIX, availablePlan, localEndpoint } from "./ordered.js";
 import { readLocalModels } from "./local_models.js";
-import type { LinkCredentialVault } from "./credential_store.js";
 import { refreshedAccessToken } from "./subscriptions/access.js";
 import {
   activeModelHolds,
@@ -86,8 +66,6 @@ export type SelfHostedResolverDeps = {
   routers: RouterLookup;
   gatewayKeys: readonly string[];
   subscriptions: SubscriptionStore;
-  links: SqliteLinkStore;
-  restrictedClient?: string;
   prefixHits: (args: {
     routerId: string;
     prefixHashes: readonly string[];
@@ -102,9 +80,6 @@ export type SelfHostedResolverDeps = {
   fetch: OAuthFetch;
   // Set on a gateway connected to hosted Dari (connected.ts).
   hosted?: HostedConnection;
-  // Set on a gateway whose operator keeps Dari Link users' plans and keys in
-  // a store of their own (credential_store.ts).
-  vault?: LinkCredentialVault;
   // Serve a request that came over the device relay (device_plan.ts): on this
   // one local plan alone, with no router, API key, or hosted Dari.
   devicePlan?: { plan: string; model: string; binding?: string };
@@ -112,20 +87,9 @@ export type SelfHostedResolverDeps = {
   localModels?: string;
 };
 
-// One `app`-kept subscription plan ready to serve from `Dari-Credentials`.
-type ServedAppPlan = {
-  credential: LinkAppCredential;
-  kind: SubscriptionProvider;
-  accessToken: string;
-  accountId: string | null;
-};
-
-// One way to serve a model: a connected plan (gateway-kept or app-kept), its
-// provider's API key, or hosted Dari, with the user's Dari key and the endpoint
-// that serves it.
+// One way to serve a model: a connected plan, a provider key, or hosted Dari.
 type Candidate =
   | { provider: string; plan: SubscriptionCredential }
-  | { provider: string; appPlan: ServedAppPlan }
   | { provider: string; key: string }
   | { provider: string; key: string; config: ResolvedRouterModelConfig };
 
@@ -137,51 +101,23 @@ type Candidate =
  * the rest fail over within the request. Models nothing can serve are left
  * out. A coding agent with its own model list on the router is served that
  * list.
- *
- * A Dari Link token is served apart from any router, on its grant's plans and
- * API keys alone: `dari/routing` chooses among every catalog model they
- * serve, which a request may also name explicitly. It comes in on the default
- * router's path. A child token serves only its models.
+ * A relayed device attempt instead serves exactly one plan and model.
  */
 export async function resolveSelfHostedRouter(
   deps: SelfHostedResolverDeps,
   request: ResolveRouterRequest,
 ): Promise<ResolvedRouter> {
   const keyIndex = gatewayKeyIndex(deps.gatewayKeys, request.apiKey);
-  const grant = deps.devicePlan !== undefined
-    ? deviceGrant(deps.devicePlan)
-    : keyIndex === null ? await linkTokenGrant(deps.links, { plansWithIds: async (ids) => linkPlansWithIds(deps, ids) }, request.apiKey) : null;
-  if (keyIndex === null && grant === null) {
-    throw new HttpError(401, "Missing or invalid gateway key or Dari Link access token.", "authentication_error");
+  const attempt = deps.devicePlan;
+  if (keyIndex === null && attempt === undefined) {
+    throw new HttpError(401, "Missing or invalid gateway key.", "authentication_error");
   }
-  if (grant !== null && request.routerId !== DEFAULT_ROUTER_ALIAS) {
-    throw new HttpError(403, "Dari Link tokens serve only the default router.", "permission_denied");
+  if (attempt !== undefined && request.routerId !== DEFAULT_ROUTER_ALIAS) {
+    throw new HttpError(403, "Device requests serve only the default router.", "permission_denied");
   }
-  const pin = grant?.pins?.[0];
-  if (deps.restrictedClient && (grant?.clientId !== deps.restrictedClient || (!pin?.plan && !(request.provisional && request.linkInspection)))) {
-    throw new HttpError(403, "Use a plan-bound child of the provisioned client.", "plan_required");
-  }
-  let checkLinkPlan: ResolvedRouter["checkLinkPlan"];
-  if (grant && pin?.plan) {
-    const plan = pin.plan;
-    const hash = linkTokenHash(request.apiKey);
-    const checkAccount = () => {
-      if (bindChildPlan(deps, grant.id, plan).accountHash !== plan.accountHash) {
-        throw new HttpError(403, "The authorized account changed.", "plan_not_granted");
-      }
-    };
-    checkAccount();
-    checkLinkPlan = (model, credentialId, kind) => {
-      const live = linkTokenAuth(deps.links.tokenRecord(hash), new Date());
-      if (live?.status !== "active" || live.grant.id !== grant.id || model !== pin.model
-        || credentialId !== plan.id || kind !== plan.kind) {
-        throw new HttpError(403, "This child requires its authorized plan and model.", "plan_not_granted");
-      }
-      checkAccount();
-    };
-  }
-  const router = grant === null ? deps.routers.router(request.routerId) : undefined;
-  if (grant === null && router === undefined) {
+  const device = attempt === undefined ? undefined : deviceGrant(attempt);
+  const router = attempt === undefined ? deps.routers.router(request.routerId) : undefined;
+  if (attempt === undefined && router === undefined) {
     throw new HttpError(404, `Router ${request.routerId} is not configured on this gateway.`, "router_not_found");
   }
 
@@ -190,7 +126,7 @@ export async function resolveSelfHostedRouter(
     throw new HttpError(404, "Ordered policy not configured.", "router_not_found");
   }
   // Only a signed device attempt for this exact shared model may reach its engine.
-  const attempt = deps.devicePlan;
+  let checkLinkPlan: ResolvedRouter["checkLinkPlan"];
   if (attempt?.binding) {
     checkLinkPlan = (model, id, kind) => {
       const current = deps.subscriptions.get(attempt.plan);
@@ -202,7 +138,7 @@ export async function resolveSelfHostedRouter(
     checkLinkPlan(attempt.model, attempt.plan, "openai_codex");
   }
   const shared = attempt !== undefined && attempt.plan.startsWith("local/");
-  const local = !ordered && (grant === null || shared) ? readLocalModels(deps.localModels, shared) : null;
+  const local = !ordered && (attempt === undefined || shared) ? readLocalModels(deps.localModels, shared) : null;
   if (shared && (attempt.plan !== attempt.model || !local?.models.some(({ id }) => id === attempt.plan))) {
     throw new HttpError(404, "That model is not shared on this Mac.", "link_device_plan_missing");
   }
@@ -211,103 +147,19 @@ export async function resolveSelfHostedRouter(
   const ownModels = router === undefined ? [] : routerModelsFor(router, request.clientHarness);
   const routed = [...ownModels, ...(local?.models ?? []).filter((model) => !ownModels.some((own) => own.id === model.id))];
   const now = new Date();
-  // A relayed call is for the owner's own plans, never another user's; a Link
-  // grant's are its user's, never the owner's.
-  let granted: SubscriptionCredential[] = [];
-  const movedDariPlans: SubscriptionCredential[] = [];
-  const readyAppPlans: ServedAppPlan[] = [];
-  const heldAppPlans: LinkAppCredential[] = [];
-  const expiredAppPlans: LinkAppCredential[] = [];
-  const missingAppPlans: LinkAppCredential[] = [];
-  const movedAppPlans: LinkAppCredential[] = [];
-  const readyAppKeys: Array<{ id: string; provider: string; apiKey: string }> = [];
-  const missingAppKeys: LinkAppCredential[] = [];
-  // Keys kept where the grant's app no longer lets sign-ins be kept.
-  const movedKeys: Array<{ id: string; provider: string }> = [];
-  // Where the grant's app lets sign-ins be kept now; one it stopped allowing serves nothing.
-  // An app that takes only local models, which a self-hosted gateway never runs, serves none of them.
-  const grantApp = grant === null ? null : deps.links.appRecord(grant.clientId);
-  const appModes = grantApp === null || grantApp.inference === "local" ? [] : grantApp.keepModes;
-  if (deps.devicePlan !== undefined) {
-    granted = deps.subscriptions.withIds(grant!.credentialIds).filter((credential) => credential.owner === null);
-  } else if (grant !== null) {
-    const allowedKinds = new Set<SubscriptionProvider>(deps.config.link?.plans ?? []);
-    const allDariPlans = deps.subscriptions.withIds(grant.credentialIds).filter((credential) => credential.owner !== null);
-    for (const plan of allDariPlans) {
-      if (allowedKinds.has(plan.provider) && appModes.includes("dari")) granted.push(plan);
-      else movedDariPlans.push(plan);
-    }
-    const appCreds = deps.links.appCredentialsWithIds(grant.credentialIds)
-      .filter((credential) => credential.appClientId === grant.clientId);
-    for (const credential of appCreds) {
-      const entry = request.linkCredentials?.[credential.id];
-      if (!appModes.includes("app")) {
-        if (credential.kind !== "api_key") movedAppPlans.push(credential);
-        else if (credential.apiKeyProvider !== null) movedKeys.push({ id: credential.id, provider: credential.apiKeyProvider });
-        continue;
+  const servable = device?.credentialIds;
+  let listed = routed;
+  if (attempt !== undefined) {
+    if (shared) {
+      listed = routed.filter(({ id }) => id === attempt.plan);
+    } else {
+      const plan = deps.subscriptions.get(attempt.plan);
+      if (plan?.owner !== null) {
+        throw new HttpError(404, "That plan is not on this computer.", "link_device_plan_missing");
       }
-      if (credential.kind === "api_key") {
-        const provider = credential.apiKeyProvider;
-        if (provider === null) continue;
-        if (entry !== undefined && entry.kind === "api_key" && entry.provider === provider) {
-          readyAppKeys.push({ id: credential.id, provider, apiKey: entry.key });
-        } else {
-          missingAppKeys.push(credential);
-        }
-        continue;
-      }
-      const kind = credential.kind as SubscriptionProvider;
-      if (!allowedKinds.has(kind)) {
-        movedAppPlans.push(credential);
-        continue;
-      }
-      if (entry === undefined || entry.kind !== kind) {
-        missingAppPlans.push(credential);
-        continue;
-      }
-      if (isAppCredentialExpired(entry, now)) {
-        expiredAppPlans.push(credential);
-        continue;
-      }
-      if (credential.unavailableUntil !== null && credential.unavailableUntil > now) {
-        heldAppPlans.push(credential);
-        continue;
-      }
-      readyAppPlans.push({
-        credential,
-        kind,
-        accessToken: entry.access_token,
-        accountId: entry.account_id ?? credential.accountId,
-      });
+      listed = CANONICAL_MODELS.some(({ id }) => id === attempt.model) ? [{ id: attempt.model }] : [];
     }
   }
-  if (deps.devicePlan !== undefined && !shared && granted.length === 0) {
-    throw new HttpError(404, "That plan is not on this computer.", "link_device_plan_missing");
-  }
-  // A grant's API keys (gateway-kept and ready app-kept), by provider or gateway.
-  const gatewayKeys = grant === null || deps.devicePlan !== undefined ? [] : deps.links.keysWithIds(grant.credentialIds);
-  if (!appModes.includes("dari")) movedKeys.push(...gatewayKeys.map(({ id, provider }) => ({ id, provider })));
-  const grantKeys = [...(appModes.includes("dari") ? gatewayKeys : []), ...readyAppKeys];
-  const grantedKeys = new Map(grantKeys.map((key) => [key.provider, key.apiKey]));
-  const allGrantedPlanKinds = grant === null
-    ? []
-    : [
-        ...granted.map((credential) => credential.provider),
-        ...movedDariPlans.map((credential) => credential.provider),
-        ...readyAppPlans.map((entry) => entry.kind),
-        ...heldAppPlans.map((credential) => credential.kind as SubscriptionProvider),
-        ...expiredAppPlans.map((credential) => credential.kind as SubscriptionProvider),
-        ...missingAppPlans.map((credential) => credential.kind as SubscriptionProvider),
-        ...movedAppPlans.map((credential) => credential.kind as SubscriptionProvider),
-      ];
-  const allGrantedKeyProviders = grant === null
-    ? []
-    : [
-        ...grantedKeys.keys(),
-        ...missingAppKeys.flatMap((credential) => credential.apiKeyProvider === null ? [] : [credential.apiKeyProvider]),
-      ];
-  const listed = shared ? routed.filter(({ id }) => id === attempt.plan) : grant === null ? routed : grantModels(grant, routed, allGrantedPlanKinds, allGrantedKeyProviders, grantedKeys);
-  const servable = grant === null ? undefined : new Set(granted.map((credential) => credential.id));
   // The plan of each kind that serves this conversation, chosen once.
   const conversationPlans = new Map<SubscriptionProvider, SubscriptionCredential | null>();
   const conversationPlan = (kind: SubscriptionProvider) => {
@@ -339,16 +191,16 @@ export async function resolveSelfHostedRouter(
   const apiKeys = new Map<string, Promise<string | undefined>>();
   const apiKey = (provider: string) => {
     if (shared) return Promise.resolve(provider === "local" ? "no-key" : undefined);
-    if (grant !== null) return Promise.resolve(grantedKeys.get(provider));
+    if (attempt !== undefined) return Promise.resolve(undefined);
     if (!apiKeys.has(provider)) apiKeys.set(provider, configuredProviderApiKey(deps, provider));
     return apiKeys.get(provider)!;
   };
 
   const resolved: ResolvedRouter = {
-    // A grant's requests and prefix state are its own, apart from any router.
-    router_id: grant?.id ?? request.routerId,
+    ...(checkLinkPlan ? { checkLinkPlan } : {}),
+    router_id: device?.id ?? request.routerId,
     organization_id: SELF_HOSTED_ORGANIZATION_ID,
-    api_key_id: grant === null ? `gateway_key_${keyIndex! + 1}` : grant.id,
+    api_key_id: device?.id ?? `gateway_key_${keyIndex! + 1}`,
     attributed_user_id: SELF_HOSTED_USER_ID,
     enabled_models: [],
     routing_listed: ordered ? true : deps.autoRouting,
@@ -357,17 +209,15 @@ export async function resolveSelfHostedRouter(
     provider_key_sources: {},
     provider_credentials: {},
     model_fallbacks: {},
-    link_grant_id: grant?.id ?? null,
-    ...(checkLinkPlan ? { checkLinkPlan } : {}),
-    link_app_id: grant?.clientId ?? null,
+    link_grant_id: device?.id ?? null,
+    link_app_id: device?.clientId ?? null,
     zdr: router?.zdr ?? false,
     speculative_routing: false,
     session_pinning: router?.sessionPinning ?? false,
     native_compaction: router?.nativeCompaction ?? false,
-    ...(deps.devicePlan !== undefined ? { primary_retries: 0 } : router === undefined ? {} : { primary_retries: router.retries }),
+    primary_retries: router?.retries ?? 0,
     routing_strategy: "dari",
     custom_config: null,
-    // A grant's request is served the model it named, never a role's.
     ...(router === undefined ? {} : { role_models: router.roleModels, role_prompts: router.rolePrompts }),
     evals: [],
     model_thinking_levels: thinkingLevels(listed),
@@ -383,15 +233,6 @@ export async function resolveSelfHostedRouter(
   const exhausted = new Set<SubscriptionProvider>();
   // The providers of models nothing serves.
   const unserved = new Set<string>();
-  // A model held at its own limit (or missing/expired/moved) on every plan that serves it.
-  const modelsUnavailable: Record<string, LinkUnavailable> = {};
-  const expiredByProvider: Record<string, string[]> = {};
-  const missingByProvider: Record<string, string[]> = {};
-  const movedByProvider: Record<string, string[]> = {};
-  const addIds = (map: Record<string, string[]>, provider: string, ids: readonly string[]) => {
-    if (ids.length === 0) return;
-    map[provider] = [...new Set([...(map[provider] ?? []), ...ids])];
-  };
   const models: RouterModelConfig[] = [];
   for (const model of listed) {
     if (ordered) {
@@ -423,12 +264,8 @@ export async function resolveSelfHostedRouter(
       });
       continue;
     }
-    const base = modelProvider(model);
     const heldKinds: SubscriptionProvider[] = [];
-    const modelHolds: Date[] = [];
-    // A grant serves its plans, then its keys; a router model its own list.
-    let sources: readonly Source[] = model.sources ?? SELF_HOSTED_DEFAULT_SOURCES;
-    if (grant !== null) sources = checkLinkPlan ? ["plan"] : SELF_HOSTED_DEFAULT_SOURCES;
+    const sources: readonly Source[] = attempt !== undefined && !shared ? ["plan"] : model.sources ?? SELF_HOSTED_DEFAULT_SOURCES;
     const plans: PlanOption<Candidate>[] = [];
     for (const kind of modelSubscriptions(model.id)) {
       const client = subscriptionClient(kind);
@@ -441,31 +278,18 @@ export async function resolveSelfHostedRouter(
           // Held at its limit: remember why, for the error when nothing serves.
           const connected = servable === undefined ? deps.subscriptions.list(kind) : deps.subscriptions.withIds(servable, kind);
           if (connected.length > 0) heldKinds.push(kind);
-          for (const credential of connected) {
-            for (const hold of activeModelHolds(credential, now)) {
-              if (hold.model === model.id) modelHolds.push(hold.until);
-            }
-          }
-          const appReady = readyAppPlans.filter((entry) => entry.kind === kind);
-          const chosenApp = appReady.find((entry) =>
-            !entry.credential.modelHolds.some((hold) => hold.model === model.id && hold.until > now)
-          );
-          if (chosenApp !== undefined) return { provider: subscriptionModelProvider(kind), appPlan: chosenApp };
-          if (appReady.length > 0 || heldAppPlans.some((credential) => credential.kind === kind)) {
-            heldKinds.push(kind);
-          }
-          for (const entry of appReady) {
-            for (const hold of entry.credential.modelHolds) {
-              if (hold.model === model.id && hold.until > now) modelHolds.push(hold.until);
-            }
+          if (attempt !== undefined && connected.length > 0) {
+            const held = connected[0]!;
+            const until = activeModelHolds(held, now).find((hold) => hold.model === model.id)?.until ?? held.unavailableUntil;
+            resolved.link_unavailable = { [model.id]: plansExhausted([kind], until) };
           }
           return null;
         },
       });
     }
     // The first provider with a key serves: the one the spec names, else any
-    // the catalog runs the model on. A grant's keys serve as grantModels set.
-    const keyed = grant === null ? keyProviders(model) : [base];
+    // the catalog runs the model on.
+    const keyed = keyProviders(model);
     let keyCandidate = async (): Promise<Candidate | null> => {
       for (const provider of keyed) {
         const key = await apiKey(provider);
@@ -479,7 +303,7 @@ export async function resolveSelfHostedRouter(
     // managed credits. It holds no plans, so a model only plans serve is left
     // out once this computer's are all at their limit, and the router routes
     // to its other models.
-    const hosted = !checkLinkPlan && deps.devicePlan === undefined && !localIds.has(model.id) ? deps.hosted : undefined;
+    const hosted = attempt === undefined && !localIds.has(model.id) ? deps.hosted : undefined;
     if (hosted !== undefined) {
       // A ZDR router's request is private, so hosted Dari keeps only what billing needs.
       const dari = async () => hostedCandidate(hosted, { ...request, private: request.private === true || router?.zdr === true }, model.id);
@@ -495,49 +319,6 @@ export async function resolveSelfHostedRouter(
     if (candidates.length === 0) {
       for (const kind of heldKinds) exhausted.add(kind);
       for (const provider of keyed) unserved.add(provider);
-      // A granted plan may serve another maker's model: name the plan's provider too.
-      if (grant !== null) {
-        for (const kind of heldKinds) unserved.add(subscriptionModelProvider(kind));
-        const causes: LinkUnavailable[] = [];
-        if (modelHolds.length > 0) {
-          causes.push(plansExhausted(heldKinds, new Date(Math.min(...modelHolds.map((until) => until.getTime())))));
-        }
-        for (const kind of modelSubscriptions(model.id)) {
-          const client = subscriptionClient(kind);
-          if (client !== undefined && client !== request.clientHarness) continue;
-          const kindProvider = subscriptionModelProvider(kind);
-          const expiredIds = expiredAppPlans.filter((c) => c.kind === kind).map((c) => c.id);
-          const missingIds = missingAppPlans.filter((c) => c.kind === kind).map((c) => c.id);
-          const movedIds = [
-            ...movedAppPlans.filter((c) => c.kind === kind).map((c) => c.id),
-            ...movedDariPlans.filter((c) => c.provider === kind).map((c) => c.id),
-          ];
-          if (expiredIds.length > 0) {
-            causes.push(credentialsExpired(expiredIds));
-            addIds(expiredByProvider, kindProvider, expiredIds);
-          }
-          if (missingIds.length > 0) {
-            causes.push(credentialsMissing(missingIds));
-            addIds(missingByProvider, kindProvider, missingIds);
-          }
-          if (movedIds.length > 0) {
-            causes.push(planMoved(movedIds));
-            addIds(movedByProvider, kindProvider, movedIds);
-          }
-        }
-        const missingKeyIds = missingAppKeys.filter((c) => c.apiKeyProvider !== null && keyed.includes(c.apiKeyProvider)).map((c) => c.id);
-        if (missingKeyIds.length > 0) {
-          causes.push(credentialsMissing(missingKeyIds));
-          addIds(missingByProvider, base, missingKeyIds);
-        }
-        const winner = mostTelling(causes);
-        if (winner !== undefined) {
-          const samePlans = causes.filter((c) => c.code === winner.code).flatMap((c) => c.plans ?? []);
-          modelsUnavailable[model.id] = samePlans.length > 0 ? { ...winner, plans: [...new Set(samePlans)] } : winner;
-        }
-      } else if (modelHolds.length > 0) {
-        modelsUnavailable[model.id] = plansExhausted(heldKinds, new Date(Math.min(...modelHolds.map((until) => until.getTime()))));
-      }
       continue;
     }
     models.push(model);
@@ -555,15 +336,6 @@ export async function resolveSelfHostedRouter(
         ...planAccount(first.plan),
         ...(first.plan.accountId === null ? {} : { accountId: first.plan.accountId }),
       };
-    } else if ("appPlan" in first!) {
-      if (request.provisional !== true) deps.links.touchAppCredential(first.appPlan.credential.id, now);
-      resolved.provider_credentials![model.id] = {
-        apiKey: first.appPlan.accessToken,
-        subscription: first.appPlan.kind,
-        credentialId: first.appPlan.credential.id,
-        ...planAccount(first.appPlan.credential),
-        ...(first.appPlan.accountId === null ? {} : { accountId: first.appPlan.accountId }),
-      };
     } else {
       resolved.provider_keys[first!.provider] = first!.key;
       resolved.provider_key_sources![first!.provider] = "user";
@@ -572,7 +344,6 @@ export async function resolveSelfHostedRouter(
       const config = candidateConfig(deps, model.id, candidate) ?? registryConfig(model.id, candidate.provider);
       if (config === undefined) return [];
       if ("plan" in candidate) return [{ config, subscription: candidate.plan.provider }];
-      if ("appPlan" in candidate) return [{ config, subscription: candidate.appPlan.kind }];
       resolved.provider_keys[candidate.provider] = candidate.key;
       resolved.provider_key_sources![candidate.provider] = "user";
       return [{ config }];
@@ -597,107 +368,22 @@ export async function resolveSelfHostedRouter(
     resolved.ordered![id] = [async () => ({ config: { ...config, base_url: await localEndpoint(deps.env.DARI_LOCAL_CLI, model, window) } })];
   }
 
-  // A grant's keys are all the user's: a gateway key serves any model of its
-  // gateway a request names, listed or not.
-  for (const [provider, key] of grantedKeys) {
-    resolved.provider_keys[provider] = key;
-    resolved.provider_key_sources![provider] = "user";
-  }
-  // Missing app-kept gateway keys (e.g. OpenRouter) have no catalog models, so
-  // record their unavailability per gateway provider directly.
-  for (const key of missingAppKeys) {
-    if (key.apiKeyProvider !== null) addIds(missingByProvider, key.apiKeyProvider, [key.id]);
-  }
-  for (const key of movedKeys) addIds(movedByProvider, key.provider, [key.id]);
-  // A provider the request wanted that no granted plan served.
-  const linkUnavailable = grant === null
-    ? {}
-    : mergeLinkUnavailable(
-        withUserLimits(
-          providersUnavailable(
-            [
-              ...granted.map((credential) => ({ kind: credential.provider, unavailableUntil: credential.unavailableUntil })),
-              ...heldAppPlans.map((credential) => ({ kind: credential.kind as SubscriptionProvider, unavailableUntil: credential.unavailableUntil })),
-            ],
-            unserved,
-            now,
-          ),
-          grant.limited,
-        ),
-        Object.fromEntries(Object.entries(expiredByProvider).map(([provider, ids]) => [provider, credentialsExpired(ids)])),
-        Object.fromEntries(Object.entries(missingByProvider).map(([provider, ids]) => [provider, credentialsMissing(ids)])),
-        Object.fromEntries(Object.entries(movedByProvider).map(([provider, ids]) => [provider, planMoved(ids)])),
-        modelsUnavailable,
-      );
-
-  const gatewayKeyed = [...grantedKeys.keys()].some((provider) => gatewayFor(provider) !== undefined);
-  if (models.length === 0 && !gatewayKeyed) {
-    if (grant !== null) throw linkNothingServed(linkUnavailable, grant.pins);
+  if (models.length === 0) {
+    if (attempt !== undefined) throw modelNotServed(resolved, attempt.model);
     throw unavailableRouterError(request.routerId, exhausted, [...unserved]);
   }
   resolved.enabled_models = models.map((model) => model.id);
-  if (grant !== null) {
-    Object.assign(resolved, {
-      link_models: models.map((model) => model.id),
-      link_key_credential_ids: shared ? { local: attempt.plan } : Object.fromEntries(grantKeys.map((key) => [key.provider, key.id])),
-      link_key_gateways: Object.fromEntries(
-        [...grantedKeys.keys()].filter((provider) => gatewayFor(provider) !== undefined).map((gateway) => {
-          const endpoint = deps.config.providers[gateway];
-          return [gateway, endpoint === undefined ? null : { api: endpoint.api, base_url: endpoint.baseUrl }];
-        }),
-      ),
-      link_unavailable: linkUnavailable,
-      link_pins: grant.pins === undefined
-        ? null
-        : grant.pins.map((pin) => ({ model: pin.model, thinking: isReasoningEffort(pin.thinking) ? pin.thinking : null })),
-      link_tags: grant.tags ?? null,
-    });
+  if (attempt !== undefined) {
+    resolved.link_models = resolved.enabled_models;
+    resolved.link_pins = [{ model: attempt.model, thinking: null }];
+    if (shared) resolved.link_key_credential_ids = { local: attempt.plan };
   }
   resolved.prefix_hits = deps.prefixHits({
-    routerId: grant?.id ?? request.routerId,
+    routerId: resolved.router_id,
     prefixHashes: request.prefixHashes ?? [],
     ...(request.conversationId ? { conversationId: request.conversationId } : {}),
   });
   return resolved;
-}
-
-// The grant a live link token belongs to, or null for a token that is not
-// one. A dead token is refused with the reason.
-
-/**
- * The models a grant's request may be served: a child token's one model, or
- * the router's own models followed by every other catalog model of the
- * providers its API keys serve and every one a granted plan has an offering
- * of, whoever makes it (every OpenCode Go model is another maker's).
- */
-function grantModels(
-  grant: ActiveLinkGrant,
-  routed: readonly RouterModelConfig[],
-  planKinds: readonly SubscriptionProvider[],
-  keyProvidersList: readonly string[],
-  grantedKeys: ReadonlyMap<string, string>,
-): RouterModelConfig[] {
-  const providers = new Set([
-    ...planKinds.map((kind) => subscriptionModelProvider(kind)),
-    ...keyProvidersList,
-  ]);
-  const kinds = new Set(planKinds);
-  const routedIds = new Set(routed.map((model) => model.id));
-  const models = [
-    ...routed,
-    ...CANONICAL_MODELS.flatMap((model): RouterModelConfig[] => {
-      if (routedIds.has(model.id)) return [];
-      if (providers.has(providerForModel(model.id))) return registeredModelPrice(model.id) !== null ? [{ id: model.id }] : [];
-      if (!modelSubscriptions(model.id).some((kind) => kinds.has(kind))) return [];
-      // The plans serve it first, then a granted key of a provider that runs it.
-      const keyed = otherModelProviders(model.id).find((provider) => grantedKeys.has(provider) && gatewayFor(provider) === undefined);
-      return [keyed === undefined ? { id: model.id } : { id: model.id, provider: keyed }];
-    }),
-  ];
-  if (grant.pins === undefined) return models;
-  // A pinned level replaces the router's own choice of levels for the model.
-  const pinned = new Set(grant.pins.map((pin) => pin.model));
-  return models.filter((model) => pinned.has(model.id)).map((model) => ({ id: model.id }));
 }
 
 // Configured endpoints read their own key variable, or send a placeholder
@@ -740,9 +426,6 @@ function candidateConfig(
     return isChatGPTSignIn(candidate.plan.refreshToken)
       ? chatgptPlanModelConfig(modelId, price, deps.config.providers.chatgpt?.baseUrl)
       : codexModelConfig(modelId, price, deps.config.providers["openai-codex"]?.baseUrl);
-  }
-  if ("appPlan" in candidate && candidate.appPlan.kind === "openai_codex") {
-    return codexModelConfig(modelId, price, deps.config.providers["openai-codex"]?.baseUrl);
   }
   const served = providerModel(modelId, provider);
   const endpoint = deps.config.providers[provider];

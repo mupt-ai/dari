@@ -107,7 +107,6 @@ export function createConnectedPlatform(deps: SelfHostedPlatformDeps & {
         console.error("hosted Activity queue failed", error instanceof Error ? error.message : String(error));
       }
     },
-    link: undefined,
     activity: undefined,
   };
 }

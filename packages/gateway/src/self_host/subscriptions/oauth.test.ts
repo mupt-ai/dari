@@ -10,7 +10,7 @@ import {
   parseAuthorizationResponse,
   refreshOAuth,
   startOAuth,
-} from "./oauth.js";
+} from "../../sdk/oauth.js";
 import { fakeFetch, jsonResponse, jwt } from "./test_support.js";
 
 const now = new Date("2026-10-20T12:00:00Z");
@@ -202,6 +202,7 @@ describe("Sign in with ChatGPT", () => {
     ["another sign-in's state", callback({ code: "c", state: "other", client_id: "oaiapp_1" })],
     ["a declined sign-in", callback({ error: "access_denied", state: "s1" })],
     ["no registered client", callback({ code: "c", state: "s1" })],
+    ["a different callback", "https://example.com/?code=c&state=s1&client_id=oaiapp_1"],
     ["a bare code", "c1"],
   ])("complete refuses %s without calling OpenAI", async (_, response) => {
     const fetch = fakeFetch([]);
@@ -271,7 +272,8 @@ describe("Muse Code device code", () => {
     expect(fetch.calls[0]!.body).toBe("client_id=1031625952748946");
     expect(started).toEqual({
       authorizationUrl: "https://auth.meta.com/oauth/device/?code=BLXG-CHNZ",
-      expiresAt: new Date("2026-10-20T12:15:00Z"),
+      expiresAt: new Date("2026-10-20T12:10:00Z"),
+      interval: 5,
       userCode: "BLXG-CHNZ",
       flow: { device_code: "device-1" },
     });

@@ -8,10 +8,6 @@
     "packages/gateway": {
       "name": "@mupt-ai/dari-gateway",
       "version": "0.0.0-dev",
-      "bin": {
-        "dari-gateway": "./dist/self_host/main.js",
-        "dari-gateway-stub": "./dist/self_host/stub_main.js",
-      },
       "dependencies": {
         "@aws-crypto/sha256-js": "5.2.0",
         "@aws-sdk/client-sts": "3.1063.0",

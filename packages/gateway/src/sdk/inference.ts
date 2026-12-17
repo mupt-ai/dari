@@ -146,7 +146,7 @@ async function run(request: Request, options: HandleOptions): Promise<Response> 
   const state = [...(options.state ?? [])];
   const update = async (change: RoutingUpdate) => { state.push(change); await notify(options.onStateChange, change); };
   const headers = new Headers({ "content-type": "application/json" });
-  for (const name of ["user-agent", "anthropic-version", "anthropic-beta", "x-client-id", "x-app", "accept"]) {
+  for (const name of ["user-agent", "anthropic-version", "anthropic-beta", "x-client-id", "x-app", "x-claude-code-session-id", "accept"]) {
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
   }

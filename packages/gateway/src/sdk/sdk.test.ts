@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { authorize, complete, refresh, inference, selectSubscription, type SubscriptionCredentials } from "../sdk.js";
+import { authorize, complete, refresh, handle, inference, selectSubscription, type SubscriptionCredentials } from "../sdk.js";
 
 const original = globalThis.fetch;
 afterEach(() => { globalThis.fetch = original; });
@@ -90,4 +90,24 @@ test("expired credentials cannot silently promote a paid fallback", async () => 
   ] });
   expect(response.status).toBe(401);
   expect(calls).toBe(0);
+});
+
+test("Claude Code's session header reaches client validation without a legacy beta", async () => {
+  const session = crypto.randomUUID();
+  const sessions: (string | null)[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    sessions.push(new Request(input, init).headers.get("x-claude-code-session-id"));
+    return Response.json({ error: { type: "invalid_request_error", message: "test refusal" } }, { status: 400 });
+  }) as typeof fetch;
+  const model = "anthropic/claude-sonnet-5-5";
+  const call = (headers: Record<string, string>) => handle(new Request("https://app.test/v1/messages", {
+    method: "POST",
+    headers: { "content-type": "application/json", "anthropic-version": "2023-06-01",
+      "user-agent": "claude-cli/2.1.300 (external, cli)", "x-app": "cli", ...headers },
+    body: JSON.stringify({ model, messages: [{ role: "user", content: "hi" }], max_tokens: 10 }),
+  }), { routes: [{ model, credentials: { ...credentials, accessToken: "sk-ant-oat01-test", provider: "anthropic_claude_code" } }] });
+  expect((await call({})).ok).toBe(false);
+  expect(sessions).toEqual([]);
+  expect((await call({ "x-claude-code-session-id": session })).status).toBe(400);
+  expect(sessions).toEqual([session]);
 });

@@ -102,7 +102,7 @@ How the policy behaves on the newer prompt has not been measured.
 ## Tests
 
 ```bash
-uv run --with pillow python -m unittest discover -s . -p 'test_*.py'
+uv run --with pillow --with fastapi python -m unittest discover -s . -p 'test_*.py'
 ```
 
 They need no GPU and download nothing.

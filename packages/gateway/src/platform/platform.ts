@@ -356,7 +356,8 @@ export type OperationalErrorCode =
   | "stream_report_finalization_failed"
   | "subscription_unavailable_ingest_failed"
   | "subscription_usage_record_failed"
-  | "next_subscription_lookup_failed";
+  | "next_subscription_lookup_failed"
+  | "selector_fallback";
 
 export type OperationalErrorContext = {
   code: OperationalErrorCode;

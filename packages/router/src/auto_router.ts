@@ -68,7 +68,10 @@ export function createAutoRouter<Metadata = unknown>(
   }, false);
 }
 
-export const AUTO_ROUTER_TIMEOUT_MS = 30_000;
+// How long a caller waits for one decision. Hosted Dari sizes its own policy
+// deadline from this, so its fallback selector answers before the caller
+// leaves. A policy decision thinks before it answers and often takes 25 s.
+export const AUTO_ROUTER_TIMEOUT_MS = 60_000;
 
 /**
  * One selection call to the hosted Auto Router API. Returns the selector's raw

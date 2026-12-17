@@ -4,6 +4,7 @@ export {
   createRouter,
 } from "./framework_router.js";
 export {
+  AUTO_ROUTER_TIMEOUT_MS,
   createAutoRouter,
   requestAutoRouterSelection,
 } from "./auto_router.js";

@@ -20,9 +20,9 @@ import uuid
 from image_input import decode_images, image_token_budget, prompt_messages
 from openai_contract import offered_actions
 
-# Long enough for a full 4096-token thinking segment under load (~40 tok/s),
-# and below the routing backend's policy timeout. Past this the caller gets a
-# clean 503 and its LLM selector fallback takes over.
+# Long enough for a full 4096-token thinking segment under load (~40 tok/s).
+# Past this the caller gets a clean 503 and its fallback selector takes over.
+# A caller that stops waiting sooner ends its decision when it disconnects.
 POLICY_WAIT_SECONDS = 120
 CHAT_COMPLETION_FIELDS = {
     "logprobs",
@@ -512,6 +512,13 @@ class PolicyEngine:
         }
 
 
+async def caller_left(request) -> None:
+    """Return once the caller closes the connection. The body is already read,
+    so the only message still to come is the disconnect."""
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+
+
 def create_app(
     config: dict[str, Any],
     api_key: str,
@@ -524,12 +531,17 @@ def create_app(
     for a bad request. It runs before the ``POLICY_WAIT_SECONDS`` deadline
     starts, so only the wait for the answer counts against it.
 
+    A decision whose caller disconnects is cancelled, which makes vLLM abort
+    it. A caller gives up on a slow decision and asks again, so answering the
+    one it left would spend the GPU on decisions nobody reads while the ones
+    still wanted wait behind them.
+
     FastAPI reads the handlers' ``Request`` annotations at runtime, so this
     module must not use ``from __future__ import annotations``.
     """
     import secrets
 
-    from fastapi import FastAPI, HTTPException, Request
+    from fastapi import FastAPI, HTTPException, Request, Response
 
     artifact = config["artifact"]
     service = config["service"]
@@ -611,7 +623,22 @@ def create_app(
         try:
             if validate is not None:
                 validate(body)
-            return await asyncio.wait_for(complete(body), timeout=POLICY_WAIT_SECONDS)
+            answer = asyncio.ensure_future(complete(body))
+            left = asyncio.ensure_future(caller_left(request))
+            try:
+                await asyncio.wait(
+                    {answer, left},
+                    timeout=POLICY_WAIT_SECONDS,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if answer.done():
+                    return answer.result()
+                if left.done():
+                    return Response(status_code=499)
+                raise asyncio.TimeoutError
+            finally:
+                answer.cancel()
+                left.cancel()
         except LookupError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
         except (ValueError, KeyError, TypeError) as error:

@@ -1,6 +1,7 @@
 import { requestAutoRouterSelection } from "@mupt-ai/dari-router";
 import { parseSelectorDecision, SELECTOR_LEASE_TURNS } from "@mupt-ai/dari-router/policy-engine";
 import { HttpError } from "../http/errors.js";
+import { scrubSecrets } from "../telemetry/scrub.js";
 import type { SelectorBackend } from "./routing.js";
 
 export const DARI_AUTO_ROUTING_ENDPOINT = "https://routing.dari.dev/v1/auto-router";
@@ -41,7 +42,12 @@ export function createAutoRoutingSelectorBackend(config: {
           request: args.selectorRequest,
           fetch: config.fetch,
         });
-      } catch {
+      } catch (error) {
+        // The client is told only that the call failed; the log keeps why.
+        console.error(
+          "Dari Auto Routing request failed",
+          scrubSecrets(error instanceof Error ? error.message : String(error)),
+        );
         throw new HttpError(502, "Dari Auto Routing request failed.", "selector_execution_failed");
       }
       return {

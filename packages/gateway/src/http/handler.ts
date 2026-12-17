@@ -15,6 +15,13 @@ import { DEFAULT_ROUTER_ALIAS } from "../platform/routing_contract.js";
 import type { SelectorBackend } from "../strategies/routing.js";
 import { errorResponse, HttpError } from "./errors.js";
 
+// Either header opts in. A missing partner must not fall back to ordinary billing.
+export function isPrepaidRequest(request: Request) {
+  const path = new URL(request.url).pathname;
+  return path === "/v1/prepaid" || path.startsWith("/v1/prepaid/") ||
+    request.headers.has("X-Dari-Prepaid-Id") || request.headers.has("X-Dari-Max-Cost-Microusd");
+}
+
 export type GatewayHandlerOptions = {
   platform: GatewayPlatform;
   selectorBackend: SelectorBackend;
@@ -33,6 +40,7 @@ export function createRequestHandler(options: GatewayHandlerOptions) {
   return (request: Request) => withGatewayPlatform(platform, () => handleRequest(request));
 
   async function handleRequest(request: Request): Promise<Response> {
+    if (isPrepaidRequest(request)) return Response.json({}, { status: 403 });
     const url = new URL(request.url);
     if (
       request.method === "GET" &&

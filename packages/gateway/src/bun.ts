@@ -7,3 +7,4 @@ export { startStubGateway, anthropicReply, type StubGateway, type StubGatewayOpt
 export { DeviceRelay } from "./self_host/device_relay.js";
 export { secretBoxFromEnv } from "./self_host/secret_box.js";
 export { SubscriptionStore } from "./self_host/subscriptions/index.js";
+export { sqlitePrepaidStore } from "./self_host/prepaid_store.js";

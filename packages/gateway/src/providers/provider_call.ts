@@ -280,6 +280,7 @@ function responseCaptureFor(execution: ProviderExecution): ProviderResponseCaptu
   return execution.providerKeySource === "managed"
     ? undefined
     : createProviderResponseCapture({
+      ...(execution.target === "provider" && { fetch: gatewayPlatform().providerFetch }),
       watchSubscriptionUsage: subscriptionOAuthProviderFor(execution.provider, execution.providerKeySource) === "meta_muse",
       // A plan on the user's computer, reached through the Link relay.
       watchDeviceOffline: execution.target === "gateway" || execution.target === "device",
@@ -307,7 +308,7 @@ function providerRequest(
     selectedReasoningEffort: execution.reasoningEffort,
     endpoint: execution.endpoint,
     signal: customerAbort.signal,
-    fetch: responseCapture?.fetch,
+    fetch: responseCapture?.fetch ?? (execution.target === "provider" ? gatewayPlatform().providerFetch : undefined),
     onProviderEvent: responseCapture?.providerEvent,
   };
 }

@@ -16,3 +16,8 @@ export {
   type InlineGatewayOptions,
   type InlineGrant,
 } from "./gateway.js";
+export { isPrepaidRequest } from "./http/handler.js";
+export {
+  createPrepaidGateway, type PrepaidGatewayOptions, type PrepaidCaller,
+  type PrepaidOperation, type PrepaidReceipt, type PrepaidStore,
+} from "./prepaid.js";

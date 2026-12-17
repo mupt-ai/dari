@@ -36,6 +36,8 @@ export type GatewayPlatform = {
    * error links to it. Without one it points at `dari accounts`.
    */
   accountsUrl?: string;
+  /** Optional transport for direct HTTP provider calls (not relay or device traffic). */
+  providerFetch?: import("../providers/response_capture.js").ProviderFetch;
   /**
    * Optional. How many calls one account of each kind of plan serves at
    * once, replacing DEFAULT_PLAN_CONCURRENCY for the kinds it names. Calls

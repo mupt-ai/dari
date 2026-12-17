@@ -36,6 +36,9 @@ export interface StrictGatewayOptions<T> {
   routerId: string;
   resolveGrant(request: { token: string }): EmbeddedGrant<T> | Promise<EmbeddedGrant<T>>;
   credential(context: T, id: string): Promise<EmbeddedCredential>;
+  /** Restrict sends for a grant without replacing gateway protocol translation or pricing. */
+  providerFetch?: GatewayPlatform["providerFetch"];
+  primaryRetries?: number;
   modelConfig?: (model: string) => ResolvedRouterModelConfig | undefined;
   modelPrice?: (model: string) => ResolvedRouterModelConfig["cost"] | undefined;
   servedModelCost?: (model: string, usage: RequestUsage, provider?: string) => number | undefined;
@@ -82,6 +85,7 @@ export function createEmbeddedPlatform<T>(options: StrictGatewayOptions<T>) {
     const router: ResolvedRouter = {
       router_id: options.routerId, organization_id: organizationId, api_key_id: id,
       attributed_user_id: null, enabled_models: models.map(m => m.model), provider_keys: {},
+      ...(options.primaryRetries === undefined ? {} : { primary_retries: options.primaryRetries }),
       strict: true, autorouting_enabled: false, ...(provider ? { strict_providers: [provider.provider] } : {}),
       lease_context_enabled: false, zdr: false,
     };
@@ -160,6 +164,7 @@ export function createEmbeddedPlatform<T>(options: StrictGatewayOptions<T>) {
     } catch (error) { options.onError(error); }
   }
   return {
+    ...(options.providerFetch ? { providerFetch: options.providerFetch } : {}),
     async resolveRouter({ apiKey }: { apiKey: string }) { return structuredClone((await snapshot(apiKey)).router); },
     async resolveProviderCredential(request: ProviderCredentialRequest) {
       const { apiKey, model, organizationId, routerId, provider: requestedProvider } = request;

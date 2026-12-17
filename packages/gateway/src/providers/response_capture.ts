@@ -44,7 +44,7 @@ const CAPTURED_BODY_MAX_BYTES = 64 * 1024;
  * structured error body of a rejected call can still be read.
  */
 export function createProviderResponseCapture(
-  options: { watchSubscriptionUsage?: boolean; watchDeviceOffline?: boolean; deviceModel?: string } = {},
+  options: { fetch?: ProviderFetch; watchSubscriptionUsage?: boolean; watchDeviceOffline?: boolean; deviceModel?: string } = {},
 ): ProviderResponseCapture {
   const capture: ProviderResponseCapture = {
     last: undefined,
@@ -65,7 +65,7 @@ export function createProviderResponseCapture(
         ? await askLinkRelay(() => globalThis.fetch(delegated.clone()))
         : options.watchDeviceOffline === true && canSendAgain(input, init)
         ? await askLinkRelay(() => globalThis.fetch(input, init))
-        : await globalThis.fetch(input, init);
+        : await (options.fetch ?? globalThis.fetch)(input, init);
       if (response.ok) {
         capture.succeeded = response.headers;
         if (

@@ -32,7 +32,7 @@ The gateway is the runtime behind Dari's hosted routing service, packaged to run
 - **Failover.** A provider failure retries the router's next model.
 - **Prompt-cache aware.** Conversations keep their identity and serving model across turns, so provider caches stay warm. Responses carry `X-Dari-Selected-Model`, `X-Dari-Thinking-Level`, and `X-Dari-Conversation-Id` headers for status lines.
 - **Coding agents.** `dari claude`, `dari codex`, `dari opencode`, and `dari pi` from the [Dari CLI](https://github.com/mupt-ai/dari) launch straight against your gateway.
-- **Activity.** Every request's model, tokens, cost, conversation, and tool and skill use is kept in the gateway database and read at `GET /v1/organizations/current/routing/activity/...` (overview, series, models, people-keys, conversations, tools-skills, and the rest) with a gateway key, or with `dari activity`. It is the same code that serves Activity on hosted Dari.
+- **Activity.** Each ordinary request's model, tokens, cost, conversation, and tool and skill use is kept in the gateway database and read at `GET /v1/organizations/current/routing/activity/...` (overview, series, models, people-keys, conversations, tools-skills, and the rest) with a gateway key, or with `dari activity`. It is the same code that serves Activity on hosted Dari.
 
 Dari Auto Routing (choosing among a router's models with Dari's trained policy) is optional and needs a Dari API key; without it, `dari/routing` serves the router's first available model.
 
@@ -125,6 +125,19 @@ With any gateway key:
 ### Model catalog
 
 `GET /v1/models?detail=1` (any gateway key; optionally `&provider=openrouter,meta`) and `listModelCatalog({ providers?, fetch?, signal? })` list each provider's tool-capable models as `dari/model/<id>`-ready ids with context window, max output tokens, input modalities, accepted thinking levels, and list prices in USD per million tokens (input, output, cache read, cache write, long-context tiers) with `price_as_of`. OpenRouter and Vercel AI Gateway are read live from their public models endpoints; other providers (default: OpenAI, Anthropic, Meta, xAI, Fireworks) come from the bundled Pi catalog.
+
+### Prepaid chat
+
+Use prepaid chat when **your application holds the funds** and needs one bounded provider call plus a durable cost receipt. The gateway doesn't collect payments or track balances. The ceiling is per request, not a total budget. Only give the prepaid key to your trusted server.
+
+On a standalone gateway set `DARI_GATEWAY_PREPAID_KEY` (a new Bearer secret **not** in `DARI_GATEWAY_KEYS`) and `DARI_GATEWAY_PREPAID_OPENAI_KEY` (the operator's provider key). Keep `DARI_GATEWAY_DB` on persistent storage. This is one tenant per database. All workers must share that database: losing it or restoring an old copy loses duplicate protection. Removing the provider key disables new inference but keeps receipt lookup and cancellation available. Ordinary keys and BYOK requests don't use this path.
+
+1. With the prepaid Bearer key, `GET /v1/prepaid` for `model`, `required_microusd`, `max_output_tokens` and `max_body_bytes`. Reserve at least `required_microusd` in your ledger. It's a full-context upper bound at catalog prices, not the final charge. Verify those rates before enabling.
+2. `POST /v1/chat/completions` with `X-Dari-Prepaid-Id` (a fresh lowercase UUID for each model turn) and `X-Dari-Max-Cost-Microusd` (the reserved integer micro-USD). Send `model: "openai/gpt-6-luna"`, text `messages`, and `max_completion_tokens` from 16 to 4096. Client functions, `tool_choice` and prior tool results are supported. No streaming, retries or fallback models.
+3. On success, debit the cost in `X-Dari-Cost-Microusd` once for the matching operation ID. A duplicate returns 409, never a replay of the completion. Receipts contain no chat content.
+4. On any ambiguity, `GET /v1/prepaid/{id}`. A 202 means pending; poll until `settled`, `rejected` or `waived`. After ten minutes a receipt read waives unresolved charges at the operator's expense. A 404 is **not** permission to release funds. `POST /v1/prepaid/{id}/cancel` permanently rejects an unused ID or returns its existing receipt. It cannot stop a dispatched request.
+
+For embedded use, import `createPrepaidGateway` from `@mupt-ai/dari-gateway`. Supply `providerKey`, an async `authenticate(token)` returning `{ organizationId, apiKeyId }` or `null`, and `store`. Use `sqlitePrepaidStore(db)` from `@mupt-ai/dari-gateway/bun` with a file-backed Bun SQLite database or implement `PrepaidStore` for your own database. Key claims by organization and operation ID, not by the rotating key. `claim` must commit before returning success; `settle` and `receipt` must atomically exclude each other at the expiry deadline. Never delete or reopen a claim.
 
 ## Coding agents
 

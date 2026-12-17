@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { hostname as hostName } from "node:os";
@@ -7,6 +8,9 @@ import { builtinModels } from "@mupt-ai/pi-ai/providers/all";
 
 import { bearerToken } from "../http/auth.js";
 import { errorResponse, HttpError } from "../http/errors.js";
+import { createPrepaidGateway } from "../prepaid.js";
+import { isPrepaidRequest } from "../http/handler.js";
+import { sqlitePrepaidStore } from "./prepaid_store.js";
 import { createGateway } from "../gateway.js";
 import { installShutdownHandlers, startServer, stopServerForShutdown } from "../http/serve.js";
 import { createAutoRoutingSelectorBackend } from "../strategies/auto_routing_selector.js";
@@ -122,6 +126,10 @@ export async function startSelfHostedGateway(
   if (gatewayKeys.length === 0) {
     throw new Error("Set DARI_GATEWAY_KEYS to the comma-separated keys clients authenticate with.");
   }
+  const prepaidKey = env.DARI_GATEWAY_PREPAID_KEY?.trim();
+  if (prepaidKey && (hosted || gatewayKeys.includes(prepaidKey))) {
+    throw new Error("Prepaid inference requires a standalone gateway and a separate key outside DARI_GATEWAY_KEYS.");
+  }
   const secrets = secretBoxFromEnv(env.DARI_GATEWAY_ENCRYPTION_KEY);
   let vault: LinkCredentialVault | null = null;
   if (options.credentialStore !== undefined) {
@@ -146,6 +154,15 @@ export async function startSelfHostedGateway(
       "dari-gateway stores subscription tokens unencrypted; set DARI_GATEWAY_ENCRYPTION_KEY (openssl rand -base64 32) to encrypt them",
     );
   }
+  const prepaid = prepaidKey ? createPrepaidGateway({
+    store: sqlitePrepaidStore(db),
+    providerKey: env.DARI_GATEWAY_PREPAID_OPENAI_KEY,
+    async authenticate(token) {
+      if (gatewayKeyIndex([prepaidKey], token) === null) return null;
+      // The database belongs to one tenant. Rotating its key must not reset the operation namespace.
+      return { organizationId: SELF_HOSTED_ORGANIZATION_ID, apiKeyId: createHash("sha256").update(token).digest("hex") };
+    },
+  }) : null;
   const subscriptions = new SubscriptionStore(db, secrets, vault);
   const privateMode = new PrivateMode(db);
   // Plans marked private before private mode kept their requests out of
@@ -271,6 +288,7 @@ export async function startSelfHostedGateway(
   // Subscriptions, model lists, and router specs are managed with any gateway
   // key; every other path is the gateway's own.
   const handler = async (request: Request): Promise<Response> => {
+    if (prepaid && isPrepaidRequest(request)) return prepaid.fetch(request);
     const { pathname } = new URL(request.url);
     const manages = pathname === SUBSCRIPTION_ROUTES
       || pathname.startsWith(`${SUBSCRIPTION_ROUTES}/`)

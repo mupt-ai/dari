@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { authorize, complete, refresh, handle, inference, selectSubscription, type SubscriptionCredentials } from "../sdk.js";
+import { authorize, complete, refresh, handle, inference, selectSubscription, type ModelRoute, type SubscriptionCredentials } from "../sdk.js";
 
 const original = globalThis.fetch;
 afterEach(() => { globalThis.fetch = original; });
@@ -110,4 +110,41 @@ test("Claude Code's session header reaches client validation without a legacy be
   expect(sessions).toEqual([]);
   expect((await call({ "x-claude-code-session-id": session })).status).toBe(400);
   expect(sessions).toEqual([session]);
+});
+
+test("a Claude plan is skipped for a caller that is not Claude Code, and its pool's key serves", async () => {
+  const sent: (string | null)[][] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const { headers } = new Request(input, init);
+    sent.push([headers.get("authorization"), headers.get("x-api-key")]);
+    return Response.json({ error: { type: "invalid_request_error", message: "test refusal" } }, { status: 400 });
+  }) as typeof fetch;
+  const model = "anthropic/claude-sonnet-5-5";
+  const plan = { ...credentials, accessToken: "sk-ant-oat01-test", provider: "anthropic_claude_code" } as const;
+  const call = (pool: ModelRoute["credentials"]) => inference({
+    endpoint: "messages", body: { model, messages: [{ role: "user", content: "hi" }], max_tokens: 10 },
+    routes: [{ model, credentials: pool }],
+  });
+  expect((await call([plan, { provider: "anthropic", apiKey: "sk-key" }])).status).toBe(400);
+  expect(sent).toEqual([[null, "sk-key"]]);
+  expect((await call(plan)).status).toBe(424);
+  expect(sent).toHaveLength(1);
+});
+
+test("agent headers the gateway refuses are refused in the endpoint's own error shape, before any route is chosen", async () => {
+  let calls = 0;
+  globalThis.fetch = (async () => { calls++; throw Error("unexpected call"); }) as unknown as typeof fetch;
+  const model = "anthropic/claude-sonnet-5-5";
+  const response = await handle(new Request("https://app.test/v1/messages", {
+    method: "POST",
+    headers: { "content-type": "application/json", "anthropic-version": "2023-06-01",
+      "user-agent": "claude-cli/2.1.300 (external, cli)", "x-app": "cli",
+      "x-claude-code-session-id": crypto.randomUUID(), "x-claude-code-request-class": "subagent" },
+    body: JSON.stringify({ model, messages: [{ role: "user", content: "hi" }], max_tokens: 10 }),
+  }), { routes: [{ model, credentials: {
+    ...credentials, accessToken: "sk-ant-oat01-test", provider: "anthropic_claude_code", expiresAt: new Date(0).toISOString(),
+  } }] });
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({ type: "error", error: { type: "invalid_request_error" } });
+  expect(calls).toBe(0);
 });

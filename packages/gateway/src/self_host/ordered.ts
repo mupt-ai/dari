@@ -1,7 +1,8 @@
 import { HttpError } from "../http/errors.js";
 import { CANONICAL_MODELS } from "../models/canonical.js";
 import { modelSubscriptions, subscriptionClient } from "../models/subscriptions.js";
-import type { ClientHarness } from "../types.js";
+import { subscriptionUsageLimitFromFailure } from "../providers/subscription_limits.js";
+import type { ClientHarness, OrderedAttempt, ResolvedRouter } from "../types.js";
 import { activeModelHolds, isHeld, type SubscriptionCredential, type SubscriptionStore } from "./subscriptions/index.js";
 
 export const ORDERED_PREFIX = "dari-ordered-";
@@ -17,6 +18,38 @@ export function orderedOptions(store: SubscriptionStore, harness: ClientHarness 
 function eligible(model: string, plan: SubscriptionCredential, harness: ClientHarness | undefined) {
   const client = subscriptionClient(plan.provider);
   return plan.owner === null && (client === undefined || client === harness) && modelSubscriptions(model).includes(plan.provider);
+}
+
+type RankedAttempt = () => Promise<Omit<OrderedAttempt, "model"> | null>;
+
+/**
+ * Each model's accounts in the order the router ranks them. A usage limit
+ * moves to the next account, then the next model; any other failure ends the
+ * request. A model the request named never crosses to another, and one that
+ * cannot take the request is skipped whole.
+ */
+export function rankedAttempts(
+  models: readonly string[],
+  accounts: Record<string, RankedAttempt[]>,
+): NonNullable<ResolvedRouter["ordered"]> {
+  let attempts: AsyncGenerator<OrderedAttempt> | undefined;
+  let unservable = false;
+  return async (previous, named) => {
+    if (previous && "failure" in previous && !subscriptionUsageLimitFromFailure(previous.failure)) return null;
+    unservable = previous !== undefined && "unservable" in previous;
+    attempts ??= (async function* () {
+      for (const model of models) {
+        if (named && named !== model) continue;
+        for (const load of accounts[model]!) {
+          const attempt = await load();
+          if (!attempt) continue;
+          yield { model, ...attempt };
+          if (unservable) break;
+        }
+      }
+    })();
+    return (await attempts.next()).value ?? null;
+  };
 }
 
 export function availablePlan(store: SubscriptionStore, id: string, model: string, harness: ClientHarness | undefined) {

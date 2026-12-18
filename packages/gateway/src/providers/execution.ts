@@ -834,7 +834,8 @@ async function providerFailedAttempt(
           : failureWithStatus(message, status),
       latencyMs,
       retryable: !isPromptPolicyRejection(message),
-      ...(planRefused || rejected || keyLimited ? { failover: true as const } : {}),
+      // An ordered router's caller decides what follows any failure.
+      ...(planRefused || rejected || keyLimited || execution.ordered ? { failover: true as const } : {}),
     };
   }
   const limit = detected !== null && servedByCodexBackend(execution) && detected.model === undefined

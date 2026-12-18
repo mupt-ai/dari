@@ -39,7 +39,7 @@ import {
 } from "./config.js";
 import type { HostedConnection } from "./connected.js";
 import { deviceGrant } from "./device_plan.js";
-import { ORDERED_PREFIX, availablePlan, localEndpoint } from "./ordered.js";
+import { ORDERED_PREFIX, availablePlan, localEndpoint, rankedAttempts } from "./ordered.js";
 import { readLocalModels } from "./local_models.js";
 import { refreshedAccessToken } from "./subscriptions/access.js";
 import {
@@ -204,7 +204,6 @@ export async function resolveSelfHostedRouter(
     attributed_user_id: SELF_HOSTED_USER_ID,
     enabled_models: [],
     routing_listed: ordered ? true : deps.autoRouting,
-    ...(ordered ? { ordered: {} } : {}),
     provider_keys: {},
     provider_key_sources: {},
     provider_credentials: {},
@@ -234,6 +233,8 @@ export async function resolveSelfHostedRouter(
   // The providers of models nothing serves.
   const unserved = new Set<string>();
   const models: RouterModelConfig[] = [];
+  // An ordered router's accounts for each model, in rank order.
+  const ranked: Parameters<typeof rankedAttempts>[1] = {};
   for (const model of listed) {
     if (ordered) {
       const attempts = ordered.accounts[model.id]!.flatMap(id => {
@@ -253,7 +254,7 @@ export async function resolveSelfHostedRouter(
       resolved.model_configs![model.id] = first.config;
       resolved.model_sources![model.id] = ["plan"];
       resolved.provider_credentials![model.id] = { apiKey: first.plan.accessToken, subscription: first.plan.provider, credentialId: first.plan.id };
-      resolved.ordered![model.id] = attempts.map(({ plan, config }) => async () => {
+      ranked[model.id] = attempts.map(({ plan, config }) => async () => {
         // A previous model may just have exhausted this account.
         const current = availablePlan(deps.subscriptions, plan.id, model.id, request.clientHarness);
         if (!current) return null;
@@ -365,7 +366,7 @@ export async function resolveSelfHostedRouter(
     };
     resolved.model_configs![id] = config;
     resolved.model_thinking_levels![id] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-    resolved.ordered![id] = [async () => ({ config: { ...config, base_url: await localEndpoint(deps.env.DARI_LOCAL_CLI, model, window) } })];
+    ranked[id] = [async () => ({ config: { ...config, base_url: await localEndpoint(deps.env.DARI_LOCAL_CLI, model, window) } })];
   }
 
   if (models.length === 0) {
@@ -373,6 +374,7 @@ export async function resolveSelfHostedRouter(
     throw unavailableRouterError(request.routerId, exhausted, [...unserved]);
   }
   resolved.enabled_models = models.map((model) => model.id);
+  if (ordered) resolved.ordered = rankedAttempts(resolved.enabled_models, ranked);
   if (attempt !== undefined) {
     resolved.link_models = resolved.enabled_models;
     resolved.link_pins = [{ model: attempt.model, thinking: null }];

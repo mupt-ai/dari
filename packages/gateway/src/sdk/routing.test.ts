@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { createAutoRouter, inference, type FallbackEvent, type RoutingUpdate, type RouterGroup, type SubscriptionCredentials } from "../sdk.js";
+import { CANONICAL_MODELS } from "../models/canonical.js";
+import { createAutoRouter, handle, inference, type FallbackEvent, type RequestRecord, type RoutingUpdate, type RouterGroup, type SubscriptionCredentials, type Usage } from "../sdk.js";
 
 const original = globalThis.fetch;
 afterEach(() => { globalThis.fetch = original; });
@@ -241,4 +242,39 @@ test("a broken stream after the first delta never starts another account", async
   while (!(await reader.read().catch(() => ({ done: true }))).done) { /* drain the terminal error event */ }
   expect(output).toContain("partial");
   expect(attempts).toBe(1);
+});
+
+test("a request that falls back is one record, with its conversation and the coding agent's session", async () => {
+  const calls = mock(429, 200);
+  const records: RequestRecord[] = [];
+  const usage: Usage[] = [];
+  const response = await handle(new Request("https://app.test/v1/chat/completions", {
+    method: "POST", headers: { "x-opencode-session-id": "ses_app", "x-session-affinity": "ses_app", authorization: "Bearer caller-secret" }, body: JSON.stringify(body),
+  }), { routes, onRequest: record => records.push(record), onUsage: event => usage.push(event) });
+  expect(await response.text()).toContain("yes");
+  await new Promise(resolve => setTimeout(resolve));
+  expect(calls).toEqual(["a.invalid/request", "b.invalid/request"]);
+  expect(usage).toEqual([{ id: "b", model: "local/request", inputTokens: 0, outputTokens: 0 }]);
+  expect(records).toHaveLength(1);
+  expect(records[0].summary).toMatchObject({ status: "completed", selected_model: "local/request", provider_attempt_count: 2 });
+  expect(JSON.stringify(records[0].interaction.items)).toContain("hello");
+  expect(records[0].harnessConversationIdentity).toEqual({ kind: "openai_chat_session", value: "ses_app" });
+  expect(JSON.stringify(records[0])).not.toContain("caller-secret");
+});
+
+test("a policy's thinking level serves a request that names none, and never replaces the client's", async () => {
+  const model = CANONICAL_MODELS.find(m => m.id.startsWith("openai/") && !m.deprecated
+    && ["low", "high"].every(level => m.thinking_levels.includes(level)))!;
+  for (const [asked, sent] of [[undefined, "low"], ["high", "high"]] as const) {
+    let effort: unknown;
+    globalThis.fetch = (async (_url: string, init: RequestInit) => {
+      effort = JSON.parse(String(init.body)).reasoning?.effort;
+      return Response.json({ error: { message: "stop" } }, { status: 400 });
+    }) as typeof fetch;
+    await inference({ endpoint, body: { ...body, ...(asked && { reasoning_effort: asked }) }, routes: [{
+      router: () => ({ model: model.id, reasoningEffort: "low" }),
+      candidates: [{ model: model.id, credentials: { provider: "openai", apiKey: "key" } }],
+    }] });
+    expect(effort).toBe(sent);
+  }
 });

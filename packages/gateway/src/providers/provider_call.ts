@@ -94,6 +94,7 @@ export type ProviderExecution = {
   // The model's sources and the router's reset threshold, carried onto the
   // hold when the plan hits its limit.
   sources?: Source[];
+  // The router ranks every attempt (ResolvedRouter.ordered).
   ordered?: true;
   subscriptionResetMinHours?: number;
   // The thinking the provider was sent, as X-Dari-Thinking-Level reports it.
@@ -189,12 +190,12 @@ export function prepareProviderExecution(args: {
     provider,
     ...candidate,
     ...(args.credentials.checkLinkPlan ? { checkLinkPlan: args.credentials.checkLinkPlan } : {}),
+    ...(args.credentials.ordered ? { ordered: true as const } : {}),
     // Keep the plan identity for reporting even when a delegate owns recovery.
     ...(providerKeySource === "subscription" && supplied?.credentialId !== undefined
       ? { subscriptionCredentialId: supplied.credentialId } : {}),
     ...(target === "provider" && providerKeySource === "subscription" && supplied?.credentialId !== undefined && args.credentials.attributed_user_id
       ? {
-          ...(args.credentials.ordered ? { ordered: true as const } : {}),
           subscriptionUserId: args.credentials.attributed_user_id,
           subscriptionResetMinHours: args.credentials.reset_min_hours ?? DEFAULT_RESET_MIN_HOURS,
           ...(args.credentials.link_grant_id ? { subscriptionLinkGrantId: args.credentials.link_grant_id } : {}),

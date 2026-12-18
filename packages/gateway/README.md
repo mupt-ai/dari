@@ -187,7 +187,7 @@ const routes = [
 
 Use a [local policy](https://docs.dari.dev/framework/policies) to select without contacting Dari. To opt into hosted selection, use `createAutoRouter({ apiKey })` with a Dari API key. It sends conversation content and eligible candidates to Dari. Provider credentials and execution stay with your backend. Each reselection can incur another selection charge.
 
-Pass `onUsage` to record the serving model, account `id` and token counts. `onFallback` reports `from`, `to` and the reason (`exhausted` or `transient`). Neither callback includes provider secrets.
+Pass `onUsage` to record the serving model, account `id` and token counts, once per request. `onFallback` reports `from`, `to` and the reason (`exhausted` or `transient`). `onRequest` delivers the whole request once it settles: the conversation, a summary with its status, attempt count and tokens, and the row behind Dari's Activity. It holds prompt content, so store it as you would the conversation. No callback includes provider secrets.
 
 ## Development
 

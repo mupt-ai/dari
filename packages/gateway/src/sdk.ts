@@ -5,3 +5,4 @@ export { handle, inference, listModels, type ModelRoute, type HandleOptions, typ
 export { selectSubscription, type Credentials, type RoutingState, type RoutingUpdate } from "./sdk/pool.js";
 export { createAutoRouter, type RoutingPolicy } from "@mupt-ai/dari-router";
 export type { RouterGroup, Route } from "./sdk/inference.js";
+export type { RequestRecord } from "./platform/platform.js";

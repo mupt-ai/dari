@@ -191,10 +191,27 @@ export type RouterRole = "main" | "subagent";
 export type RouterRoleModels = Partial<Record<RouterRole, string | null>>;
 export type RouterRolePrompts = Partial<Record<RouterRole, string | null>>;
 
+// One attempt of an ordered router: a model on one credential, at the
+// endpoint `config` names when it is not the catalog's.
+export type OrderedAttempt = {
+  model: string;
+  // The level to serve at when the request names none. Without one, the
+  // model's default.
+  reasoningEffort?: ReasoningEffort;
+  config?: ResolvedRouterModelConfig;
+  credential?: ProviderCredential;
+};
+
+// What became of an ordered router's last attempt: the provider's failure, or
+// `unservable` when the model cannot take this request and nothing was sent.
+export type OrderedOutcome = { failure: Record<string, unknown> } | { unservable: true };
+
 export type ResolvedRouter = {
-  // Ordered routes recheck holds just before each attempt; never rotate
-  // through the unranked provider pool, even within a single model.
-  ordered?: Record<string, (() => Promise<{ config?: ResolvedRouterModelConfig; credential?: ProviderCredential } | null>)[]>;
+  // The caller ranks every attempt. The runtime asks for the first, then for
+  // the next after each one fails, and never rotates through the unranked
+  // provider pool. Null ends the request on that failure. `named` is the
+  // model a `dari/model/<id>` request asked for.
+  ordered?: (previous: OrderedOutcome | undefined, named: string | null) => Promise<OrderedAttempt | null>;
   router_id: string;
   organization_id: string;
   api_key_id: string | null;

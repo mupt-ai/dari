@@ -126,6 +126,8 @@ export async function POST(request: Request) {
 | `/v1/chat/completions` | `chat/completions` |
 | `/v1/messages` | `messages` |
 
+`handle` also serves Gemini API calls at `POST /v1beta/models/{model}:generateContent` (and `streamGenerateContent`, `countTokens`), with the model in the path, and lists the routes' models at `GET /v1/models` (OpenAI and Codex clients, or Anthropic's list for Anthropic clients) and `GET /v1beta/models` (Gemini clients). Lists name each model as `dari/model/<id>`, and leave out a plan the calling coding agent cannot use. A model list is built from the same `routes` as inference, so authorize it the same way.
+
 Scripts and workers can call `inference({ endpoint, body, routes, signal })` directly. Both APIs return a Web `Response`. Check `response.ok` before reading a non-streaming reply.
 
 ### API Keys and Local Models

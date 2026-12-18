@@ -3,8 +3,7 @@ import { handleGitEvents } from "../ingress/git_events.js";
 import { handleLinkRequest, LINK_METADATA_PATH, LINK_ROUTE_PREFIX } from "../link/endpoints.js";
 import { handleMuseCodeModels } from "../ingress/muse_models.js";
 import { anthropicErrorResponse } from "../ingress/anthropic_messages.js";
-import { serveEndpoint, type RoutedEndpoint } from "../sdk/execute.js";
-import { handleGeminiModels, handleGeminiRequest } from "../ingress/gemini.js";
+import { routedEndpoint, serveEndpoint } from "../sdk/execute.js";
 import { withGatewayPlatform, type GatewayPlatform } from "../platform/platform.js";
 import { DEFAULT_ROUTER_ALIAS } from "../platform/routing_contract.js";
 import type { SelectorBackend } from "../strategies/routing.js";
@@ -64,24 +63,6 @@ export function createRequestHandler(options: GatewayHandlerOptions) {
       return await handleGitEvents(request, gitEvents[1] ?? DEFAULT_ROUTER_ALIAS, options.platform.activity);
     }
 
-    // Gemini CLI: `{base}/v1beta/models/{model}:{method}`, where the model may
-    // hold slashes, raw or percent-encoded.
-    const gemini = url.pathname.match(
-      /^(?:\/([^/]+))?\/v1beta\/models\/(.+):(generateContent|streamGenerateContent|countTokens)$/,
-    );
-    if (request.method === "POST" && gemini !== null) {
-      return await handleGeminiRequest(request, {
-        routerId: gemini[1] ?? DEFAULT_ROUTER_ALIAS,
-        model: decodeURIComponent(gemini[2]!),
-        method: gemini[3] as "generateContent" | "streamGenerateContent" | "countTokens",
-      }, selectorBackend);
-    }
-
-    const geminiModels = url.pathname.match(/^(?:\/([^/]+))?\/v1beta\/models$/);
-    if (request.method === "GET" && geminiModels !== null) {
-      return await handleGeminiModels(request, geminiModels[1] ?? DEFAULT_ROUTER_ALIAS);
-    }
-
     const endpoint = routedEndpoint(url.pathname);
     if (endpoint !== null) {
       // Browsers send Origin on every cross-origin call; a request without
@@ -126,38 +107,4 @@ function withCors(request: Request, response: Response): Response {
     headers.set("Access-Control-Max-Age", "600");
   }
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
-}
-
-function routedEndpoint(pathname: string): RoutedEndpoint | null {
-  const defaultProtocol = protocolForSuffix(pathname, "/v1");
-  if (defaultProtocol !== null) {
-    return { routerId: DEFAULT_ROUTER_ALIAS, protocol: defaultProtocol };
-  }
-  const match = pathname.match(
-    /^\/([^/]+)(?:\/v1)?\/(chat\/completions|responses|messages|models)$/,
-  );
-  if (match === null) return null;
-  return {
-    routerId: match[1],
-    protocol: protocolForRoute(match[2]),
-  };
-}
-
-function protocolForSuffix(
-  pathname: string,
-  prefix: string,
-): RoutedEndpoint["protocol"] | null {
-  if (pathname === `${prefix}/chat/completions`) return "chat";
-  if (pathname === `${prefix}/responses`) return "responses";
-  if (pathname === `${prefix}/messages`) return "messages";
-  if (pathname === `${prefix}/models`) return "models";
-  return null;
-}
-
-function protocolForRoute(route: string): RoutedEndpoint["protocol"] {
-  if (route === "chat/completions") return "chat";
-  if (route === "responses") return "responses";
-  if (route === "messages") return "messages";
-  if (route === "models") return "models";
-  throw new Error(`Unsupported routed endpoint: ${route}`);
 }

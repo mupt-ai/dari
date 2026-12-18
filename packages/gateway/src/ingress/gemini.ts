@@ -23,18 +23,21 @@ export type GeminiRoute = {
   routerId: string;
   model: string;
   method: "generateContent" | "streamGenerateContent" | "countTokens";
+  // The model and level the path names, when the caller already read them.
+  named?: ReturnType<typeof antigravityModel>;
 };
 
 export async function handleGeminiRequest(
   request: Request,
   route: GeminiRoute,
   selectorBackend: SelectorBackend,
+  embeddedGrantId?: string,
 ): Promise<Response> {
   try {
-    const apiKey = geminiToken(request.headers);
+    const apiKey = embeddedGrantId ?? geminiToken(request.headers);
     const rawPayload = await parseJsonRequest<Record<string, unknown>>(request);
     if (route.method === "countTokens") return Response.json({ totalTokens: estimatedTokens(rawPayload) });
-    const named = antigravityModel(route.model);
+    const named = route.named ?? antigravityModel(route.model);
     const model = String(linkTokenModel(apiKey, named.model));
     const interaction = geminiGenerateContentToInteraction({ ...rawPayload, model }, {
       stream: route.method === "streamGenerateContent",
@@ -142,10 +145,10 @@ export function geminiModelsResponse(
   };
 }
 
-export async function handleGeminiModels(request: Request, routerId: string): Promise<Response> {
+export async function handleGeminiModels(request: Request, routerId: string, embeddedGrantId?: string): Promise<Response> {
   try {
     // The Dari CLI names the agent it launched, whose models the router may set apart.
-    const apiKey = geminiToken(request.headers);
+    const apiKey = embeddedGrantId ?? geminiToken(request.headers);
     const clientHarness = namedClientHarness(request.headers);
     const approval = gatewayPlatform().link?.approval;
     const linkCredentials = parseRequestCredentials(
@@ -197,7 +200,7 @@ export function geminiErrorResponse(error: unknown): Response {
   );
 }
 
-function geminiStatus(status: number): string {
+export function geminiStatus(status: number): string {
   switch (status) {
     case 400: return "INVALID_ARGUMENT";
     case 401: return "UNAUTHENTICATED";

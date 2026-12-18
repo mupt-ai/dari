@@ -2,9 +2,14 @@ import type { ReasoningEffort, RoutingPolicy } from "@mupt-ai/dari-router";
 import { RouterCoreError, RouterFrameworkError } from "@mupt-ai/dari-router/primitives";
 import { isRecord, nativeModelId, providerForModel } from "@mupt-ai/dari-router/policy-engine";
 import { errorResponse, HttpError } from "../http/errors.js";
-import { CLIENT_HARNESS_HEADER, clientHeaders } from "../ingress/client_harness.js";
+import { anthropicModelList } from "../ingress/anthropic_models.js";
+import { CLIENT_HARNESS_HEADER, clientHeaders, namedClientHarness } from "../ingress/client_harness.js";
+import { isAnthropicModelsClient } from "../ingress/models.js";
+import { antigravityLabelHeaders, antigravityModel } from "../harnesses/antigravity.js";
 import { anthropicErrorResponse } from "../ingress/anthropic_messages.js";
+import { geminiErrorResponse, geminiStatus } from "../ingress/gemini.js";
 import { harnessRequest } from "../ingress/harness_request.js";
+import type { SourceProtocol } from "../interaction/types.js";
 import { CANONICAL_MODELS, providerModel } from "../models/canonical.js";
 import { codexModelConfig, modelSubscriptions, subscriptionClient, subscriptionModelProvider } from "../models/subscriptions.js";
 import { withGatewayPlatform, type GatewayPlatform, type RequestAccounting, type RequestRecord } from "../platform/platform.js";
@@ -13,8 +18,8 @@ import { explicitModelId, explicitModelSlug } from "../protocol/input/router_mod
 import { subscriptionUsageLimitFromFailure } from "../providers/subscription_limits.js";
 import { createPrioritySelectorBackend } from "../strategies/priority_selector.js";
 import type { ClientHarness, OrderedAttempt, OrderedOutcome, ResolvedRouter, ResolvedRouterModelConfig } from "../types.js";
-import { serveEndpoint } from "./execute.js";
-import { chooseModel } from "./policy.js";
+import { routedEndpoint, serveEndpoint, type RoutedEndpoint } from "./execute.js";
+import { chooseModel, type PolicyEndpoint } from "./policy.js";
 import { poolOrder, type Credentials, type RoutingState, type RoutingUpdate } from "./pool.js";
 
 export type ModelRoute = { model?: string; credentials: Credentials | readonly Credentials[] };
@@ -39,19 +44,110 @@ async function notify<T>(observer: ((event: T) => unknown) | undefined, event: T
   catch { console.warn("Dari SDK observer failed"); }
 }
 
-// Each endpoint, as the gateway names it and as it refuses a request.
-const protocols = {
-  "chat/completions": { protocol: "chat", source: "openai_chat", refuse: errorResponse },
-  responses: { protocol: "responses", source: "openai_responses", refuse: errorResponse },
-  messages: { protocol: "messages", source: "anthropic_messages", refuse: anthropicErrorResponse },
-} as const;
-type Endpoint = keyof typeof protocols;
+type Endpoint = "chat/completions" | "responses" | "messages";
+// How each endpoint refuses a request, in its clients' own error shape.
+const REFUSALS: Record<RoutedEndpoint["protocol"], (error: unknown) => Response> = {
+  chat: errorResponse, responses: errorResponse, models: errorResponse,
+  messages: anthropicErrorResponse, gemini: geminiErrorResponse, gemini_models: geminiErrorResponse,
+};
+// What each endpoint that runs a model is, as the gateway reads its caller.
+const SOURCES: Partial<Record<RoutedEndpoint["protocol"], SourceProtocol>> = {
+  chat: "openai_chat", responses: "openai_responses", messages: "anthropic_messages", gemini: "gemini_generate_content",
+};
 // What the runtime reads of the caller's request besides each coding agent's
 // own headers. Never the caller's credentials.
 const FORWARDED_HEADERS = ["user-agent", "anthropic-version", "anthropic-beta", "x-app", "accept", CLIENT_HARNESS_HEADER];
 const FREE = { input: 0, output: 0 };
 
 const pool = (route: ModelRoute): readonly Credentials[] => [route.credentials].flat();
+// A plan that serves only its own coding agent is not offered to another caller.
+const offered = (c: Credentials, harness: ClientHarness | undefined) =>
+  !("accessToken" in c) || [undefined, harness].includes(subscriptionClient(c.provider));
+
+// What the runtime reads of the caller's request: each coding agent's own
+// headers and FORWARDED_HEADERS, never the caller's credentials.
+function forwarded(request: Request) {
+  const headers = new Headers({ ...clientHeaders(request.headers), "content-type": "application/json" });
+  for (const name of FORWARDED_HEADERS) {
+    const value = request.headers.get(name);
+    if (value) headers.set(name, value);
+  }
+  return headers;
+}
+
+function failed(error: unknown) {
+  if (error instanceof Error) console.error("Inference failed:", error.name);
+}
+// What every SDK platform keeps: nothing. Each lives for one request and owns
+// no persistent user records.
+const STATELESS = {
+  async writePrefixState() {},
+  async writePendingLease() {},
+  async readSessionPin() { return null; },
+  async writeSessionPin() {},
+  async recordUsage() { throw new Error("The SDK serves caller-supplied credentials only."); },
+  recordRequest() {},
+  captureRequestError: failed,
+  captureOperationalError: failed,
+} satisfies Partial<GatewayPlatform>;
+
+// The router a request runs on: the models the routes name, each at the
+// endpoint of the first credential that can serve it. Nothing is listed as
+// `dari/routing`; each model is asked for by its `dari/model/<id>`.
+function embeddedRouter(entries: Iterable<[string, Credentials]>, ordered?: ResolvedRouter["ordered"]): ResolvedRouter {
+  const configs: Record<string, ResolvedRouterModelConfig> = {};
+  const models = new Set<string>();
+  for (const [model, c] of entries) {
+    if (models.has(model)) continue;
+    models.add(model);
+    const { config } = served(model, c);
+    if (config) configs[model] = config;
+  }
+  return {
+    router_id: DEFAULT_ROUTER_ALIAS, organization_id: "embedded", api_key_id: null,
+    // Subscription usage and hold callbacks require an attributed execution.
+    attributed_user_id: "embedded",
+    enabled_models: [...models], model_configs: configs, provider_keys: {}, primary_retries: 0,
+    autorouting_enabled: false, lease_context_enabled: false, zdr: false,
+    ...(ordered ? { ordered } : {}),
+  };
+}
+
+// Every model the routes can serve this caller: a route's own model, or each
+// model its credentials serve when it takes the requested one.
+async function listedRouter(routes: readonly Route[], harness: ClientHarness | undefined): Promise<ResolvedRouter> {
+  const entries: [string, Credentials][] = [];
+  for (const route of routes) {
+    for (const candidate of "router" in route ? route.candidates : [route]) {
+      for (const c of pool(candidate).filter(c => offered(c, harness))) {
+        const models = candidate.model === undefined ? await listModels(c) : supports(c, candidate.model) ? [candidate.model] : [];
+        for (const model of models) entries.push([model, c]);
+      }
+    }
+  }
+  return embeddedRouter(entries);
+}
+
+// A model list, or a Gemini token count: nothing runs, so nothing is ranked.
+async function serveListing(request: Request, endpoint: RoutedEndpoint, routes: readonly Route[]) {
+  // The gateway lists routing's Claude tier names to an Anthropic client;
+  // the SDK serves each model by its explicit ID.
+  if (endpoint.protocol === "models" && isAnthropicModelsClient(request.headers)) {
+    const { enabled_models } = await listedRouter(routes, namedClientHarness(request.headers));
+    return Response.json(anthropicModelList(enabled_models.map(id => ({ id: explicitModelSlug(id), displayName: id }))),
+      { headers: { "Cache-Control": "no-store" } });
+  }
+  const platform: GatewayPlatform = { ...STATELESS, resolveRouter: ({ clientHarness }) => listedRouter(routes, clientHarness) };
+  const body = request.method === "POST" ? await request.text() : undefined;
+  // Only the routes' models are listed, never the whole catalog.
+  const url = new URL(request.url);
+  url.searchParams.delete("detail");
+  return await withGatewayPlatform(platform, () => serveEndpoint(
+    new Request(url, { method: request.method, headers: forwarded(request), body, signal: request.signal }),
+    { ...endpoint, requestId: crypto.randomUUID() },
+    createPrioritySelectorBackend(),
+  ));
+}
 
 function supports(c: Credentials, model: string) {
   if ("baseUrl" in c) return model.startsWith("local/");
@@ -61,9 +157,10 @@ function supports(c: Credentials, model: string) {
 
 export async function listModels(c: Credentials): Promise<string[]> {
   if (!("baseUrl" in c)) return CANONICAL_MODELS.filter(m => !m.deprecated && supports(c, m.id)).map(m => m.id);
-  const response = await fetch(`${c.baseUrl.replace(/\/+$/, "")}/models`, { redirect: "error" });
+  const unreachable = () => { throw new HttpError(502, "Local model discovery failed.", "local_discovery_failed"); };
+  const response = await fetch(`${c.baseUrl.replace(/\/+$/, "")}/models`, { redirect: "error" }).catch(unreachable);
   if (!response.ok) throw new HttpError(response.status, "Local model discovery failed.");
-  const body: unknown = await response.json();
+  const body: unknown = await response.json().catch(unreachable);
   if (!isRecord(body) || !Array.isArray(body.data)) throw new HttpError(502, "Invalid local model list.");
   return body.data.flatMap(m => isRecord(m) && typeof m.id === "string" ? [`local/${m.id}`] : []);
 }
@@ -97,32 +194,47 @@ function terminal(error: unknown) {
   return new HttpError(502, "Routing failed.", "routing_failed");
 }
 
-/** The application, not the caller's HTTP headers, authorizes the route list. */
+/**
+ * The application, not the caller's HTTP headers, authorizes the route list.
+ * Serves `/v1/{chat/completions,responses,messages}` and Gemini's
+ * `/v1beta/models/{model}:{method}`, and lists the routes' models at
+ * `/v1/models` and Gemini's `/v1beta/models`.
+ */
 export async function handle(request: Request, options: HandleOptions): Promise<Response> {
+  const endpoint = routedEndpoint(new URL(request.url).pathname);
+  const listing = endpoint?.protocol === "models" || endpoint?.protocol === "gemini_models";
+  if (!endpoint || endpoint.routerId !== DEFAULT_ROUTER_ALIAS || request.method !== (listing ? "GET" : "POST")) {
+    return errorResponse(new HttpError(404, "Unknown inference endpoint."));
+  }
   try {
-    return await run(request, options);
+    if (endpoint.protocol === "models" || endpoint.protocol === "gemini_models"
+      || (endpoint.protocol === "gemini" && endpoint.method === "countTokens")) {
+      return await serveListing(request, endpoint, options.routes) ?? errorResponse(new HttpError(404, "Unknown inference endpoint."));
+    }
+    return await run(request, endpoint, options);
   } catch (error) {
     request.signal.throwIfAborted();
-    return errorResponse(terminal(error));
+    const anthropic = endpoint.protocol === "models" && isAnthropicModelsClient(request.headers);
+    return (anthropic ? anthropicErrorResponse : REFUSALS[endpoint.protocol])(terminal(error));
   }
 }
 
 type Step = { model: string; c: Credentials; thinking?: ReasoningEffort };
 
-async function run(request: Request, options: HandleOptions): Promise<Response> {
-  const path = new URL(request.url).pathname;
-  const endpoint = (Object.keys(protocols) as Endpoint[]).find(name => path === `/v1/${name}`);
-  if (!endpoint || request.method !== "POST") return errorResponse(new HttpError(404, "Unknown inference endpoint."));
+async function run(request: Request, endpoint: RoutedEndpoint, options: HandleOptions): Promise<Response> {
+  const refuse = REFUSALS[endpoint.protocol];
   const body: unknown = await request.json().catch(() => null);
-  if (!isRecord(body)) return errorResponse(new HttpError(400, "Expected a JSON object."));
-  const requested = typeof body.model === "string" ? explicitModelId(body.model) ?? body.model : undefined;
+  if (!isRecord(body)) return refuse(new HttpError(400, "Expected a JSON object."));
+  // A Gemini request names its model, and the level it picked, in the path.
+  const gemini = endpoint.protocol === "gemini" ? antigravityModel(endpoint.model) : undefined;
+  const name = gemini?.model ?? body.model;
+  const requested = typeof name === "string" ? explicitModelId(name) ?? name : undefined;
+  const policyEndpoint: PolicyEndpoint = endpoint.protocol === "gemini"
+    ? { gemini: { model: endpoint.model, stream: endpoint.method === "streamGenerateContent" } }
+    : endpoint.protocol === "chat" ? "chat/completions" : endpoint.protocol as "responses" | "messages";
   const state = [...(options.state ?? [])];
   const update = async (change: RoutingUpdate) => { state.push(change); await notify(options.onStateChange, change); };
-  const headers = new Headers({ ...clientHeaders(request.headers), "content-type": "application/json" });
-  for (const name of FORWARDED_HEADERS) {
-    const value = request.headers.get(name);
-    if (value) headers.set(name, value);
-  }
+  const headers = forwarded(request);
   // The caller's coding agent, read with the gateway's own reader before any
   // route is chosen: a plan that serves only its own agent is not offered to
   // another caller, so its pool's next account serves, a policy is never
@@ -132,9 +244,12 @@ async function run(request: Request, options: HandleOptions): Promise<Response> 
   // else about the request, the session it names included, is validated in
   // the run, after the first route is chosen.
   let harness: ClientHarness | undefined;
-  try { harness = harnessRequest(headers, { sourceProtocol: protocols[endpoint].source, payload: body }).clientHarness; }
-  catch (error) { return protocols[endpoint].refuse(error); }
-  const offered = (c: Credentials) => !("accessToken" in c) || [undefined, harness].includes(subscriptionClient(c.provider));
+  try {
+    // A Gemini caller's labels name its agent, as the gateway reads them.
+    const labelled = new Headers(headers);
+    if (gemini) for (const [label, value] of Object.entries(antigravityLabelHeaders(body))) labelled.set(label, value);
+    harness = harnessRequest(labelled, { sourceProtocol: SOURCES[endpoint.protocol]!, payload: body }).clientHarness;
+  } catch (error) { return refuse(error); }
   // Even without persisted state, never retry a spent account in this call.
   const spent = new Set<string | Credentials>();
   const modelHolds = new Map<Credentials, Set<string>>();
@@ -142,7 +257,7 @@ async function run(request: Request, options: HandleOptions): Promise<Response> 
     const credentials = pool(route);
     const compatible = credentials.filter(c => supports(c, model));
     if (!inGroup && credentials.length && !compatible.length) throw new HttpError(400, "Unsupported model for this credential.", "unsupported_model");
-    const available = compatible.filter(c => offered(c) && !spent.has(c.id ?? c) && !modelHolds.get(c)?.has(model));
+    const available = compatible.filter(c => offered(c, harness) && !spent.has(c.id ?? c) && !modelHolds.get(c)?.has(model));
     const ranked = poolOrder({ credentials: available, model, state, conversationId: options.conversationId });
     // Expiry is not quota exhaustion. Never silently bill an outer route when
     // the application needs to refresh this subscription first.
@@ -180,7 +295,7 @@ async function run(request: Request, options: HandleOptions): Promise<Response> 
         });
         if (!choices.length) break;
         const decision = "router" in route
-          ? await chooseModel(route.router, choices.map(c => c.model), endpoint!, body as Record<string, unknown>, request.signal)
+          ? await chooseModel(route.router, choices.map(c => c.model), policyEndpoint, body as Record<string, unknown>, request.signal)
           : { model: choices[0].model };
         const choice = choices.find(c => c.model === decision.model);
         if (!choice) throw new HttpError(502, "Invalid router selection.", "invalid_selection");
@@ -221,7 +336,7 @@ async function run(request: Request, options: HandleOptions): Promise<Response> 
   // can serve fails as itself.
   const steps = attempts();
   const first = (await steps.next()).value;
-  if (!first) return errorResponse(new HttpError(424, "No eligible credential.", "credentials_unavailable"));
+  if (!first) return refuse(new HttpError(424, "No eligible credential.", "credentials_unavailable"));
   let ended = false;
   // The application's ID for each plan served, by the ID its calls carry: a
   // plan's usage can be read after the next attempt has begun.
@@ -250,40 +365,24 @@ async function run(request: Request, options: HandleOptions): Promise<Response> 
     }
     return { model: step.model, reasoningEffort: step.thinking, ...attempt };
   };
-  // Every model a route names, each at the endpoint of the first credential
-  // that can serve it, so the request is sized before an attempt is chosen.
-  function router(): ResolvedRouter {
-    const configs: Record<string, ResolvedRouterModelConfig> = {};
-    const models = new Set<string>();
-    const add = (model: string, c: Credentials) => {
-      if (models.has(model)) return;
-      models.add(model);
-      const { config } = served(model, c);
-      if (config) configs[model] = config;
-    };
-    add(first!.model, first!.c);
+  // Every model a route names, first attempt first, so the request is sized
+  // before an attempt is chosen.
+  function* named(): Generator<[string, Credentials]> {
+    yield [first!.model, first!.c];
     for (const route of options.routes) {
       for (const candidate of "router" in route ? route.candidates : [route]) {
         const model = candidate.model ?? requested;
         const c = model === undefined ? undefined : pool(candidate).find(c => supports(c, model));
-        if (model && c) add(model, c);
+        if (model && c) yield [model, c];
       }
     }
-    return {
-      router_id: DEFAULT_ROUTER_ALIAS, organization_id: "embedded", api_key_id: null,
-      // Subscription usage and hold callbacks require an attributed execution.
-      attributed_user_id: "embedded",
-      enabled_models: [...models], model_configs: configs, provider_keys: {}, primary_retries: 0,
-      autorouting_enabled: false, lease_context_enabled: false, zdr: false, ordered,
-    };
   }
   const usage = ({ summary }: RequestAccounting) => notify(options.onUsage, {
     id: current?.c.id, model: summary.selected_model ?? first.model,
     inputTokens: summary.input_tokens ?? 0, outputTokens: summary.output_tokens ?? 0,
   });
-  const failed = (error: unknown) => { if (error instanceof Error) console.error("Inference failed:", error.name); };
-  // This platform lives for one request and owns no persistent user records.
   const platform: GatewayPlatform = {
+    ...STATELESS,
     async providerFetch(input, init) {
       try {
         const response = await fetch(input, { ...init, redirect: "error" });
@@ -295,11 +394,7 @@ async function run(request: Request, options: HandleOptions): Promise<Response> 
         throw error;
       }
     },
-    async resolveRouter() { return router(); },
-    async writePrefixState() {},
-    async writePendingLease() {},
-    async readSessionPin() { return null; },
-    async writeSessionPin() {},
+    async resolveRouter() { return embeddedRouter(named(), ordered); },
     async markSubscriptionUnavailable({ credentialId, limit, signInRefused }) {
       if (signInRefused || refused()) return false;
       heldModel = limit.model;
@@ -312,19 +407,17 @@ async function run(request: Request, options: HandleOptions): Promise<Response> 
       const id = plans.get(credentialId);
       if (id) await update({ type: "usage", id, utilization: usage.utilization, until: usage.resetsAt.toISOString() });
     },
-    async recordUsage() { throw new Error("The SDK serves caller-supplied credentials only."); },
     requestHistory: options.onRequest !== undefined,
     recordAccounting: record => void usage(record),
     recordRequest: record => void usage(record).then(() => notify(options.onRequest, record)),
-    captureRequestError: failed,
-    captureOperationalError: failed,
   };
+  // Asked for as the first attempt's model, so the client's own settings for
+  // it are kept: in the body, or for Gemini in place of the path's model,
+  // with the level the client picked.
+  const forwardedBody = gemini ? body : { ...body, model: explicitModelSlug(first.model) };
   const response = await withGatewayPlatform(platform, () => serveEndpoint(
-    // Asked for as the first attempt's model, so the client's own settings
-    // for it are kept.
-    new Request(request.url, { method: "POST", headers, signal: request.signal,
-      body: JSON.stringify({ ...body, model: explicitModelSlug(first.model) }) }),
-    { routerId: DEFAULT_ROUTER_ALIAS, requestId: crypto.randomUUID(), protocol: protocols[endpoint].protocol },
+    new Request(request.url, { method: "POST", headers, signal: request.signal, body: JSON.stringify(forwardedBody) }),
+    { ...endpoint, ...(gemini ? { named: { ...gemini, model: explicitModelSlug(first.model) } } : {}), requestId: crypto.randomUUID() },
     createPrioritySelectorBackend(),
   ));
   if (!response) throw new HttpError(404, "Unknown inference endpoint.");
@@ -336,8 +429,11 @@ async function run(request: Request, options: HandleOptions): Promise<Response> 
   }
   // Return the provider status, but keep the sanitized protocol-specific error
   // body. Never relay the provider's raw headers or authentication challenge.
-  return status !== undefined && status >= 400 && status <= 599 && status !== response.status
-    ? new Response(response.body, { status, headers: response.headers }) : response;
+  if (status === undefined || status < 400 || status > 599 || status === response.status) return response;
+  if (endpoint.protocol !== "gemini") return new Response(response.body, { status, headers: response.headers });
+  // A Gemini error states its status in the body too.
+  const refusal = await response.json() as { error: Record<string, unknown> };
+  return Response.json({ error: { ...refusal.error, code: status, status: geminiStatus(status) } }, { status, headers: response.headers });
 }
 
 export function inference({ endpoint, body, signal, ...options }: HandleOptions & {

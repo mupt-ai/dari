@@ -25,15 +25,17 @@ import { codexModelsEtag, codexModelsResponse } from "./codex_models.js";
 import { CANONICAL_ROUTER_MODEL, explicitModelSlug, LINK_CHILD_TOKEN_PREFIX } from "../protocol/input/router_model.js";
 import { linkRoutes } from "../telemetry/usage.js";
 
-export async function handleModels(request: Request, routerId: string): Promise<Response> {
-  // Anthropic SDK clients always send anthropic-version, and API-key probes
-  // authenticate via x-api-key instead of a bearer Authorization header.
-  // Codex sends neither.
-  const anthropicClient =
-    request.headers.has("anthropic-version") ||
-    (!request.headers.get("authorization") && request.headers.has("x-api-key"));
+// Anthropic SDK clients always send anthropic-version, and API-key probes
+// authenticate via x-api-key instead of a bearer Authorization header. Codex
+// sends neither.
+export function isAnthropicModelsClient(headers: Headers): boolean {
+  return headers.has("anthropic-version") || (!headers.get("authorization") && headers.has("x-api-key"));
+}
+
+export async function handleModels(request: Request, routerId: string, embeddedGrantId?: string): Promise<Response> {
+  const anthropicClient = isAnthropicModelsClient(request.headers);
   try {
-    const apiKey = anthropicClient ? anthropicToken(request.headers) : bearerToken(request.headers);
+    const apiKey = embeddedGrantId ?? (anthropicClient ? anthropicToken(request.headers) : bearerToken(request.headers));
     // Resolution authenticates the key and confirms the router exists even
     // when the response body (Anthropic shape) does not depend on it.
     // A model list is for the agent the Dari CLI names: it changes only what

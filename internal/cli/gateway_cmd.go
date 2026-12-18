@@ -141,7 +141,13 @@ func newGatewayStatusCmd() *cobra.Command {
 			// This computer's gateway, which every launch runs through.
 			printComputerGateway := func() {
 				if version := gateway.InstalledVersion(); version != "" {
-					fmt.Fprintf(out, "Version:   v%s\n", version)
+					// After an update the one serving may still be the previous
+					// version. Only what is so is said, not when it changes.
+					serving := ""
+					if old := gateway.RunningVersion(); running == "running" && old != "" && old != version {
+						serving = fmt.Sprintf(" installed, v%s serving", old)
+					}
+					fmt.Fprintf(out, "Version:   v%s%s\n", version, serving)
 				}
 				dir, _ := gateway.Dir()
 				fmt.Fprintf(out, "Data:      %s\n", dir)

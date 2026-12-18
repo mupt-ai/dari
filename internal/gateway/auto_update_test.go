@@ -112,6 +112,83 @@ func TestGatewayUpdateHandoff(t *testing.T) {
 	}
 }
 
+// The launch after `dari update` finds a newer gateway installed than the one
+// serving. A real gateway with a request in flight keeps serving it, and
+// hands off to the new one once the request is done.
+func TestGatewayUpdateHandoffWaitsForSessions(t *testing.T) {
+	binary := os.Getenv("DARI_TEST_GATEWAY_BINARY")
+	if binary == "" {
+		t.Skip("set DARI_TEST_GATEWAY_BINARY to a compiled gateway")
+	}
+	data, err := os.ReadFile(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, p := testInstall(t)
+	port, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldPort, oldRetry := localPort, yieldRetryInterval
+	_, localPort, _ = net.SplitHostPort(port.Addr().String())
+	yieldRetryInterval = 0
+	defer func() { localPort, yieldRetryInterval = oldPort, oldRetry }()
+	port.Close()
+	settings := Settings{LocalKey: "test"}
+	if err := Save(settings); err != nil {
+		t.Fatal(err)
+	}
+	install := func(version string) {
+		if err := os.WriteFile(versionPath(p), []byte(version), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	install(idleHandoffVersion)
+	if err := os.WriteFile(p.binary, data, 0755); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := Stop(context.Background()); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := startAndWait(t.Context(), p, settings, func(msg string) { t.Log(msg) }); err != nil {
+		t.Fatal(err)
+	}
+	// A request whose body is still arriving, as a session mid-turn has.
+	session, err := net.Dial("tcp", "127.0.0.1:"+localPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	if _, err := session.Write([]byte("POST /v1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer test\r\nContent-Type: application/json\r\nContent-Length: 64\r\n\r\n{")); err != nil {
+		t.Fatal(err)
+	}
+	install("1.0.999")
+	serving, _ := os.ReadFile(p.pid)
+
+	if err := EnsureRunning(t.Context(), settings, "dev", func(msg string) { t.Log(msg) }); err != nil {
+		t.Fatal(err)
+	}
+	if pid, _ := os.ReadFile(p.pid); string(pid) != string(serving) || RunningVersion() != idleHandoffVersion || !Healthy(t.Context()) {
+		t.Fatalf("a gateway with a request in flight was replaced: pid %s -> %s, running %s", serving, pid, RunningVersion())
+	}
+
+	session.Close()
+	// The gateway notices the closed request and checks for a handoff once a second.
+	for range 5 {
+		if err := EnsureRunning(t.Context(), settings, "dev", func(msg string) { t.Log(msg) }); err != nil {
+			t.Fatal(err)
+		}
+		if RunningVersion() == "1.0.999" {
+			break
+		}
+	}
+	if pid, _ := os.ReadFile(p.pid); string(pid) == string(serving) || RunningVersion() != "1.0.999" || !Healthy(t.Context()) {
+		t.Fatalf("an idle gateway was not replaced: pid %s -> %s, running %s", serving, pid, RunningVersion())
+	}
+}
+
 func TestResumeOnlyRunningConnection(t *testing.T) {
 	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
 	settings := Settings{GatewayID: "test"}

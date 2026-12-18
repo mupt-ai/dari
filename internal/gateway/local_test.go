@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -178,6 +179,56 @@ func TestEnsureRunningLeavesBusyGatewayRunning(t *testing.T) {
 	}
 	if !gatewayRunning(process.Pid, p.binary) {
 		t.Fatal("EnsureRunning stopped a gateway that holds the port")
+	}
+}
+
+// After `dari update` the installed gateway is newer than the one serving.
+// One that is serving sessions keeps serving: only a gateway too old to hand
+// off when idle is stopped for it.
+func TestEnsureRunningLeavesSessionsOnAnOlderGateway(t *testing.T) {
+	for running, kept := range map[string]bool{idleHandoffVersion: true, "1.0.444": false} {
+		t.Run(running, func(t *testing.T) {
+			// It answers, and never takes a handoff: it is busy.
+			process := fakeGateway(t)
+			p, _ := paths()
+			answering, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := &http.Server{Handler: http.NotFoundHandler()}
+			go func() { _ = server.Serve(answering) }()
+			t.Cleanup(func() { _ = server.Close() })
+			previousPort, previousWindow := localPort, launchYieldWindow
+			_, localPort, _ = net.SplitHostPort(answering.Addr().String())
+			launchYieldWindow = 300 * time.Millisecond
+			t.Cleanup(func() { localPort, launchYieldWindow = previousPort, previousWindow })
+			for path, content := range map[string]string{versionPath(p): "1.0.500", runningVersionPath(p): running} {
+				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			var said []string
+			launch := func() {
+				_ = EnsureRunning(context.Background(), Settings{}, "dev", func(line string) { said = append(said, line) })
+			}
+			launch()
+
+			if got := gatewayRunning(process.Pid, p.binary); got != kept {
+				t.Fatalf("gateway on v%s still running = %t, want %t", running, got, kept)
+			}
+			if !kept {
+				return
+			}
+			if len(said) != 1 || !strings.Contains(said[0], "v1.0.500 starts once") {
+				t.Fatalf("said %q", said)
+			}
+			// The launches right after do not wait on it again.
+			launch()
+			if len(said) != 1 || !gatewayRunning(process.Pid, p.binary) {
+				t.Fatalf("second launch said %q", said)
+			}
+		})
 	}
 }
 

@@ -280,17 +280,37 @@ func EnsureRunning(ctx context.Context, settings Settings, cliVersion string, pr
 		// update here, or an earlier command that installed without
 		// restarting; or it was started connected and is now wanted
 		// unconnected, or the other way. Restart the gateway this CLI runs.
-		installed := InstalledVersion()
-		if !runsOldBinary(installed, RunningVersion()) && runningFingerprint() == fingerprint(settings) {
+		installed, running := InstalledVersion(), RunningVersion()
+		sameSettings := runningFingerprint() == fingerprint(settings)
+		if !runsOldBinary(installed, running) && sameSettings {
 			return nil
 		}
-		stopped, err := stop(ctx)
-		if err != nil {
-			return err
+		// A newer binary alone waits for the gateway to be idle. Stopping it
+		// cuts every response it is streaming, in every session on this
+		// computer (2026-12-17: `dari update` ended them all). The login item
+		// and each launch ask again until it hands off.
+		yielded := false
+		if sameSettings && handsOffWhenIdle(running) {
+			if askedRecently(p) {
+				return nil
+			}
+			err := yieldGateway(p, launchYieldWindow)
+			if errors.Is(err, errGatewayBusy) {
+				_ = os.WriteFile(busyPath(p), nil, 0o600)
+				progress("Dari Gateway v" + installed + " starts once the sessions using the running one are idle")
+				return nil
+			}
+			yielded = err == nil
 		}
-		if !stopped && Healthy(ctx) {
-			progress("A gateway this CLI did not start is answering at " + LocalURL() + "; restart it to use Dari Gateway v" + installed)
-			return nil
+		if !yielded {
+			stopped, err := stop(ctx)
+			if err != nil {
+				return err
+			}
+			if !stopped && Healthy(ctx) {
+				progress("A gateway this CLI did not start is answering at " + LocalURL() + "; restart it to use Dari Gateway v" + installed)
+				return nil
+			}
 		}
 	} else if gatewayPid(p.binary) != 0 && listening(ctx) {
 		// One that holds the port but is slow to answer is busy, as on a
@@ -562,6 +582,32 @@ func runsOldBinary(installed, running string) bool {
 	return installed != "" && running != installed
 }
 
+// idleHandoffVersion is the first gateway that hands off to a newer one when
+// it is idle. An older one can only be stopped.
+const idleHandoffVersion = "1.0.445"
+
+func handsOffWhenIdle(running string) bool {
+	return selfupdate.IsReleaseVersion(running) && selfupdate.CompareVersions(running, idleHandoffVersion) >= 0
+}
+
+// A launch waits launchYieldWindow for the gateway to take a handoff, two of
+// its once-a-second checks. A busy gateway is then left alone for
+// yieldRetryInterval, so the launches and hooks of many sessions do not each
+// wait on it.
+var (
+	launchYieldWindow  = 2 * time.Second
+	yieldRetryInterval = time.Minute
+)
+
+func busyPath(p localPaths) string {
+	return p.pid + ".busy"
+}
+
+func askedRecently(p localPaths) bool {
+	info, err := os.Stat(busyPath(p))
+	return err == nil && time.Since(info.ModTime()) < yieldRetryInterval
+}
+
 // markRunning records that a gateway on the installed version is serving, so
 // a later launch can tell when the installed binary has moved past it.
 func markRunning() error {
@@ -577,6 +623,7 @@ func clearRunning() {
 	if p, err := paths(); err == nil {
 		_ = os.Remove(runningVersionPath(p))
 		_ = os.Remove(fingerprintPath(p))
+		_ = os.Remove(busyPath(p))
 	}
 }
 
@@ -662,19 +709,9 @@ func stop(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	raw, err := os.ReadFile(p.pid)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	pid, err := servingPid(p)
+	if err != nil {
 		return false, err
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	// Liveness comes from the process table, not the HTTP probe: a gateway
-	// still starting, or slow to answer, is running and must be stopped. A
-	// pid that is gone, or now belongs to another program, is stale.
-	if err != nil || !gatewayRunning(pid, p.binary) {
-		// The pid file can lose a gateway that is still serving: two starts at
-		// once, and the one whose gateway found the port taken wrote last. The
-		// process running this binary is still this CLI's gateway.
-		pid = gatewayPid(p.binary)
 	}
 	if pid == 0 {
 		_ = os.Remove(p.pid)
@@ -698,6 +735,25 @@ func stop(ctx context.Context) (bool, error) {
 		}
 	}
 	return false, fmt.Errorf("the local gateway (pid %d) did not exit", pid)
+}
+
+// servingPid is the process running this CLI's gateway, 0 when there is none.
+func servingPid(p localPaths) (int, error) {
+	raw, err := os.ReadFile(p.pid)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, err
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	// Liveness comes from the process table, not the HTTP probe: a gateway
+	// still starting, or slow to answer, is running and must be stopped. A
+	// pid that is gone, or now belongs to another program, is stale.
+	if err != nil || !gatewayRunning(pid, p.binary) {
+		// The pid file can lose a gateway that is still serving: two starts at
+		// once, and the one whose gateway found the port taken wrote last. The
+		// process running this binary is still this CLI's gateway.
+		pid = gatewayPid(p.binary)
+	}
+	return pid, nil
 }
 
 // runs reports whether a command line is the gateway's: it starts with the

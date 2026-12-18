@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
@@ -127,7 +126,7 @@ func autoUpdate(ctx context.Context, exe, version string, hosted Hosted, fetch f
 		if err := resumeConnection(&settings, runningFingerprint(), hosted); err != nil {
 			return false, err
 		}
-		if err := yieldGateway(p); err != nil {
+		if err := yieldGateway(p, 4*time.Second); err != nil {
 			return false, err
 		}
 		restart = &settings
@@ -174,30 +173,33 @@ func resumeConnection(settings *Settings, running string, hosted Hosted) error {
 	return errors.New("gateway configuration changed during update")
 }
 
+var errGatewayBusy = errors.New("gateway did not accept an idle update")
+
 // The gateway itself can see both open HTTP streams and calls from Link.
-// A busy, old or unmanaged gateway never accepts a handoff. Never signal or
-// force-stop it. Removing the request cancels it before the gateway claims it.
-func yieldGateway(p localPaths) error {
-	raw, err := os.ReadFile(p.pid)
+// A busy, old or unmanaged gateway never accepts a handoff within window.
+// Never signal or force-stop it. Removing the request cancels it before the
+// gateway claims it.
+func yieldGateway(p localPaths, window time.Duration) error {
+	pid, err := servingPid(p)
 	if err != nil {
 		return err
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil || pid <= 0 || !gatewayRunning(pid, p.binary) {
+	if pid == 0 {
 		return errors.New("cannot identify the local gateway")
 	}
 	request := p.pid + ".update"
-	if err := os.WriteFile(request, []byte(fmt.Sprintf("%d %d", pid, time.Now().Add(4*time.Second).UnixMilli())), 0600); err != nil {
+	expires := time.Now().Add(window)
+	if err := os.WriteFile(request, []byte(fmt.Sprintf("%d %d", pid, expires.UnixMilli())), 0600); err != nil {
 		return err
 	}
-	for range 40 {
+	for time.Now().Before(expires) {
 		if _, err := os.Stat(request); errors.Is(err, os.ErrNotExist) {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	if err := os.Remove(request); !errors.Is(err, os.ErrNotExist) {
-		return errors.New("gateway did not accept an idle update")
+		return errGatewayBusy
 	}
 	if !waitForExit(context.Background(), pid, p.binary, startTimeout) || listening(context.Background()) {
 		return errors.New("gateway is still running")

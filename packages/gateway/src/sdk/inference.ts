@@ -11,7 +11,8 @@ import { geminiErrorResponse, geminiStatus } from "../ingress/gemini.js";
 import { harnessRequest } from "../ingress/harness_request.js";
 import type { SourceProtocol } from "../interaction/types.js";
 import { CANONICAL_MODELS, providerModel } from "../models/canonical.js";
-import { codexModelConfig, modelSubscriptions, subscriptionClient, subscriptionModelProvider } from "../models/subscriptions.js";
+import { chatgptPlanModelConfig, codexModelConfig, modelSubscriptions, subscriptionClient, subscriptionModelProvider } from "../models/subscriptions.js";
+import { buildModel, pi } from "../providers/pi.js";
 import { withGatewayPlatform, type GatewayPlatform, type RequestAccounting, type RequestRecord } from "../platform/platform.js";
 import { DEFAULT_ROUTER_ALIAS } from "../platform/routing_contract.js";
 import { explicitModelId, explicitModelSlug } from "../protocol/input/router_model.js";
@@ -20,7 +21,8 @@ import { createPrioritySelectorBackend } from "../strategies/priority_selector.j
 import type { ClientHarness, OrderedAttempt, OrderedOutcome, ResolvedRouter, ResolvedRouterModelConfig } from "../types.js";
 import { routedEndpoint, serveEndpoint, type RoutedEndpoint } from "./execute.js";
 import { chooseModel, type PolicyEndpoint } from "./policy.js";
-import { poolOrder, type Credentials, type RoutingState, type RoutingUpdate } from "./pool.js";
+import { isChatGPTSignIn, type SubscriptionProvider } from "./oauth.js";
+import { poolOrder, type Credentials, type LocalCredentials, type RoutingState, type RoutingUpdate } from "./pool.js";
 
 export type ModelRoute = { model?: string; credentials: Credentials | readonly Credentials[] };
 export type RouterGroup = { router: RoutingPolicy; candidates: readonly (ModelRoute & { model: string })[] };
@@ -37,6 +39,8 @@ export type HandleOptions = {
   onRequest?: (record: RequestRecord) => void;
   onFallback?: (event: FallbackEvent) => void;
   fallbackOnTransient?: boolean;
+  /** How many calls one plan account serves at once, by kind of plan; the rest wait their turn. */
+  planConcurrency?: Partial<Record<SubscriptionProvider, number>>;
 };
 // Observers cannot veto routing or discard an already billed response.
 async function notify<T>(observer: ((event: T) => unknown) | undefined, event: T) {
@@ -149,14 +153,17 @@ async function serveListing(request: Request, endpoint: RoutedEndpoint, routes: 
   ));
 }
 
+// A local engine's model: neither a key nor a plan.
+const isLocal = (c: Credentials): c is LocalCredentials & { id?: string } => !("apiKey" in c) && !("accessToken" in c);
+
 function supports(c: Credentials, model: string) {
-  if ("baseUrl" in c) return model.startsWith("local/");
+  if (isLocal(c)) return model.startsWith("local/");
   if ("accessToken" in c) return modelSubscriptions(model).includes(c.provider);
   return providerForModel(model) === c.provider || !!providerModel(model, c.provider);
 }
 
 export async function listModels(c: Credentials): Promise<string[]> {
-  if (!("baseUrl" in c)) return CANONICAL_MODELS.filter(m => !m.deprecated && supports(c, m.id)).map(m => m.id);
+  if (!isLocal(c)) return CANONICAL_MODELS.filter(m => !m.deprecated && supports(c, m.id)).map(m => m.id);
   const unreachable = () => { throw new HttpError(502, "Local model discovery failed.", "local_discovery_failed"); };
   const response = await fetch(`${c.baseUrl.replace(/\/+$/, "")}/models`, { redirect: "error" }).catch(unreachable);
   if (!response.ok) throw new HttpError(response.status, "Local model discovery failed.");
@@ -168,23 +175,41 @@ export async function listModels(c: Credentials): Promise<string[]> {
 // How one credential serves a model: its endpoint when that is not the
 // catalog's, and what the provider is sent as the key.
 function served(model: string, c: Credentials): Pick<OrderedAttempt, "config" | "credential"> {
-  if ("baseUrl" in c) return {
+  if (isLocal(c)) return {
     // A trusted OpenAI-compatible URL uses the custom HTTP transport, which
     // exposes status and cancellation through providerFetch.
-    config: { provider: "custom", native_model_id: nativeModelId(model), api: "openai-completions", base_url: c.baseUrl, cost: FREE },
+    config: {
+      provider: "custom", native_model_id: nativeModelId(model), api: "openai-completions", base_url: c.baseUrl, cost: FREE,
+      ...(c.contextWindow === undefined ? {} : { context_window: c.contextWindow }),
+      ...(c.maxOutputTokens === undefined ? {} : { max_output_tokens: c.maxOutputTokens }),
+      ...(c.input === undefined ? {} : { input: c.input }),
+      ...(c.thinking === undefined ? {} : { supported_thinking_levels: c.thinking }),
+    },
     credential: { apiKey: "no-key", baseUrl: c.baseUrl },
   };
-  const listed = providerModel(model, "accessToken" in c ? subscriptionModelProvider(c.provider) : c.provider);
-  const config: ResolvedRouterModelConfig | undefined = listed && { ...listed, cost: FREE };
+  const provider = "accessToken" in c ? subscriptionModelProvider(c.provider) : c.provider;
+  const listed = providerModel(model, provider) ?? (c.baseUrl === undefined ? undefined : ownEndpoint(model, provider));
+  const config: ResolvedRouterModelConfig | undefined = listed && { ...listed, cost: FREE, ...(c.baseUrl === undefined ? {} : { base_url: c.baseUrl }) };
   if (!("accessToken" in c)) return { config, credential: { apiKey: c.apiKey } };
   return {
-    // A ChatGPT plan runs on the Codex backend. Keep the catalog's limits.
-    config: c.provider === "openai_codex" ? { ...config, ...codexModelConfig(model, null) } : config,
+    // A ChatGPT plan runs on the Codex backend with Codex's sign-in, and on
+    // OpenAI's API with ChatGPT's. Keep the catalog's limits.
+    config: c.provider !== "openai_codex" ? config
+      : isChatGPTSignIn(c.refreshToken) ? { ...config, ...chatgptPlanModelConfig(model, null, c.baseUrl) }
+      : { ...config, ...codexModelConfig(model, null, c.baseUrl) },
     credential: {
       subscription: c.provider, apiKey: c.accessToken,
       credentialId: c.id ?? c.accountId ?? crypto.randomUUID(), accountId: c.accountId ?? undefined,
     },
   };
+}
+
+// A model on its own provider at another endpoint: the provider's API, as the
+// catalog runs the model.
+function ownEndpoint(model: string, provider: string): ResolvedRouterModelConfig | undefined {
+  let api: unknown;
+  try { ({ api } = buildModel(pi, model, null)); } catch { return undefined; }
+  return typeof api === "string" ? { provider, native_model_id: nativeModelId(model), api, cost: FREE } : undefined;
 }
 
 // A route fails the request as itself; a private exception is never echoed.
@@ -276,6 +301,7 @@ async function run(request: Request, endpoint: RoutedEndpoint, options: HandleOp
   let retryAfter: string | null = null;
   let exhausted = false;
   let heldModel: string | undefined;
+  let signInRefused = false;
   const refused = () => status !== undefined && status >= 400 && status < 500 && status !== 429 && status !== 408;
 
   // Every attempt, in the order the routes rank them. The request is one run
@@ -311,7 +337,13 @@ async function run(request: Request, endpoint: RoutedEndpoint, options: HandleOp
           retryAfter = null;
           exhausted = false;
           heldModel = undefined;
+          signInRefused = false;
           const outcome = yield current;
+          // The provider refused the plan's token, as the runtime found or as
+          // the provider answered: the application refreshes it.
+          if ("accessToken" in c && c.id && (signInRefused || status === 401 || status === 403)) {
+            await update({ type: "signInRefused", id: c.id });
+          }
           if ("unservable" in outcome) throw new HttpError(400, `Model '${model}' cannot serve this request.`, "model_unavailable", "model");
           const limited = !refused() && (exhausted || subscriptionUsageLimitFromFailure(outcome.failure) !== null
             || (status === 429 && !("accessToken" in c)));
@@ -383,6 +415,7 @@ async function run(request: Request, endpoint: RoutedEndpoint, options: HandleOp
   });
   const platform: GatewayPlatform = {
     ...STATELESS,
+    ...(options.planConcurrency === undefined ? {} : { planConcurrency: options.planConcurrency }),
     async providerFetch(input, init) {
       try {
         const response = await fetch(input, { ...init, redirect: "error" });
@@ -395,11 +428,15 @@ async function run(request: Request, endpoint: RoutedEndpoint, options: HandleOp
       }
     },
     async resolveRouter() { return embeddedRouter(named(), ordered); },
-    async markSubscriptionUnavailable({ credentialId, limit, signInRefused }) {
-      if (signInRefused || refused()) return false;
+    async markSubscriptionUnavailable({ credentialId, limit, signInRefused: refusal }) {
+      const id = plans.get(credentialId ?? "");
+      if (refusal) {
+        signInRefused = true;
+        return false;
+      }
+      if (refused()) return false;
       heldModel = limit.model;
       exhausted = true;
-      const id = plans.get(credentialId ?? "");
       if (id) await update({ type: "hold", id, model: limit.model, until: limit.resetsAt.toISOString() });
       return false;
     },

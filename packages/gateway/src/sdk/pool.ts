@@ -1,11 +1,20 @@
+import type { ReasoningEffort } from "@mupt-ai/dari-router";
 import type { SubscriptionCredentials } from "./auth.js";
 
-export type Credentials = (SubscriptionCredentials | { provider: string; apiKey: string } |
-  { provider: "local"; baseUrl: string }) & { id?: string };
+// A model a local engine serves, with the limits it was started with.
+export type LocalCredentials = {
+  provider: "local"; baseUrl: string;
+  contextWindow?: number; maxOutputTokens?: number; input?: ("text" | "image")[]; thinking?: ReasoningEffort[];
+};
+// `baseUrl` serves a key or plan at an endpoint other than its provider's own.
+export type Credentials = ((SubscriptionCredentials | { provider: string; apiKey: string }) & { baseUrl?: string } |
+  LocalCredentials) & { id?: string };
 export type RoutingUpdate =
   | { type: "pin"; id: string; conversationId: string }
   | { type: "hold"; id: string; model?: string; until: string }
-  | { type: "usage"; id: string; utilization: number; until: string };
+  | { type: "usage"; id: string; utilization: number; until: string }
+  // The provider refused the plan's access token: refresh it before its next request.
+  | { type: "signInRefused"; id: string };
 export type RoutingState = readonly RoutingUpdate[];
 
 /** IDs belong to the application. Never derive a public identifier from a secret. */
@@ -23,7 +32,7 @@ export function poolOrder<T extends Credentials>(options: {
     } else if (update.type === "usage") {
       if (Date.parse(update.until) > now && Number.isFinite(update.utilization)) used.set(update.id, update.utilization);
       else used.delete(update.id);
-    } else if (!update.model || update.model === model) {
+    } else if (update.type === "hold" && (!update.model || update.model === model)) {
       // A cooldown ending restores eligibility, not a broken conversation pin.
       if (pin === update.id) pin = undefined;
       if (Date.parse(update.until) > now) held.add(update.id);

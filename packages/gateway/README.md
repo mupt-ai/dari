@@ -132,8 +132,8 @@ Scripts and workers can call `inference({ endpoint, body, routes, signal })` dir
 
 ### API Keys and Local Models
 
-- **Provider key:** Pass `{ provider: "openai", apiKey }` as `credentials` to allow paid inference. For keys and subscriptions, `listModels(credentials)` filters the catalog, not live account permissions or quota. Provider restrictions still apply: Claude Code and Muse Code plans are limited to their respective clients.
-- **Local model:** Configure a trusted OpenAI-compatible endpoint on your server. Never take its URL from the caller. Loopback means the backend's machine or container. For a remote user's Mac, [Dari Link](https://docs.dari.dev/link/overview) handles pairing and relay access. The SDK needs a direct network path.
+- **Provider key:** Pass `{ provider: "openai", apiKey }` as `credentials` to allow paid inference. Add `baseUrl` to a key or subscription to serve it at another endpoint, such as a proxy. For keys and subscriptions, `listModels(credentials)` filters the catalog, not live account permissions or quota. Provider restrictions still apply: Claude Code and Muse Code plans are limited to their respective clients.
+- **Local model:** Configure a trusted OpenAI-compatible endpoint on your server. Add `contextWindow`, `maxOutputTokens`, `input` and `thinking` when you know the engine's limits. Never take its URL from the caller. Loopback means the backend's machine or container. For a remote user's Mac, [Dari Link](https://docs.dari.dev/link/overview) handles pairing and relay access. The SDK needs a direct network path.
 
 ```ts
 import { inference, listModels } from "@mupt-ai/dari-gateway/sdk";
@@ -163,7 +163,7 @@ const routes = [
 
 By default, exhaustion triggers fallback. Invalid requests and permission failures stop execution. Set `fallbackOnTransient: true` to allow switching on temporary failures before output starts. A timeout can mean the first provider already did the work, so retrying may cost twice. The SDK never switches midstream.
 
-For continuity across requests, give each credential a stable, non-secret `id` from your app. Pass `conversationId` and a `state` array of previous routing updates. Save each `onStateChange` update in order, scoped to the appropriate user and pool. This state contains pins, usage and cooldowns, not provider tokens.
+For continuity across requests, give each credential a stable, non-secret `id` from your app. Pass `conversationId` and a `state` array of previous routing updates. Save each `onStateChange` update in order, scoped to the appropriate user and pool. This state contains pins, usage and cooldowns, not provider tokens. A `signInRefused` update means the provider refused that account's access token: refresh it before its next request. `planConcurrency` sets how many calls one plan account serves at once, by kind of plan.
 
 - A conversation stays on its eligible account to preserve prompt caches. Exhaustion breaks the pin. A model-specific cooldown leaves the account available for other models.
 - New conversations prefer the least-used account when provider usage is comparable. Otherwise the pool keeps input order.

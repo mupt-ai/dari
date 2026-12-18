@@ -33,6 +33,15 @@ test("calls past an account's cap get its slots in the order they asked, and a c
   (await third)();
 });
 
+test("a caller allowing more calls at once still waits while a stricter caller's call runs", async () => {
+  const strict = await acquirePlanSlot("unit:mixed", 1, new AbortController().signal);
+  const loose = acquirePlanSlot("unit:mixed", 4, new AbortController().signal);
+  expect(await state(loose)).toBe("waiting");
+  strict();
+  expect(await state(loose)).toBe("granted");
+  (await loose)();
+});
+
 // The gateway, serving plans of one kind capped at one call at once, against a
 // stand-in provider that holds each streamed reply open until the test ends it.
 // It runs in its own process, so no other test file's module mocks

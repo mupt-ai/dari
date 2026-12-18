@@ -23,18 +23,24 @@ export const DEFAULT_PLAN_CONCURRENCY: Record<SubscriptionKind, number> = {
 };
 
 type Account = {
-  running: number;
-  // Calls waiting for a slot, oldest first; each takes the slot handed to it.
-  waiting: Array<() => void>;
+  // The cap of each running call: the strictest of them bounds the account,
+  // so a caller allowing more never pushes past one allowing fewer.
+  running: number[];
+  // Calls waiting for a slot, oldest first.
+  waiting: Array<{ cap: number; take: () => void }>;
 };
 
 const accounts = new Map<string, Account>();
 
+function admits(state: Account, cap: number): boolean {
+  return state.running.length < Math.min(cap, ...state.running);
+}
+
 /**
- * Wait, in arrival order, until fewer than `cap` calls run on `account`, and
- * take a slot. Resolves with the function that frees it (once; later calls do
- * nothing). A call whose `signal` aborts while it waits leaves the queue and
- * rejects with CustomerDisconnectedError.
+ * Wait, in arrival order, until fewer calls run on `account` than `cap` and the
+ * cap of every running call, and take a slot. Resolves with the function that
+ * frees it (once; later calls do nothing). A call whose `signal` aborts while it
+ * waits leaves the queue and rejects with CustomerDisconnectedError.
  *
  * In-process: plan calls run only in the gateway holding the plan (this
  * computer's, or a self-hosted one), never in hosted Dari, which reaches a
@@ -44,7 +50,7 @@ export function acquirePlanSlot(account: string, cap: number, signal: AbortSigna
   if (signal.aborted) return Promise.reject(new CustomerDisconnectedError());
   let state = accounts.get(account);
   if (state === undefined) {
-    state = { running: 0, waiting: [] };
+    state = { running: [], waiting: [] };
     accounts.set(account, state);
   }
   const held = state;
@@ -52,26 +58,33 @@ export function acquirePlanSlot(account: string, cap: number, signal: AbortSigna
   const release = () => {
     if (released) return;
     released = true;
-    const next = held.waiting.shift();
-    // The slot passes straight to the oldest waiter.
-    if (next !== undefined) return next();
-    held.running -= 1;
-    if (held.running === 0) accounts.delete(account);
+    held.running.splice(held.running.indexOf(cap), 1);
+    drain();
   };
-  if (held.running < cap) {
-    held.running += 1;
+  // Slots go to waiters oldest first, as many as the caps now allow.
+  const drain = () => {
+    while (held.waiting.length > 0 && admits(held, held.waiting[0]!.cap)) held.waiting.shift()!.take();
+    if (held.running.length === 0 && held.waiting.length === 0) accounts.delete(account);
+  };
+  if (held.waiting.length === 0 && admits(held, cap)) {
+    held.running.push(cap);
     return Promise.resolve(release);
   }
   return new Promise((resolve, reject) => {
-    const take = () => {
-      signal.removeEventListener("abort", leave);
-      resolve(release);
+    const waiter = {
+      cap,
+      take: () => {
+        signal.removeEventListener("abort", leave);
+        held.running.push(cap);
+        resolve(release);
+      },
     };
     const leave = () => {
-      held.waiting.splice(held.waiting.indexOf(take), 1);
+      held.waiting.splice(held.waiting.indexOf(waiter), 1);
       reject(new CustomerDisconnectedError());
+      drain();
     };
-    held.waiting.push(take);
+    held.waiting.push(waiter);
     signal.addEventListener("abort", leave, { once: true });
   });
 }

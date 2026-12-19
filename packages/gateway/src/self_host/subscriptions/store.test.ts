@@ -1,7 +1,8 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 
-import { activeModelHolds, currentUsage, SubscriptionAccountConnectedError, SubscriptionStore } from "./store.js";
+import { activeModelHolds, currentUsage } from "../../sdk/plans/store.js";
+import { SubscriptionAccountConnectedError, SubscriptionStore } from "./store.js";
 import { tokens } from "./test_support.js";
 
 const now = new Date("2026-10-20T12:00:00Z");

@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { LINK_ACCESS_TOKEN_PREFIX } from "../protocol/input/router_model.js";
-import { isChatGPTSignIn, type SubscriptionCredential, type SubscriptionStore } from "./subscriptions/index.js";
+import { isChatGPTSignIn, type PlanRecord, type SubscriptionStore } from "./subscriptions/index.js";
 
 // A new login, another workspace or a different Mac must not inherit consent.
-export function localChatGPTBinding(store: SubscriptionStore, plan: SubscriptionCredential): string | null {
+export function localChatGPTBinding(store: SubscriptionStore, plan: PlanRecord): string | null {
   if (plan.owner !== null || plan.provider !== "openai_codex" || !isChatGPTSignIn(plan.refreshToken)
     || (!plan.accountId && !plan.accountEmail)) return null;
   const clientId = plan.refreshToken.split(":", 2)[1];

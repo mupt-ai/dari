@@ -2,8 +2,9 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 
 import { HttpError } from "../../http/errors.js";
-import { freshAccessToken } from "./access.js";
-import { isHeld, SubscriptionStore } from "./store.js";
+import { freshAccessToken } from "../../sdk/plans/access.js";
+import { isHeld } from "../../sdk/plans/store.js";
+import { SubscriptionStore } from "./store.js";
 import { codexAccessToken, fakeFetch, jsonResponse, tokens } from "./test_support.js";
 
 const now = new Date("2026-10-20T12:00:00Z");

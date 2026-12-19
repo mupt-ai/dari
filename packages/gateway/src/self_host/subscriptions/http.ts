@@ -16,16 +16,10 @@ import {
 } from "../../sdk/oauth.js";
 import { canonicalModelName } from "../../models/canonical.js";
 import type { SubscriptionUsageWindow } from "../../providers/subscription_limits.js";
-import {
-  activeModelHolds,
-  currentUsage,
-  isHeld,
-  SubscriptionAccountConnectedError,
-  type SubscriptionCredential,
-  type SubscriptionStore,
-} from "./store.js";
-import { hasBankedResets, listResets, useReset, type ProviderBaseUrls } from "./resets.js";
-import { refreshStaleUsage } from "./usage.js";
+import { activeModelHolds, currentUsage, isHeld, type PlanRecord } from "../../sdk/plans/store.js";
+import { hasBankedResets, listResets, useReset, type ProviderBaseUrls } from "../../sdk/plans/resets.js";
+import { refreshStaleUsage } from "../../sdk/plans/usage.js";
+import { SubscriptionAccountConnectedError, type SubscriptionStore } from "./store.js";
 
 export type SubscriptionHttpDeps = {
   store: SubscriptionStore;
@@ -102,7 +96,7 @@ export async function handleSubscriptionRequest(
       const body = await readBody(request);
       const label = body.label ?? null;
       if (label !== null && typeof label !== "string") throw new HttpError(400, "label must be a string.");
-      let renamed: SubscriptionCredential | null;
+      let renamed: PlanRecord | null;
       try {
         renamed = deps.store.rename(name, label, now);
       } catch (error) {
@@ -243,7 +237,7 @@ async function completeSession(deps: SubscriptionHttpDeps, body: Record<string, 
   return summary(deps.store, stored, now);
 }
 
-function summary(store: SubscriptionStore, credential: SubscriptionCredential, now: Date) {
+function summary(store: SubscriptionStore, credential: PlanRecord, now: Date) {
   return credentialBody(credential, store.activeCredential(credential.provider, now)?.id === credential.id, now);
 }
 
@@ -273,7 +267,7 @@ function usageWindowLabel(window: SubscriptionUsageWindow): string {
  * far off their reset is: only a weekly or monthly window resets more than
  * five hours out, and only OpenCode Go's monthly one more than a week.
  */
-function usageBody(credential: SubscriptionCredential, now: Date) {
+function usageBody(credential: PlanRecord, now: Date) {
   const inferred = (resetsAt: Date) => {
     const left = resetsAt.getTime() - now.getTime();
     if (left > ONE_WEEK * 60_000) return ONE_MONTH;
@@ -311,7 +305,7 @@ function usageBody(credential: SubscriptionCredential, now: Date) {
   };
 }
 
-function safeMetadata(credential: SubscriptionCredential): Record<string, string> {
+function safeMetadata(credential: PlanRecord): Record<string, string> {
   const metadata: Record<string, string> = {};
   if (credential.accountEmail !== null) metadata.account_email = credential.accountEmail;
   if (credential.accountId !== null) metadata.account_id = credential.accountId;
@@ -320,7 +314,7 @@ function safeMetadata(credential: SubscriptionCredential): Record<string, string
   return metadata;
 }
 
-function credentialBody(credential: SubscriptionCredential, active: boolean, now: Date) {
+function credentialBody(credential: PlanRecord, active: boolean, now: Date) {
   const held = isHeld(credential, now);
   return {
     id: credential.id,
@@ -351,7 +345,7 @@ function credentialBody(credential: SubscriptionCredential, active: boolean, now
   };
 }
 
-function resettable(credential: SubscriptionCredential): SubscriptionCredential {
+function resettable(credential: PlanRecord): PlanRecord {
   if (!hasBankedResets(credential)) throw new HttpError(400, "Only Claude Code plans and ChatGPT plans signed in with Codex have banked resets.");
   return credential;
 }
@@ -366,7 +360,7 @@ async function fromProvider<T>(call: () => Promise<T>): Promise<T> {
   }
 }
 
-function found(credential: SubscriptionCredential | null, name: string): SubscriptionCredential {
+function found(credential: PlanRecord | null, name: string): PlanRecord {
   if (credential === null) throw new HttpError(404, `Unknown subscription credential ${JSON.stringify(name)}.`);
   return credential;
 }

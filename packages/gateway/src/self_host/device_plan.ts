@@ -14,7 +14,7 @@ import type { SubscriptionKind } from "../types.js";
 import type { GatewayConfig } from "./config.js";
 import { localChatGPTBinding } from "./local_chatgpt.js";
 import { readLocalModels } from "./local_models.js";
-import { refreshRefusedToken } from "./subscriptions/access.js";
+import { refreshRefusedToken } from "../sdk/plans/access.js";
 import {
   activeModelHolds,
   freshAccessToken,
@@ -125,7 +125,7 @@ async function recordUpdate({ subscriptions, fetch }: DevicePlanDeps, update: Ro
     // The provider refused the plan's token, or answered it 401/403: refresh
     // it for the plan's next request, at most once in ten minutes. Never a
     // hold: a refresh the provider refuses holds the plan itself
-    // (subscriptions/access.ts), and a 403 that was only a permission error
+    // (sdk/plans/access.ts), and a 403 that was only a permission error
     // leaves a plan that still serves.
     await refreshRefusedToken(subscriptions, update.id, { fetch });
   }

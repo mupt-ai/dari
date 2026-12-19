@@ -34,6 +34,14 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { subscriptionUsageFromWindows, type SubscriptionUsage } from "../../providers/subscription_limits.js";
 import { type SecretBox, openWithoutKey } from "../secret_box.js";
 import type { OAuthTokens, SubscriptionProvider } from "../../sdk/oauth.js";
+import {
+  activeModelHolds,
+  currentUsage,
+  isHeld,
+  type PlanModelHold,
+  type PlanRecord,
+  type PlanStore,
+} from "../../sdk/plans/store.js";
 
 // The share of a usage window past which conversations leave a subscription
 // at their next turn, before the provider starts refusing requests.
@@ -41,45 +49,6 @@ export const SWITCH_AT_UTILIZATION = 0.95;
 
 // A conversation idle this long is forgotten; its next turn starts over.
 const CONVERSATION_PIN_TTL_MS = 7 * 24 * 60 * 60_000;
-
-export type SubscriptionCredential = {
-  id: string;
-  provider: SubscriptionProvider;
-  // Stable env-var-style handle the CLI addresses a subscription by.
-  name: string;
-  // The user's own name for the subscription.
-  label: string | null;
-  accountEmail: string | null;
-  accountId: string | null;
-  // The Dari Link user who connected the plan on the approval page; null for
-  // the gateway owner's own plans, which alone serve the gateway's keys.
-  owner: string | null;
-  accessToken: string;
-  refreshToken: string;
-  expiresAt: Date;
-  // Monotonic counter incremented on every token write, for compare-and-swap refresh.
-  tokenVersion: number;
-  unavailableUntil: Date | null;
-  unavailableReason: string | null;
-  // The provider refused the refresh token: the sign-in is gone until the
-  // user signs in again, which a hold does not say, since it ends on its own.
-  // The reason the refusal's hold gave, to tell that hold from a usage limit's.
-  signInRefused: string | null;
-  // Models at their own usage limit on this plan, including expired holds.
-  modelHolds: SubscriptionModelHold[];
-  // The last usage a response reported, and when.
-  usage: (SubscriptionUsage & { observedAt: Date }) | null;
-  position: number;
-  createdAt: Date;
-  updatedAt: Date;
-  lastUsedAt: Date | null;
-};
-
-export type SubscriptionModelHold = {
-  model: string;
-  until: Date;
-  reason: string;
-};
 
 export type PendingOAuthSession = {
   token: string;
@@ -92,15 +61,6 @@ export type PendingOAuthSession = {
   expiresAt: Date;
 };
 
-/**
- * A plan's name, as Activity shows the request it served: the user's label,
- * else its account's email; none when it has neither.
- */
-export function planAccount(plan: Pick<SubscriptionCredential, "label" | "accountEmail">): { account?: string } {
-  const account = plan.label ?? plan.accountEmail;
-  return account ? { account } : {};
-}
-
 /** The parts of a plan that say which provider account it is. */
 export type AccountRef = {
   provider: SubscriptionProvider;
@@ -111,7 +71,7 @@ export type AccountRef = {
 /** Connecting an account the same user already has connected on this computer. */
 export class SubscriptionAccountConnectedError extends Error {
   // The plan on this gateway that already holds the account.
-  constructor(message: string, readonly existing: SubscriptionCredential) {
+  constructor(message: string, readonly existing: PlanRecord) {
     super(message);
   }
 }
@@ -136,7 +96,7 @@ const PROVIDER_LABELS: Record<SubscriptionProvider, string> = {
   vercel_token_pass: "Vercel Token Pass",
 };
 
-function connectedAccountMessage(plan: SubscriptionCredential): string {
+function connectedAccountMessage(plan: PlanRecord): string {
   return `This ${PROVIDER_LABELS[plan.provider]} account is already connected on This Computer as ${plan.name}. Disconnect it first.`;
 }
 
@@ -199,7 +159,7 @@ type SessionRow = {
   expires_at: number;
 };
 
-export class SubscriptionStore {
+export class SubscriptionStore implements PlanStore {
   constructor(
     private readonly db: Database,
     private readonly box: SecretBox | null = null,
@@ -318,7 +278,7 @@ export class SubscriptionStore {
     return this.box === null ? openWithoutKey(stored) : this.box.open(stored, place);
   }
 
-  private credential(row: CredentialRow): SubscriptionCredential {
+  private credential(row: CredentialRow): PlanRecord {
     return credentialFromRow({
       ...row,
       access_token: this.open(row.access_token, tokenPlace(row.id, "access_token")),
@@ -327,21 +287,21 @@ export class SubscriptionStore {
   }
 
   /** The gateway owner's subscriptions, grouped by provider, in connection order. */
-  list(provider?: SubscriptionProvider): SubscriptionCredential[] {
+  list(provider?: SubscriptionProvider): PlanRecord[] {
     return this.every(provider).filter((credential) => credential.owner === null);
   }
 
   /** The subscriptions a Dari Link user connected. */
-  owned(owner: string): SubscriptionCredential[] {
+  owned(owner: string): PlanRecord[] {
     return this.every().filter((credential) => credential.owner === owner);
   }
 
   /** The subscriptions with these ids, whoever connected them. */
-  withIds(ids: ReadonlySet<string>, provider?: SubscriptionProvider): SubscriptionCredential[] {
+  withIds(ids: ReadonlySet<string>, provider?: SubscriptionProvider): PlanRecord[] {
     return this.every(provider).filter((credential) => ids.has(credential.id));
   }
 
-  private every(provider?: SubscriptionProvider): SubscriptionCredential[] {
+  private every(provider?: SubscriptionProvider): PlanRecord[] {
     const rows = provider === undefined
       ? this.db.query<CredentialRow, []>("SELECT * FROM subscription_credentials ORDER BY provider, position").all()
       : this.db
@@ -350,7 +310,7 @@ export class SubscriptionStore {
     return rows.map((row) => this.credential(row));
   }
 
-  get(id: string): SubscriptionCredential | null {
+  get(id: string): PlanRecord | null {
     const row = this.db.query<CredentialRow, [string]>("SELECT * FROM subscription_credentials WHERE id = ?").get(id);
     return row === null ? null : this.credential(row);
   }
@@ -359,7 +319,7 @@ export class SubscriptionStore {
    * The gateway owner's subscription by name, or a Dari Link user's with
    * `owner`: the owner's endpoints never reach a Link user's plan.
    */
-  getByName(name: string, owner: string | null = null): SubscriptionCredential | null {
+  getByName(name: string, owner: string | null = null): PlanRecord | null {
     const row = this.db
       .query<CredentialRow, [string, string | null]>("SELECT * FROM subscription_credentials WHERE name = ? AND owner IS ?")
       .get(normalizeName(name), owner);
@@ -375,7 +335,7 @@ export class SubscriptionStore {
     provider: SubscriptionProvider,
     now = new Date(),
     only?: ReadonlySet<string>,
-  ): SubscriptionCredential | null {
+  ): PlanRecord | null {
     return this.selectCredential(provider, undefined, now, only);
   }
 
@@ -392,7 +352,7 @@ export class SubscriptionStore {
     now = new Date(),
     only?: ReadonlySet<string>,
     model?: string,
-  ): SubscriptionCredential | null {
+  ): PlanRecord | null {
     const all = only === undefined ? this.list(provider) : this.withIds(only, provider);
     const available = all.filter((credential) => !isHeld(credential, now)
       && (model === undefined || !activeModelHolds(credential, now).some((hold) => hold.model === model)));
@@ -424,7 +384,7 @@ export class SubscriptionStore {
    * Serve the owner's plans of a provider in this order: every plan of the
    * provider, by name, first to last.
    */
-  setPlanOrder(provider: SubscriptionProvider, names: readonly string[]): SubscriptionCredential[] {
+  setPlanOrder(provider: SubscriptionProvider, names: readonly string[]): PlanRecord[] {
     const plans = this.list(provider);
     const ordered = names.map((name) => plans.find((plan) => plan.name === normalizeName(name)));
     if (ordered.some((plan) => plan === undefined) || new Set(ordered).size !== plans.length || ordered.length !== plans.length) {
@@ -461,9 +421,9 @@ export class SubscriptionStore {
   private pinnedCredential(
     conversationId: string,
     provider: SubscriptionProvider,
-    available: SubscriptionCredential[],
+    available: PlanRecord[],
     now: Date,
-  ): SubscriptionCredential | null {
+  ): PlanRecord | null {
     const row = this.db
       .query<{ credential_id: string }, [string, string, number]>(
         `SELECT credential_id FROM subscription_conversation_pins
@@ -496,7 +456,7 @@ export class SubscriptionStore {
     reconnectName: string | null,
     now = new Date(),
     owner: string | null = null,
-  ): SubscriptionCredential | null {
+  ): PlanRecord | null {
     const connected = this.db.transaction(() => {
       const existing = reconnectName !== null ? this.getByName(reconnectName, owner ?? null) : null;
       if (reconnectName !== null && existing?.provider !== tokens.provider) return null;
@@ -630,7 +590,7 @@ export class SubscriptionStore {
    * provider refused the token before its stored expiry. Null when the plan
    * is not connected.
    */
-  expireAccessToken(id: string): SubscriptionCredential | null {
+  expireAccessToken(id: string): PlanRecord | null {
     this.db.run("UPDATE subscription_credentials SET expires_at = 0 WHERE id = ?", [id]);
     return this.get(id);
   }
@@ -640,7 +600,7 @@ export class SubscriptionStore {
   }
 
   /** An empty label clears it. Null when the subscription is not connected. */
-  rename(name: string, label: string | null, now = new Date()): SubscriptionCredential | null {
+  rename(name: string, label: string | null, now = new Date()): PlanRecord | null {
     const normalized = label?.trim() || null;
     if (normalized !== null && normalized.length > 120) {
       throw new RangeError("Subscription name must be at most 120 characters.");
@@ -664,7 +624,7 @@ export class SubscriptionStore {
   }
 
   /** Remove a subscription. Returns what was removed, or null when it was not connected. */
-  disconnect(name: string, owner: string | null = null): SubscriptionCredential | null {
+  disconnect(name: string, owner: string | null = null): PlanRecord | null {
     const credential = this.getByName(name, owner);
     if (credential === null) return null;
     this.db.run("DELETE FROM subscription_credentials WHERE id = ?", [credential.id]);
@@ -722,7 +682,7 @@ export class SubscriptionStore {
   }
 
   /** Clear a subscription's usage-limit holds (a Dari Link user's with `owner`). Null when it is not connected. */
-  markAvailable(name: string, now = new Date(), owner: string | null = null): SubscriptionCredential | null {
+  markAvailable(name: string, now = new Date(), owner: string | null = null): PlanRecord | null {
     const credential = this.getByName(name, owner);
     if (credential === null) return null;
     this.db.run(
@@ -789,37 +749,12 @@ export class SubscriptionStore {
   }
 }
 
-export function isHeld(credential: SubscriptionCredential, now: Date): boolean {
-  return credential.unavailableUntil !== null && credential.unavailableUntil > now;
-}
-
-/** The models held at their own limit on a subscription now, by model. */
-export function activeModelHolds(credential: SubscriptionCredential, now: Date): SubscriptionModelHold[] {
-  return credential.modelHolds
-    .filter((hold) => hold.until > now)
-    .sort((a, b) => a.model.localeCompare(b.model));
-}
-
-/** The usage a subscription last reported, while its window has not reset. */
-/**
- * The last reported usage of every window that has not reset. A short window
- * resetting leaves the longer ones in force, so the binding window is the
- * most used of those still running.
- */
-export function currentUsage(credential: SubscriptionCredential, now: Date): SubscriptionUsage | null {
-  const usage = credential.usage;
-  if (usage === null) return null;
-  // Usage recorded before per-window reports has only the binding window.
-  if (usage.windows.length === 0) return usage.resetsAt > now ? usage : null;
-  return subscriptionUsageFromWindows(usage.windows.map((window) => ({ ...window, used: window.utilization })), now);
-}
-
-function hasHeadroom(credential: SubscriptionCredential, now: Date): boolean {
+function hasHeadroom(credential: PlanRecord, now: Date): boolean {
   return (currentUsage(credential, now)?.utilization ?? 0) < SWITCH_AT_UTILIZATION;
 }
 
-function lastUsed(credentials: SubscriptionCredential[]): SubscriptionCredential | null {
-  let latest: SubscriptionCredential | null = null;
+function lastUsed(credentials: PlanRecord[]): PlanRecord | null {
+  let latest: PlanRecord | null = null;
   for (const credential of credentials) {
     if (credential.lastUsedAt !== null && (latest === null || credential.lastUsedAt > latest.lastUsedAt!)) {
       latest = credential;
@@ -830,7 +765,7 @@ function lastUsed(credentials: SubscriptionCredential[]): SubscriptionCredential
 
 // Each credential's rank in connection order starting at `anchor` (the one
 // used last), wrapping past the end; without an anchor, connection order.
-function rotationFrom(all: SubscriptionCredential[], anchor: SubscriptionCredential | null): Map<string, number> {
+function rotationFrom(all: PlanRecord[], anchor: PlanRecord | null): Map<string, number> {
   const start = anchor === null ? 0 : all.indexOf(anchor);
   return new Map(all.map((credential, index) => [credential.id, (index - start + all.length) % all.length]));
 }
@@ -838,7 +773,7 @@ function rotationFrom(all: SubscriptionCredential[], anchor: SubscriptionCredent
 // Spend quota about to reset first; a subscription with no current usage
 // report (fresh, or its window reset) comes after, then rotation order.
 function soonestResetFirst(now: Date, order: Map<string, number>) {
-  const sharedReset = (credential: SubscriptionCredential): number => {
+  const sharedReset = (credential: PlanRecord): number => {
     const usage = currentUsage(credential, now);
     if (usage === null) return Infinity;
     if (usage.windows.length === 0) return usage.resetsAt.getTime();
@@ -848,7 +783,7 @@ function soonestResetFirst(now: Date, order: Map<string, number>) {
       );
     return binding?.resetsAt.getTime() ?? Infinity;
   };
-  return (a: SubscriptionCredential, b: SubscriptionCredential): number => {
+  return (a: PlanRecord, b: PlanRecord): number => {
     const resetA = sharedReset(a);
     const resetB = sharedReset(b);
     return resetA - resetB || order.get(a.id)! - order.get(b.id)!;
@@ -856,7 +791,7 @@ function soonestResetFirst(now: Date, order: Map<string, number>) {
 }
 
 function leastUsedFirst(now: Date, order: Map<string, number>) {
-  return (a: SubscriptionCredential, b: SubscriptionCredential): number =>
+  return (a: PlanRecord, b: PlanRecord): number =>
     (currentUsage(a, now)?.utilization ?? 0) - (currentUsage(b, now)?.utilization ?? 0)
     || order.get(a.id)! - order.get(b.id)!;
 }
@@ -879,7 +814,7 @@ function flowPlace(token: string): string {
   return `subscription_oauth_sessions:${token}:flow_json`;
 }
 
-function credentialFromRow(row: CredentialRow): SubscriptionCredential {
+function credentialFromRow(row: CredentialRow): PlanRecord {
   return {
     id: row.id,
     provider: row.provider,
@@ -915,12 +850,12 @@ function windowsJson(usage: SubscriptionUsage): string {
   return JSON.stringify(usage.windows.map((window) => ({ ...window, resetsAt: window.resetsAt.getTime() })));
 }
 
-function modelHoldsJson(holds: SubscriptionModelHold[]): string | null {
+function modelHoldsJson(holds: PlanModelHold[]): string | null {
   if (holds.length === 0) return null;
   return JSON.stringify(holds.map((hold) => ({ ...hold, until: hold.until.getTime() })));
 }
 
-function parseModelHolds(value: string | null): SubscriptionModelHold[] {
+function parseModelHolds(value: string | null): PlanModelHold[] {
   if (value === null) return [];
   return (JSON.parse(value) as Array<{ model: string; until: number; reason: string }>)
     .map((hold) => ({ ...hold, until: new Date(hold.until) }));

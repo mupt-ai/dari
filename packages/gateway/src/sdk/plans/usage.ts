@@ -1,10 +1,9 @@
 import { readCodexUsage } from "../../providers/codex_usage.js";
-import { openCodeGoUsageFromReport, tokenPassUsageFromCredits } from "../../providers/subscription_limits.js";
-import { claudeUsageFromReport, claudeUsageReport } from "../../providers/subscription_resets.js";
 import { refreshedAccessToken } from "./access.js";
-import type { OAuthFetch } from "../../sdk/oauth.js";
-import { codexSignIn, type ProviderBaseUrls } from "./resets.js";
-import type { SubscriptionCredential, SubscriptionStore } from "./store.js";
+import type { OAuthFetch } from "../oauth.js";
+import { planUsage } from "./reports.js";
+import { codexSignIn, sdkPlan, type ProviderBaseUrls } from "./resets.js";
+import type { PlanRecord, PlanStore } from "./store.js";
 
 /**
  * Claude Code, ChatGPT, and Muse Code report usage on the responses the
@@ -16,9 +15,6 @@ import type { SubscriptionCredential, SubscriptionStore } from "./store.js";
  */
 // Only idle sync skips recent attempts.
 const READ_INTERVAL_MS = 60_000;
-const READ_TIMEOUT_MS = 8_000;
-const OPENCODE_GO_USAGE_URL = "https://opencode.ai/zen/go/v1/usage";
-const TOKEN_PASS_CREDITS_URL = "https://ai-gateway.vercel.sh/v1/credits";
 
 // Reads that recorded nothing (failed, or no running window), so such a plan is
 // not re-read on every listing. A recorded reading stamps the credential
@@ -30,7 +26,7 @@ type UsageReadOptions = { fetch: OAuthFetch; now: Date; baseUrls?: ProviderBaseU
 
 /** Recheck usage on demand or refresh stale plans during idle sync; a failed read keeps the last reading. */
 export async function refreshStaleUsage(
-  store: SubscriptionStore,
+  store: PlanStore,
   options: Omit<UsageReadOptions, "now"> & { now?: Date; onDemand?: boolean },
 ): Promise<void> {
   const now = options.now ?? new Date();
@@ -62,7 +58,7 @@ export async function refreshStaleUsage(
   }));
 }
 
-async function readCodexPlanUsage(store: SubscriptionStore, credential: SubscriptionCredential, options: UsageReadOptions) {
+async function readCodexPlanUsage(store: PlanStore, credential: PlanRecord, options: UsageReadOptions) {
   let tokenVersion: number | undefined;
   const usage = await readCodexUsage({
     credentialId: credential.id,
@@ -87,52 +83,18 @@ async function readCodexPlanUsage(store: SubscriptionStore, credential: Subscrip
 }
 
 async function readUsage(
-  store: SubscriptionStore,
-  credential: SubscriptionCredential,
+  store: PlanStore,
+  credential: PlanRecord,
   options: UsageReadOptions,
 ): Promise<void> {
   const token = await refreshedAccessToken(store, credential, options);
   const source = store.get(credential.id);
   if (source === null || source.accessToken !== token) return;
-  const usage = credential.provider === "anthropic_claude_code"
-    ? claudeUsageFromReport(await claudeUsageReport(options.fetch, token, options.baseUrls?.claude), options.now)
-    : credential.provider === "vercel_token_pass"
-    ? await readTokenPassUsage(token, options)
-    : await readOpenCodeGoUsage(source, token, options);
+  const usage = await planUsage(sdkPlan(source, token, options.baseUrls), options.fetch, options.now);
   if (usage === null) return;
   // A reconnect or a newer response can arrive while the report is in flight.
   const current = store.get(credential.id);
   if (current === null || current.tokenVersion !== source.tokenVersion || (current.usage !== null && current.usage.observedAt > options.now)) return;
   unrecordedAt.delete(credential.id);
   store.recordUsage(credential.id, usage, options.now);
-}
-
-async function readOpenCodeGoUsage(
-  credential: SubscriptionCredential,
-  token: string,
-  options: { fetch: OAuthFetch; now: Date },
-) {
-  const response = await options.fetch(OPENCODE_GO_USAGE_URL, {
-    method: "GET",
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${token}`,
-      "User-Agent": "dari-gateway",
-      ...(credential.accountId === null ? {} : { "x-opencode-org-id": credential.accountId }),
-    },
-    signal: AbortSignal.timeout(READ_TIMEOUT_MS),
-  });
-  // Go answers 403 for a workspace without a Go plan.
-  if (!response.ok) throw new Error(`OpenCode Go usage read failed with status ${response.status}.`);
-  return openCodeGoUsageFromReport(await response.json(), options.now);
-}
-
-async function readTokenPassUsage(token: string, options: { fetch: OAuthFetch; now: Date }) {
-  const response = await options.fetch(TOKEN_PASS_CREDITS_URL, {
-    method: "GET",
-    headers: { Accept: "application/json", Authorization: `Bearer ${token}`, "User-Agent": "dari-gateway" },
-    signal: AbortSignal.timeout(READ_TIMEOUT_MS),
-  });
-  if (!response.ok) throw new Error(`Token Pass usage read failed with status ${response.status}.`);
-  return tokenPassUsageFromCredits(await response.json(), options.now);
 }

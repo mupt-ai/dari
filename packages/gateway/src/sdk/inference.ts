@@ -22,6 +22,7 @@ import type { ClientHarness, OrderedAttempt, OrderedOutcome, ResolvedRouter, Res
 import { routedEndpoint, serveEndpoint, type RoutedEndpoint } from "./execute.js";
 import { chooseModel, type PolicyEndpoint } from "./policy.js";
 import { isChatGPTSignIn, type SubscriptionProvider } from "./oauth.js";
+import { usageUpdate } from "./plans/reports.js";
 import { poolOrder, type Credentials, type LocalCredentials, type RoutingState, type RoutingUpdate } from "./pool.js";
 
 export type ModelRoute = { model?: string; credentials: Credentials | readonly Credentials[] };
@@ -469,10 +470,7 @@ async function run(request: Request, endpoint: RoutedEndpoint, options: HandleOp
     },
     async recordSubscriptionUsage({ credentialId, usage }) {
       const id = plans.get(credentialId);
-      if (id) await update({
-        type: "usage", id, utilization: usage.utilization, until: usage.resetsAt.toISOString(),
-        ...(usage.windows.length > 0 ? { windows: usage.windows.map(({ resetsAt, ...window }) => ({ ...window, until: resetsAt.toISOString() })) } : {}),
-      });
+      if (id) await update(usageUpdate(id, usage));
     },
     requestHistory: options.onRequest !== undefined,
     recordAccounting: record => void usage(record),

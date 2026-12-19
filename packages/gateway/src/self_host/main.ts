@@ -38,8 +38,8 @@ import { handleRouterSpecsRequest, loadRouterSpecDirectory, ROUTERS_ROUTE, Route
 import { handlePrivateModeRequest, PRIVATE_MODE_ROUTE, PrivateMode } from "./private_mode.js";
 import { SessionPinStore } from "./session_pin_store.js";
 import { handleSubscriptionRequest, SubscriptionStore } from "./subscriptions/index.js";
-import { providerBaseUrls } from "./subscriptions/resets.js";
-import { refreshStaleUsage } from "./subscriptions/usage.js";
+import { providerBaseUrls } from "../sdk/plans/resets.js";
+import { refreshStaleUsage } from "../sdk/plans/usage.js";
 
 const SUBSCRIPTION_ROUTES = "/v1/organizations/current/credentials";
 // The models Dari serves, which the Dari CLI's model picker offers.

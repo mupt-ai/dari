@@ -5,8 +5,8 @@ import {
   type KeptPlanTokenRecord,
   type KeptPlanTokenStore,
 } from "../../link/kept_credentials.js";
-import { SubscriptionOAuthProviderError, type OAuthFetch } from "../../sdk/oauth.js";
-import type { SubscriptionCredential, SubscriptionStore } from "./store.js";
+import { SubscriptionOAuthProviderError, type OAuthFetch } from "../oauth.js";
+import type { PlanRecord, PlanStore } from "./store.js";
 
 // How long a plan whose refresh the provider refused sits out, as long as a
 // plan whose sign-in ChatGPT refused on a call (providers/execution.ts).
@@ -17,8 +17,8 @@ const REFRESH_REFUSED_HOLD_MS = 10 * 60_000;
  * when it expires within five minutes. Records the credential as used.
  */
 export async function freshAccessToken(
-  store: SubscriptionStore,
-  credential: SubscriptionCredential,
+  store: PlanStore,
+  credential: PlanRecord,
   options: { fetch: OAuthFetch; now?: Date },
 ): Promise<string> {
   return await planAccessToken(store, credential, { ...options, touch: true });
@@ -26,8 +26,8 @@ export async function freshAccessToken(
 
 /** A usable access token without recording a use. */
 export async function refreshedAccessToken(
-  store: SubscriptionStore,
-  credential: SubscriptionCredential,
+  store: PlanStore,
+  credential: PlanRecord,
   options: { fetch: OAuthFetch; now?: Date },
 ): Promise<string> {
   return await planAccessToken(store, credential, { ...options, touch: false });
@@ -48,7 +48,7 @@ const refreshedAfterRefusal = new Map<string, number>();
  * the plan's next use tries again.
  */
 export async function refreshRefusedToken(
-  store: SubscriptionStore,
+  store: PlanStore,
   id: string,
   options: { fetch: OAuthFetch; now?: Date },
 ): Promise<boolean> {
@@ -76,8 +76,8 @@ export async function refreshRefusedToken(
  * Hosted Dari moves a call a plan refused (401/403) to the model's next source.
  */
 async function planAccessToken(
-  store: SubscriptionStore,
-  credential: SubscriptionCredential,
+  store: PlanStore,
+  credential: PlanRecord,
   options: { fetch: OAuthFetch; now?: Date; touch: boolean },
 ): Promise<string> {
   try {
@@ -91,7 +91,7 @@ async function planAccessToken(
   }
 }
 
-function toRecord(credential: SubscriptionCredential): KeptPlanTokenRecord {
+function toRecord(credential: PlanRecord): KeptPlanTokenRecord {
   return {
     id: credential.id,
     provider: credential.provider,
@@ -103,7 +103,7 @@ function toRecord(credential: SubscriptionCredential): KeptPlanTokenRecord {
   };
 }
 
-function subscriptionTokenStore(store: SubscriptionStore): KeptPlanTokenStore {
+function subscriptionTokenStore(store: PlanStore): KeptPlanTokenStore {
   return {
     read(id) {
       const current = store.get(id);

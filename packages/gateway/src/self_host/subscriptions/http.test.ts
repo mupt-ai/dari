@@ -5,7 +5,7 @@ import { readCodexUsage } from "../../providers/codex_usage.js";
 import { handleSubscriptionRequest } from "./http.js";
 import { SubscriptionStore } from "./store.js";
 import { codexAccessToken, fakeFetch, jsonResponse, jwt, tokens, type RecordedCall } from "./test_support.js";
-import { refreshStaleUsage } from "./usage.js";
+import { refreshStaleUsage } from "../../sdk/plans/usage.js";
 
 const BASE = "http://gateway.test/v1/organizations/current/credentials";
 const CLAUDE_USAGE = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1";

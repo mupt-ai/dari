@@ -221,6 +221,8 @@ export async function launch(agent: Agent, args: string[], options: {
   // Hosted Dari's Activity, where this computer's decision for each request
   // hosted served joins hosted's own row of it.
   const hostedActivity = new Database(join(dir, "dari.db"));
+  // The hosted gateway process writes the same file: wait out its writes.
+  hostedActivity.exec("PRAGMA busy_timeout = 5000");
   // The routes only hosted Dari has; everything else is its serving.
   const uploads: Array<Record<string, unknown>> = [];
   const dariRequests: Session["dariRequests"] = [];

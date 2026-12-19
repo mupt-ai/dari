@@ -18,7 +18,7 @@ import { ATTEMPT_HEADER, DEVICE_PLAN_HEADER, DeviceAttempts } from "../link/devi
 import { readLocalModels } from "./local_models.js";
 import { isDevicePlanKind } from "../models/subscriptions.js";
 import { openBrowser, withLoopbackSignIn } from "./device_sign_in.js";
-import { currentUsage, isChatGPTSignIn, type SubscriptionCredential, type SubscriptionStore } from "./subscriptions/index.js";
+import { currentUsage, isChatGPTSignIn, type PlanRecord, type SubscriptionStore } from "./subscriptions/index.js";
 
 // The calls a relayed request may make: a plan serving a model, and the
 // subscription API's sign-in and removal (`/v1/subscriptions/...`).
@@ -439,7 +439,7 @@ function refusal(status: number, message: string, code: string): Response {
 // A plan as a `plans` frame names it: never its tokens. Usage reported without
 // per-window detail has only its binding window, which still counts against a
 // plan's share limit, so it is one window here.
-function devicePlan(credential: SubscriptionCredential): DevicePlan {
+function devicePlan(credential: PlanRecord): DevicePlan {
   const now = new Date();
   const usage = currentUsage(credential, now);
   const windows = usage === null || usage === undefined

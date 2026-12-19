@@ -33,15 +33,15 @@ import type { GatewayConfig } from "./config.js";
 import type { HostedConnection } from "./connected.js";
 import { localEngine, type LocalEngine } from "./local_engine.js";
 import { readLocalModels } from "./local_models.js";
-import { providerBaseUrls, spendResetStep } from "./subscriptions/resets.js";
-import { refreshedAccessToken } from "./subscriptions/access.js";
+import { providerBaseUrls, spendResetStep } from "../sdk/plans/resets.js";
+import { refreshedAccessToken } from "../sdk/plans/access.js";
 import {
   activeModelHolds,
   freshAccessToken,
   isChatGPTSignIn,
   planAccount,
   type OAuthFetch,
-  type SubscriptionCredential,
+  type PlanRecord,
   type SubscriptionProvider,
   type SubscriptionStore,
 } from "./subscriptions/index.js";
@@ -79,7 +79,7 @@ export type SelfHostedResolverDeps = {
 
 // One way to serve a model: a connected plan, a provider key, or hosted Dari.
 type Candidate =
-  | { provider: string; plan: SubscriptionCredential }
+  | { provider: string; plan: PlanRecord }
   | { provider: string; key: string }
   | { provider: string; key: string; config: ResolvedRouterModelConfig };
 
@@ -115,7 +115,7 @@ export async function resolveSelfHostedRouter(
   const walk: WalkStep[] = walkFor(router, request.role);
   const now = new Date();
   // The plan of each kind that serves this conversation, chosen once.
-  const conversationPlans = new Map<SubscriptionProvider, SubscriptionCredential | null>();
+  const conversationPlans = new Map<SubscriptionProvider, PlanRecord | null>();
   const conversationPlan = (kind: SubscriptionProvider) => {
     if (!conversationPlans.has(kind)) {
       conversationPlans.set(kind, deps.subscriptions.selectCredential(kind, request.conversationId, now));
@@ -130,7 +130,7 @@ export async function resolveSelfHostedRouter(
     return deps.subscriptions.selectCredential(kind, undefined, now, undefined, modelId);
   };
   const tokens = new Map<string, Promise<string>>();
-  const planToken = (plan: SubscriptionCredential) => {
+  const planToken = (plan: PlanRecord) => {
     // A provisional resolve's credentials never serve, so it neither marks
     // the plan used nor refreshes its token.
     if (request.provisional === true) return Promise.resolve(plan.accessToken);

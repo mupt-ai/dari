@@ -16,8 +16,9 @@ import {
 import { codexUsageFromReport, fetchCodexUsageReport } from "../../providers/codex_usage.js";
 import { shouldSpendReset, type Source } from "../../models/sources.js";
 import { refreshedAccessToken } from "./access.js";
-import { isChatGPTSignIn, type OAuthFetch, type SubscriptionProvider } from "../../sdk/oauth.js";
-import { isHeld, type SubscriptionCredential, type SubscriptionStore } from "./store.js";
+import { isChatGPTSignIn, type OAuthFetch, type SubscriptionProvider } from "../oauth.js";
+import { planResets, spendReset, type PlanCredentials } from "./reports.js";
+import { isHeld, type PlanRecord, type PlanStore } from "./store.js";
 
 /**
  * Banked limit resets of the gateway owner's Claude Code plans and ChatGPT
@@ -43,35 +44,44 @@ export function providerBaseUrls(providers: Record<string, { baseUrl: string }>)
 }
 
 export type ResetDeps = {
-  store: SubscriptionStore;
+  store: PlanStore;
   fetch: OAuthFetch;
   baseUrls?: ProviderBaseUrls;
   now?: Date;
 };
 
 // Names a spend, so a repeat reuses its request id (the control plane's).
-const USE_NAMESPACE = "0c7d4b2e-8f1a-4c3e-9b6d-5a2e1f0d7c48";
 const CODEX_REDEEM_NAMESPACE = "5f0b3d1e-6a43-4f0e-9a4f-1c2d0b8e7a11";
 const CLAUDE_CLAIM_NAMESPACE = "9b6e2f4a-3c1d-4e8b-a7f0-2d5c8e1b6a93";
 // A window this full blocks the plan when none reports 100%.
 const EXHAUSTED_PERCENT = 99;
 
+/** The plan as the SDK takes it, with its token and the endpoint the gateway reaches its provider at. */
+export function sdkPlan(credential: PlanRecord, accessToken: string, baseUrls?: ProviderBaseUrls): PlanCredentials {
+  const baseUrl = credential.provider === "anthropic_claude_code" ? baseUrls?.claude
+    : credential.provider === "openai_codex" ? baseUrls?.codex : undefined;
+  return {
+    id: credential.id, provider: credential.provider, accessToken, refreshToken: credential.refreshToken,
+    expiresAt: credential.expiresAt.toISOString(), accountId: credential.accountId, accountEmail: credential.accountEmail,
+    ...(baseUrl === undefined ? {} : { baseUrl }),
+  };
+}
+
 /** Whether the provider reports this plan's usage and banks its resets. */
-export function hasBankedResets(credential: SubscriptionCredential): boolean {
+export function hasBankedResets(credential: PlanRecord): boolean {
   return credential.provider === "anthropic_claude_code" || codexSignIn(credential);
 }
 
 // A ChatGPT plan signed in with the Codex CLI's sign-in, served by the Codex
 // backend whose usage report and credits the gateway reads.
-export function codexSignIn(credential: SubscriptionCredential): boolean {
+export function codexSignIn(credential: PlanRecord): boolean {
   return credential.provider === "openai_codex" && !isChatGPTSignIn(credential.refreshToken);
 }
 
 /** The plan's banked resets, the soonest to expire first. */
-export async function listResets(deps: ResetDeps, credential: SubscriptionCredential): Promise<BankedReset[]> {
+export async function listResets(deps: ResetDeps, credential: PlanRecord): Promise<BankedReset[]> {
   const token = await refreshedAccessToken(deps.store, credential, deps);
-  if (credential.provider === "openai_codex") return await codexResets(deps.fetch, codexAccess(deps, credential, token));
-  return claudeResetsFromReport(await claudeUsageReport(deps.fetch, token, deps.baseUrls?.claude));
+  return await planResets(sdkPlan(credential, token, deps.baseUrls), deps.fetch);
 }
 
 /**
@@ -79,27 +89,18 @@ export async function listResets(deps: ResetDeps, credential: SubscriptionCreden
  * plan, which is then released. Checked against a fresh list first: one spent
  * or gone answers "unavailable", one not usable yet "not_usable".
  */
-export async function useReset(deps: ResetDeps, credential: SubscriptionCredential, resetId: string): Promise<string> {
+export async function useReset(deps: ResetDeps, credential: PlanRecord, resetId: string): Promise<string> {
   const now = deps.now ?? new Date();
   const token = await refreshedAccessToken(deps.store, credential, deps);
-  const reset = (await listResets(deps, credential)).find((candidate) => candidate.id === resetId);
+  const plan = sdkPlan(credential, token, deps.baseUrls);
+  const reset = (await planResets(plan, deps.fetch)).find((candidate) => candidate.id === resetId);
   if (reset === undefined) return "unavailable";
   if (!reset.usable) return "not_usable";
-  let result: string;
-  if (credential.provider === "openai_codex") {
-    // A credit is spent once, so a repeated request names the same spend.
-    result = await consumeCodexReset(deps.fetch, codexAccess(deps, credential, token), resetId, uuidv5(`${credential.id}:${resetId}`, USE_NAMESPACE));
-  } else {
-    const organizationUuid = await claudeOrganizationUuid(deps.fetch, token, deps.baseUrls?.claude);
-    if (organizationUuid === null) throw new Error("Claude did not name the account's organization.");
-    result = await claimClaudeReset(deps.fetch, token, {
-      organizationUuid,
-      grantId: resetId,
-      // The grant and how many of its resets were left: a retry is the same
-      // request, and the grant's next reset a new one.
-      requestId: uuidv5(`${credential.id}:${resetId}:${reset.remaining}`, USE_NAMESPACE),
-    }, deps.baseUrls?.claude);
-  }
+  // A ChatGPT credit is spent once, so a repeat names the same spend. A
+  // Claude grant's spend is named by how many of its resets were left: a
+  // retry is the same request, and the grant's next reset a new one.
+  const spendId = credential.provider === "openai_codex" ? `${credential.id}:${resetId}` : `${credential.id}:${resetId}:${reset.remaining}`;
+  const result = await spendReset(plan, resetId, spendId, deps.fetch);
   if (result === "reset") await readmit(deps, credential, token, now);
   return result;
 }
@@ -111,7 +112,7 @@ export async function useReset(deps: ResetDeps, credential: SubscriptionCredenti
  * reset on the plan that would stay out longest, when the policy says so.
  * Returns whether a plan of the provider serves now.
  */
-export async function recoverHeldPlans(deps: ResetDeps, held: SubscriptionCredential, policy: ResetPolicy): Promise<boolean> {
+export async function recoverHeldPlans(deps: ResetDeps, held: PlanRecord, policy: ResetPolicy): Promise<boolean> {
   const now = deps.now ?? new Date();
   // A plan serves the held plan's requests only when it signed in the same way:
   // a request is built for one endpoint, OpenAI's API or the Codex backend.
@@ -156,7 +157,7 @@ async function recoverClaude(deps: ResetDeps, policy: ResetPolicy, now: Date): P
   }
 }
 
-async function claimOnHold(deps: ResetDeps, plan: SubscriptionCredential, policy: ResetPolicy, now: Date): Promise<"skipped" | "spent" | "restored"> {
+async function claimOnHold(deps: ResetDeps, plan: PlanRecord, policy: ResetPolicy, now: Date): Promise<"skipped" | "spent" | "restored"> {
   let token: string;
   let grant: { grantId: string; organizationUuid: string } | null = null;
   try {
@@ -192,9 +193,9 @@ async function claimOnHold(deps: ResetDeps, plan: SubscriptionCredential, policy
   return ["not_limited", "ineligible", "cooldown"].includes(result) ? "skipped" : "spent";
 }
 
-async function recoverCodex(deps: ResetDeps, held: SubscriptionCredential, policy: ResetPolicy, now: Date, serving: () => boolean): Promise<void> {
+async function recoverCodex(deps: ResetDeps, held: PlanRecord, policy: ResetPolicy, now: Date, serving: () => boolean): Promise<void> {
   const usages = new Map<string, CodexUsage | null>();
-  const usageOf = async (plan: SubscriptionCredential) => {
+  const usageOf = async (plan: PlanRecord) => {
     if (!usages.has(plan.id)) {
       try {
         usages.set(plan.id, await codexUsage(deps.fetch, codexAccess(deps, plan, await refreshedAccessToken(deps.store, plan, deps))));
@@ -211,7 +212,7 @@ async function recoverCodex(deps: ResetDeps, held: SubscriptionCredential, polic
   // Holds only grow.
   if (recovery !== null) deps.store.markUnavailable(held.id, recovery, held.unavailableReason ?? "ChatGPT usage limit reached.", now);
   if (serving()) return;
-  const candidates: Array<{ plan: SubscriptionCredential; recovery: Date }> = [];
+  const candidates: Array<{ plan: PlanRecord; recovery: Date }> = [];
   for (const plan of deps.store.list("openai_codex").filter(codexSignIn)) {
     const usage = await usageOf(plan);
     if (usage === null) continue;
@@ -232,7 +233,7 @@ async function recoverCodex(deps: ResetDeps, held: SubscriptionCredential, polic
   }
 }
 
-async function redeemOnHold(deps: ResetDeps, plan: SubscriptionCredential, recovery: Date, policy: ResetPolicy, now: Date): Promise<"skipped" | "spent" | "restored"> {
+async function redeemOnHold(deps: ResetDeps, plan: PlanRecord, recovery: Date, policy: ResetPolicy, now: Date): Promise<"skipped" | "spent" | "restored"> {
   let access: CodexAccess;
   let resets: BankedReset[];
   try {
@@ -280,7 +281,7 @@ function naturalRecovery(usage: CodexUsage, now: Date): Date | null {
 
 // A plan the provider restored: release its holds, and record its usage now
 // when it can be read (a failed read leaves it to the next response).
-async function readmit(deps: ResetDeps, plan: SubscriptionCredential, token: string, now: Date): Promise<void> {
+async function readmit(deps: ResetDeps, plan: PlanRecord, token: string, now: Date): Promise<void> {
   deps.store.markAvailable(plan.name, now);
   try {
     const usage = plan.provider === "openai_codex"
@@ -292,6 +293,6 @@ async function readmit(deps: ResetDeps, plan: SubscriptionCredential, token: str
   }
 }
 
-function codexAccess(deps: ResetDeps, plan: SubscriptionCredential, token: string): CodexAccess {
+function codexAccess(deps: ResetDeps, plan: PlanRecord, token: string): CodexAccess {
   return { accessToken: token, accountId: plan.accountId, ...(deps.baseUrls?.codex ? { baseUrl: deps.baseUrls.codex } : {}) };
 }

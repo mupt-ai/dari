@@ -95,7 +95,7 @@ const RULES_MAX_COUNT = 20;
 const RULE_WHEN_MAX_LENGTH = 500;
 
 // The kinds of plan a reset step names, and the plans they mean: those that
-// bank resets (subscriptions/resets.ts).
+// bank resets (sdk/plans/resets.ts).
 export const RESET_PLAN_KINDS: Readonly<Record<string, SubscriptionProvider>> = {
   claude: "anthropic_claude_code",
   chatgpt: "openai_codex",

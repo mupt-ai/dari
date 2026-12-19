@@ -13,8 +13,8 @@ import {
   type SelfHostedResolverDeps,
 } from "./resolve.js";
 import { isChatGPTSignIn, planAccount, type SubscriptionStore } from "./subscriptions/index.js";
-import { refreshedAccessToken, refreshRefusedToken } from "./subscriptions/access.js";
-import { hasBankedResets, providerBaseUrls, recoverHeldPlans } from "./subscriptions/resets.js";
+import { refreshedAccessToken, refreshRefusedToken } from "../sdk/plans/access.js";
+import { hasBankedResets, providerBaseUrls, recoverHeldPlans } from "../sdk/plans/resets.js";
 
 /**
  * The self-hosted platform: routers from router specs,

@@ -168,6 +168,8 @@ For continuity across requests, give each credential a stable, non-secret `id` f
 - A conversation stays on its eligible account to preserve prompt caches. Exhaustion breaks the pin. A model-specific cooldown leaves the account available for other models.
 - New conversations prefer the least-used account when provider usage is comparable. Otherwise the pool keeps input order.
 - To execute provider calls yourself, `selectSubscription({ credentials, model, conversationId, state })` returns the preferred subscription or `null`.
+- `readUsage(plan)` reads a plan's usage from its provider outside a request and returns it as a `usage` update. Claude Code and ChatGPT plans report usage on every response, so this matters most for a plan that has been idle, and for OpenCode Go and Vercel Token Pass. Pass a fresh access token and the plan's `id`.
+- `listResets(plan)` lists the limit resets a Claude Code plan, or a ChatGPT plan signed in with Codex, has banked. `useReset(plan, resetId, spendId)` spends one and returns `"reset"` when the provider restored the plan. `spendId` is your own name for the spend. Keep it until you see an answer: a retry with the same ID is spent only once.
 
 ## Route Between Models
 

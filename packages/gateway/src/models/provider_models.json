@@ -468,6 +468,15 @@
     "standard_context_limit": null
   },
   {
+    "model_id": "meta/muse-glimmer-1.5",
+    "provider": "openrouter",
+    "native_model_id": "meta/muse-glimmer-1.5",
+    "api": "openai-completions",
+    "base_url": "https://openrouter.ai/api/v1",
+    "context_window": 1048576,
+    "standard_context_limit": null
+  },
+  {
     "model_id": "meta/muse-spark-open",
     "provider": "openrouter",
     "native_model_id": "meta/muse-spark-open",

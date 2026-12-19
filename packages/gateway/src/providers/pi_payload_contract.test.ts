@@ -1320,6 +1320,30 @@ test("Gemini 4 Neon and Hydrogen receive extra-high thinking as XHIGH", async ()
   }
 });
 
+test("Gemini Helium receives discrete thinkingLevel from minimal through xhigh without thinkingBudget", async () => {
+  const config = {
+    ...modelConfig("google", "gemini-helium", "google-generative-ai", 1_048_576, ["minimal", "low", "medium", "high", "xhigh"], "high", 65_536),
+    base_url: "https://generativelanguage.googleapis.com/v1beta",
+  };
+  for (const [effort, wire] of [
+    ["minimal", "MINIMAL"],
+    ["low", "LOW"],
+    ["medium", "MEDIUM"],
+    ["high", "HIGH"],
+    ["xhigh", "XHIGH"],
+  ] as const) {
+    const payload = await captureInteractionPayload(
+      {
+        ...geminiTurn([{ role: "user", content: [{ type: "text", text: "Think." }] }]),
+        reasoning: { enabled: true, effort },
+      },
+      "google/gemini-helium",
+      config,
+    ) as { generationConfig?: { thinkingConfig?: Record<string, unknown> } };
+    expect(payload.generationConfig?.thinkingConfig).toEqual({ includeThoughts: true, thinkingLevel: wire });
+  }
+});
+
 test("Messages aliases use native adaptive effort even with a small output cap", () => {
   const model = buildModel(pi, "custom/alias", null, {
     provider: "custom", native_model_id: "alias", base_url: "https://provider.test",

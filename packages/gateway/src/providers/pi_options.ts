@@ -1,5 +1,5 @@
 import type { BedrockOptions } from "@mupt-ai/pi-ai/api/bedrock-converse-stream";
-import { isReasoningEffort, isRecord, type ReasoningEffort } from "@mupt-ai/dari-router/policy-engine";
+import { canonicalModelId, isReasoningEffort, isRecord, type ReasoningEffort } from "@mupt-ai/dari-router/policy-engine";
 import { isBackgroundRequest } from "../interaction/types.js";
 import type { InteractionRequest, InteractionResponseFormat, InteractionToolChoice } from "../interaction/types.js";
 import { requiredCapabilitiesFor } from "../interaction/capabilities.js";
@@ -205,7 +205,15 @@ export function buildOptions(
     patches.push(payloadWithoutReasoningEffort);
   }
   if (isOpenAIResponsesApi(api)) patches.push(payloadWithDetailedReasoningSummary);
-  if (isGoogle(api)) patches.push(payloadWithGoogleThoughtSignatures);
+  if (isGoogle(api)) {
+    patches.push(payloadWithGoogleThoughtSignatures);
+    if (reasoning !== undefined && reasoning !== "off" && canonicalModelId(selectedModel) === "google/gemini-helium") {
+      const wireLevel = GOOGLE_THINKING_LEVEL_WIRE[reasoning];
+      if (wireLevel !== undefined) {
+        patches.push((payload) => payloadWithGoogleThinkingLevel(payload, wireLevel));
+      }
+    }
+  }
 
   if (isAnthropic(api) && model.adaptiveThinking === true && request.reasoning?.budgetTokens !== undefined) {
     const named = request.reasoning.effort !== undefined;
@@ -506,6 +514,28 @@ function payloadWithGoogleAllowedFunction(payload: Payload, name: string): Paylo
   const toolConfig = asRecord(config.toolConfig);
   const functionCallingConfig = { ...asRecord(toolConfig.functionCallingConfig), allowedFunctionNames: [name] };
   return { ...payload, config: { ...config, toolConfig: { ...toolConfig, functionCallingConfig } } };
+}
+
+// Pi 1.5.2-mupt.4's usesGoogleThinkingLevel matches Gemini 3/4+ by version
+// digit and falls back to thinkingBudget for Gemini Helium. Override the
+// thinkingConfig to Gemini's discrete thinkingLevel until Pi includes it.
+const GOOGLE_THINKING_LEVEL_WIRE: Partial<Record<ReasoningEffort, string>> = {
+  minimal: "MINIMAL",
+  low: "LOW",
+  medium: "MEDIUM",
+  high: "HIGH",
+  xhigh: "XHIGH",
+};
+
+function payloadWithGoogleThinkingLevel(payload: Payload, level: string): Payload | undefined {
+  const config = asRecord(payload.config);
+  const thinking = asRecord(config.thinkingConfig);
+  if (thinking.thinkingLevel === level && !("thinkingBudget" in thinking)) return undefined;
+  const { thinkingBudget: _, ...rest } = thinking;
+  return {
+    ...payload,
+    config: { ...config, thinkingConfig: { ...rest, includeThoughts: true, thinkingLevel: level } },
+  };
 }
 
 // Gemini rejects a step whose first function call has no thought signature.

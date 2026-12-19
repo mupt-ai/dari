@@ -42,6 +42,7 @@ const PREVIOUS_GENERATION: Readonly<Record<string, string>> = {
   "zai-org/GLM-5.3": "zai-org/GLM-5.2",
   "deepseek-ai/DeepSeek-V4.1-Flash-1214": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
   "xai/grok-4.7": "xai/grok-4.6",
+  "google/gemini-helium": "google/gemini-4-hydrogen",
 };
 
 export type ResolvedRouterEvalScore = {

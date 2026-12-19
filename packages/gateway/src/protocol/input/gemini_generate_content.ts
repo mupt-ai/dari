@@ -241,6 +241,7 @@ const THINKING_LEVELS: Record<string, ReasoningEffort> = {
   LOW: "low",
   MEDIUM: "medium",
   HIGH: "high",
+  XHIGH: "xhigh",
 };
 
 function geminiReasoning(value: unknown): ReasoningControls | undefined {

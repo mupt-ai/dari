@@ -112,6 +112,7 @@ test("Gemini tools, tool config, thinking, and JSON output map to interaction co
 
   const cases: Array<[Record<string, unknown>, ReasoningControls | undefined, InteractionResponseFormat | undefined]> = [
     [{ thinkingConfig: { thinkingLevel: "HIGH" } }, { effort: "high", enabled: true }, undefined],
+    [{ thinkingConfig: { thinkingLevel: "XHIGH" } }, { effort: "xhigh", enabled: true }, undefined],
     [{ thinkingConfig: { thinkingBudget: 0 } }, { effort: "off" }, undefined],
     [{ thinkingConfig: { thinkingBudget: -1 } }, { enabled: true }, undefined],
     [{ responseMimeType: "application/json" }, undefined, { type: "json_object" }],

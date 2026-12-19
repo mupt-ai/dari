@@ -178,6 +178,8 @@ const MODEL_INPUT_OVERRIDES: Record<string, string[]> = {
   "anthropic/claude-sonnet-5-5": ["text", "image"],
   "meta/muse-ember-1.1": ["text", "image"],
   "meta/muse-ember": ["text", "image"],
+  "meta/muse-glimmer-1.5": ["text", "image"],
+  "google/gemini-helium": ["text", "image"],
   "openai/gpt-6.2-sol": ["text", "image"],
   "openai/gpt-6.1-sol": ["text", "image"],
   "openai/gpt-6.1-terra": ["text", "image"],

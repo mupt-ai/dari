@@ -56,7 +56,7 @@ async function ask(options: Ask = {}) {
         provider: "anthropic", native_model_id: "claude-sonnet-5-5", api: "anthropic-messages",
         base_url: "http://127.0.0.1:${provider.port}", cost: { input: 0, output: 0 },
       } },
-      primary_retries: 0, routing_strategy: "dari", custom_config: null, evals: [],
+      primary_retries: 0, evals: [],
     };
     const serve = createRequestHandler({
       platform: testPlatform({

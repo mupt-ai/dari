@@ -27,7 +27,7 @@ func init() {
 			Short: "Manage your subscriptions, API keys, and auto-routing",
 			Long: "With no subcommand, opens the Accounts page, which needs a terminal. The subcommands work\n" +
 				"without one, for scripts and agents, and print JSON. `subscription` connects plans on this\n" +
-				"computer; `provider` and `list` manage organization credentials on Dari while you are signed in;\n" +
+				"computer and `order` sets the order they serve in; `provider` and `list` manage organization credentials on Dari while you are signed in;\n" +
 				"`auto-routing` and `key` set the Dari API key and provider API keys this computer's gateway uses\n" +
 				"while you are signed out.",
 			Args: cobra.NoArgs,
@@ -37,6 +37,7 @@ func init() {
 		}
 		cmd.AddCommand(
 			newSubscriptionCredentialsCmd(),
+			newAccountsOrderCmd(),
 			newProviderCredentialsCmd(gf),
 			newCredentialsListCmd(gf),
 			newAccountsAutoRoutingCmd(),
@@ -152,44 +153,8 @@ func runAccounts(ctx context.Context, gf *globalFlags, stdin io.Reader, stderr i
 	}
 	link := *client
 	link.BaseURL = activityBaseURL(apiURL)
-	result, pageErr := accountsPage{client: client, providers: allSubscriptionProviders, hosted: true, link: &link}.run(ctx, stdin, stderr)
-	// Accounts connected before an error are stored, so route through them
-	// before reporting it.
-	if err := applyHostedAccounts(ctx, client, result, stderr); err != nil {
-		return err
-	}
-	return pageErr
-}
-
-// applyHostedAccounts puts newly connected accounts to work. A new
-// subscription serves the default router's models from its provider; Claude
-// Code's and Codex's own routers pick theirs up on their next launch. New API
-// keys take over the default router's and agent routers' models they serve.
-func applyHostedAccounts(ctx context.Context, client *api.Client, result accountsResult, stderr io.Writer) error {
-	if len(result.added) == 0 && result.keysAdded == 0 {
-		return nil
-	}
-	routers, err := listAgentRouters(ctx, client)
-	if err != nil {
-		return err
-	}
-	if len(result.added) > 0 {
-		if router, ok := findAgentRouter(routers, func(router agentRouter) bool { return router.IsDefault }); ok {
-			if _, err := setAgentRouterSubscription(ctx, client, router, result.added, true); err != nil {
-				return err
-			}
-		}
-	}
-	if result.keysAdded > 0 {
-		for _, router := range routers {
-			if router.IsDefault || len(router.CodingAgents) > 0 {
-				if err := applyAgentProviderKeys(ctx, client, router.ID, stderr); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
+	_, err = accountsPage{client: client, providers: allSubscriptionProviders, hosted: true, link: &link}.run(ctx, stdin, stderr)
+	return err
 }
 
 // accountsPage is the Accounts page. Subscriptions are always a gateway's:

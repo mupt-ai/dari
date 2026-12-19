@@ -32,7 +32,7 @@ export const CHILD_DONE = "E2E_CHILD";
 export const LOCAL_MODEL = "inkling-2-mini";
 
 export type ModelCall = {
-  api: "anthropic_messages" | "openai_responses" | "openai_chat";
+  api: "anthropic_messages" | "openai_responses" | "openai_chat" | "google_generate_content";
   path: string;
   // The plan's access token or the API key the call was signed with.
   token: string;
@@ -77,18 +77,24 @@ export function startModel(atLimit: readonly string[] = [], localModel = LOCAL_M
       if (request.method === "GET") return Response.json({ data: [] });
       if (request.method !== "POST") return new Response(null, { status: 404 });
       const api = pathname.endsWith("/messages") ? "anthropic_messages"
+        : pathname.endsWith(":streamGenerateContent") ? "google_generate_content"
         : pathname.endsWith("/responses") ? "openai_responses"
         : pathname.endsWith("/chat/completions") ? "openai_chat"
         : null;
       if (api === null) return new Response(null, { status: 404 });
       const body = await readJson(request);
       const headers = Object.fromEntries(request.headers);
-      const token = (headers.authorization ?? "").replace(/^Bearer /, "") || headers["x-api-key"] || "";
+      const token = (headers.authorization ?? "").replace(/^Bearer /, "") || headers["x-api-key"] || headers["x-goog-api-key"] || "";
+      // Google names the model in the path.
+      if (api === "google_generate_content") body.model = /\/models\/([^/:]+):/.exec(pathname)?.[1];
       if (atLimit.includes(token)) {
         calls.push({ api, path: pathname, token, model: String(body.model ?? ""), headers, body, step: "refused", reply: { type: "text", text: "" }, effort: requestedEffort(body) });
         return limitRefusal(api);
       }
-      const turn = api === "anthropic_messages" ? anthropicTurn(body) : api === "openai_chat" ? chatTurn(body) : responsesTurn(body);
+      const turn = api === "anthropic_messages" ? anthropicTurn(body)
+        : api === "google_generate_content" ? googleTurn(body)
+        : api === "openai_chat" ? chatTurn(body)
+        : responsesTurn(body);
       const { step, reply } = script(turn, calls);
       // Hermes dispatches its child in the background. Its one-shot parent
       // exits on our final reply, so let the worker reach the fixture first.
@@ -110,6 +116,7 @@ export function startModel(atLimit: readonly string[] = [], localModel = LOCAL_M
       if (api === "anthropic_messages") {
         return body.stream === true ? anthropicStream(model, reply) : Response.json(anthropicMessage(model, reply));
       }
+      if (api === "google_generate_content") return googleStream(reply);
       if (api === "openai_chat") return body.stream === true ? chatStream(model, reply) : Response.json(chatCompletion(model, reply));
       // A nearly full context makes the native client decide whether to compact.
       const full = step === "shell" && turn.userText.some(text => text.includes("e2e:compact-full"));
@@ -313,6 +320,31 @@ function responsesTurn(body: Record<string, unknown>): Turn {
     }
   }
   return turn;
+}
+
+function googleTurn(body: Record<string, unknown>): Turn {
+  const turn: Turn = { userText: [], toolResults: [], tools: [] };
+  for (const group of asArray(body.tools)) {
+    for (const declaration of asArray(group.functionDeclarations)) {
+      if (typeof declaration.name === "string") {
+        turn.tools.push({ name: declaration.name, schema: asRecord(declaration.parametersJsonSchema ?? declaration.parameters) });
+      }
+    }
+  }
+  for (const content of asArray(body.contents)) {
+    if (content.role !== "user") continue;
+    for (const part of asArray(content.parts)) {
+      if (typeof part.text === "string") turn.userText.push(part.text);
+      if (part.functionResponse !== undefined) turn.toolResults.push(JSON.stringify(part.functionResponse));
+    }
+  }
+  return turn;
+}
+
+function googleStream(reply: Reply): Response {
+  const part = reply.type === "text" ? { text: reply.text } : { functionCall: { name: reply.name, args: reply.input } };
+  const chunk = { candidates: [{ content: { role: "model", parts: [part] }, finishReason: "STOP" }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 } };
+  return new Response(`data: ${JSON.stringify(chunk)}\n\n`, { headers: { "content-type": "text/event-stream" } });
 }
 
 function chatTurn(body: Record<string, unknown>): Turn {

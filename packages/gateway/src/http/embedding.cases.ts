@@ -215,7 +215,7 @@ test("failed requests are recorded too", async () => {
 });
 
 test("a strict router refuses unpinned models and unavailable thinking levels", async () => {
-  router = resolvedRouter({ strict: true, role_models: { main: MODEL_B } });
+  router = resolvedRouter({ strict: true });
   const routed = await chat({ model: "dari/routing" });
   expect(routed.status).toBe(400);
   expect((await routed.json() as { error: { code: string } }).error.code).toBe("strict_model_required");
@@ -271,7 +271,6 @@ function resolvedRouter(overrides: Partial<ResolvedRouter>): ResolvedRouter {
     provider_keys: { openrouter: "resolved-key" },
     primary_retries: 0,
     lease_context_enabled: false,
-    routing_strategy: "dari",
     model_thinking_levels: { [MODEL_A]: ["off"], [MODEL_B]: ["off", "high"] },
     model_configs: { [MODEL_A]: config("acme/model-a"), [MODEL_B]: config("acme/model-b") },
     ...overrides,

@@ -1,7 +1,8 @@
 name: Example Dari Router
-models:
-  - openai/gpt-6.2-sol
-  - anthropic/claude-opus-5-5
-  - anthropic/claude-haiku-5-5
-payment:
-  allow: [credits]
+main:
+  - models:
+      - openai/gpt-6.2-sol
+      - anthropic/claude-opus-5-5
+      - anthropic/claude-haiku-5-5
+    sources:
+      - managed

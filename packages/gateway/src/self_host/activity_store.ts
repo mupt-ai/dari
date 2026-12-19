@@ -159,16 +159,8 @@ create table if not exists model_routers (
   id text primary key,
   organization_id text not null,
   name text not null,
-  zdr integer not null default 0,
+  spec text,
   deleted_at text
-);
-create table if not exists model_router_enabled_models (
-  router_id text not null,
-  model_id text not null,
-  provider text not null,
-  row_index integer not null,
-  fast_mode integer not null default 0,
-  primary key (router_id, model_id)
 );
 create table if not exists organization_api_keys (
   id text primary key,
@@ -215,6 +207,7 @@ export class ActivityStore {
     db.exec("PRAGMA foreign_keys = ON");
     db.exec(SCHEMA);
     addReasoningEffortColumn(db);
+    addRouterSpecColumn(db);
     this.reads = sqliteActivityDb(db);
   }
 
@@ -225,7 +218,7 @@ export class ActivityStore {
    */
   syncDirectory(
     organizationId: string,
-    routers: ReadonlyArray<{ id: string; zdr: boolean }>,
+    routers: ReadonlyArray<{ id: string; private: boolean }>,
     gatewayKeyCount: number,
   ): void {
     this.db.transaction(() => {
@@ -234,9 +227,9 @@ export class ActivityStore {
         .run(now, organizationId, IMPORTED_ROUTER_ID);
       for (const router of routers) {
         this.db.query(
-          `insert into model_routers (id, organization_id, name, zdr, deleted_at) values (?, ?, ?, ?, null)
-           on conflict (id) do update set name = excluded.name, zdr = excluded.zdr, deleted_at = null`,
-        ).run(router.id, organizationId, router.id, router.zdr ? 1 : 0);
+          `insert into model_routers (id, organization_id, name, spec, deleted_at) values (?, ?, ?, ?, null)
+           on conflict (id) do update set name = excluded.name, spec = excluded.spec, deleted_at = null`,
+        ).run(router.id, organizationId, router.id, JSON.stringify({ private: router.private }));
       }
       for (let index = 1; index <= gatewayKeyCount; index += 1) {
         this.db.query(
@@ -488,6 +481,13 @@ function addReasoningEffortColumn(db: Database): void {
             where json_valid(decision_details)
               and json_type(decision_details, '$.selected_reasoning_effort') = 'text'`);
   })();
+}
+
+// Activity reads whether a router is private from its spec, as hosted does.
+function addRouterSpecColumn(db: Database): void {
+  const columns = db.query<{ name: string }, []>("PRAGMA table_info(model_routers)").all();
+  if (columns.some((column) => column.name === "spec")) return;
+  db.run("ALTER TABLE model_routers ADD COLUMN spec TEXT");
 }
 
 function usageColumns(prefix: "selector" | "provider", usage: Row | null): Row {

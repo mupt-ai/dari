@@ -3,8 +3,7 @@ import { expect, test } from "bun:test";
 
 import { HttpError } from "../http/errors.js";
 import type { LinkEvent, LinkKeep, LinkLimit, LinkSubscription } from "./contracts.js";
-import { linkGrants } from "./grants.js";
-import { LINK_PERSONAL_CLIENT_ID, type LinkUsers, linkPlatform, linkTokenGrant } from "./service.js";
+import { type LinkUsers, linkPlatform, linkTokenGrant } from "./service.js";
 import { SqliteLinkStore } from "./store.fixtures.js";
 import { pkceChallenge } from "./endpoints.js";
 import { addTestApp } from "./test_support.js";
@@ -98,56 +97,26 @@ async function codeOf(run: () => Promise<unknown>): Promise<string> {
   return "ok";
 }
 
-test("a personal endpoint is a grant of its own, called with a key that does not expire", async () => {
-  const { store, link } = platform();
-  const { grant, key } = await link.createEndpoint({
-    apiKey: KEY,
-    name: " Cursor ",
-    credentialIds: ["key_openai", "key_anthropic"],
-    limits: [{ credentialId: "key_anthropic", monthlyUsd: 5 }],
-  });
-  expect(key.startsWith("dlk_key_")).toBe(true);
-  expect(grant).toMatchObject({
-    clientId: LINK_PERSONAL_CLIENT_ID,
-    appName: "Cursor",
-    endpoint: true,
-    credentialIds: ["key_anthropic", "key_openai"],
-    limits: [{ credentialId: "key_anthropic", monthlyUsd: 5 }],
-  });
-
-  const years = new Date(Date.now() + 5 * 365 * 86_400_000);
-  expect(await linkGrants(store).authenticate(key, years)).toMatchObject({
-    status: "active",
-    grant: { id: grant.id, credentialIds: new Set(["key_anthropic", "key_openai"]) },
-  });
-
-  // Another key serves the same grant; the first keeps working.
-  const second = await link.issueEndpointKey({ apiKey: KEY, grantId: grant.id });
-  expect((await linkGrants(store).authenticate(second!))?.status).toBe("active");
-  expect((await linkGrants(store).authenticate(key))?.status).toBe("active");
-
-  // Dropping a key drops its limit; the name changes on its own.
-  expect(await link.updateGrant({ apiKey: KEY, grantId: grant.id, name: "Zed", credentialIds: ["key_openai"] })).toBe(true);
-  expect((await link.grants(KEY))[0]).toMatchObject({ appName: "Zed", credentialIds: ["key_openai"], limits: [] });
-  // A refused key list leaves the name as it was.
-  expect(await codeOf(() => link.updateGrant({ apiKey: KEY, grantId: grant.id, name: "Vim", credentialIds: ["sub_someone_else"] })))
-    .toBe("invalid_request");
-  expect((await link.grants(KEY))[0]?.appName).toBe("Zed");
-
-  // Revoking it stops every key.
-  expect(await link.revokeGrant({ apiKey: KEY, grantId: grant.id })).toBe(true);
-  expect((await linkGrants(store).authenticate(key))?.status).toBe("revoked");
-});
+// An app the user connects on `credentialIds`: its grant as the user
+// manages it, and its access token.
+async function connectApp(
+  { store, link }: ReturnType<typeof platform>,
+  credentialIds: string[],
+  limits: LinkLimit[] = [],
+) {
+  const app = addTestApp(store, "Notes", ["https://notes.test/cb"]);
+  const request = { clientId: app.clientId, redirectUri: "https://notes.test/cb", codeChallenge: pkceChallenge("v".repeat(43)) };
+  const { code } = await link.approval.approve({ ...request, subject: USER, credentialIds, budget: [], limits });
+  const { accessToken } = await link.exchangeCode({ ...request, code });
+  const grant = (await link.grants(KEY)).find((candidate) => candidate.clientId === app.clientId)!;
+  return { grant, accessToken };
+}
 
 test("removing a key leaves every grant that shared it, and ends a grant left with nothing", async () => {
-  const { link, events, plans } = platform();
-  const both = (await link.createEndpoint({
-    apiKey: KEY,
-    name: "Both",
-    credentialIds: ["key_openai", "key_anthropic"],
-    limits: [{ credentialId: "key_openai", monthlyUsd: 5 }],
-  })).grant;
-  const only = (await link.createEndpoint({ apiKey: KEY, name: "Only", credentialIds: ["key_openai"], limits: [] })).grant;
+  const linked = platform();
+  const { link, events, plans } = linked;
+  const both = (await connectApp(linked, ["key_openai", "key_anthropic"], [{ credentialId: "key_openai", monthlyUsd: 5 }])).grant;
+  const only = (await connectApp(linked, ["key_openai"])).grant;
 
   expect(await link.removePlan({ apiKey: KEY, credentialId: "key_openai" })).toBe(true);
   const grants = await link.grants(KEY);
@@ -159,7 +128,7 @@ test("removing a key leaves every grant that shared it, and ends a grant left wi
 
   // A plan on a computer is removed too. One its computer could not sign
   // out leaves every app as it was.
-  const chatgpt = (await link.createEndpoint({ apiKey: KEY, name: "ChatGPT", credentialIds: ["ldp_chatgpt"], limits: [] })).grant;
+  const chatgpt = (await connectApp(linked, ["ldp_chatgpt"])).grant;
   const macbook = plans.at(-1)!;
   plans[plans.length - 1] = { ...macbook, device: { ...macbook.device!, online: false } };
   expect(await codeOf(() => link.removePlan({ apiKey: KEY, credentialId: "ldp_chatgpt" }))).toBe("link_device_offline");
@@ -174,7 +143,8 @@ test("removing a key leaves every grant that shared it, and ends a grant left wi
 });
 
 test("removing a computer that is on signs its plans out first; one that is off keeps them", async () => {
-  const { link, users, plans } = platform();
+  const linked = platform();
+  const { link, users, plans } = linked;
   const removed: string[] = [];
   const computer = () => plans.find((entry) => entry.id === "ldp_chatgpt")?.device;
   Object.assign(users, {
@@ -184,7 +154,7 @@ test("removing a computer that is on signs its plans out first; one that is off 
       return true;
     },
   });
-  const chatgpt = (await link.createEndpoint({ apiKey: KEY, name: "ChatGPT", credentialIds: ["ldp_chatgpt"], limits: [] })).grant;
+  const chatgpt = (await connectApp(linked, ["ldp_chatgpt"])).grant;
 
   // Off: nothing can sign the plan out, so it stays on the computer, and its apps keep it for when it is paired again.
   const macbook = plans.at(-1)!;
@@ -226,27 +196,20 @@ test("the user adds an API key for a provider Link offers keys for", async () =>
   expect(await codeOf(() => link.addKey({ apiKey: "other", provider: "openrouter", key: "x" }))).toBe("authentication_error");
 });
 
-test("an endpoint takes only the user's own keys, and limits only on them", async () => {
-  const { link } = platform();
-  const create = (credentialIds: string[], limits = [] as LinkLimit[]) =>
-    codeOf(() => link.createEndpoint({ apiKey: KEY, name: "Mine", credentialIds, limits }));
-  expect(await create(["sub_someone_else"])).toBe("invalid_request");
-  expect(await create([])).toBe("invalid_request");
-  expect(await create(["key_anthropic"], [{ credentialId: "key_openai", monthlyUsd: 5 }])).toBe("invalid_request");
-  // A share of quota is for a plan, which Link never offers, not a key.
-  expect(await create(["key_openai"], [{ credentialId: "key_openai", maxPercent: 50 }])).toBe("invalid_request");
-  expect(await codeOf(() => link.createEndpoint({ apiKey: "other", name: "Mine", credentialIds: ["key_openai"], limits: [] })))
-    .toBe("authentication_error");
+test("an app is granted only the user's own keys, and limits only on them", async () => {
+  const linked = platform();
+  const connect = (credentialIds: string[], limits = [] as LinkLimit[]) => codeOf(() => connectApp(linked, credentialIds, limits));
+  expect(await connect(["sub_someone_else"])).toBe("invalid_request");
+  expect(await connect([])).toBe("invalid_request");
+  expect(await connect(["key_anthropic"], [{ credentialId: "key_openai", monthlyUsd: 5 }])).toBe("invalid_request");
+  // A share of quota is for a plan, not a key.
+  expect(await connect(["key_openai"], [{ credentialId: "key_openai", maxPercent: 50 }])).toBe("invalid_request");
 });
 
 test("a key at its monthly limit leaves the grant until the month ends", async () => {
-  const { store, users, link } = platform();
-  const { grant, key } = await link.createEndpoint({
-    apiKey: KEY,
-    name: "Cursor",
-    credentialIds: ["key_anthropic", "key_openai"],
-    limits: [{ credentialId: "key_openai", monthlyUsd: 2 }],
-  });
+  const linked = platform();
+  const { store, users, link } = linked;
+  const { grant, accessToken: key } = await connectApp(linked, ["key_anthropic", "key_openai"], [{ credentialId: "key_openai", monthlyUsd: 2 }]);
   const now = new Date("2026-11-20T12:00:00Z");
   // Last month's spend counts for nothing now.
   spent(store, grant.id, "key_openai", 5, new Date("2026-10-31T23:00:00Z"));
@@ -276,7 +239,7 @@ test("analytics hear of a connection when its app exchanges the code, and of who
 
   const grant = { subject: USER, clientId: app.clientId, session: null };
   expect(events).toEqual([
-    { ...grant, name: "link.connected", properties: expect.objectContaining({ app_name: "Notes", endpoint: false, plan_count: 1 }) },
+    { ...grant, name: "link.connected", properties: expect.objectContaining({ app_name: "Notes", plan_count: 1 }) },
     { ...grant, name: "link.disconnected", properties: expect.objectContaining({ by: "app" }) },
   ]);
 });
@@ -284,24 +247,19 @@ test("analytics hear of a connection when its app exchanges the code, and of who
 // Link lists, grants, and serves API keys and the plans on the user's
 // computers: a plan stored anywhere else is never one of them.
 test("Link offers API keys and the plans on the user's computers", async () => {
-  const { link } = platform();
+  const linked = platform();
+  const { link } = linked;
   expect((await link.plans(KEY)).map((entry) => entry.id)).toEqual(["key_openai", "key_anthropic", "ldp_chatgpt"]);
-  const endpoint = await link.createEndpoint({ apiKey: KEY, name: "Mine", credentialIds: ["ldp_chatgpt"], limits: [] });
-  expect(endpoint.grant.credentialIds).toEqual(["ldp_chatgpt"]);
+  expect((await connectApp(linked, ["ldp_chatgpt"])).grant.credentialIds).toEqual(["ldp_chatgpt"]);
   for (const credential of ["sub_pass", "sub_claude", "sub_go"]) {
-    expect(await codeOf(() => link.createEndpoint({ apiKey: KEY, name: "Mine", credentialIds: [credential], limits: [] })))
-      .toBe("invalid_request");
+    expect(await codeOf(() => connectApp(linked, [credential]))).toBe("invalid_request");
   }
 });
 
 test("a plan its computer stopped reporting leaves its grants until the computer reports it again", async () => {
-  const { link, plans } = platform();
-  const { grant } = await link.createEndpoint({
-    apiKey: KEY,
-    name: "Mine",
-    credentialIds: ["ldp_chatgpt", "key_openai"],
-    limits: [{ credentialId: "ldp_chatgpt", maxPercent: 50 }],
-  });
+  const linked = platform();
+  const { link, plans } = linked;
+  const { grant } = await connectApp(linked, ["ldp_chatgpt", "key_openai"], [{ credentialId: "ldp_chatgpt", maxPercent: 50 }]);
   const chatgpt = plans.splice(plans.findIndex((entry) => entry.id === "ldp_chatgpt"), 1)[0]!;
 
   expect((await link.grants(KEY))[0]).toMatchObject({ credentialIds: ["key_openai"], limits: [] });
@@ -354,7 +312,7 @@ test("app-kept plans can only be granted to their owning app, and grantForRefres
   plans.push({ ...plan("lkp_a", "openai_codex", undefined, "app"), appClientId: appA.clientId });
 
   const challenge = pkceChallenge("v".repeat(43));
-  // App B cannot approve App A's app-kept plan, and neither can a personal endpoint.
+  // App B cannot approve App A's app-kept plan.
   expect(await codeOf(() => link.approval.approve({
     subject: USER,
     clientId: appB.clientId,
@@ -362,12 +320,6 @@ test("app-kept plans can only be granted to their owning app, and grantForRefres
     codeChallenge: challenge,
     credentialIds: ["lkp_a"],
     budget: [],
-    limits: [],
-  }))).toBe("invalid_request");
-  expect(await codeOf(() => link.createEndpoint({
-    apiKey: KEY,
-    name: "Mine",
-    credentialIds: ["lkp_a"],
     limits: [],
   }))).toBe("invalid_request");
 

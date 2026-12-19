@@ -324,7 +324,6 @@ function resolvedRouter(models: string[]): ResolvedRouter {
     provider_keys: { anthropic: "resolved-key", openrouter: "resolved-key", openai: "resolved-key" },
     primary_retries: 0,
     lease_context_enabled: false,
-    routing_strategy: "dari",
     model_thinking_levels: Object.fromEntries(models.map((model) => [model, configs[model]!.supported_thinking_levels!])),
     model_prices: Object.fromEntries(models.map((model) => [model, prices[model]!])),
     model_configs: Object.fromEntries(models.map((model) => [model, configs[model]!])),

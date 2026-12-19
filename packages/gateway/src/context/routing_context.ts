@@ -8,6 +8,7 @@ import {
   type ChainHits,
   type PrefixHit,
   type ChatMessage,
+  type CustomRouterRule,
   type HardCapability,
   type PreviousDecision,
   type PricingLookup,
@@ -27,6 +28,7 @@ import { isBackgroundRequest, type InteractionRequest, type ProviderIdentity } f
 import { requireCandidateModels } from "../models/ids.js";
 import { explicitModelId } from "../protocol/input/router_model.js";
 import { modelMetadataLookup } from "../providers/pi.js";
+import { servingTier } from "../runtime/tiers.js";
 import {
   modelSupportsDocumentInput,
   modelSupportsImageInput,
@@ -39,7 +41,7 @@ import {
   selectorMessagesForInteraction,
   type SelectorImage,
 } from "../strategies/selector_projection.js";
-import type { ResolvedRouter } from "../types.js";
+import type { ResolvedRouter, ResolvedTier } from "../types.js";
 import {
   interactionPrefixContext,
   interactionPrefixLookupHashes,
@@ -76,6 +78,9 @@ export type RoutingContext = {
   identityHit?: PrefixHit;
   zdr: boolean;
   candidateResolution: StrategyCandidateResolution;
+  // The router tier serving the request (runtime/tiers.ts); absent for an
+  // explicitly named model or a router without tiers.
+  tier?: ResolvedTier;
   // Models excluded before strategy resolution because the pending request
   // carries image content they cannot accept; absent when nothing was pruned.
   imageCapabilityPrunedModels?: ImageCapabilityPrunedModel[];
@@ -181,26 +186,23 @@ export async function buildRoutingContext(args: {
     (hit) => args.explicitConversationId === undefined
       || hit.conversation_id === args.explicitConversationId,
   );
-  let prepared;
-  try {
-    prepared = prepareCandidates({
-      candidateModels: nativeCompactionCandidates(
-        documentCapableModels,
-        args.interaction,
-        args.credentials.native_compaction === true,
-        (model) => modelSupportsNativeCompaction(metadataLookup(model)),
-      ),
+  const routable = nativeCompactionCandidates(
+    documentCapableModels,
+    args.interaction,
+    args.credentials.native_compaction === true,
+    (model) => modelSupportsNativeCompaction(metadataLookup(model)),
+  );
+  const prepareOn = (candidateModels: string[], rules?: CustomRouterRule[]) =>
+    prepareCandidates({
+      candidateModels,
       metadataLookup: capabilityLookup,
       requiredCapabilities: imageFilter.requiredCapabilities,
       requestedReasoningEffort: args.interaction.reasoning?.effort,
       thinkingEnabled: args.interaction.reasoning?.enabled === true,
       toolChoice: args.interaction.toolChoice,
       modelThinkingLevels: args.credentials.model_thinking_levels,
-      // Routing rules steer what the selector picks; an explicit model is
-      // served as requested, so they do not narrow its candidates.
-      strategy: args.credentials.routing_strategy === "custom"
-        && explicitModelId(args.interaction.model) === null ? "custom" : "dari",
-      customConfig: args.credentials.custom_config,
+      strategy: rules === undefined ? "dari" : "custom",
+      customConfig: rules === undefined ? null : { rules },
       modelPrices: args.credentials.model_prices ?? {},
       pricing,
       promptTokenLimitFor: (model) => effectiveContextWindow(
@@ -228,6 +230,30 @@ export async function buildRoutingContext(args: {
       responseFormatFp: prefix.fingerprints.response_format_fp,
       previousDecision: background ? undefined : args.previousDecision,
     });
+  const explicit = explicitModelId(args.interaction.model) !== null;
+  let prepared;
+  let tier: ResolvedTier | undefined;
+  try {
+    if (args.credentials.tiers === undefined || explicit) {
+      // An explicit model is served as requested from any tier, so routing
+      // rules do not narrow its candidates.
+      prepared = prepareOn(routable);
+    } else {
+      // The first tier that can take the request serves it (runtime/tiers.ts).
+      const served = servingTier(args.credentials.tiers, (candidate, last) => {
+        const models = candidate.models.filter((model) => routable.includes(model));
+        if (models.length === 0 && !last) return null;
+        try {
+          return prepareOn(models, candidate.route === "rules" ? candidate.rules ?? [] : undefined);
+        } catch (error) {
+          if (last || !(error instanceof RouterCoreError)) throw error;
+          return null;
+        }
+      });
+      if (served === null) throw new RouterCoreError("invalid_request", "No tier of this router can serve the request.", "model_unavailable");
+      prepared = served.prepared;
+      tier = served.tier;
+    }
   } catch (error) {
     // Holds carry reasoning levels, not other capabilities. Do not blame a
     // hold if we cannot establish that the held model could serve the request.
@@ -288,6 +314,7 @@ export async function buildRoutingContext(args: {
       : {}),
     zdr: args.credentials.zdr === true,
     candidateResolution: prepared.candidateResolution,
+    ...(tier === undefined ? {} : { tier }),
     ...(imageFilter.prunedModels.length > 0
       ? { imageCapabilityPrunedModels: imageFilter.prunedModels }
       : {}),

@@ -21,13 +21,13 @@ function platform(rowZdr = 0, caller: ActivityCaller = { organizationId: ORG }, 
       has_tools integer, model_switched integer, received_at text, completed_at text, decision_details text,
       request_metadata text, selector_reason text, blob_bucket text, request_blob_key text, response_blob_key text,
       selector_output_blob_key text, request_blob_format text);
-    create table model_routers (id text, organization_id text, name text, zdr integer);
+    create table model_routers (id text, organization_id text, name text, spec text);
     create table organization_api_keys (id text, organization_id text, label text, key_prefix text);
     create table users (id text, display_name text, email text);
     create table routing_tool_skill_events (id text, routing_request_id text, ordinal integer, event_type text,
       capability_id text, observed_name text, skill_version text, evidence_source text, exchange_context_hash text, tool_call_id text);
     create table routing_tool_result_observations (id text, routing_request_id text, exchange_context_hash text, tool_call_id text);
-    insert into model_routers values ('rtr_1', '${ORG}', 'Main Router', ${routerZdr});
+    insert into model_routers values ('rtr_1', '${ORG}', 'Main Router', '{"private": ${routerZdr ? "true" : "false"}}');
     insert into organization_api_keys values ('oak_1', '${ORG}', 'Laptop', 'dari_abc');
   `);
   const insert = db.query(`insert into routing_requests (id, request_id, organization_id, source_protocol, router_id,

@@ -311,7 +311,6 @@ function resolvedRouter(overrides: Partial<ResolvedRouter>): ResolvedRouter {
     primary_retries: 0,
     lease_context_enabled: false,
     session_pinning: true,
-    routing_strategy: "dari",
     model_thinking_levels: { [MODEL_A]: ["off"], [MODEL_B]: ["off"], [MODEL_C]: ["off"] },
     model_prices: Object.fromEntries([MODEL_A, MODEL_B, MODEL_C].map((model) => [model, { input: 1, output: 1 }])),
     model_configs: {

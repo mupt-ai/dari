@@ -1,6 +1,6 @@
 # BYOK Router
 
-This managed router pays for OpenAI with Dari credits and serves DeepSeek through your own Fireworks key. A spec holds no credentials, so save the key to your organization first.
+This managed router pays for OpenAI with Dari credits and serves DeepSeek through your own Fireworks key: each model names its own `sources` (`managed` and `key`). A spec holds no credentials, so save the key to your organization first.
 
 ## Create
 

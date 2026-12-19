@@ -183,7 +183,6 @@ function resolvedRouter(overrides: Partial<ResolvedRouter>): ResolvedRouter {
     provider_keys: { openrouter: "resolved-key" },
     primary_retries: 0,
     lease_context_enabled: false,
-    routing_strategy: "dari",
     model_thinking_levels: { [MODEL]: ["off"] },
     model_prices: { [MODEL]: { input: 1, output: 1 } },
     model_configs: {

@@ -59,7 +59,7 @@ dari codex exec "Fix the failing tests"
 
 The agent must be on `PATH`, or set `DARI_<AGENT>_PATH`. Supported status lines show the serving model, thinking level, and lease turns left (turns before the routing choice is reconsidered).
 
-**Ordered routing.** Auto is the default. Choose Ordered in `dari setup <agent>` to rank models and the subscription accounts for each, without falling through to keys or credits. `dari setup openclaw --fallback-local` lets you choose a local fallback and asks before installing missing files. Use `--local-model qwen4-35b-a3b` with `--fallback-local` to skip the model picker. The same flags work across agents.
+**Tiers and local fallback.** A router lists tiers of models; a request is served by the first tier something can pay for, and a conversation moves back up as soon as a higher tier is live. `dari setup <agent>` offers a local model as a final tier (`- models: [local/qwen4-35b-a3b]`) and asks before installing missing files. For more, write a router spec: see [Router Spec](https://docs.dari.dev/routers/router-spec). Set the order your plans of one kind serve in with `dari accounts order claude NAME...`.
 
 **Another organization.** A launch runs in your current organization, which `dari org switch` changes for every command, and every launch goes through this computer's gateway, which is connected to that organization.
 

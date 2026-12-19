@@ -13,14 +13,9 @@ export type Source = "plan" | "reset" | "key" | "managed";
 
 export const SOURCES: readonly Source[] = ["plan", "reset", "key", "managed"];
 
-// A model added to a hosted router without a list: its plans only, so
-// nothing is ever billed unless the router says so.
-export const HOSTED_DEFAULT_SOURCES: readonly Source[] = ["plan"];
-
-// A model on a self-hosted gateway's router without a list: its plans, then
-// the provider key the gateway was given. A self-hosted gateway has no
-// managed keys.
-export const SELF_HOSTED_DEFAULT_SOURCES: readonly Source[] = ["plan", "key"];
+// A model whose tier names no sources: its plans only, so nothing is ever
+// billed unless the router says so.
+export const DEFAULT_SOURCES: readonly Source[] = ["plan"];
 
 // Spend a banked reset only when the plan would otherwise stay out this long.
 export const DEFAULT_RESET_MIN_HOURS = 24;

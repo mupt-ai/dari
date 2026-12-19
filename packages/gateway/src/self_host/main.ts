@@ -18,14 +18,14 @@ import { checkForUpdate, claimUpdate } from "./updates.js";
 import { drainBackgroundTelemetryFor } from "../telemetry/background.js";
 import { DeviceRelay } from "./device_relay.js";
 import { devicePlatform } from "./device_plan.js";
-import { orderedOptions } from "./ordered.js";
 import { CLIENT_HARNESSES, type ClientHarness } from "../harnesses/index.js";
 import { connectedHandler, createConnectedPlatform, hostedConnectionFromEnv, hostedRouters, type HostedConnection } from "./connected.js";
 import { HostedSync } from "./hosted_sync.js";
 import { createSelfHostedPlatform } from "./platform.js";
 import { checkProviderKey } from "../providers/key_check.js";
 import { CANONICAL_MODELS } from "../models/canonical.js";
-import { allRouterModels, keyProviders, loadGatewayConfig, type GatewayConfig, type RouterConfig } from "./config.js";
+import { allRouterModels, keyProviders, type RouterConfig } from "../router_spec.js";
+import { loadGatewayConfig, type GatewayConfig } from "./config.js";
 import {
   configuredProviderApiKey,
   gatewayKeyIndex,
@@ -34,7 +34,6 @@ import {
 } from "./resolve.js";
 import { secretBoxFromEnv } from "./secret_box.js";
 import { PrefixStore } from "./prefix_store.js";
-import { handleRouterModelsRequest, migrateSavedModelLists, ROUTER_MODELS_ROUTE } from "./router_models.js";
 import { handleRouterSpecsRequest, loadRouterSpecDirectory, ROUTERS_ROUTE, RouterSpecStore } from "./router_specs.js";
 import { handlePrivateModeRequest, PRIVATE_MODE_ROUTE, PrivateMode } from "./private_mode.js";
 import { SessionPinStore } from "./session_pin_store.js";
@@ -89,12 +88,11 @@ export async function startServerRuntime(
   const prefixes = new PrefixStore(db);
   const sessionPins = new SessionPinStore(db);
   const routerSpecs = new RouterSpecStore(db, specFiles);
-  migrateSavedModelLists(db, routerSpecs);
   const activity = new ActivityStore(db);
   // Activity lists the routers served, so it follows each saved spec.
   const syncActivityRouters = () => activity.syncDirectory(
     SELF_HOSTED_ORGANIZATION_ID,
-    routerSpecs.ids().map((id) => ({ id, zdr: routerSpecs.router(id)!.zdr })),
+    routerSpecs.ids().map((id) => ({ id, private: routerSpecs.router(id)!.zdr })),
     gatewayKeys.length,
   );
   syncActivityRouters();
@@ -130,7 +128,6 @@ export async function startServerRuntime(
   // A model without a credential is dropped at request time, so a missing key
   // would otherwise surface only as a 424 on the first request.
   const warnWithoutCredentials = async (routerId: string, router: RouterConfig) => {
-    if (router.ordered) return;
     const missing = await providersWithoutCredentials({ config, subscriptions, providerApiKey, env }, router);
     if (missing.length > 0) {
       console.warn(
@@ -214,9 +211,7 @@ export async function startServerRuntime(
     }
     const manages = pathname === SUBSCRIPTION_ROUTES
       || pathname.startsWith(`${SUBSCRIPTION_ROUTES}/`)
-      || pathname === "/v1/ordered-options"
       || pathname === CANONICAL_MODELS_ROUTE
-      || ROUTER_MODELS_ROUTE.test(pathname)
       || ROUTERS_ROUTE.test(pathname)
       || pathname === PRIVATE_MODE_ROUTE
       || pathname === DEVICE_STATUS_ROUTE;
@@ -234,16 +229,10 @@ export async function startServerRuntime(
         : errorResponse(new HttpError(405, "Method not allowed", "method_not_allowed"));
     }
     if (pathname === PRIVATE_MODE_ROUTE) return await handlePrivateModeRequest(request, privateMode).catch(errorResponse);
-    if (pathname === "/v1/ordered-options" && request.method === "GET") {
-      const name = new URL(request.url).searchParams.get("harness");
-      const harness = CLIENT_HARNESSES.find((client): client is ClientHarness => client === name);
-      return Response.json({ models: orderedOptions(subscriptions, harness) }, { headers: { "Cache-Control": "no-store" } });
-    }
     if (pathname === CANONICAL_MODELS_ROUTE && request.method === "GET") {
       return Response.json({ data: CANONICAL_MODELS }, { headers: { "Cache-Control": "no-store" } });
     }
     return (await subscriptionApi(request))
-      ?? (await handleRouterModelsRequest(request, { routerSpecs, changed: routersChanged }))
       ?? (await handleRouterSpecsRequest(request, { routerSpecs, changed: routersChanged }))
       ?? errorResponse(new HttpError(404, "Not found", "not_found"));
   };
@@ -385,7 +374,7 @@ async function checkConfiguredProviderKeys(
   providerApiKey: (provider: string) => Promise<string | undefined>,
 ): Promise<void> {
   const providers = new Set(
-    routers.flatMap((router) => router.ordered ? [] : allRouterModels(router).flatMap(keyProviders)),
+    routers.flatMap((router) => allRouterModels(router).flatMap(keyProviders)),
   );
   const checks = await Promise.all([...providers].map(async (provider) => {
     const endpoint = config.providers[provider];

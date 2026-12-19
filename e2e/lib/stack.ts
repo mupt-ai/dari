@@ -48,6 +48,10 @@ export const ON_DARI_CLAUDE = "anthropic/claude-opus-5-5";
 // Served only by hosted Dari, which this computer reaches over OpenAI's Responses API.
 export const ON_DARI_GPT = "openai/gpt-6.1-sol";
 
+// A Google model, served only by hosted Dari, which this computer reaches over
+// the Responses API as for any model but Anthropic's.
+export const ON_DARI_GEMINI = "google/gemini-4-carbon";
+
 // Paid for only by a Grok plan, which no test connects.
 export const UNPAID_MODEL = "xai/grok-4.3";
 
@@ -59,6 +63,7 @@ export const CHATGPT_PLAN_TOKEN = ["e30", Buffer.from(JSON.stringify({
 })).toString("base64url"), "e2e"].join(".");
 export const DARI_ANTHROPIC_KEY = "dari-anthropic-key";
 export const DARI_OPENAI_KEY = "dari-openai-key";
+export const DARI_GOOGLE_KEY = "dari-google-key";
 
 // The router's prompt for each agent role.
 export const ROLE_PROMPTS = { main: "E2E_MAIN_ROLE_PROMPT", subagent: "E2E_SUBAGENT_ROLE_PROMPT" };
@@ -79,6 +84,10 @@ export type ActivityStep = {
   model: string;
   // "unknown" when the agent did not say what the request was for.
   requestClass: string;
+  // The router tier that served it ("Main · Tier 2") and how it chose the
+  // model ("selector", "ordered_tier"), or null where Activity does not say.
+  tier: string | null;
+  decisionSource: string | null;
   agentId: string | null;
   agentType: string | null;
   // The agent's session the request belongs to, or null without one.
@@ -136,6 +145,13 @@ function buildDari(): Promise<string> {
   return dariBinary;
 }
 
+// A tier of a router spec, as the spec writes it.
+export type Tier = {
+  models: Array<string | { id: string; sources: string[] }>;
+  sources?: string[];
+  prompt?: string;
+};
+
 /**
  * Run `dari <agent> <args>` as a new user on a new machine, with `dari/routing`
  * picking `model`, and wait for the agent to exit.
@@ -143,14 +159,18 @@ function buildDari(): Promise<string> {
 export async function launch(agent: Agent, args: string[], options: {
   model: string;
   localModel?: string;
-  // The plans on this computer are at their usage limit.
+  // The router's one main tier is ordered, `model` first: it serves without
+  // the selector.
   ordered?: boolean;
+  // The plans on this computer are at their usage limit.
   plansAtLimit?: boolean;
   // `dari setup <agent> --cli` runs first.
   setUp?: boolean;
   // Every model on the router is paid for only by a plan no one connected,
   // so nothing can serve the agent. A setup that refuses it ends the launch.
   unpaid?: boolean;
+  // The router's main or subagent tiers, in place of its default one tier of each.
+  tiers?: { main?: Tier[]; subagents?: Tier[] };
   // The organization's router is private (ZDR).
   privateRouter?: boolean;
   // Run `dari <agent>` itself, as Hermes and OpenClaw otherwise run directly
@@ -180,13 +200,13 @@ export async function launch(agent: Agent, args: string[], options: {
   mkdirSync(join(dir, "routers"));
   writeFileSync(join(dir, "routers", `${ROUTER_ID}.yaml`), JSON.stringify({
     name: ROUTER_ID,
-    models: [ON_PLAN_CLAUDE, ON_PLAN_GPT, ON_DARI_CLAUDE, ON_DARI_GPT].map((id) => ({ id, sources: ["key"] })),
-    roles: { main: { prompt: ROLE_PROMPTS.main }, subagent: { prompt: ROLE_PROMPTS.subagent } },
+    main: [{ models: [ON_PLAN_CLAUDE, ON_PLAN_GPT, ON_DARI_CLAUDE, ON_DARI_GPT, ON_DARI_GEMINI], sources: ["key"] }],
   }));
   writeFileSync(dariConfig, JSON.stringify({
     providers: {
       anthropic: { baseUrl: `${model.url}/anthropic`, api: "anthropic-messages", apiKeyEnv: "ANTHROPIC_API_KEY" },
       openai: { baseUrl: `${model.url}/openai/v1`, api: "openai-responses", apiKeyEnv: "OPENAI_API_KEY" },
+      google: { baseUrl: `${model.url}/google/v1beta`, api: "google-generative-ai", apiKeyEnv: "GEMINI_API_KEY" },
     },
   }));
   const dariGateway = await startGateway({
@@ -195,29 +215,30 @@ export async function launch(agent: Agent, args: string[], options: {
     DARI_GATEWAY_DB: join(dir, "dari.db"),
     ANTHROPIC_API_KEY: DARI_ANTHROPIC_KEY,
     OPENAI_API_KEY: DARI_OPENAI_KEY,
+    GEMINI_API_KEY: DARI_GOOGLE_KEY,
   });
 
+  // Hosted Dari's Activity, where this computer's decision for each request
+  // hosted served joins hosted's own row of it.
+  const hostedActivity = new Database(join(dir, "dari.db"));
   // The routes only hosted Dari has; everything else is its serving.
   const uploads: Array<Record<string, unknown>> = [];
   const dariRequests: Session["dariRequests"] = [];
   const hostedModelLists: string[] = [];
+  // A plan first; hosted Dari when no plan can serve.
+  const onPlan = (id: string) => ({ id, sources: ["plan", "managed"] });
+  const models = [onPlan(ON_PLAN_CLAUDE), onPlan(ON_PLAN_GPT), { id: ON_DARI_CLAUDE, sources: ["managed"] }, { id: ON_DARI_GPT, sources: ["managed"] }];
+  const routed = options.ordered
+    ? [models.find((entry) => entry.id === options.model)!, ...models.filter((entry) => entry.id !== options.model)]
+    : models;
   const router = {
-    models: [
-      // A plan first; hosted Dari when no plan can serve.
-      { id: ON_PLAN_CLAUDE, thinking: null, sources: ["plan", "managed"] },
-      { id: ON_PLAN_GPT, thinking: null, sources: ["plan", "managed"] },
-      { id: ON_DARI_CLAUDE, thinking: null, sources: ["managed"] },
-      { id: ON_DARI_GPT, thinking: null, sources: ["managed"] },
-    ],
-    reset_min_hours: 24,
-    native_compaction: false,
-    zdr: options.privateRouter === true,
-    session_pinning: false,
+    name: "Default",
+    main: options.tiers?.main ?? [{ ...(options.ordered ? { route: "ordered" } : {}), models: routed, prompt: ROLE_PROMPTS.main }],
+    subagents: options.tiers?.subagents ?? [{ models, prompt: ROLE_PROMPTS.subagent }],
     retries: 0,
-    role_models: {},
-    role_prompts: ROLE_PROMPTS,
-    custom_rules: false,
+    private: options.privateRouter === true,
   };
+  const enabled = [...new Set([...router.main, ...router.subagents].flatMap((tier) => tier.models.map((entry) => typeof entry === "string" ? entry : entry.id)))];
   const hosted = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -238,42 +259,39 @@ export async function launch(agent: Agent, args: string[], options: {
           coding_agents: ["antigravity", "claude_code", "codex", "grok_build", "hermes", "muse_code", "openclaw", "opencode", "pi"],
           ...options.unpaid
             // Only a Grok plan pays for its one model, and none is connected.
-            ? { enabled_models: [UNPAID_MODEL], model_providers: { [UNPAID_MODEL]: "xai" }, model_sources: { [UNPAID_MODEL]: ["plan"] } }
-            : { enabled_models: router.models.map((entry) => entry.id) },
+            ? { enabled_models: [UNPAID_MODEL], spec: { name: "Default", main: [{ models: [UNPAID_MODEL] }] } }
+            : { enabled_models: enabled, spec: router },
         }] });
       }
       // The plans are on this computer, none on hosted Dari.
       if (url.pathname === "/v1/organizations/current/credentials") return Response.json({ credentials: [] });
-      if (url.pathname.startsWith("/v1/organizations/current/agent-preferences/")) {
-        return Response.json({ subscription_opt_out: false });
-      }
       // The router by its ID, and as the default a launch on no router of its
       // own (`--local`) reaches.
-      if (url.pathname === `/v1/gateway/routers/${ROUTER_ID}` || url.pathname === "/v1/gateway/router") return Response.json(router);
+      if (url.pathname === `/v1/gateway/routers/${ROUTER_ID}` || url.pathname === "/v1/gateway/router") return Response.json({ spec: router });
       if (url.pathname === "/v1/gateway/requests") {
         const body = await request.json() as { requests: Array<{ row: Record<string, unknown>; hosted_request_id?: string }> };
         // A request hosted served is already hosted's row; its decision only joins it.
         const served = body.requests.filter((entry) => entry.hosted_request_id === undefined);
         uploads.push(...served.map((entry) => entry.row));
+        const pending = body.requests.flatMap((entry) => entry.hosted_request_id === undefined || hostedActivity.run(
+          "update routing_requests set decision_details = ? where request_id = ?",
+          [JSON.stringify(entry.row.decision_details), entry.hosted_request_id],
+        ).changes > 0 ? [] : [entry.hosted_request_id]);
         return Response.json({
           stored: body.requests.map((entry) => entry.hosted_request_id ?? entry.row.request_id),
-          pending: [],
+          pending,
           rejected: [],
         });
       }
       if (url.pathname === `/v1/gateway/routers/${ROUTER_ID}/select` || url.pathname === "/v1/gateway/routers/default/select") {
         // The selector picks among the pairs it is offered: the model the
-        // test wants, at the first thinking level this request may use.
+        // test wants if it is offered, else the first, at the first thinking
+        // level this request may use.
         const body = await request.json() as { messages: Array<{ role: string; content: string }> };
         const input = JSON.parse(body.messages.find((message) => message.role === "user")!.content) as {
           candidate_pairs: Array<{ model: string; thinking_level: string }>;
         };
-        const pair = input.candidate_pairs.find((candidate) => candidate.model === options.model);
-        if (pair === undefined) {
-          const offered = [...new Set(input.candidate_pairs.map((candidate) => candidate.model))];
-          console.error(`e2e: ${options.model} is not a candidate for this request; offered ${offered.join(", ")}`);
-          return new Response("not a candidate", { status: 500 });
-        }
+        const pair = input.candidate_pairs.find((candidate) => candidate.model === options.model) ?? input.candidate_pairs[0]!;
         return Response.json({ selected_model: pair.model, reasoning_effort: pair.thinking_level, reason: "e2e", lease_turns_remaining: 1 });
       }
       if (request.method === "POST" && /\/(messages|responses|chat\/completions)$/.test(url.pathname)) {
@@ -472,11 +490,7 @@ export async function launch(agent: Agent, args: string[], options: {
 
   try {
     const setupOnly = agent === "hermes" || agent === "openclaw";
-    if (options.ordered) {
-      const plan = plans.list(options.model === ON_PLAN_CLAUDE ? "anthropic_claude_code" : "openai_codex")[0]!;
-      const setup = await run([dari, "setup", agent, "--policy", "test", "--order", `${options.model}=${plan.id}`]);
-      if (setup.exitCode !== 0) throw new Error(`Ordered setup: ${setup.stderr}${gatewayLog(gatewayDir)}`);
-    } else if (options.setUp || setupOnly) {
+    if (options.setUp || setupOnly) {
       // `dari setup <agent> --cli`, so the agent run directly routes through
       // Dari too, before the launch. Antigravity CLI's goes in the profile of
       // the shell it is told.
@@ -512,6 +526,9 @@ export async function launch(agent: Agent, args: string[], options: {
     const onPlan = model.calls.filter((call) => call.step !== "refused"
       && (call.token === CLAUDE_PLAN_TOKEN || call.token === CHATGPT_PLAN_TOKEN)).length;
     for (let attempt = 0; attempt < 100 && uploads.length < onPlan; attempt += 1) await Bun.sleep(100);
+    // And each decision for a request hosted served joins its row.
+    const undecided = hostedActivity.query("select 1 from routing_requests where json_extract(decision_details, '$.tier') is null");
+    for (let attempt = 0; attempt < 100 && undecided.get() !== null; attempt += 1) await Bun.sleep(100);
     const activity = [
       ...uploads.map(uploadedStep),
       ...await dariActivity(dariGateway.url),
@@ -521,6 +538,7 @@ export async function launch(agent: Agent, args: string[], options: {
   } finally {
     stopGateway(gatewayDir);
     await dariGateway.stop();
+    hostedActivity.close();
     await hosted.stop(true);
     await model.stop();
     rmSync(dir, { recursive: true, force: true });
@@ -590,10 +608,13 @@ function stopGateway(gatewayDir: string): void {
 
 // A request this computer's gateway served, as it uploads it to hosted Activity.
 function uploadedStep(row: Record<string, unknown>): ActivityStep {
+  const details = (row.decision_details ?? {}) as { tier?: string; decision_source?: string };
   const metadata = (row.request_metadata ?? {}) as { agent_context?: { requestClass?: string; agentId?: string; agentType?: string } };
   return {
     model: String(row.selected_model),
     requestClass: metadata.agent_context?.requestClass ?? "unknown",
+    tier: details.tier ?? null,
+    decisionSource: details.decision_source ?? null,
     agentId: metadata.agent_context?.agentId ?? null,
     agentType: metadata.agent_context?.agentType ?? null,
     session: typeof row.agent_session_id === "string" ? row.agent_session_id : null,
@@ -619,12 +640,14 @@ async function dariActivity(url: string): Promise<ActivityStep[]> {
   for (const listed of list.conversations) {
     const detail = await read(`conversations/${listed.conversation_ref}?limit=100`) as {
       conversation: { agent_session_id: string | null };
-      steps: Array<{ id: string; received_at: string; selected_model: string; request_class: string; agent_id: string | null; agent_type: string | null }>;
+      steps: Array<{ id: string; received_at: string; selected_model: string; request_class: string; agent_id: string | null; agent_type: string | null; tier: string | null; decision_source: string | null }>;
     };
     for (const step of detail.steps) {
       steps.set(step.id, {
         model: step.selected_model,
         requestClass: step.request_class,
+        tier: step.tier,
+        decisionSource: step.decision_source,
         agentId: step.agent_id,
         agentType: step.agent_type,
         session: detail.conversation.agent_session_id,

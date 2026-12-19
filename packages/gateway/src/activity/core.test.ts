@@ -8,7 +8,7 @@ import { parseDecimal } from "./values.js";
 
 const database = new Database(":memory:");
 database.run(`create table users (id text primary key, email text not null, display_name text)`);
-database.run(`create table model_routers (id text primary key, name text not null, zdr integer not null default 0)`);
+database.run(`create table model_routers (id text primary key, name text not null, spec text)`);
 database.run(`create table organization_api_keys (
   id text primary key, organization_id text not null, label text not null, key_prefix text not null,
   created_for_user_id text, attributed_to_user_id text)`);

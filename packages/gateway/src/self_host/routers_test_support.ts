@@ -2,12 +2,11 @@ import { Database } from "bun:sqlite";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { routerSpecYaml } from "./config.js";
-import { RouterSpecStore, storedSpec, type StoredRouterSpec } from "./router_specs.js";
+import { RouterSpecStore, routerSpecYaml, storedSpec, type StoredRouterSpec } from "./router_specs.js";
 
 /** Router spec files by router id, each spec named after its id unless it names itself. */
 export function routerSpecFiles(specs: Record<string, Record<string, unknown>>): Map<string, StoredRouterSpec> {
-  return new Map(Object.entries(specs).map(([id, spec]) => [id, storedSpec(id, routerSpecYaml({ name: id, ...spec }))]));
+  return new Map(Object.entries(specs).map(([id, spec]) => [id, storedSpec(routerSpecYaml({ name: id, ...spec }))]));
 }
 
 /** A gateway's routers, served from these spec files. */

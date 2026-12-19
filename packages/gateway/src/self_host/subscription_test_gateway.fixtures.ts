@@ -30,7 +30,15 @@ export async function startSubscriptionGateway(
     served: gateway.served,
     planIds: gateway.planIds,
     // The plans as the gateway stored them.
-    plan: (id: string) => new SubscriptionStore(new Database(gateway.dbPath), secretBoxFromEnv(gateway.encryptionKey)).get(id),
+    plan: (id: string) => {
+      // Closed after each read: Windows cannot remove a database still open.
+      const db = new Database(gateway.dbPath);
+      try {
+        return new SubscriptionStore(db, secretBoxFromEnv(gateway.encryptionKey)).get(id);
+      } finally {
+        db.close();
+      }
+    },
     // One Claude Code request in the conversation `sessionId` starts, for
     // `model` or, by default, routed, with the gateway key or `key`.
     claudeCode: async (sessionId: string, text: string, model = "dari/model/anthropic/claude-sonnet-5-5", key = "k") =>

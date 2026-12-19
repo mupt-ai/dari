@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/mupt-ai/dari/internal/api"
 )
 
 // routerProvider is the router provider whose models the subscription serves,
@@ -98,39 +96,6 @@ func chooseChatGPTSignIn(ctx context.Context, stdin io.Reader, stderr io.Writer)
 		return chatgptSignIn{}, err
 	}
 	return chatgptSignIns[choice], nil
-}
-
-// OpenCode, Pi, OpenClaw, and Hermes Agent use the organization's default
-// router, but their subscription decision is per user and launcher, not
-// implied by a cached router or login. It returns the router as saved and
-// how many API keys the Accounts page connected.
-func ensureDefaultAgentSubscription(ctx context.Context, agent string, client *api.Client, router agentRouter, stdin io.Reader, stderr io.Writer) (agentRouter, int, error) {
-	optedOut, err := agentSubscriptionOptedOut(ctx, client, agent)
-	if err != nil {
-		return router, 0, err
-	}
-	resolution, resolveErr := resolveAgentPersonalSubscription(ctx, agentSubscriptionProviders(agent), client, stdin, stderr, optedOut)
-	if resolution.preferenceChanged {
-		if err := saveAgentSubscriptionOptOut(ctx, client, agent, !resolution.enabled); err != nil {
-			return router, 0, err
-		}
-	}
-	// Enable the shared router only when this launch newly connected a
-	// subscription. Do not disable it when another user opts out, and do not
-	// re-enable it just because a credential already exists. Accounts connected
-	// before an error are stored, so route through them before reporting it.
-	if resolution.connectedNow {
-		if router, err = setAgentRouterSubscription(ctx, client, router, agentSubscriptionProviders(agent), true); err != nil {
-			return router, 0, err
-		}
-	}
-	return router, resolution.keysAdded, resolveErr
-}
-
-// agentSubscriptionProviders are the subscriptions an agent can use, its own
-// first.
-func agentSubscriptionProviders(agent string) []agentSubscriptionProvider {
-	return agentSetups[agent].subscriptions
 }
 
 // subscriptionLines is one subscription: its provider, name, and plan, then

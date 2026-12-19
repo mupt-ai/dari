@@ -15,7 +15,8 @@
     "standard_context_limit": 272000,
     "providers": [
       "openai"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "openai/gpt-6.2-astra",
@@ -33,7 +34,8 @@
     "standard_context_limit": 272000,
     "providers": [
       "openai"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "openai/gpt-6-astra",
@@ -51,6 +53,9 @@
     "standard_context_limit": 272000,
     "providers": [
       "openai"
+    ],
+    "cloud_providers": [
+      "azure"
     ]
   },
   {
@@ -70,7 +75,8 @@
     "standard_context_limit": 272000,
     "providers": [
       "openai"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "openai/gpt-6.2-sol",
@@ -88,7 +94,8 @@
     "standard_context_limit": 272000,
     "providers": [
       "openai"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "openai/gpt-6.1-sol",
@@ -107,7 +114,8 @@
     "standard_context_limit": 272000,
     "providers": [
       "openai"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "openai/gpt-6-sol",
@@ -126,7 +134,8 @@
     "standard_context_limit": 272000,
     "providers": [
       "openai"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "openai/gpt-6-luna",
@@ -145,7 +154,8 @@
     "standard_context_limit": 272000,
     "providers": [
       "openai"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "openai/gpt-5.6-sol",
@@ -164,6 +174,10 @@
     "standard_context_limit": 272000,
     "providers": [
       "openai"
+    ],
+    "cloud_providers": [
+      "amazon-bedrock",
+      "azure"
     ]
   },
   {
@@ -183,6 +197,10 @@
     "standard_context_limit": 272000,
     "providers": [
       "openai"
+    ],
+    "cloud_providers": [
+      "amazon-bedrock",
+      "azure"
     ]
   },
   {
@@ -202,6 +220,10 @@
     "standard_context_limit": 272000,
     "providers": [
       "openai"
+    ],
+    "cloud_providers": [
+      "amazon-bedrock",
+      "azure"
     ]
   },
   {
@@ -221,6 +243,10 @@
     "standard_context_limit": null,
     "providers": [
       "anthropic"
+    ],
+    "cloud_providers": [
+      "amazon-bedrock",
+      "azure"
     ]
   },
   {
@@ -240,6 +266,10 @@
     "standard_context_limit": null,
     "providers": [
       "anthropic"
+    ],
+    "cloud_providers": [
+      "amazon-bedrock",
+      "azure"
     ]
   },
   {
@@ -258,6 +288,10 @@
     "standard_context_limit": null,
     "providers": [
       "anthropic"
+    ],
+    "cloud_providers": [
+      "amazon-bedrock",
+      "azure"
     ]
   },
   {
@@ -277,6 +311,10 @@
     "standard_context_limit": null,
     "providers": [
       "anthropic"
+    ],
+    "cloud_providers": [
+      "amazon-bedrock",
+      "azure"
     ]
   },
   {
@@ -295,6 +333,9 @@
     "standard_context_limit": null,
     "providers": [
       "anthropic"
+    ],
+    "cloud_providers": [
+      "azure"
     ]
   },
   {
@@ -313,6 +354,10 @@
     "standard_context_limit": null,
     "providers": [
       "anthropic"
+    ],
+    "cloud_providers": [
+      "amazon-bedrock",
+      "azure"
     ]
   },
   {
@@ -331,6 +376,9 @@
     "standard_context_limit": null,
     "providers": [
       "anthropic"
+    ],
+    "cloud_providers": [
+      "amazon-bedrock"
     ]
   },
   {
@@ -349,6 +397,9 @@
     "standard_context_limit": null,
     "providers": [
       "anthropic"
+    ],
+    "cloud_providers": [
+      "amazon-bedrock"
     ]
   },
   {
@@ -366,6 +417,9 @@
     "standard_context_limit": null,
     "providers": [
       "anthropic"
+    ],
+    "cloud_providers": [
+      "amazon-bedrock"
     ]
   },
   {
@@ -385,7 +439,8 @@
     "standard_context_limit": null,
     "providers": [
       "meta"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "meta/muse-spark-1.3",
@@ -404,7 +459,8 @@
     "standard_context_limit": null,
     "providers": [
       "meta"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "meta/muse-ember-1.1",
@@ -423,7 +479,8 @@
     "standard_context_limit": null,
     "providers": [
       "meta"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "meta/muse-ember",
@@ -442,7 +499,8 @@
     "standard_context_limit": null,
     "providers": [
       "meta"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "meta/muse-spark-open",
@@ -461,7 +519,8 @@
       "fireworks",
       "openrouter",
       "vercel-ai-gateway"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "meta/muse-spark-1.2",
@@ -479,7 +538,8 @@
     "standard_context_limit": null,
     "providers": [
       "meta"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "moonshotai/Kimi-K3",
@@ -499,7 +559,8 @@
       "vercel-token-pass",
       "openrouter",
       "vercel-ai-gateway"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "moonshotai/Kimi-K3.1-Pro",
@@ -519,7 +580,8 @@
       "vercel-token-pass",
       "openrouter",
       "vercel-ai-gateway"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "zai-org/GLM-5.4",
@@ -535,7 +597,8 @@
     "standard_context_limit": null,
     "providers": [
       "openrouter"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "zai-org/GLM-5.3",
@@ -555,7 +618,8 @@
       "vercel-token-pass",
       "openrouter",
       "vercel-ai-gateway"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "zai-org/GLM-5.3-Flash",
@@ -575,7 +639,8 @@
       "vercel-token-pass",
       "openrouter",
       "vercel-ai-gateway"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "deepseek-ai/DeepSeek-V4-Pro-0813",
@@ -593,7 +658,8 @@
       "fireworks",
       "openrouter",
       "vercel-ai-gateway"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "zai-org/GLM-5.2",
@@ -612,7 +678,8 @@
       "opencode-go",
       "openrouter",
       "vercel-ai-gateway"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "deepseek-ai/DeepSeek-V4-Flash-0731",
@@ -630,6 +697,9 @@
       "fireworks",
       "openrouter",
       "vercel-ai-gateway"
+    ],
+    "cloud_providers": [
+      "azure"
     ]
   },
   {
@@ -646,7 +716,8 @@
     "standard_context_limit": null,
     "providers": [
       "openrouter"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
@@ -665,7 +736,8 @@
       "opencode-go",
       "openrouter",
       "vercel-ai-gateway"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "deepseek-ai/DeepSeek-V4.1-Flash",
@@ -684,7 +756,8 @@
       "vercel-token-pass",
       "openrouter",
       "vercel-ai-gateway"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "xai/grok-4.6",
@@ -701,6 +774,9 @@
     "standard_context_limit": 200000,
     "providers": [
       "xai"
+    ],
+    "cloud_providers": [
+      "azure"
     ]
   },
   {
@@ -718,6 +794,9 @@
     "standard_context_limit": 200000,
     "providers": [
       "xai"
+    ],
+    "cloud_providers": [
+      "azure"
     ]
   },
   {
@@ -734,7 +813,8 @@
     "standard_context_limit": null,
     "providers": [
       "google"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "google/gemini-4-carbon",
@@ -750,7 +830,8 @@
     "standard_context_limit": null,
     "providers": [
       "google"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "google/gemini-4-neon",
@@ -767,7 +848,8 @@
     "standard_context_limit": null,
     "providers": [
       "google"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "google/gemini-4-hydrogen",
@@ -784,7 +866,8 @@
     "standard_context_limit": null,
     "providers": [
       "google"
-    ]
+    ],
+    "cloud_providers": []
   },
   {
     "id": "google/gemini-3.8-flash",
@@ -800,6 +883,7 @@
     "standard_context_limit": null,
     "providers": [
       "google"
-    ]
+    ],
+    "cloud_providers": []
   }
 ]

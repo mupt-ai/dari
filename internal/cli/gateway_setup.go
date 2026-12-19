@@ -2,11 +2,11 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -14,6 +14,8 @@ import (
 	"github.com/mupt-ai/dari/internal/api"
 	"github.com/mupt-ai/dari/internal/cli/agents"
 	"github.com/mupt-ai/dari/internal/gateway"
+	"github.com/mupt-ai/dari/internal/inference"
+	"gopkg.in/yaml.v3"
 )
 
 // agentGateway is the standalone gateway a launch routes through, nil when
@@ -130,11 +132,11 @@ func gatewayAgentModels(ctx context.Context, gw *gatewayConfig, baseURL string, 
 		return models, nil
 	}
 	if !launch.reconfigure {
-		if lists, listsErr := fetchGatewayModelLists(ctx, gw); listsErr != nil || lists.Chosen {
+		if chosen, chosenErr := gatewayDefaultChosen(ctx, gw); chosenErr != nil || chosen {
 			return models, nil
 		}
 	}
-	if err := chooseGatewayModels(ctx, gw, "", stdin, stderr); err != nil {
+	if err := chooseGatewayModels(ctx, gw, stdin, stderr); err != nil {
 		return agents.Models{}, err
 	}
 	// The models just chosen are wanted: connect what they still need.
@@ -159,81 +161,47 @@ func gatewayNothingServedError(ctx context.Context, gw *gatewayConfig, baseURL, 
 	return errors.New(strings.Join(lines, "\n"))
 }
 
-// gatewayModelConfig is one model of a gateway router's model list.
-type gatewayModelConfig struct {
-	ID       string   `json:"id"`
-	Thinking []string `json:"thinking,omitempty"`
-	// Provider is who serves the model when a router spec names one.
-	Provider string `json:"provider,omitempty"`
-}
-
-// gatewayModelLists are the model lists of a gateway's default router: its
-// own, and each coding agent's that has one. Chosen is false while the router
-// serves the gateway's built-in default models.
-type gatewayModelLists struct {
-	Models      []gatewayModelConfig            `json:"models"`
-	AgentModels map[string][]gatewayModelConfig `json:"agent_models"`
-	Chosen      bool                            `json:"chosen"`
-}
-
-// offered is the list the router offers agent: its own when it has one, else
-// the router's. "" is no agent.
-func (lists gatewayModelLists) offered(agent string) []gatewayModelConfig {
-	if own := lists.AgentModels[agentSetups[agent].CodingAgent]; len(own) > 0 {
-		return own
+// gatewayDefaultChosen reports whether the gateway's default router is a
+// saved spec, not its built-in default.
+func gatewayDefaultChosen(ctx context.Context, gw *gatewayConfig) (bool, error) {
+	var listed struct {
+		Routers []struct {
+			ID     string `json:"id"`
+			Source string `json:"source"`
+		} `json:"routers"`
 	}
-	return lists.Models
-}
-
-// gatewayModelListsPath is where a gateway serves and saves its default
-// router's own list, or agent's.
-func gatewayModelListsPath(agent string) string {
-	if agent == "" {
-		return "/v1/router/models"
+	if err := gatewayRouterClient(gw).Do(ctx, http.MethodGet, "/v1/routers", nil, &listed); err != nil {
+		return false, gatewayRouterError(err)
 	}
-	return "/v1/router/models/" + agentSetups[agent].CodingAgent
-}
-
-func fetchGatewayModelLists(ctx context.Context, gw *gatewayConfig) (gatewayModelLists, error) {
-	return fetchGatewayRouterModelLists(ctx, gw, gw.url)
-}
-
-// fetchGatewayRouterModelLists are the lists of the gateway router at
-// baseURL: the default router at the gateway's URL, another at /<name>.
-func fetchGatewayRouterModelLists(ctx context.Context, gw *gatewayConfig, baseURL string) (gatewayModelLists, error) {
-	var lists gatewayModelLists
-	err := api.New(baseURL).WithBearer(gw.key).Do(ctx, http.MethodGet, gatewayModelListsPath(""), nil, &lists)
-	return lists, gatewayModelListsError(err)
-}
-
-// saveGatewayModels saves chosen on the gateway as its default router's own
-// list, or as agent's. The gateway serves the change at once.
-func saveGatewayModels(ctx context.Context, gw *gatewayConfig, agent string, chosen []gatewayModelConfig) error {
-	body := map[string]any{"models": chosen}
-	return gatewayModelListsError(api.New(gw.url).WithBearer(gw.key).Do(ctx, http.MethodPut, gatewayModelListsPath(agent), body, nil))
-}
-
-// gatewayModelListsError is the message a gateway refused a model list with.
-// A gateway released before it saved model lists has no such path.
-func gatewayModelListsError(err error) error {
-	he := api.AsHTTPError(err)
-	if he == nil {
-		return err
+	for _, router := range listed.Routers {
+		if router.ID == "default" {
+			return router.Source != "default", nil
+		}
 	}
-	var refused struct {
-		Error struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
+	return false, nil
+}
+
+// gatewayRouterID is the gateway router baseURL names: the default router at
+// the gateway's own URL, another at /<id>.
+func gatewayRouterID(gw *gatewayConfig, baseURL string) string {
+	if id := strings.TrimPrefix(baseURL, gw.url+"/"); id != baseURL && id != "" {
+		return id
 	}
-	_ = json.Unmarshal([]byte(he.Detail), &refused)
-	switch {
-	case refused.Error.Code == "not_found":
-		return errors.New("this gateway does not save model lists yet; update Dari Gateway, or write its models in a router spec")
-	case refused.Error.Message != "":
-		return errors.New(refused.Error.Message)
+	return "default"
+}
+
+// fetchGatewayRouterSpec is the spec the gateway serves for a router, as YAML
+// text and as read.
+func fetchGatewayRouterSpec(ctx context.Context, gw *gatewayConfig, id string) (string, routerSpecDoc, error) {
+	var text []byte
+	var doc routerSpecDoc
+	if err := gatewayRouterClient(gw).Do(ctx, http.MethodGet, gatewayRouterPath(id), nil, &text); err != nil {
+		return "", doc, gatewayRouterError(err)
 	}
-	return api.HumanError(err)
+	if err := yaml.Unmarshal(text, &doc); err != nil {
+		return "", doc, fmt.Errorf("read router %s: %w", id, err)
+	}
+	return string(text), doc, nil
 }
 
 // gatewayCatalogProviders are the providers the gateway model picker offers:
@@ -241,19 +209,24 @@ func gatewayModelListsError(err error) error {
 // key.
 const gatewayCatalogProviders = "anthropic,openai,deepseek,xai,meta,fireworks,google"
 
-// chooseGatewayModels opens the hosted router's model picker over the
-// gateway's catalog and saves the choice on the gateway. The choice is the
-// gateway's models, or with agent that agent's own list, which it is served
-// in place of them.
-func chooseGatewayModels(ctx context.Context, gw *gatewayConfig, agent string, stdin io.Reader, stderr io.Writer) error {
+// chooseGatewayModels opens the model picker over the gateway's catalog and
+// saves the choice as the default router's first tier, served from plans then
+// keys, with an optional local model as its last tier. The rest of the spec
+// stays as it was.
+func chooseGatewayModels(ctx context.Context, gw *gatewayConfig, stdin io.Reader, stderr io.Writer) error {
 	if err := gw.ensure(ctx, stderr); err != nil {
 		return err
 	}
-	lists, err := fetchGatewayModelLists(ctx, gw)
+	text, spec, err := fetchGatewayRouterSpec(ctx, gw, "default")
 	if err != nil {
 		return err
 	}
-	current := lists.offered(agent)
+	var current []routerSpecModel
+	for _, model := range spec.models() {
+		if !isLocalSpecModel(model.ID) {
+			current = append(current, model)
+		}
+	}
 	var catalog struct {
 		Data []struct {
 			ID             string   `json:"id"`
@@ -287,7 +260,7 @@ func chooseGatewayModels(ctx context.Context, gw *gatewayConfig, agent string, s
 		} `json:"data"`
 	}
 	if err := client.Do(ctx, http.MethodGet, "/v1/canonical-models", nil, &canonical); err != nil {
-		return gatewayModelListsError(err)
+		return gatewayRouterError(err)
 	}
 	makerOf := map[string]string{}
 	// Makers are listed in the order the catalog first names them.
@@ -358,14 +331,8 @@ func chooseGatewayModels(ctx context.Context, gw *gatewayConfig, agent string, s
 		}
 		return sortName(models[i]) < sortName(models[j])
 	})
-	title, saved := "Models", "Models"
 	note := []string{"Models from a provider serve once it has a connected account or API key."}
-	if agent != "" {
-		title = "Models for " + agentSetups[agent].Label
-		saved = agentSetups[agent].Label + " models"
-		note = append(note, fmt.Sprintf("%s is offered these in place of the gateway's models. Undo with `dari gateway models --agent %s --reset`.", agentSetups[agent].Label, agent))
-	}
-	choices, err := selectAgentModels(stdin, stderr, title, note, false, models, defaults, currentLevels, nil, nil)
+	choices, err := selectAgentModels(stdin, stderr, "Models", note, false, models, defaults, currentLevels, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -377,15 +344,78 @@ func chooseGatewayModels(ctx context.Context, gw *gatewayConfig, agent string, s
 	sort.SliceStable(choices, func(i, j int) bool {
 		return position(defaults, choices[i].ID) < position(defaults, choices[j].ID)
 	})
-	chosen := make([]gatewayModelConfig, 0, len(choices))
-	for _, choice := range choices {
-		chosen = append(chosen, gatewayModelConfig{ID: choice.ID, Thinking: choice.Levels})
-	}
-	if err := saveGatewayModels(ctx, gw, agent, chosen); err != nil {
+	tier := routerSpecStep{Sources: []string{"plan", "key"}}
+	tier.Models = pickedModels(choices, current)
+	main := []routerSpecStep{tier}
+	local, err := chooseLocalTier(spec, stdin, stderr)
+	if err != nil {
 		return err
 	}
-	agentStep(stderr, fmt.Sprintf("%s: %d selected", saved, len(chosen)))
+	if local != "" {
+		main = append(main, routerSpecStep{Models: []routerSpecModel{{ID: local}}})
+	}
+	if text, err = withMain(text, main); err != nil {
+		return err
+	}
+	if err := gatewayRouterClient(gw).Do(ctx, http.MethodPut, gatewayRouterPath("default"), map[string]any{"spec_yaml": text}, nil); err != nil {
+		return gatewayRouterError(err)
+	}
+	summary := fmt.Sprintf("Models: %d selected", len(choices))
+	if local != "" {
+		summary += ", then " + local
+	}
+	agentStep(stderr, summary)
 	return nil
+}
+
+// isLocalSpecModel reports whether a router model runs on this computer's
+// local engine.
+func isLocalSpecModel(id string) bool {
+	return strings.HasPrefix(id, "local/")
+}
+
+// chooseLocalTier asks which local model, if any, serves once the chosen
+// models run out, starting on the one the spec already ends with. "" is none.
+// Local inference runs only on a Mac.
+func chooseLocalTier(spec routerSpecDoc, stdin io.Reader, stderr io.Writer) (string, error) {
+	if runtime.GOOS != "darwin" {
+		return "", nil
+	}
+	models, err := inference.Models()
+	if err != nil {
+		return "", err
+	}
+	current := ""
+	if n := len(spec.Main); n > 0 && len(spec.Main[n-1].Models) == 1 {
+		current = spec.Main[n-1].Models[0].ID
+	}
+	// The spec's current local model is first, under the cursor.
+	ids := []string{""}
+	options := []agentChoiceOption{{label: "None", description: "Stop when the models above run out."}}
+	for _, model := range models {
+		st := localSettingsStatus(model)
+		if st.planErr != nil {
+			continue
+		}
+		note := "Ready"
+		if !localInstalled(model) {
+			note = fmt.Sprintf("Run `dari local pull %s` first · %.1f GB", model.Name, model.DownloadGB)
+		}
+		option := agentChoiceOption{label: model.Name, note: note, description: windowName(st.plan.setting.ContextWindow) + " · " + strings.Join(model.Input, " + ")}
+		if id := "local/" + model.Name; id == current {
+			ids, options = slices.Insert(ids, 0, id), slices.Insert(options, 0, option)
+		} else {
+			ids, options = append(ids, id), append(options, option)
+		}
+	}
+	if len(ids) == 1 {
+		return "", nil
+	}
+	picked, err := runAgentRootChoiceTUI(stdin, stderr, "After These Run Out", []string{"A local model serves when nothing above can."}, options)
+	if err != nil {
+		return "", err
+	}
+	return ids[picked], nil
 }
 
 // providerOf is the provider prefix of a provider/model id.

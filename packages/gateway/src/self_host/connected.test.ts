@@ -78,34 +78,24 @@ beforeAll(async () => {
         body: await request.text(),
       });
       if (pathname === "/v1/gateway/routers/rtr_1") {
+        const models = [
+          { id: SONNET, sources: ["plan", "key"] },
+          { id: GPT, thinking: ["low", "high"], sources: ["plan", "key"] },
+          { id: OPUS, sources: ["managed"] },
+          { id: SOL, sources: ["managed"] },
+        ];
         return Response.json({
-          models: [
-            { id: SONNET, thinking: null, sources: ["plan", "key"] },
-            { id: GPT, thinking: ["low", "high"], sources: ["plan", "key"] },
-            { id: OPUS, thinking: null, sources: ["managed"] },
-            { id: SOL, thinking: null, sources: ["managed"] },
-          ],
-          reset_min_hours: 24,
-          native_compaction: true,
-          zdr: false,
-          session_pinning: false,
-          retries: 1,
-          role_models: {},
-          role_prompts: { subagent: ROLE_PROMPT },
-          custom_rules: false,
+          spec: {
+            name: "Hosted",
+            main: [{ models }],
+            subagents: [{ route: "ordered", models: [models[0]], prompt: ROLE_PROMPT }],
+            native_compaction: true,
+          },
         });
       }
       if (pathname === "/v1/gateway/routers/rtr_rules") {
         return Response.json({
-          models: [{ id: SONNET, thinking: null, sources: ["plan"] }],
-          reset_min_hours: 24,
-          native_compaction: false,
-          zdr: false,
-          session_pinning: false,
-          retries: 1,
-          role_models: {},
-          role_prompts: {},
-          custom_rules: true,
+          spec: { name: "Rules", main: [{ route: "rules", models: [SONNET], rules: [{ when: "always", use: SONNET }] }] },
         });
       }
       // Hosted Dari serving a model it was asked for.
@@ -138,7 +128,7 @@ beforeAll(async () => {
     accountEmail: "me@example.com",
   }, null, new Date());
   const configPath = join(dir, "dari-gateway.yaml");
-  writeRouterSpecs(join(dir, "routers"), { default: { models: ["anthropic/claude-sonnet-5-5"] } });
+  writeRouterSpecs(join(dir, "routers"), { default: { main: [{ models: ["anthropic/claude-sonnet-5-5"] }] } });
   writeFileSync(configPath, `
 providers:
   anthropic:
@@ -377,19 +367,19 @@ test("in private mode no request syncs, and hosted Dari is asked to keep only wh
     .toEqual({ private: false });
 });
 
-test("hosted Dari is told what a request it serves is for, and adds the role's prompt itself", async () => {
+test("hosted Dari is told what a request it serves is for; the serving tier's prompt goes with the call", async () => {
   const before = hosted("/rtr_1/v1/messages").length;
   expect((await claudeCode(`dari/model/${OPUS}`, "local-key", {}, SUBAGENT)).status).toBe(200);
   const served = hosted("/rtr_1/v1/messages")[before]!;
   // Without these hosted Dari files every request under an unknown class,
   // and a subagent under its parent.
   expect(served.headers).toMatchObject(SUBAGENT);
-  // Hosted Dari runs the same router: sent the prompt, it would add it twice.
+  // A named model skips the tiers, and their prompts.
   expect(served.body).not.toContain(ROLE_PROMPT);
 
-  // A plan on this computer is the provider, so the prompt goes with the call.
+  // The subagent tier serves its plan's model here, with its prompt.
   providerBodies.length = 0;
-  expect((await claudeCode(`dari/model/${SONNET}`, "local-key", {}, SUBAGENT)).status).toBe(200);
+  expect((await claudeCode("dari/routing", "local-key", {}, SUBAGENT)).status).toBe(200);
   expect(providerBodies).toHaveLength(1);
   expect(providerBodies[0]).toContain(ROLE_PROMPT);
 });
@@ -437,7 +427,7 @@ test("hands hosted every other call with the user's Dari key", async () => {
   expect(hosted("/rtr_1/v1/dari/git-events")[0]!.authorization).toBe(`Bearer ${HOSTED_KEY}`);
 });
 
-test("hands hosted Dari a router with custom rules whole, since only it runs them", async () => {
+test("hands hosted Dari a router with a rules tier whole, since only it runs rules", async () => {
   const response = await fetch(`${baseUrl}/rtr_rules/v1/messages`, {
     method: "POST",
     headers: { "x-api-key": "local-key", "anthropic-version": "2023-06-01", "content-type": "application/json" },
@@ -447,19 +437,19 @@ test("hands hosted Dari a router with custom rules whole, since only it runs the
   expect(hosted("/rtr_rules/v1/messages")[0]!.authorization).toBe(`Bearer ${HOSTED_KEY}`);
 });
 
-test("applies the hosted router's settings: ZDR, session pinning, retries, roles", async () => {
+test("applies the hosted router's spec: its tiers and settings", async () => {
   const read = hostedRouters(
     { url: "https://hosted.test", apiKey: "k", gatewayId: "gw", gatewayName: "mac" },
     (async () => Response.json({
-      models: [{ id: SONNET, thinking: null, sources: ["plan"] }, { id: OPUS, thinking: null, sources: ["managed"] }],
-      reset_min_hours: 6,
-      native_compaction: false,
-      zdr: true,
-      session_pinning: true,
-      retries: 0,
-      role_models: { main: null, subagent: SONNET },
-      role_prompts: { main: "Delegate.", subagent: null },
-      custom_rules: false,
+      spec: {
+        name: "Hosted",
+        main: [{ models: [SONNET] }, { models: [OPUS], sources: ["managed"] }],
+        subagents: [{ models: [SONNET], prompt: "Report back briefly." }],
+        reset_min_hours: 6,
+        private: true,
+        session_pinning: true,
+        retries: 0,
+      },
     })) as unknown as typeof fetch,
   );
   const { config, customRules } = await read("rtr_x");
@@ -469,8 +459,8 @@ test("applies the hosted router's settings: ZDR, session pinning, retries, roles
     sessionPinning: true,
     retries: 0,
     resetMinHours: 6,
-    roleModels: { subagent: SONNET },
-    rolePrompts: { main: "Delegate." },
+    main: [{ models: [{ id: SONNET, sources: ["plan"] }] }, { models: [{ id: OPUS, sources: ["managed"] }] }],
+    subagents: [{ prompt: "Report back briefly." }],
   });
 });
 

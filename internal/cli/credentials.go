@@ -350,9 +350,9 @@ func newSubscriptionCredentialsCmd() *cobra.Command {
 		Short: "Manage your personal ChatGPT, Claude Code, Grok, Muse Code, OpenCode Go, and Vercel Token Pass subscriptions",
 		Long: "Plans live on this computer's gateway, or on the gateway DARI_GATEWAY_URL names; Dari holds none. " +
 			"Connect one or more personal subscriptions per provider. A model tries its maker's plan " +
-			"first, then the user's other plans that serve it. Of each kind, routing uses the active one " +
-			"until it reaches its usage limit, then holds it until its reset and switches to the next " +
-			"one in connection order.",
+			"first, then the user's other plans that serve it. Of each kind, routing uses the first plan in " +
+			"plan order that is not held; a plan at its usage limit is held until its reset. Plan order starts " +
+			"as connection order; change it with `dari accounts order`.",
 	}
 	cmd.AddCommand(
 		newSubscriptionListCmd(),
@@ -371,7 +371,7 @@ func newSubscriptionCredentialsCmd() *cobra.Command {
 func newSubscriptionListCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
-		Short: "List your subscriptions in connection order, with which is active and which are held",
+		Short: "List your subscriptions in plan order, with which is active and which are held",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			client, err := planClient(cmd.Context(), nil, cmd.ErrOrStderr())

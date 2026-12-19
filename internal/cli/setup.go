@@ -32,27 +32,20 @@ func init() {
 
 func newSetupCmd() *cobra.Command {
 	var cli, desktop, remove, makeDefault, refresh bool
-	var ordered orderedFlags
 	var router string
-	var pay []string
 	cmd := &cobra.Command{
 		Use:   "setup <agent>",
 		Short: "Choose an agent's router, models, and payment; --cli and --desktop set up the agent run directly",
 		Long: "Choose the router a coding agent uses, its models, and how each is paid for, hosted or on a\n" +
 			"gateway. Agents are " + strings.Join(AgentNames(), ", ") + ".\n\n" +
 			"Interactive setup checks for the agent and offers to install a missing CLI with your approval.\n\n" +
-			"Choose Auto (default) or Ordered. Ordered ranks subscriptions only, with optional offline fallback:\n" +
-			"  dari setup openclaw --fallback-local\n" +
-			"  dari setup codex --policy work --order openai/gpt-6.3-astra=FIRST,SECOND\n" +
-			"  dari setup pi --policy work\n\n" +
-			"For Auto, --router uses another router:\n" +
+			"--router uses another router:\n" +
 			"  dari setup claude --router opus-5-5-deepseek-subagents   # a template (`dari router experiments`)\n" +
 			"  dari setup claude --router ./router.yaml                  # a router spec file\n" +
 			"  dari setup claude --router rtr_123                        # one of your routers\n" +
 			"On a gateway, --router puts that router on the gateway.\n\n" +
-			"For scripts and agents, --pay answers how each model is paid for and --default makes the\n" +
-			"router the agent's default, so nothing is asked:\n" +
-			"  dari setup claude --router deepseek --pay claude-opus-5-5=subscription --pay flash=credits --default\n\n" +
+			"For scripts and agents, --default makes the router the agent's default, so nothing is asked:\n" +
+			"  dari setup claude --router deepseek --default\n\n" +
 			"--cli makes the agent run directly (plain `claude`) use Dari; --desktop does the same for its\n" +
 			"desktop app; --remove undoes both.\n\n" +
 			"`dari setup codex --refresh` brings Codex's /model list up to the router's models now, on the\n" +
@@ -72,77 +65,23 @@ func newSetupCmd() *cobra.Command {
 					}
 					return err
 				}
-				settings, _, err := gateway.Load()
-				if err != nil {
-					return err
-				}
-				current := settings.OrderedRouters[name]
-				autoDescription := "Use your router's models and payment settings."
-				// These agents only route via their saved native config. Choosing Auto
-				// after installing one needs to set it up, not just edit a router.
+				// These agents only route via their saved native config, so
+				// setting one up writes it.
 				if agent.RoutesOnlyWhenSetUp() {
 					launch.setupCLI = true
-					autoDescription = "Configure " + agent.Label + " to use your router's models and payment settings."
 				}
-				picked, err := runAgentRootChoiceTUI(cmd.InOrStdin(), cmd.ErrOrStderr(), "Routing Mode", nil, []agentChoiceOption{
-					{label: "Auto", description: autoDescription},
-					{label: "Ordered", note: strings.TrimPrefix(current, orderedPrefix), description: "Rank models and subscription accounts. Optionally fall back to local inference."},
-				})
-				if setupCanceled(err) {
-					return nil
-				}
-				if err != nil {
-					return err
-				}
-				if picked == 1 {
-					ordered.mode = "ordered"
-				} else if current != "" {
-					ordered.mode = "auto"
-				}
-			}
-			if ordered.mode != "" || ordered.policy != "" || ordered.fallback || ordered.local != "" || ordered.options || len(ordered.order) > 0 {
-				if refresh || remove || makeDefault || router != "" || len(pay) > 0 {
-					return errors.New("routing mode cannot be combined with --refresh, --remove, --default, --router or --pay")
-				}
-				if ordered.mode != "auto" {
-					err := ordered.setup(cmd, launch)
-					if setupCanceled(err) {
-						return nil
-					}
-					return err
-				}
-				if ordered.policy != "" || ordered.fallback || ordered.local != "" || ordered.options || len(ordered.order) > 0 {
-					return errors.New("--mode auto takes no Ordered options")
-				}
-				launch.reconfigure = false
-				launch.auto = true
-				wasCLI, wasDesktop := agentSetUp(cmd.Context(), name)
-				launch.setupCLI = launch.setupCLI || wasCLI
-				launch.setupDesktop = desktop || wasDesktop
-				if launch.setup() {
-					if err := runAgentSetup(cmd.Context(), launch, cmd.InOrStdin(), cmd.ErrOrStderr()); err != nil {
-						if setupCanceled(err) {
-							return nil
-						}
-						return err
-					}
-				}
-				return assignOrdered(name, "")
 			}
 			if refresh {
 				if name != "codex" {
 					return fmt.Errorf("--refresh is for codex; run `dari setup %s` to update %s's models", name, name)
 				}
-				if cli || desktop || remove || makeDefault || router != "" || len(pay) > 0 {
+				if cli || desktop || remove || makeDefault || router != "" {
 					return errors.New("--refresh takes no other flags")
 				}
 				return runCodexRefresh(cmd.Context(), cmd.ErrOrStderr())
 			}
 			if router != "" {
 				launch.args = append(launch.args, "--router", router)
-			}
-			for _, answer := range pay {
-				launch.args = append(launch.args, "--pay", answer)
 			}
 			if makeDefault {
 				launch.args = append(launch.args, "--default")
@@ -151,15 +90,6 @@ func newSetupCmd() *cobra.Command {
 				agentSubtitle = "Setting up " + setup.Label
 			}
 			stdin, stderr := cmd.InOrStdin(), cmd.ErrOrStderr()
-			if agent.Setup == nil && remove && cmd.Flags().NFlag() == 1 {
-				settings, _, err := gateway.Load()
-				if err != nil {
-					return err
-				}
-				if settings.OrderedRouters[name] != "" {
-					return assignOrdered(name, "")
-				}
-			}
 			if launch.setup() || launch.removeSetup {
 				if launch.removeSetup && len(launch.args) > 0 {
 					return errors.New("--remove takes no other flags")
@@ -169,9 +99,6 @@ func newSetupCmd() *cobra.Command {
 						return nil
 					}
 					return err
-				}
-				if remove {
-					return assignOrdered(name, "")
 				}
 				return nil
 			}
@@ -190,12 +117,10 @@ func newSetupCmd() *cobra.Command {
 			return err
 		},
 	}
-	ordered.register(cmd)
 	cmd.Flags().BoolVar(&cli, "cli", false, "Also make the agent run directly use Dari")
 	cmd.Flags().BoolVar(&desktop, "desktop", false, "Also make the agent's desktop app use Dari")
 	cmd.Flags().BoolVar(&remove, "remove", false, "Remove Dari from the agent run directly and its desktop app")
 	cmd.Flags().StringVar(&router, "router", "", "A template, router spec file, or router ID to use")
-	cmd.Flags().StringArrayVar(&pay, "pay", nil, "How a model is paid for, as <model>=<subscription|key|credits> (repeatable)")
 	cmd.Flags().BoolVar(&makeDefault, "default", false, "Make --router the agent's default")
 	cmd.Flags().BoolVar(&refresh, "refresh", false, "Codex: bring the /model list up to the router's models now")
 	return cmd
@@ -205,9 +130,6 @@ func newSetupCmd() *cobra.Command {
 // its name) or uses one of the organization's routers, by ID. --default makes
 // it the agent's.
 func useHostedRouter(ctx context.Context, client *api.Client, agent string, choice agentRouterChoice, stdin io.Reader, stderr io.Writer) (string, error) {
-	if len(choice.pay) > 0 {
-		return "", errors.New("--pay goes with a template; a router file or ID keeps the router's payment")
-	}
 	routerID := choice.name
 	if choice.file() {
 		spec, err := loadRouterSpec(choice.name)
@@ -278,9 +200,6 @@ func gatewayAgentRouter(ctx context.Context, gw *gatewayConfig, launch *agentLau
 				agentSetups[launch.name].Label, id, id, id, id, launch.name))
 		}
 		return gw.url + "/" + url.PathEscape(id), nil
-	}
-	if len(choice.pay) > 0 {
-		return "", errors.New("--pay is for hosted Dari; a gateway pays with its own subscriptions and keys")
 	}
 	// Checked before anything is saved on the gateway.
 	if choice.makeDefault && !gw.local {

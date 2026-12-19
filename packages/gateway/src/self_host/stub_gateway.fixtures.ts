@@ -45,6 +45,9 @@ export type StubGatewayOptions = {
   // The default router's models, as canonical `provider/model` ids (a
   // `dari/model/` prefix is dropped). Default: Kimi K3, Claude Sonnet, and GPT-6.3 Astra.
   models?: string[];
+  // The default router's whole spec, in place of one tier of `models` served
+  // by plans, then keys.
+  router?: Record<string, unknown>;
   upstream?: (call: StubUpstreamCall) => Response;
   // The gateway key. Default: `k`.
   gatewayKey?: string;
@@ -207,7 +210,10 @@ export async function startStubGateway(options: StubGatewayOptions = {}): Promis
   const stubUrl = `http://127.0.0.1:${provider.port}`;
   const configPath = join(dir, "dari-gateway.yaml");
   mkdirSync(join(dir, "routers"));
-  writeFileSync(join(dir, "routers", "default.yaml"), `name: Default\nmodels: [${models.join(", ")}]\n`);
+  // JSON is YAML.
+  writeFileSync(join(dir, "routers", "default.yaml"), JSON.stringify(
+    options.router ?? { name: "Default", main: [{ models, sources: ["plan", "key"] }] },
+  ));
   writeFileSync(configPath, `
 providers:
   vercel-token-pass:

@@ -42,7 +42,7 @@ curl https://routing.dari.dev/rtr_.../v1/chat/completions \
   -d '{"model":"dari/routing","messages":[{"role":"user","content":"Explain prompt caching."}]}'
 ```
 
-Run `dari router models` before editing a spec. Model IDs and reasoning levels must match the current catalog.
+Run `dari router models` before editing a spec. Model IDs and reasoning levels must match the current catalog. See the [router spec](https://docs.dari.dev/routers/router-spec) for every field.
 
 ## Adding An Example
 

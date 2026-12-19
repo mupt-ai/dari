@@ -102,7 +102,7 @@ async function ask(first: string, next: string, sameAccount = false, priced = fa
       model_configs: { "${MODEL}": device(${JSON.stringify(first)}) },
       model_fallbacks: { "${MODEL}": [{ config: device(${JSON.stringify(next)})${sameAccount ? `, subscription: "openai_codex", device: ${JSON.stringify(plan("ldp_next"))}` : ""} }] },
       ${sameAccount ? `provider_credentials: { "${MODEL}": ${JSON.stringify(plan("ldp_first"))} },` : ""}
-      primary_retries: 2, routing_strategy: "dari", custom_config: null, evals: [],
+      primary_retries: 2, evals: [],
     };
     const costs = [];
     const serve = createRequestHandler({

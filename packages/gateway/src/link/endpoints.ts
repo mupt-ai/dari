@@ -38,12 +38,7 @@
    - DELETE /v1/link/devices/{id}  the user removes one of their computers:
                                  one that is on has its plans signed out, one
                                  that is off keeps them; either leaves Link
-   - POST /v1/link/endpoints     the user makes a personal endpoint: a grant
-                                 for themselves, and its key, which an app
-                                 that takes their own key calls with
-   - PUT  /v1/link/grants/{id}   change a grant's plans and keys, or rename
-                                 an endpoint
-   - POST /v1/link/grants/{id}/keys  another key for an endpoint
+   - PUT  /v1/link/grants/{id}   change a grant's plans and keys
 
    The user's own routes take their personal key, or on hosted Dari their
    signed-in session, as the bearer.
@@ -172,8 +167,7 @@ const DEVICE_ROUTE = /^\/v1\/link\/devices\/(gw_[^/]+)$/;
 const MAX_DEVICE_NAME = 64;
 const GRANT_BUDGET_ROUTE = /^\/v1\/link\/grants\/([^/]+)\/budget$/;
 const GRANT_LIMITS_ROUTE = /^\/v1\/link\/grants\/([^/]+)\/limits$/;
-const GRANT_KEYS_ROUTE = /^\/v1\/link\/grants\/([^/]+)\/keys$/;
-const MAX_ENDPOINT_CREDENTIALS = 50;
+const MAX_GRANT_CREDENTIALS = 50;
 const MAX_TAG_KEY_CHARS = 64;
 // Who the approval page's user is. Without accounts the cookie is who they
 // are, so it lasts a year from their last plan; with accounts, a month from
@@ -343,7 +337,7 @@ export async function handleLinkRequest(request: Request, platform: LinkExecutio
 }
 
 function isManagementPath(pathname: string): boolean {
-  return pathname === "/v1/link/grants" || pathname === "/v1/link/plans" || pathname === "/v1/link/endpoints"
+  return pathname === "/v1/link/grants" || pathname === "/v1/link/plans"
     || pathname === DEVICES_PATH || DEVICE_ROUTE.test(pathname)
     || pathname.startsWith("/v1/link/grants/") || pathname.startsWith("/v1/link/plans/");
 }
@@ -365,7 +359,6 @@ function managedGrantBody(grant: LinkManagedGrant) {
     id: grant.id,
     client_id: grant.clientId,
     app_name: grant.appName,
-    endpoint: grant.endpoint,
     credential_ids: grant.credentialIds,
     created_at: grant.createdAt,
     budget: budgetBody(grant.budget),
@@ -419,7 +412,7 @@ function deviceBody(plan: LinkSubscription) {
 // The credential ids a request names: distinct, and not too many.
 function credentialIdsFrom(value: unknown): string[] {
   if (
-    !Array.isArray(value) || value.length === 0 || value.length > MAX_ENDPOINT_CREDENTIALS
+    !Array.isArray(value) || value.length === 0 || value.length > MAX_GRANT_CREDENTIALS
     || !value.every((id) => typeof id === "string" && id.length > 0)
   ) {
     throw new HttpError(400, "credential_ids must list one or more of your plans and keys.", "invalid_request_error", "credential_ids");
@@ -496,23 +489,6 @@ async function manage(link: LinkPlatform, request: Request, pathname: string): P
       if (!(await link.removeDevice({ apiKey, deviceId }))) throw new HttpError(404, `No computer ${deviceId}.`, "not_found");
       return Response.json({ id: deviceId, removed: true });
     }
-    if (pathname === "/v1/link/endpoints" && request.method === "POST") {
-      const body = (await parseJsonRequest(request)) as Record<string, unknown> | null;
-      const { grant, key } = await link.createEndpoint({
-        apiKey,
-        name: typeof body?.name === "string" ? body.name : "",
-        credentialIds: credentialIdsFrom(body?.credential_ids),
-        limits: limitsFrom(body?.limits),
-      });
-      return Response.json({ grant: managedGrantBody(grant), key }, { status: 201 });
-    }
-    const keysRoute = GRANT_KEYS_ROUTE.exec(pathname);
-    if (keysRoute !== null && request.method === "POST") {
-      const grantId = decodeURIComponent(keysRoute[1]!);
-      const key = await link.issueEndpointKey({ apiKey, grantId });
-      if (key === null) throw new HttpError(404, `No endpoint ${grantId}.`, "not_found");
-      return Response.json({ id: grantId, key }, { status: 201 });
-    }
     const limitsRoute = GRANT_LIMITS_ROUTE.exec(pathname);
     if (limitsRoute !== null && request.method === "PUT") {
       const grantId = decodeURIComponent(limitsRoute[1]!);
@@ -544,12 +520,7 @@ async function manage(link: LinkPlatform, request: Request, pathname: string): P
     if (grantRoute !== null && request.method === "PUT") {
       const grantId = decodeURIComponent(grantRoute[1]!);
       const body = (await parseJsonRequest(request)) as Record<string, unknown> | null;
-      const updated = await link.updateGrant({
-        apiKey,
-        grantId,
-        ...(typeof body?.name === "string" ? { name: body.name } : {}),
-        ...(body?.credential_ids === undefined ? {} : { credentialIds: credentialIdsFrom(body.credential_ids) }),
-      });
+      const updated = await link.updateGrant({ apiKey, grantId, credentialIds: credentialIdsFrom(body?.credential_ids) });
       if (!updated) throw new HttpError(404, `No grant ${grantId}.`, "not_found");
       const grant = (await link.grants(apiKey)).find((candidate) => candidate.id === grantId);
       if (grant === undefined) throw new HttpError(404, `No grant ${grantId}.`, "not_found");
@@ -2578,7 +2549,7 @@ async function connectionsPage(approval: LinkApprovalPage, request: Request, err
   return page(
     title,
     `<div class="apps"><nav class="side"><h1>${title}</h1>
-${connections.length === 0 ? "<p>No apps are connected.</p>" : connections.map((connection) => link(connection.id, `<span class="tile sm">${escapeHtml(connection.appName.trim().charAt(0).toUpperCase())}</span>`, `${connection.appName}${connection.endpoint ? " (Endpoint)" : ""}`, connectionSummary(connection))).join("\n")}
+${connections.length === 0 ? "<p>No apps are connected.</p>" : connections.map((connection) => link(connection.id, `<span class="tile sm">${escapeHtml(connection.appName.trim().charAt(0).toUpperCase())}</span>`, connection.appName, connectionSummary(connection))).join("\n")}
 <hr>${link(PLANS_PANE, `<span class="tile sm">${ICONS.key}</span>`, "Your Plans And Keys", `${plans.length} connected`)}
 ${session.account ? `<form method="post" action="${CONNECTIONS_PATH}">${csrf}${SIGN_OUT}</form>` : ""}</nav>
 ${connections.map((connection) => connectionCard(connection, csrf, back, shown(connection.id), alert(connection.id))).join("\n")}
@@ -2713,8 +2684,7 @@ async function addPlan(approval: LinkApprovalPage, request: Request, form: URLSe
 }
 
 // What the user can add to one of their apps. An app gets one account per
-// provider here, as it does when it asks without pooling; an endpoint is the
-// user's own and takes several. A provider's key the user has is shared, not
+// provider here, as it does when it asks without pooling. A provider's key the user has is shared, not
 // added again, since a new one would replace it for every app.
 async function grantFlow(approval: LinkApprovalPage, session: Session, grantId: string): Promise<Flow | null> {
   const [grant, plans] = await Promise.all([approval.grant(session.subject, grantId), approval.subscriptions(session.subject)]);
@@ -2724,8 +2694,8 @@ async function grantFlow(approval: LinkApprovalPage, session: Session, grantId: 
   const appModes = app === null || app.inference === "local" ? [] : app.keepModes;
   const shared = plans.filter((plan) => grant.credentialIds.includes(plan.id));
   if (approval.deviceOnboarding && shared.some(localChatGPT)) return null;
-  const open = (kind: string) => grant.endpoint || !shared.some((plan) => pool(plan) === kind);
-  const name = `${grant.appName}${grant.endpoint ? " (Endpoint)" : ""}`;
+  const open = (kind: string) => !shared.some((plan) => pool(plan) === kind);
+  const name = grant.appName;
   // Adding from the connections page has no code exchange to deliver an
   // `app`-kept secret, so new plans connected here use device or Dari.
   const nonAppKeep = (kind: LinkKind): LinkKeep | undefined =>
@@ -2744,7 +2714,7 @@ async function grantFlow(approval: LinkApprovalPage, session: Session, grantId: 
       : approval.keyProviders.filter((provider) => !plans.some((plan) => plan.apiKeyProvider === provider.id && plan.keptBy === "dari")),
     shareable: plans.filter((plan) =>
       !grant.credentialIds.includes(plan.id)
-      && (!approval.deviceOnboarding || (grant.endpoint && plan.provider === "api_key") || shareableDevicePlan(plan))
+      && (!approval.deviceOnboarding || shareableDevicePlan(plan))
       && open(pool(plan))
       && app !== null && appServes(app, plan)
       && (plan.keptBy !== "app" || plan.appClientId === grant.clientId)),
@@ -2820,7 +2790,7 @@ ${connection.subscriptions.map((plan) => `<p>${escapeHtml(planName(plan))}${wher
   const shares = connection.subscriptions.length > 0;
   return `<form class="app${shown}" id="${escapeHtml(connection.id)}" method="post" action="${CONNECTIONS_PATH}">${csrf}
 <input type="hidden" name="grant_id" value="${escapeHtml(connection.id)}">${back}
-<div class="body"><h1>${escapeHtml(connection.appName)}${connection.endpoint ? " (Endpoint)" : ""}</h1>${alert}
+<div class="body"><h1>${escapeHtml(connection.appName)}</h1>${alert}
 ${shares ? `<div class="list"><div class="trow thead"><span></span><span class="grow">Plan Or Key</span><span class="mx">Used</span><span class="lh">Limit</span></div>
 ${connection.subscriptions.map(row).join("\n")}</div>` : "<p>Shares nothing.</p>"}
 <div class="quiet"><a href="${CONNECTIONS_PATH}?${new URLSearchParams({ grant: connection.id })}">${ICONS.plus}Add Plan Or Key</a></div></div>

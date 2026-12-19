@@ -63,7 +63,7 @@ test.concurrent("hermes setup stops when nothing can pay for its router's models
   expectUnpaid(await launch("hermes", ["chat", "-Q", "-q", "hello"], { model: ON_PLAN_GPT, unpaid: true }));
 }, 180_000);
 
-test("hermes uses an Ordered policy", async () => {
+test("hermes serves an ordered tier's first model", async () => {
   const result = await launch("hermes", ["chat", "-Q", "-q", "hello"], { model: ON_PLAN_GPT, ordered: true });
   expect(result.exitCode, result.stderr).toBe(0);
   expect(result.calls.length).toBeGreaterThan(0);

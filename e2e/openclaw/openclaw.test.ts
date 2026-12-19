@@ -52,7 +52,7 @@ test.concurrent("openclaw setup stops when nothing can pay for its router's mode
   expectUnpaid(await launch("openclaw", ["agent", "--local", "--agent", "main", "--message", "hello"], { model: ON_PLAN_GPT, unpaid: true }));
 }, 180_000);
 
-test("openclaw uses an Ordered policy", async () => {
+test("openclaw serves an ordered tier's first model", async () => {
   const result = await launch("openclaw", ["agent", "--local", "--agent", "main", "--message", "hello"], { model: ON_PLAN_GPT, ordered: true });
   expect(result.exitCode, result.stderr).toBe(0);
   expect(result.calls.length).toBeGreaterThan(0);

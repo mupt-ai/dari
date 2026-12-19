@@ -37,7 +37,7 @@ var agentLimitedPlans = []agentSubscriptionProvider{claudeSubscription, museSubs
 
 // gatewayModelProvider is the provider a gateway model's row shows: the one
 // its router spec names, else the one its ID starts with.
-func gatewayModelProvider(model gatewayModelConfig) string {
+func gatewayModelProvider(model routerSpecModel) string {
 	if model.Provider != "" {
 		return model.Provider
 	}
@@ -55,7 +55,7 @@ func fetchGatewayModelProviders(ctx context.Context, gw *gatewayConfig) (map[str
 		} `json:"data"`
 	}
 	if err := api.New(gw.url).WithBearer(gw.key).Do(ctx, http.MethodGet, "/v1/canonical-models", nil, &canonical); err != nil {
-		return nil, gatewayModelListsError(err)
+		return nil, gatewayRouterError(err)
 	}
 	providers := map[string][]string{}
 	for _, model := range canonical.Data {
@@ -67,7 +67,7 @@ func fetchGatewayModelProviders(ctx context.Context, gw *gatewayConfig) (map[str
 // gatewayMissingModels are the models the router offers agent that are not
 // among the enabled ones, with what would serve each. catalog is
 // fetchGatewayModelProviders'.
-func gatewayMissingModels(gw *gatewayConfig, agent string, offered []gatewayModelConfig, enabled []string, catalog map[string][]string) []gatewayMissing {
+func gatewayMissingModels(gw *gatewayConfig, agent string, offered []routerSpecModel, enabled []string, catalog map[string][]string) []gatewayMissing {
 	var missing []gatewayMissing
 	for _, model := range offered {
 		if slices.Contains(enabled, model.ID) {
@@ -97,8 +97,8 @@ func gatewayMissingModels(gw *gatewayConfig, agent string, offered []gatewayMode
 
 // fetchGatewayMissing reads the models the router at baseURL offers agent,
 // and which of them are missing: not among enabled.
-func fetchGatewayMissing(ctx context.Context, gw *gatewayConfig, baseURL, agent string, enabled []string) ([]gatewayModelConfig, []gatewayMissing, error) {
-	lists, err := fetchGatewayRouterModelLists(ctx, gw, baseURL)
+func fetchGatewayMissing(ctx context.Context, gw *gatewayConfig, baseURL, agent string, enabled []string) ([]routerSpecModel, []gatewayMissing, error) {
+	_, spec, err := fetchGatewayRouterSpec(ctx, gw, gatewayRouterID(gw, baseURL))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -106,7 +106,8 @@ func fetchGatewayMissing(ctx context.Context, gw *gatewayConfig, baseURL, agent 
 	if err != nil {
 		return nil, nil, err
 	}
-	offered := lists.offered(agent)
+	// A local model is served by this computer's engine, not an account.
+	offered := slices.DeleteFunc(spec.models(), func(model routerSpecModel) bool { return isLocalSpecModel(model.ID) })
 	return offered, gatewayMissingModels(gw, agent, offered, enabled, catalog), nil
 }
 

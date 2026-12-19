@@ -10,7 +10,7 @@ import {
 import { localChatGPTBinding } from "./local_chatgpt.js";
 import { HttpError } from "../http/errors.js";
 import type { ResolveRouterRequest } from "../platform/platform.js";
-import { DEFAULT_ROUTER_ALIAS, HOSTED_DARI_PROVIDER, PRIVATE_HEADER } from "../platform/routing_contract.js";
+import { DEFAULT_ROUTER_ALIAS, HOSTED_DARI_PROVIDER, LOCAL_PROVIDER, PRIVATE_HEADER } from "../platform/routing_contract.js";
 import { explicitModelSlug } from "../protocol/input/router_model.js";
 import { CLIENT_HARNESS_HEADER } from "../ingress/client_harness.js";
 import {
@@ -20,8 +20,8 @@ import {
   subscriptionClient,
   subscriptionModelProvider,
 } from "../models/subscriptions.js";
-import { CANONICAL_MODELS, providerModel } from "../models/canonical.js";
-import { candidatesFor, DEFAULT_RESET_MIN_HOURS, SELF_HOSTED_DEFAULT_SOURCES, type PlanOption, type Source } from "../models/sources.js";
+import { CANONICAL_MODELS, cloudAccountProvider, providerModel } from "../models/canonical.js";
+import { candidatesFor, DEFAULT_RESET_MIN_HOURS, type PlanOption, type Source } from "../models/sources.js";
 import { modelNotServed, plansExhausted } from "../link/errors.js";
 import { buildModel, pi, registeredModelPrice } from "../providers/pi.js";
 import type {
@@ -29,18 +29,14 @@ import type {
   ResolvedRouter,
   ResolvedRouterModelConfig,
 } from "../types.js";
-import {
-  allRouterModels,
-  keyProviders,
-  routerModelsFor,
-  type GatewayConfig,
-  type RouterConfig,
-  type RouterModelConfig,
-} from "./config.js";
+import { allRouterModels, keyProviders, type RouterConfig, type RouterModelConfig } from "../router_spec.js";
+import { liveTiers, walkFor, type WalkStep } from "../runtime/tiers.js";
+import type { GatewayConfig } from "./config.js";
 import type { HostedConnection } from "./connected.js";
 import { deviceGrant } from "./device_plan.js";
-import { ORDERED_PREFIX, availablePlan, localEndpoint, rankedAttempts } from "./ordered.js";
-import { readLocalModels } from "./local_models.js";
+import { localEngine, type LocalEngine } from "./local_engine.js";
+import { readLocalModels, type LocalModels } from "./local_models.js";
+import { providerBaseUrls, spendResetStep } from "./subscriptions/resets.js";
 import { refreshedAccessToken } from "./subscriptions/access.js";
 import {
   activeModelHolds,
@@ -94,13 +90,14 @@ type Candidate =
   | { provider: string; key: string; config: ResolvedRouterModelConfig };
 
 /**
- * Resolve a configured router for one request. Each model is served by the
- * connected personal subscriptions that serve it, when the router allows them,
- * in plan order (see models/subscriptions.ts), then by its provider's API key
- * (on a connected gateway, by hosted Dari): the first available serves and
- * the rest fail over within the request. Models nothing can serve are left
- * out. A coding agent with its own model list on the router is served that
- * list.
+ * Resolve a configured router for one request: the router's live tiers for
+ * the request's role (runtime/tiers.ts), and how each of their models is
+ * served. A model is served by the user's plans that serve it, in plan order
+ * (see models/subscriptions.ts), then by its provider's API key (on a
+ * connected gateway, by hosted Dari), as its sources allow: the first
+ * available serves and the rest fail over within the request. A `local/`
+ * model is served by its engine on this computer, started once every tier
+ * above it is out.
  * A relayed device attempt instead serves exactly one plan and model.
  */
 export async function resolveSelfHostedRouter(
@@ -121,10 +118,6 @@ export async function resolveSelfHostedRouter(
     throw new HttpError(404, `Router ${request.routerId} is not configured on this gateway.`, "router_not_found");
   }
 
-  const ordered = router?.ordered;
-  if (request.routerId.startsWith(ORDERED_PREFIX) && !ordered) {
-    throw new HttpError(404, "Ordered policy not configured.", "router_not_found");
-  }
   // Only a signed device attempt for this exact shared model may reach its engine.
   let checkLinkPlan: ResolvedRouter["checkLinkPlan"];
   if (attempt?.binding) {
@@ -138,28 +131,24 @@ export async function resolveSelfHostedRouter(
     checkLinkPlan(attempt.model, attempt.plan, "openai_codex");
   }
   const shared = attempt !== undefined && attempt.plan.startsWith("local/");
-  const local = !ordered && (attempt === undefined || shared) ? readLocalModels(deps.localModels, shared) : null;
+  const local = attempt === undefined || shared ? readLocalModels(deps.localModels, shared) : null;
   if (shared && (attempt.plan !== attempt.model || !local?.models.some(({ id }) => id === attempt.plan))) {
     throw new HttpError(404, "That model is not shared on this Mac.", "link_device_plan_missing");
   }
+  // A `local` endpoint in the gateway config serves `local/` models itself.
+  const localEndpoint = deps.config.providers[LOCAL_PROVIDER] !== undefined;
   if (local !== null) deps = { ...deps, config: { ...deps.config, providers: { ...deps.config.providers, ...local.providers } } };
   const localIds = new Set(local?.models.map((model) => model.id));
-  const ownModels = router === undefined ? [] : routerModelsFor(router, request.clientHarness);
-  const routed = [...ownModels, ...(local?.models ?? []).filter((model) => !ownModels.some((own) => own.id === model.id))];
+  if (attempt !== undefined && !shared && deps.subscriptions.get(attempt.plan)?.owner !== null) {
+    throw new HttpError(404, "That plan is not on this computer.", "link_device_plan_missing");
+  }
+  // The steps this request walks: the router's for its role, or a device
+  // attempt's one model.
+  const walk: WalkStep[] = router !== undefined
+    ? walkFor(router, request.role)
+    : [{ list: "main", tier: 1, step: { kind: "tier", route: "auto", models: deviceModels(attempt!, local) } }];
   const now = new Date();
   const servable = device?.credentialIds;
-  let listed = routed;
-  if (attempt !== undefined) {
-    if (shared) {
-      listed = routed.filter(({ id }) => id === attempt.plan);
-    } else {
-      const plan = deps.subscriptions.get(attempt.plan);
-      if (plan?.owner !== null) {
-        throw new HttpError(404, "That plan is not on this computer.", "link_device_plan_missing");
-      }
-      listed = CANONICAL_MODELS.some(({ id }) => id === attempt.model) ? [{ id: attempt.model }] : [];
-    }
-  }
   // The plan of each kind that serves this conversation, chosen once.
   const conversationPlans = new Map<SubscriptionProvider, SubscriptionCredential | null>();
   const conversationPlan = (kind: SubscriptionProvider) => {
@@ -181,7 +170,7 @@ export async function resolveSelfHostedRouter(
     // the plan used nor refreshes its token.
     if (request.provisional === true) return Promise.resolve(plan.accessToken);
     if (!tokens.has(plan.id)) {
-      tokens.set(plan.id, ordered || conversationPlans.get(plan.provider)?.id === plan.id
+      tokens.set(plan.id, conversationPlans.get(plan.provider)?.id === plan.id
         ? freshAccessToken(deps.subscriptions, plan, { fetch: deps.fetch })
         // A model-only failover must not move the provider-wide rotation anchor.
         : refreshedAccessToken(deps.subscriptions, plan, { fetch: deps.fetch }));
@@ -190,7 +179,7 @@ export async function resolveSelfHostedRouter(
   };
   const apiKeys = new Map<string, Promise<string | undefined>>();
   const apiKey = (provider: string) => {
-    if (shared) return Promise.resolve(provider === "local" ? "no-key" : undefined);
+    if (shared) return Promise.resolve(provider === LOCAL_PROVIDER ? "no-key" : undefined);
     if (attempt !== undefined) return Promise.resolve(undefined);
     if (!apiKeys.has(provider)) apiKeys.set(provider, configuredProviderApiKey(deps, provider));
     return apiKeys.get(provider)!;
@@ -203,7 +192,7 @@ export async function resolveSelfHostedRouter(
     api_key_id: device?.id ?? `gateway_key_${keyIndex! + 1}`,
     attributed_user_id: SELF_HOSTED_USER_ID,
     enabled_models: [],
-    routing_listed: ordered ? true : deps.autoRouting,
+    routing_listed: deps.autoRouting,
     provider_keys: {},
     provider_key_sources: {},
     provider_credentials: {},
@@ -215,58 +204,44 @@ export async function resolveSelfHostedRouter(
     session_pinning: router?.sessionPinning ?? false,
     native_compaction: router?.nativeCompaction ?? false,
     primary_retries: router?.retries ?? 0,
-    routing_strategy: "dari",
-    custom_config: null,
-    ...(router === undefined ? {} : { role_models: router.roleModels, role_prompts: router.rolePrompts }),
     evals: [],
-    model_thinking_levels: thinkingLevels(listed),
+    model_thinking_levels: thinkingLevels([...(router === undefined ? [] : allRouterModels(router)), ...(local?.models ?? [])]),
     model_prices: {},
     model_configs: {},
     model_sources: {},
     reset_min_hours: router?.resetMinHours ?? DEFAULT_RESET_MIN_HOURS,
   };
 
-  // Each model is served by the user's plans that serve it, in order, then by
-  // its provider's API key; the first serves and the rest are its fallbacks.
-  // A model nothing can serve is left out.
+  // The plan kinds held at their limit and the providers with no credential,
+  // for the error when nothing serves.
   const exhausted = new Set<SubscriptionProvider>();
-  // The providers of models nothing serves.
   const unserved = new Set<string>();
-  const models: RouterModelConfig[] = [];
-  // An ordered router's accounts for each model, in rank order.
-  const ranked: Parameters<typeof rankedAttempts>[1] = {};
-  for (const model of listed) {
-    if (ordered) {
-      const attempts = ordered.accounts[model.id]!.flatMap(id => {
-        const plan = availablePlan(deps.subscriptions, id, model.id, request.clientHarness);
-        if (!plan) return [];
-        const provider = subscriptionModelProvider(plan.provider);
-        const config = candidateConfig(deps, model.id, { provider, plan }) ?? registryConfig(model.id, provider);
-        if (!config) return [];
-        const catalog = CANONICAL_MODELS.find(({ id }) => id === model.id);
-        config.context_window ??= catalog?.context_window ?? undefined;
-        config.standard_context_limit ??= catalog?.standard_context_limit ?? undefined;
-        return [{ plan, config }];
-      });
-      const first = attempts[0];
-      if (!first) continue;
-      models.push(model);
-      resolved.model_configs![model.id] = first.config;
-      resolved.model_sources![model.id] = ["plan"];
-      resolved.provider_credentials![model.id] = { apiKey: first.plan.accessToken, subscription: first.plan.provider, credentialId: first.plan.id };
-      ranked[model.id] = attempts.map(({ plan, config }) => async () => {
-        // A previous model may just have exhausted this account.
-        const current = availablePlan(deps.subscriptions, plan.id, model.id, request.clientHarness);
-        if (!current) return null;
-        return { config, credential: {
-          apiKey: await planToken(current), subscription: current.provider, credentialId: current.id,
-          ...planAccount(current), ...(current.accountId === null ? {} : { accountId: current.accountId }),
-        } };
-      });
-      continue;
+  // `local/` models whose engine starts once their tier serves.
+  const startable = new Set<string>();
+
+  // Records how a model is served, from the first tier it is live in, and
+  // answers whether anything can serve it now with this tier's sources.
+  // Running out moves to that tier's other models before a later tier's
+  // sources for the same model, which serve it from the next request on.
+  const committed = new Set<string>();
+  const serveModel = async (model: RouterModelConfig): Promise<boolean> => {
+    const isLocal = providerForModel(model.id) === LOCAL_PROVIDER;
+    if (isLocal && !localIds.has(model.id) && !localEndpoint) {
+      if (attempt !== undefined || deps.env.DARI_LOCAL_CLI === undefined || process.platform === "win32") {
+        unserved.add(LOCAL_PROVIDER);
+        return false;
+      }
+      startable.add(model.id);
+      serveLocally(resolved, model.id, null);
+      return true;
     }
+    // A higher tier already pays for this model. This tier still lists it
+    // only if its own sources could pay (a tier is what pays for its models),
+    // and asks without tying the conversation to a plan.
+    const paid = committed.has(model.id);
     const heldKinds: SubscriptionProvider[] = [];
-    const sources: readonly Source[] = attempt !== undefined && !shared ? ["plan"] : model.sources ?? SELF_HOSTED_DEFAULT_SOURCES;
+    // A local engine needs no credential but its endpoint.
+    const sources: readonly Source[] = isLocal ? ["key"] : attempt !== undefined ? ["plan"] : model.sources;
     const plans: PlanOption<Candidate>[] = [];
     for (const kind of modelSubscriptions(model.id)) {
       const client = subscriptionClient(kind);
@@ -274,7 +249,7 @@ export async function resolveSelfHostedRouter(
       plans.push({
         servesClient,
         candidate: async () => {
-          const plan = planFor(kind, model.id);
+          const plan = paid ? deps.subscriptions.selectCredential(kind, undefined, now, servable, model.id) : planFor(kind, model.id);
           if (plan !== null) return { provider: subscriptionModelProvider(kind), plan };
           // Held at its limit: remember why, for the error when nothing serves.
           const connected = servable === undefined ? deps.subscriptions.list(kind) : deps.subscriptions.withIds(servable, kind);
@@ -293,6 +268,8 @@ export async function resolveSelfHostedRouter(
     const keyed = keyProviders(model);
     let keyCandidate = async (): Promise<Candidate | null> => {
       for (const provider of keyed) {
+        // A cloud account's credential lives only on hosted Dari.
+        if (cloudAccountProvider(model.id, provider)) continue;
         const key = await apiKey(provider);
         if (key !== undefined) return { provider, key };
       }
@@ -320,9 +297,10 @@ export async function resolveSelfHostedRouter(
     if (candidates.length === 0) {
       for (const kind of heldKinds) exhausted.add(kind);
       for (const provider of keyed) unserved.add(provider);
-      continue;
+      return false;
     }
-    models.push(model);
+    if (paid) return true;
+    committed.add(model.id);
     resolved.model_sources![model.id] = [...sources];
     const [first, ...rest] = candidates;
     const firstConfig = candidateConfig(deps, model.id, first!);
@@ -350,31 +328,73 @@ export async function resolveSelfHostedRouter(
       return [{ config }];
     });
     if (fallbacks.length > 0) resolved.model_fallbacks![model.id] = fallbacks;
-  }
+    return true;
+  };
+  // Each model's answer for each set of sources a tier lists it with.
+  const live = new Map<string, Promise<boolean>>();
+  const serve = (model: RouterModelConfig) => {
+    const key = `${model.id} ${model.sources.join(",")}`;
+    if (!live.has(key)) live.set(key, serveModel(model));
+    return live.get(key)!;
+  };
 
-  if (ordered?.local) {
-    const { model, window, image } = ordered.local;
-    const id = `local/${model}`;
-    models.push({ id });
-    resolved.provider_keys.local = "no-key";
-    resolved.provider_key_sources!.local = "user";
-    resolved.model_sources![id] = ["key"];
-    const config: ResolvedRouterModelConfig = {
-      provider: "local", native_model_id: model, api: "openai-completions", base_url: "http://127.0.0.1:0/v1",
-      cost: { input: 0, output: 0 }, context_window: window, max_output_tokens: Math.max(1, Math.min(8192, Math.floor(window / 4))),
-      input: image ? ["text", "image"] : ["text"],
+  const tiers = await liveTiers(walk, {
+    async liveModels(tier) {
+      const models: string[] = [];
+      for (const model of tier.models) if (await serve(model)) models.push(model.id);
+      return models;
+    },
+    async spendReset(step) {
+      // Only a request that serves spends one; model lists and provisional
+      // resolves never do.
+      if (request.provisional === true || request.role === undefined || attempt !== undefined) return false;
+      for (const kind of step.plans) {
+        if (!await spendResetStep({ store: deps.subscriptions, fetch: deps.fetch, baseUrls: providerBaseUrls(deps.config.providers) }, kind, resolved.reset_min_hours ?? DEFAULT_RESET_MIN_HOURS)) continue;
+        // A plan serves again: walk with fresh plan choices.
+        live.clear();
+        committed.clear();
+        conversationPlans.clear();
+        return true;
+      }
+      return false;
+    },
+  });
+  // A `local/` model's engine starts only when its tier is the top live one.
+  // A model whose engine is not running serves nothing: one that failed to
+  // start, or one only lower tiers list, leaves every tier. A provisional
+  // resolve starts nothing and keeps them in place.
+  if (request.provisional !== true) {
+    let failure: unknown;
+    const leave = (id: string) => {
+      for (const tier of tiers) tier.models = tier.models.filter((model) => model !== id);
+      tiers.splice(0, tiers.length, ...tiers.filter((tier) => tier.models.length > 0));
     };
-    resolved.model_configs![id] = config;
-    resolved.model_thinking_levels![id] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-    ranked[id] = [async () => ({ config: { ...config, base_url: await localEndpoint(deps.env.DARI_LOCAL_CLI, model, window) } })];
+    while (tiers[0]?.models.some((model) => startable.has(model))) {
+      for (const id of tiers[0].models.filter((model) => startable.has(model))) {
+        startable.delete(id);
+        try {
+          serveLocally(resolved, id, await localEngine(deps.env.DARI_LOCAL_CLI, nativeModelId(id)));
+        } catch (error) {
+          failure = error;
+          leave(id);
+        }
+      }
+    }
+    for (const id of startable) leave(id);
+    if (tiers.length === 0 && failure !== undefined) throw failure;
   }
 
+  const models = [...new Set(tiers.flatMap((tier) => tier.models))];
+  // An engine running on this computer is also served when asked for by name.
+  for (const model of local?.models ?? []) {
+    if (!models.includes(model.id) && await serve(model)) models.push(model.id);
+  }
   if (models.length === 0) {
     if (attempt !== undefined) throw modelNotServed(resolved, attempt.model);
     throw unavailableRouterError(request.routerId, exhausted, [...unserved]);
   }
-  resolved.enabled_models = models.map((model) => model.id);
-  if (ordered) resolved.ordered = rankedAttempts(resolved.enabled_models, ranked);
+  resolved.enabled_models = models;
+  if (router !== undefined) resolved.tiers = tiers;
   if (attempt !== undefined) {
     resolved.link_models = resolved.enabled_models;
     resolved.link_pins = [{ model: attempt.model, thinking: null }];
@@ -386,6 +406,34 @@ export async function resolveSelfHostedRouter(
     ...(request.conversationId ? { conversationId: request.conversationId } : {}),
   });
   return resolved;
+}
+
+// A device attempt serves its one model: a shared local engine's, or a
+// catalog model on the attempt's plan.
+function deviceModels(attempt: NonNullable<SelfHostedResolverDeps["devicePlan"]>, local: LocalModels | null): RouterModelConfig[] {
+  if (attempt.plan.startsWith("local/")) return (local?.models ?? []).filter(({ id }) => id === attempt.plan);
+  return CANONICAL_MODELS.some(({ id }) => id === attempt.model) ? [{ id: attempt.model, sources: ["plan"] }] : [];
+}
+
+// A `local/` model on the engine the CLI starts for it, or before it starts
+// (null), as a placeholder that model lists and routing read.
+function serveLocally(resolved: ResolvedRouter, id: string, engine: LocalEngine | null): void {
+  resolved.provider_keys[LOCAL_PROVIDER] = "no-key";
+  resolved.provider_key_sources![LOCAL_PROVIDER] = "user";
+  resolved.model_sources![id] = ["key"];
+  resolved.model_thinking_levels![id] ??= ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+  resolved.model_configs![id] = {
+    provider: LOCAL_PROVIDER,
+    native_model_id: nativeModelId(id),
+    api: "openai-completions",
+    base_url: engine?.baseUrl ?? "http://127.0.0.1:0/v1",
+    cost: { input: 0, output: 0 },
+    ...(engine === null ? {} : {
+      context_window: engine.contextWindow,
+      max_output_tokens: Math.max(1, Math.min(8192, Math.floor(engine.contextWindow / 4))),
+      input: engine.input,
+    }),
+  };
 }
 
 // Configured endpoints read their own key variable, or send a placeholder
@@ -547,7 +595,8 @@ export async function providersWithoutCredentials(
 ): Promise<string[]> {
   const missing = new Set<string>();
   for (const model of allRouterModels(router)) {
-    const sources = model.sources ?? SELF_HOSTED_DEFAULT_SOURCES;
+    if (providerForModel(model.id) === LOCAL_PROVIDER) continue;
+    const sources = model.sources;
     const plans = sources.includes("plan") ? modelSubscriptions(model.id) : [];
     if (plans.some((plan) => deps.subscriptions.list(plan).length > 0)) continue;
     // Any of its key providers serves it, so each is named when none can.

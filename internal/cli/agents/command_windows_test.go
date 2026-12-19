@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func TestOrderedWindowsLaunch(t *testing.T) {
+func TestWindowsLaunch(t *testing.T) {
 	node, err := exec.LookPath("node.exe")
 	if err != nil {
 		t.Fatal(err)

@@ -26,11 +26,11 @@ import {
 import { resolveRouter } from "../strategies/routing.js";
 import { RequestReporter, type ReportedCandidatePruning } from "../telemetry/report.js";
 import { RoutingBillingFinalization } from "../telemetry/billing_finalization.js";
-import type { ClientHarness, ProviderCredential, ResolvedRouter, RouterRole } from "../types.js";
+import type { ClientHarness, ProviderCredential, ResolvedRouter } from "../types.js";
 import { requestTags } from "./request_tags.js";
 import { linkGrantAccess } from "../link/grant_access.js";
 import type { LinkRequestCredentialMap } from "../link/credentials.js";
-import { rolePrompt, withRoleModel } from "./role_model.js";
+import { requestRole } from "./tiers.js";
 import { strictProviderAccess } from "./strict_provider_access.js";
 import type { RoutedRuntimeReporter } from "./runtime_reporter.js";
 import type { RoutedProtocol } from "./routed_protocol.js";
@@ -56,11 +56,6 @@ export type PreparedRoutedCompletion = {
   // Present when this request is served by session pinning: the session's
   // pin key and the pair it pinned, null before its first routed turn.
   sessionPin?: { key: string; pin: SessionPin | null };
-  // The agent role whose fixed router model this request is served.
-  role?: RouterRole;
-  // The router's prompt for this request's role, appended to the system
-  // prompt sent to the provider. Routing and prefix matching never see it.
-  rolePrompt?: string;
   // For routed background work: the latest row of the conversation of the
   // agent it works for, naming the model that agent is on.
   agentRow?: RouterPrefixHit;
@@ -97,6 +92,7 @@ export async function prepareRoutedCompletion(args: {
     apiKey: args.apiKey,
     includePublicEvalCatalog: true,
     clientHeaders: args.clientHeaders,
+    role: requestRole(args.interaction),
     ...(args.privateRequest ? { private: true } : {}),
     ...(args.linkCredentials === undefined ? {} : { linkCredentials: args.linkCredentials }),
   };
@@ -188,10 +184,8 @@ export async function prepareRoutedCompletion(args: {
         scope: harnessScope,
       })
     : undefined;
-  const roleModel = withRoleModel(credentials, args.interaction);
-  const prompt = rolePrompt(credentials, args.interaction);
-  const strictAccess = strictProviderAccess(credentials, roleModel.interaction.model);
-  const access = linkGrantAccess(strictAccess.credentials, roleModel.interaction);
+  const strictAccess = strictProviderAccess(credentials, args.interaction.model);
+  const access = linkGrantAccess(strictAccess.credentials, args.interaction);
   credentials = access.credentials;
   // Private and ZDR are one thing: Dari keeps no record beyond billing, and
   // providers are asked not to retain (credentials.zdr). A private request
@@ -292,8 +286,6 @@ export async function prepareRoutedCompletion(args: {
     harnessConversationIdentity: args.harnessConversationIdentity,
     routing,
     ...(sessionPin === undefined ? {} : { sessionPin }),
-    ...(roleModel.role === undefined ? {} : { role: roleModel.role }),
-    ...(prompt === undefined ? {} : { rolePrompt: prompt }),
     ...(agentRow === undefined ? {} : { agentRow }),
     reporter,
   };

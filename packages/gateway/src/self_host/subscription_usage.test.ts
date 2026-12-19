@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 
-import { anthropicReply, startSubscriptionGateway, waitFor } from "./subscription_test_gateway.fixtures.js";
+import { startStubGateway } from "./stub_gateway.fixtures.js";
+import { anthropicReply, startSubscriptionGateway, stubClaudeCode, waitFor } from "./subscription_test_gateway.fixtures.js";
 
 let stop: (() => Promise<void>) | undefined;
 afterEach(async () => {
@@ -112,4 +113,35 @@ test("a model limit fails over to another plan without holding the other models"
   expect((await gateway.claudeCode(session, "Sonnet still works")).status).toBe(200);
   expect(gateway.served.at(-1)).toBe("sk-ant-oat01-a");
 
+});
+
+// When the serving model runs out mid-request with nothing left to pay for
+// it, the same request moves on to the tier's next model (runtime/tiers.ts).
+test("a model out of quota passes the request to its tier's next model", async () => {
+  const gateway = await startStubGateway({
+    plans: ["anthropic_claude_code"],
+    router: {
+      name: "Fable, Then Sonnet",
+      main: [{ route: "ordered", models: ["anthropic/claude-fable-5", "anthropic/claude-sonnet-5-5"] }],
+    },
+    upstream: ({ model }) => model === "claude-fable-5"
+      ? Response.json(
+        { type: "error", error: { type: "rate_limit_error", message: "usage limit" } },
+        {
+          status: 429,
+          headers: {
+            "anthropic-ratelimit-unified-status": "rejected",
+            "anthropic-ratelimit-unified-reset": RESET(),
+            "anthropic-ratelimit-unified-representative-claim": "seven_day_overage_included",
+          },
+        },
+      )
+      : anthropicReply(),
+  });
+  stop = gateway.stop;
+
+  const response = await stubClaudeCode(gateway.baseUrl, "55555555-5555-4555-8555-555555555555", "hello", "dari/routing", "k");
+  expect(response.status).toBe(200);
+  expect(await response.text()).toContain("hi");
+  expect(gateway.calls.map((call) => call.model)).toEqual(["claude-fable-5", "claude-sonnet-5-5"]);
 });

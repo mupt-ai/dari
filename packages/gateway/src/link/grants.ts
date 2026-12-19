@@ -11,9 +11,7 @@
      race, and later reuse revokes the grant. A confidential client, which
      also proves its secret, keeps its own;
    - a child token serves only its models, for up to twelve hours, and cannot
-     refresh, mint, or read the grant;
-   - a personal endpoint's key does not expire: it is what a user pastes into
-     an app that takes their own key, and acts as the grant's access token.
+     refresh, mint, or read the grant.
 
    Revoking the grant stops them all at once. */
 
@@ -42,7 +40,6 @@ import type {
 import {
   LINK_ACCESS_TOKEN_PREFIX,
   LINK_CHILD_TOKEN_PREFIX,
-  LINK_KEY_TOKEN_PREFIX,
   isLinkToken,
 } from "../protocol/input/router_model.js";
 
@@ -60,7 +57,7 @@ export const LINK_CODE_PREFIX = "dlk_code_";
 export const LINK_CLIENT_SECRET_PREFIX = "dlk_cs_";
 
 export type LinkRevoker = "user" | "app" | "reuse_detected";
-export type LinkTokenKind = "access" | "refresh" | "child" | "key";
+export type LinkTokenKind = "access" | "refresh" | "child";
 export type LinkPin = { model: string; thinking: string | null; plan?: BoundChildPlan };
 
 export type ActiveLinkGrant = {
@@ -440,7 +437,6 @@ export function linkGrants(repo: LinkRepo) {
 export const TOKEN_PREFIX: Record<LinkTokenKind, string> = {
   access: LINK_ACCESS_TOKEN_PREFIX,
   child: LINK_CHILD_TOKEN_PREFIX,
-  key: LINK_KEY_TOKEN_PREFIX,
   refresh: LINK_REFRESH_TOKEN_PREFIX,
 };
 
@@ -450,8 +446,7 @@ export function linkTokenAuth(record: LinkTokenRecord | null, now: Date): LinkTo
   if (record.revokedAt !== null) {
     return { status: "revoked", revokedBy: record.revokedBy, revokedAt: new Date(record.revokedAt).toISOString() };
   }
-  // An endpoint's key never expires; every other token does.
-  if (record.kind !== "key" && (record.expiresAt === null || record.expiresAt <= now.getTime())) {
+  if (record.expiresAt === null || record.expiresAt <= now.getTime()) {
     return { status: "expired" };
   }
   if (!record.usable) return null;

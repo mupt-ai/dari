@@ -34,8 +34,9 @@ const contextLimits = (row: ContextLimits) => ({
   standard_context_limit: row.standard_context_limit ?? null,
 });
 
-// Their endpoints and credentials come from a cloud account, which a
-// self-hosted gateway has no setting for.
+// Their endpoints and credentials come from a cloud account, which only
+// hosted Dari has: a router spec may name them, and a self-hosted gateway
+// leaves them to hosted Dari.
 const CLOUD_ACCOUNT_PROVIDERS = new Set(["azure", "amazon-bedrock"]);
 
 const root = resolve(import.meta.dir, "..");
@@ -103,6 +104,9 @@ const models = catalog.models.map((model) => {
     thinking_levels: mapping.supported_thinking_levels ?? [],
     ...contextLimits(mapping),
     providers: model.default_provider === own ? [own] : [model.default_provider, ...others],
+    cloud_providers: [...new Set(mappings.provider_model_mappings
+      .filter((row) => row.model_id === model.id && CLOUD_ACCOUNT_PROVIDERS.has(row.provider))
+      .map((row) => row.provider))],
   };
 });
 await Bun.write(join(root, "src/models/canonical_models.json"), `${JSON.stringify(models, null, 2)}\n`);

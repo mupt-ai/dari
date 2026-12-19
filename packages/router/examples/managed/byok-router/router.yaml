@@ -1,7 +1,10 @@
 name: Example BYOK Router
-models:
-  - openai/gpt-6.2-sol
-  - id: deepseek-ai/DeepSeek-V4.1-Flash-1017
-    provider: fireworks
-payment:
-  allow: [key, credits]
+main:
+  - models:
+      - id: openai/gpt-6.2-sol
+        sources:
+          - managed
+      - id: deepseek-ai/DeepSeek-V4.1-Flash-1017
+        provider: fireworks
+        sources:
+          - key

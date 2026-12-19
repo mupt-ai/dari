@@ -94,7 +94,6 @@ function compactionRouter(overrides: Partial<ResolvedRouter>): ResolvedRouter {
     strict: false,
     primary_retries: 0,
     lease_context_enabled: false,
-    routing_strategy: "dari",
     ...overrides,
   };
 }

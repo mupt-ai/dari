@@ -283,7 +283,6 @@ function resolvedRouter(): ResolvedRouter {
     provider_keys: { anthropic: "resolved-key" },
     primary_retries: 0,
     lease_context_enabled: false,
-    routing_strategy: "dari",
     model_thinking_levels: { [HAIKU]: ["off", "high"], [OPUS]: ["off", "high"] },
     model_prices: { [HAIKU]: { input: 1, output: 5 }, [OPUS]: { input: 5, output: 25 } },
     model_configs: { [HAIKU]: claude("claude-haiku-4-5", 1), [OPUS]: claude("claude-opus-4-8", 5) },

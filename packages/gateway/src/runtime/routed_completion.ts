@@ -17,6 +17,7 @@ import { withModelMenuHint } from "./model_menu_hint.js";
 import { prepareRoutedCompletion } from "./prepare_routed_completion.js";
 import type { RoutedProtocol } from "./routed_protocol.js";
 import { runPreparedRoutedCompletion } from "./routed_runtime.js";
+import { servesInOrder } from "./tiers.js";
 
 export async function handleRoutedCompletion(args: {
   request: Request;
@@ -99,7 +100,7 @@ export async function handleRoutedCompletion(args: {
     // Only auto-selection needs the plan: an explicitly requested model and
     // background work are served without the selector.
     const selects =
-      !prepared.credentials.ordered && prepared.credentials.strict !== true &&
+      !servesInOrder(prepared.routing.tier, prepared.credentials) && prepared.credentials.strict !== true &&
       explicitModelId(prepared.interaction.model) === null &&
       !isBackgroundRequest(prepared.interaction) &&
       routerSelectsModels(prepared.credentials);

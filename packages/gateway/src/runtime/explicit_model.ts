@@ -8,8 +8,7 @@ import type { PreparedRoutedCompletion } from "./prepare_routed_completion.js";
 
 /* A request for `dari/model/<id>` is served by exactly that enabled model,
    with no selector or lease: the user chose it, like picking a
-   model in their agent's /model menu, or the router fixed it for the
-   request's agent role. Routing rules and switch-cost pruning narrow only
+   model in their agent's /model menu. Routing rules and switch-cost pruning narrow only
    what the selector may pick, so they never remove it. The client's thinking
    level is kept when the model supports it; otherwise the model's default
    level is used. A Dari Link token's level is never replaced: it is served
@@ -42,9 +41,7 @@ export function explicitModelDecision(
   const decision: RoutingDecision = {
     selectedModel: candidate.model,
     reasoningEffort: candidate.reasoningEffort,
-    reason: prepared.role === undefined
-      ? `Requested model ${modelId} served without selection.`
-      : `The router's ${prepared.role} model ${modelId} served without selection.`,
+    reason: `Requested model ${modelId} served without selection.`,
   };
   return { decision };
 }

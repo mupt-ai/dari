@@ -125,8 +125,8 @@ export type LinkPlatform = {
    */
   revokeToken(request: LinkClient & { token: string }): Promise<void>;
   /**
-   * The user's grants that are not revoked, app connections and personal
-   * endpoints alike, each with every granted credential's spend this month.
+   * The user's grants that are not revoked, each with every granted
+   * credential's spend this month.
    * `apiKey` is a personal management key, or on hosted Dari the user's session.
    */
   grants(apiKey: string): Promise<LinkManagedGrant[]>;
@@ -153,25 +153,11 @@ export type LinkPlatform = {
    */
   addKey(request: { apiKey: string; provider: string; key: string }): Promise<LinkSubscription>;
   /**
-   * A personal endpoint: a grant the user makes for themselves on their chosen
-   * plans and keys, and its key, returned this once, which an app that takes
-   * the user's own key calls with. Throws HttpError(400) for a plan or key the
-   * user does not have, or for bad limits.
+   * Change one of the user's grants' plans and keys; false when they have
+   * none by that id. Throws HttpError(400) for a plan or key the grant's user
+   * does not have.
    */
-  createEndpoint(request: {
-    apiKey: string;
-    name: string;
-    credentialIds: string[];
-    limits: LinkLimit[];
-  }): Promise<{ grant: LinkManagedGrant; key: string }>;
-  /**
-   * Change one of the user's grants' plans and keys, or rename one of their
-   * endpoints; false when they have none by that id. Throws HttpError(400) for
-   * a plan or key the grant's user does not have, or a name for an app's grant.
-   */
-  updateGrant(request: { apiKey: string; grantId: string; name?: string; credentialIds?: string[] }): Promise<boolean>;
-  /** Another key for one of the user's endpoints, returned this once; null when they have none by that id. */
-  issueEndpointKey(request: { apiKey: string; grantId: string }): Promise<string | null>;
+  updateGrant(request: { apiKey: string; grantId: string; credentialIds: string[] }): Promise<boolean>;
   /**
    * Replace one of the user's grants' monthly spend limits (empty removes
    * them); false when the user has no grant by that id.
@@ -222,8 +208,6 @@ export type LinkEventName =
   | "link.disconnected"
   // A user removed one of their plans or keys.
   | "link.plan_removed"
-  // A user made a personal endpoint.
-  | "link.endpoint_created"
   // An app registered through the gateway: `via` is api or open.
   | "link.app_registered";
 
@@ -589,10 +573,7 @@ export type LinkGrant = {
   subscriptionBlocked?: boolean;
   id: string;
   clientId: string;
-  // The app's name, or a personal endpoint's own.
   appName: string;
-  // A grant the user made for themselves, called with a key (see `createEndpoint`).
-  endpoint: boolean;
   credentialIds: string[];
   createdAt: string;
   budget: LinkBudget[];

@@ -156,7 +156,7 @@ export function timeRange(db: ActivityDb, filters: ActivityFilters, alias = "r")
 export function shown(alias = "r"): Sql {
   const r = raw(alias);
   return sql`${r}.zdr is false
-    and not exists (select 1 from model_routers zdr_router where zdr_router.id = ${r}.router_id and zdr_router.zdr is true)`;
+    and not exists (select 1 from model_routers zdr_router where zdr_router.id = ${r}.router_id and zdr_router.spec -> 'private' = 'true')`;
 }
 
 /** The organization, time range, and source protocols, and the one person a member reads. */

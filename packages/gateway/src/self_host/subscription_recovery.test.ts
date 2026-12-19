@@ -20,7 +20,7 @@ function gatewayWithTwoHeldPlans(policy: { sources: Source[]; resetMinHours: num
   const calls: string[] = [];
   const platform = createSelfHostedPlatform({
     config: parseGatewayConfig({}),
-    routers: testRouters({ default: { models: ["anthropic/claude-sonnet-5-5"] } }, db),
+    routers: testRouters({ default: { main: [{ models: ["anthropic/claude-sonnet-5-5"] }] } }, db),
     activity: new ActivityStore(db),
     gatewayKeys: ["k"],
     subscriptions,
@@ -96,7 +96,7 @@ function gatewayWithCodexPlans(
   const spent: string[] = [];
   const platform = createSelfHostedPlatform({
     config: parseGatewayConfig({}),
-    routers: testRouters({ default: { models: ["openai/gpt-5.5"] } }, db),
+    routers: testRouters({ default: { main: [{ models: ["openai/gpt-5.5"] }] } }, db),
     activity: new ActivityStore(db),
     gatewayKeys: ["k"],
     subscriptions,

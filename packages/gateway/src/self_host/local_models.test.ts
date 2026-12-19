@@ -34,7 +34,7 @@ test("only entries of running launches are listed", () => {
     "other.json": entry({ id: "openai/gpt-6.1-sol" }),
     "broken.json": "{",
   }));
-  expect(listed.models).toEqual([{ id: "local/qwen", thinking: ["off", "high"] }]);
+  expect(listed.models).toEqual([{ id: "local/qwen", sources: ["key"], thinking: ["off", "high"] }]);
   expect(listed.providers.local?.baseUrl).toBe("http://127.0.0.1:8123/v1");
 });
 
@@ -50,7 +50,7 @@ test("a connected gateway serves a local model from its engine, not hosted Dari"
   const db = new Database(":memory:");
   const deps: SelfHostedResolverDeps = {
     config: parseGatewayConfig({}),
-    routers: testRouters({ default: { models: ["anthropic/claude-sonnet-5-5"] } }, db),
+    routers: testRouters({ default: { main: [{ models: ["anthropic/claude-sonnet-5-5"], sources: ["plan", "key"] }] } }, db),
     gatewayKeys: ["gw"],
     subscriptions: new SubscriptionStore(db),
     prefixHits: () => [],

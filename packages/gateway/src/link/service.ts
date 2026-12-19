@@ -2,13 +2,8 @@
    storage (`LinkStore`: the self-hosted gateway's SQLite database, hosted
    Dari's control plane) and its users (`LinkUsers`: who a key or a page
    visitor is, and where their plans and API keys live); `linkPlatform` makes
-   the rest: approving grants, managing them, budgets and spend limits,
-   personal endpoints, and the token protocol (grants.ts).
-
-   A personal endpoint is a grant the user makes for themselves, on the plans
-   and keys they choose, called with a key that does not expire from any app
-   that takes the user's own key. Its grants belong to one built-in app,
-   `LINK_PERSONAL_CLIENT_ID`, which nothing can sign in to. */
+   the rest: approving grants, managing them, budgets and spend limits, and
+   the token protocol (grants.ts). */
 
 import { randomUUID } from "node:crypto";
 
@@ -65,17 +60,11 @@ import {
   LINK_CODE_TTL_MS,
   type LinkAppRecord,
   type LinkRepo,
-  type LinkTokenIssue,
   linkGrants,
   linkHash,
   linkSecret,
-  LINK_TOKEN_RETENTION_MS,
   registeredRedirect,
-  TOKEN_PREFIX,
 } from "./grants.js";
-
-/** The built-in app every personal endpoint's grant belongs to. */
-export const LINK_PERSONAL_CLIENT_ID = "lnk_personal";
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -84,7 +73,6 @@ export type LinkGrantRecord = {
   subscriptionBlocked?: boolean;
   id: string;
   clientId: string;
-  // The app's name, or a personal endpoint's own.
   appName: string;
   // The user who approved it; null for a grant from before users had one.
   subject: string | null;
@@ -119,25 +107,10 @@ export type LinkStore = LinkRepo & {
     limits: LinkLimit[];
     now: number;
   }): MaybePromise<string | null>;
-  /**
-   * Store a personal endpoint: a grant of `LINK_PERSONAL_CLIENT_ID` named
-   * `name`, live at once, with its key token, in one step. Its id.
-   */
-  createEndpoint(request: {
-    subject: string;
-    name: string;
-    credentialIds: string[];
-    limits: LinkLimit[];
-    key: LinkTokenIssue;
-    now: number;
-  }): MaybePromise<string>;
-  /**
-   * Change a live grant's plans, budget, or limits, or an endpoint's name;
-   * false when none is live by that id.
-   */
+  /** Change a live grant's plans, budget, or limits; false when none is live by that id. */
   updateGrant(
     grantId: string,
-    change: { credentialIds?: string[]; budget?: LinkBudget[]; limits?: LinkLimit[]; name?: string },
+    change: { credentialIds?: string[]; budget?: LinkBudget[]; limits?: LinkLimit[] },
   ): MaybePromise<boolean>;
   /** What each of a grant's requests received after `since` used and cost. */
   budgetUses(grantId: string, since: number): MaybePromise<BudgetUse[]>;
@@ -288,10 +261,7 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
     };
   };
 
-  const publicGrant = ({ subject: _, ...grant }: LinkGrantRecord): LinkGrant => ({
-    ...grant,
-    endpoint: grant.clientId === LINK_PERSONAL_CLIENT_ID,
-  });
+  const publicGrant = ({ subject: _, ...grant }: LinkGrantRecord): LinkGrant => grant;
 
   const grantDetail = async (grant: LinkGrantRecord): Promise<LinkGrantDetail> => {
     const subscriptions = await users.plansWithIds(grant.credentialIds);
@@ -300,7 +270,6 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
       ...(grant.subscriptionBlocked && { subscriptionBlocked: true }),
       clientId: grant.clientId,
       appName: grant.appName,
-      endpoint: grant.clientId === LINK_PERSONAL_CLIENT_ID,
       createdAt: grant.createdAt,
       ...(await standings(grant, subscriptions)),
       subscriptions,
@@ -314,7 +283,7 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
   };
   const managedGrant = async (grant: LinkGrantRecord): Promise<LinkManagedGrant> => ({
     ...publicGrant(grant),
-    ...(users.deviceOnboarding && grant.clientId !== LINK_PERSONAL_CLIENT_ID && {
+    ...(users.deviceOnboarding && {
       canShareLocal: !grant.subscriptionBlocked && await takesLocal(grant.clientId)
         && !(await users.plansWithIds(grant.credentialIds)).some(localChatGPT),
     }),
@@ -343,47 +312,35 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
     return app;
   };
 
-  // Plans and keys the user can grant to `clientId`, and limits only on them.
-  // An `app`-kept plan belongs to one app and cannot be shared with another or
-  // with a personal endpoint.
-  const ownedCredentials = async (
-    subject: string,
-    credentialIds: readonly string[],
-    limits: readonly LinkLimit[] = [],
-    clientId?: string,
-  ) => {
+  // Plans and keys the user can grant to `clientId`. An `app`-kept plan
+  // belongs to one app and cannot be shared with another.
+  const ownedCredentials = async (subject: string, credentialIds: readonly string[], clientId: string) => {
     const plans = await users.plans(subject);
     const byId = new Map(plans.map((plan) => [plan.id, plan]));
     if (
       credentialIds.length === 0
       || !credentialIds.every((id) => {
         const plan = byId.get(id);
-        return plan !== undefined && (!users.deviceOnboarding || plan.provider === "local" || plan.provider === "api_key") && (plan.keptBy !== "app" || (clientId !== undefined && plan.appClientId === clientId));
+        return plan !== undefined && (!users.deviceOnboarding || plan.provider === "local" || plan.provider === "api_key") && (plan.keptBy !== "app" || plan.appClientId === clientId);
       })
     ) {
       throw new HttpError(400, "Choose one or more of your connected plans or API keys.", "invalid_request");
     }
-    requireLimitsFit(limits, credentialIds, plans);
     return [...new Set(credentialIds)].sort();
   };
 
-  // The one user a key acts for: endpoints are personal, so an operator key
-  // that manages everyone cannot make one.
-  const endpointOwner = async (apiKey: string): Promise<string> => {
+  // The one user a key acts for: plans and computers are one user's, so an
+  // operator key that manages everyone cannot reach them.
+  const keyOwner = async (apiKey: string): Promise<string> => {
     const subject = await users.manager(apiKey);
     if (subject === null) {
-      throw new HttpError(403, "Use your personal key: an endpoint serves one user's plans.", "permission_denied");
+      throw new HttpError(403, "Use your personal key: plans and computers are one user's.", "permission_denied");
     }
     return subject;
   };
 
-  const ownEndpoint = async (subject: string | null, grantId: string) => {
-    const grant = await ownGrant(subject, grantId);
-    return grant !== null && grant.clientId === LINK_PERSONAL_CLIENT_ID ? grant : null;
-  };
-
   const checkAdditions = (grant: LinkGrantRecord, plans: readonly LinkSubscription[]) => {
-    if (!users.deviceOnboarding || grant.clientId === LINK_PERSONAL_CLIENT_ID) return;
+    if (!users.deviceOnboarding) return;
     if (plans.some((plan) => !grant.credentialIds.includes(plan.id) && !shareableDevicePlan(plan))) {
       throw new HttpError(400, "Choose an online local model in Dari for Mac.", "invalid_request");
     }
@@ -399,12 +356,7 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
       throw new HttpError(400, "Disconnect and approve a new connection to change accounts.", "invalid_request");
     }
     const { missing } = await splitPlans(grant);
-    const granted = await ownedCredentials(
-      grant.subject,
-      credentialIds.filter((id) => !missing.includes(id)),
-      [],
-      grant.clientId,
-    );
+    const granted = await ownedCredentials(grant.subject, credentialIds.filter((id) => !missing.includes(id)), grant.clientId);
     // What it newly shares; one it shares already stays until the user drops it.
     const added = new Set(granted.filter((id) => !grant.credentialIds.includes(id)));
     if (added.size > 0) {
@@ -426,12 +378,6 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
       limits: [...limits, ...grant.limits.filter((limit) => missing.includes(limit.credentialId))],
     });
   };
-
-  const newKey = (): { key: string; issue: LinkTokenIssue } => {
-    const key = linkSecret(TOKEN_PREFIX.key);
-    return { key, issue: { tokenHash: linkHash(key), kind: "key", expiresAt: null } };
-  };
-
 
   const revoke = (grantId: string) => store.revokeGrant(grantId, "user", Date.now());
 
@@ -612,7 +558,6 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
             ...(grant.subscriptionBlocked && { subscriptionBlocked: true }),
             clientId: grant.clientId,
             appName: grant.appName,
-            endpoint: grant.clientId === LINK_PERSONAL_CLIENT_ID,
             createdAt: grant.createdAt,
             ...standing,
             subscriptions: shared,
@@ -724,22 +669,22 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
       return await inSeries(grants, (grant) => managedGrant(withPlans(grant, existing)));
     },
     async plans(apiKey) {
-      return await users.plans(await endpointOwner(apiKey));
+      return await users.plans(await keyOwner(apiKey));
     },
     async devices(apiKey) {
-      return await users.devices?.(await endpointOwner(apiKey)) ?? [];
+      return await users.devices?.(await keyOwner(apiKey)) ?? [];
     },
     async renameDevice({ apiKey, deviceId, name }) {
-      return await users.renameDevice?.(await endpointOwner(apiKey), deviceId, name) ?? false;
+      return await users.renameDevice?.(await keyOwner(apiKey), deviceId, name) ?? false;
     },
     async removeDevice({ apiKey, deviceId }) {
-      return await removeDevice(await endpointOwner(apiKey), deviceId);
+      return await removeDevice(await keyOwner(apiKey), deviceId);
     },
     async removePlan({ apiKey, credentialId }) {
-      return await removePlan(await endpointOwner(apiKey), credentialId);
+      return await removePlan(await keyOwner(apiKey), credentialId);
     },
     async addKey({ apiKey, provider, key }) {
-      const subject = await endpointOwner(apiKey);
+      const subject = await keyOwner(apiKey);
       if (!users.keyProviders.some((candidate) => candidate.id === provider)) {
         throw new HttpError(400, `No API keys for ${provider}; key_providers lists those there are.`, "invalid_request_error", "provider");
       }
@@ -751,42 +696,10 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
       if (added === undefined) throw new Error(`Added API key ${credentialId} is not among the user's plans.`);
       return added;
     },
-    async createEndpoint({ apiKey, name, credentialIds, limits }) {
-      const subject = await endpointOwner(apiKey);
-      const granted = await ownedCredentials(subject, credentialIds, limits, LINK_PERSONAL_CLIENT_ID);
-      const { key, issue } = newKey();
-      const grantId = await store.createEndpoint({
-        subject,
-        name: endpointName(name),
-        credentialIds: granted,
-        limits,
-        key: issue,
-        now: Date.now(),
-      });
-      const grant = await store.grant(grantId);
-      if (grant === null) throw new Error("A new endpoint's grant was not stored.");
-      track(grantEvent("link.endpoint_created", grant));
-      return { grant: await managedGrant(grant), key };
-    },
-    async updateGrant({ apiKey, grantId, name, credentialIds }) {
+    async updateGrant({ apiKey, grantId, credentialIds }) {
       const grant = await ownGrant(await users.manager(apiKey), grantId);
       if (grant === null) return false;
-      if (name !== undefined && grant.clientId !== LINK_PERSONAL_CLIENT_ID) {
-        throw new HttpError(400, "Only an endpoint takes a name: an app's grant is named for its app.", "invalid_request");
-      }
-      // Checked in full before one write, so a refused plan list leaves the name as it was.
-      return await store.updateGrant(grantId, {
-        ...(name === undefined ? {} : { name: endpointName(name) }),
-        ...(credentialIds === undefined ? {} : await plansOf(grant, credentialIds)),
-      });
-    },
-    async issueEndpointKey({ apiKey, grantId }) {
-      const subject = await endpointOwner(apiKey);
-      if ((await ownEndpoint(subject, grantId)) === null) return null;
-      const { key, issue } = newKey();
-      const now = Date.now();
-      const result = await store.issueTokens({ grantId, tokens: [issue], now, forgetBefore: now - LINK_TOKEN_RETENTION_MS });
-      return result === "ok" ? key : null;
+      return await setPlans(grant, credentialIds);
     },
     async setLimits({ apiKey, grantId, limits }) {
       const subject = await users.manager(apiKey);
@@ -844,7 +757,6 @@ function grantEvent(name: LinkEvent["name"], grant: LinkGrantRecord, properties:
     properties: {
       grant_id: grant.id,
       app_name: grant.appName,
-      endpoint: grant.clientId === LINK_PERSONAL_CLIENT_ID,
       plan_count: grant.credentialIds.length,
       ...properties,
     },
@@ -948,14 +860,6 @@ export async function linkTokenGrant(
 
 function noPlansHere(): HttpError {
   return new HttpError(400, "Plans of that kind cannot be connected here.", "invalid_request");
-}
-
-function endpointName(name: string): string {
-  const trimmed = name.trim();
-  if (trimmed.length === 0 || trimmed.length > 120) {
-    throw new HttpError(400, "Name the endpoint, in 120 characters or fewer.", "invalid_request");
-  }
-  return trimmed;
 }
 
 // Each item in turn, so a store that holds a connection per call holds one at a time.

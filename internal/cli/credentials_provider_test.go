@@ -152,38 +152,3 @@ func TestProviderCredentialRoleFlagsRejectStaticKeys(t *testing.T) {
 		t.Fatal("expected missing --aws-region to fail")
 	}
 }
-
-func TestRouterCreateSendsSavedProviderCredential(t *testing.T) {
-	var body map[string]any
-	srv := httptest.NewServer(withEmptyCatalog(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		if err := json.Unmarshal(raw, &body); err != nil {
-			t.Fatalf("decode body: %v", err)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": "rtr_new"})
-	}))
-	defer srv.Close()
-	useTestAPIKey(t)
-
-	cmd := newRootCmd("dev")
-	cmd.SetArgs([]string{
-		"--api-url", srv.URL, "router", "create", "Production",
-		"--model", "openrouter/openai/gpt-5.5",
-		"--provider-credential", "openrouter=cred_openrouter",
-	})
-	if err := captureStdout(t, func() error { return cmd.Execute() }); err != nil {
-		t.Fatalf("dari router create: %v", err)
-	}
-
-	want := map[string]any{
-		"name":                    "Production",
-		"enabled_models":          []any{"openrouter/openai/gpt-5.5"},
-		"provider_credential_ids": map[string]any{"openrouter": "cred_openrouter"},
-		"model_sources":           map[string]any{"openrouter/openai/gpt-5.5": []any{"key"}},
-		"routing_strategy":        "dari",
-	}
-	if !reflect.DeepEqual(body, want) {
-		t.Fatalf("create body = %#v, want %#v", body, want)
-	}
-}

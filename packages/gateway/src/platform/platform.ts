@@ -16,6 +16,7 @@ import type {
   ProviderCredential,
   ProviderKeySource,
   ResolvedRouter,
+  RouterRole,
   SubscriptionKind,
 } from "../types.js";
 
@@ -129,6 +130,10 @@ export type ResolveRouterRequest = {
   conversationId?: string;
   includePublicEvalCatalog?: boolean;
   clientHarness?: ClientHarness;
+  // The agent role the request comes from (runtime/tiers.ts requestRole):
+  // a subagent walks the router's subagent tiers first. Absent, as for a
+  // model list, the router's every tier is resolved.
+  role?: RouterRole | null;
   // The client's own identifying headers (ingress/client_harness.ts), for a
   // platform that hands the request on.
   clientHeaders?: Record<string, string>;

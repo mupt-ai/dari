@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -49,4 +51,21 @@ func storeGatewayDatabase(t *testing.T) {
 // planRow is a plan of provider as a gateway lists it.
 func planRow(provider string) subscriptionCredential {
 	return subscriptionCredential{Name: provider, CredentialScope: "user", OAuthProvider: provider}
+}
+
+func agentKeyCredential(id, provider, label string) map[string]any {
+	return map[string]any{"id": id, "provider": provider, "credential_scope": "organization", "auth_scheme": "api_key", "label": label}
+}
+
+// newAgentTestServer serves handler.
+func newAgentTestServer(handler http.Handler) *httptest.Server {
+	return httptest.NewServer(handler)
+}
+
+func choiceIDs(choices []agentModelChoice) []string {
+	ids := make([]string, len(choices))
+	for i, choice := range choices {
+		ids[i] = choice.ID
+	}
+	return ids
 }

@@ -732,7 +732,7 @@ func TestTrayDefersRelaunchWhileWindowIsOpen(t *testing.T) {
 	}
 }
 
-func TestOrderedSetupLaunch(t *testing.T) {
+func TestWindowsSetupLaunch(t *testing.T) {
 	srv, _, web := start(t, &fakeCLI{})
 	var opened []string
 	srv.setup = func(name string) error { opened = append(opened, name); return nil }

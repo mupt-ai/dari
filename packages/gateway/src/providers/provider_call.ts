@@ -182,8 +182,8 @@ export function prepareProviderExecution(args: {
       : args.conversationId,
     reasoningEffort: args.decision.reasoningEffort,
     promptEstimate,
-    // Hosted Dari serving the model appends the router's role prompt itself.
-    ...(args.systemPromptSuffix && (target === "provider" || target === "local") ? { systemPromptSuffix: args.systemPromptSuffix } : {}),
+    // The serving tier's prompt; hosted Dari serves a named model with none of its own.
+    ...(args.systemPromptSuffix ? { systemPromptSuffix: args.systemPromptSuffix } : {}),
     ...(supplied?.baseUrl || supplied?.headers
       ? { endpoint: { baseUrl: supplied.baseUrl, headers: supplied.headers } }
       : {}),

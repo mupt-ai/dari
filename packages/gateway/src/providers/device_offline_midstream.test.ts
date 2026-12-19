@@ -119,7 +119,7 @@ async function ask({ gatewayId, path, model, stream }: Ask): Promise<{ status: n
         base_url: ${JSON.stringify(anthropic ? base : `${base}/v1`)},
         cost: { input: 0, output: 0 },
       } },
-      primary_retries: 2, routing_strategy: "dari", custom_config: null, evals: [],
+      primary_retries: 2, evals: [],
     };
     const serve = createRequestHandler({
       platform: testPlatform({ resolveRouter: async () => router }),

@@ -16,7 +16,7 @@ import {
   storedInference,
   storedKeepModes,
 } from "./grants.js";
-import { LINK_PERSONAL_CLIENT_ID, type LinkGrantRecord, type LinkStore } from "./service.js";
+import type { LinkGrantRecord, LinkStore } from "./service.js";
 
 type AppRow = {
   client_id: string;
@@ -61,7 +61,7 @@ const TOKEN_WITH_GRANT = `SELECT link_tokens.kind, link_tokens.expires_at, link_
   WHERE link_tokens.token_hash = ?`;
 
 const LIVE_GRANTS = `SELECT link_grants.id, link_grants.client_id, link_grants.credential_ids, link_grants.created_at,
-    link_grants.budget, link_grants.limits, link_grants.subject, COALESCE(link_grants.name, link_apps.name) AS app_name
+    link_grants.budget, link_grants.limits, link_grants.subject, link_apps.name AS app_name
   FROM link_grants JOIN link_apps ON link_apps.client_id = link_grants.client_id
   WHERE link_grants.revoked_at IS NULL`;
 
@@ -80,7 +80,7 @@ export class SqliteLinkStore implements LinkStore {
       id TEXT PRIMARY KEY,
       client_id TEXT NOT NULL REFERENCES link_apps (client_id),
       credential_ids TEXT NOT NULL,
-      name TEXT, limits TEXT, subject TEXT, budget TEXT,
+      limits TEXT, subject TEXT, budget TEXT,
       code_hash TEXT UNIQUE,
       code_challenge TEXT,
       redirect_uri TEXT,
@@ -114,11 +114,6 @@ export class SqliteLinkStore implements LinkStore {
       cache_write_tokens INTEGER NOT NULL
     )`);
     db.run("CREATE INDEX IF NOT EXISTS link_usage_grant_received ON link_usage (grant_id, received_at)");
-    // The app every personal endpoint's grant belongs to.
-    db.run(
-      "INSERT OR IGNORE INTO link_apps (client_id, name, redirect_uris, client_secret_hash, created_at) VALUES (?, ?, '[]', NULL, 0)",
-      [LINK_PERSONAL_CLIENT_ID, "Personal Endpoint"],
-    );
   }
 
   budgetUses(grantId: string, since: number): BudgetUse[] {
@@ -246,30 +241,9 @@ export class SqliteLinkStore implements LinkStore {
     return id;
   }
 
-  createEndpoint(request: Parameters<LinkStore["createEndpoint"]>[0]): string {
-    const id = `lgr_${randomUUID().replaceAll("-", "")}`;
-    this.db.transaction(() => {
-      this.db.run(
-        `INSERT INTO link_grants (id, client_id, credential_ids, created_at, limits, subject, name)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [
-          id,
-          LINK_PERSONAL_CLIENT_ID,
-          JSON.stringify(request.credentialIds),
-          request.now,
-          request.limits.length === 0 ? null : JSON.stringify(request.limits),
-          request.subject,
-          request.name,
-        ],
-      );
-      this.insertTokens(id, [request.key], request.now);
-    })();
-    return id;
-  }
-
   updateGrant(
     grantId: string,
-    change: { credentialIds?: string[]; budget?: LinkBudget[]; limits?: LinkLimit[]; name?: string },
+    change: { credentialIds?: string[]; budget?: LinkBudget[]; limits?: LinkLimit[] },
   ): boolean {
     return this.db.transaction(() => {
       const changed = this.grant(grantId) !== null;
@@ -287,9 +261,6 @@ export class SqliteLinkStore implements LinkStore {
           change.limits.length === 0 ? null : JSON.stringify(change.limits),
           grantId,
         ]);
-      }
-      if (changed && change.name !== undefined) {
-        this.db.run("UPDATE link_grants SET name = ? WHERE id = ?", [change.name, grantId]);
       }
       return changed;
     })();

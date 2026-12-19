@@ -232,6 +232,8 @@ function conversationStep(record: ConversationRecord, organizationId: string, sk
     received_at: formatInstant(record.receivedAt),
     completed_at: record.completedAt === null ? null : formatInstant(record.completedAt),
     decision_source: typeof details?.decision_source === "string" ? details.decision_source : null,
+    // The router tier that served it, as "Main · Tier 2".
+    tier: typeof details?.tier === "string" ? details.tier : null,
     selector_reason: record.selectorReason,
     selector_policy_bypassed: bypassed,
     selector_selected_model: selectorModel,

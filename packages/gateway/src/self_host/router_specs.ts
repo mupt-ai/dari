@@ -10,16 +10,8 @@ import { basename, extname, join } from "node:path";
 
 import { errorResponse, HttpError } from "../http/errors.js";
 import { DEFAULT_ROUTER_ALIAS } from "../platform/routing_contract.js";
-import {
-  DEFAULT_ROUTER_SPEC,
-  parseRouterSpec,
-  parseRouterSpecText,
-  ROUTER_ID_PATTERN,
-  routerSpecFor,
-  routerSpecYaml,
-  type RouterConfig,
-  type RouterSpec,
-} from "./config.js";
+import { parseRouterSpec, routerSpecFor, type RouterConfig, type RouterSpec } from "../router_spec.js";
+import { DEFAULT_ROUTER_SPEC, ROUTER_ID_PATTERN } from "./config.js";
 
 // A spec as written: its YAML text, kept so it reads back as it was sent.
 export type StoredRouterSpec = RouterSpec & { text: string };
@@ -28,7 +20,7 @@ export type StoredRouterSpec = RouterSpec & { text: string };
 // built-in default router.
 export type RouterSource = "saved" | "file" | "default";
 
-const DEFAULT_ROUTER = storedSpec(DEFAULT_ROUTER_ALIAS, DEFAULT_ROUTER_SPEC);
+const DEFAULT_ROUTER = storedSpec(DEFAULT_ROUTER_SPEC);
 
 export class RouterSpecStore {
   private readonly saved = new Map<string, StoredRouterSpec>();
@@ -45,7 +37,7 @@ export class RouterSpecStore {
     const rows = db.query<{ router_id: string; spec: string }, []>("SELECT router_id, spec FROM router_specs").all();
     for (const row of rows) {
       try {
-        this.saved.set(row.router_id, storedSpec(row.router_id, row.spec));
+        this.saved.set(row.router_id, storedSpec(row.spec));
       } catch (error) {
         // A spec this version no longer accepts is not served; saving it again
         // with a fix serves it.
@@ -95,7 +87,7 @@ export class RouterSpecStore {
 
   /** Save a router, as the spec it amounts to under its name. */
   saveRouter(routerId: string, name: string, router: RouterConfig): void {
-    this.save(routerId, storedSpec(routerId, routerSpecYaml(routerSpecFor(name, router))));
+    this.save(routerId, storedSpec(routerSpecYaml(routerSpecFor(name, router))));
   }
 
   /** Forget a saved spec; returns it, or undefined when there was none. */
@@ -107,8 +99,23 @@ export class RouterSpecStore {
   }
 }
 
-export function storedSpec(routerId: string, text: string): StoredRouterSpec {
-  return { ...parseRouterSpec(routerId, parseRouterSpecText(text)), text };
+/** Read a router spec's YAML (or JSON) text; YAML 1.2, so `off` stays a thinking level. */
+export function parseRouterSpecText(text: string): unknown {
+  try {
+    return Bun.YAML.parse(text);
+  } catch (error) {
+    throw new Error(`The router spec is not valid YAML: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/** A spec as YAML text. */
+export function routerSpecYaml(spec: unknown): string {
+  // Bun writes "key: " before a nested value; strings never span lines.
+  return `${Bun.YAML.stringify(spec, null, 2).replace(/: $/gm, ":")}\n`;
+}
+
+export function storedSpec(text: string): StoredRouterSpec {
+  return { ...parseRouterSpec(parseRouterSpecText(text)), text };
 }
 
 /**
@@ -126,7 +133,7 @@ export async function loadRouterSpecDirectory(dir: string): Promise<Map<string, 
     }
     if (specs.has(routerId)) throw new Error(`Router spec ${file}: router ${routerId} has two spec files.`);
     try {
-      specs.set(routerId, storedSpec(routerId, await Bun.file(join(dir, file)).text()));
+      specs.set(routerId, storedSpec(await Bun.file(join(dir, file)).text()));
     } catch (error) {
       throw new Error(`Router spec ${file}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -181,7 +188,7 @@ export async function handleRouterSpecsRequest(
       if (!ROUTER_ID_PATTERN.test(routerId)) {
         throw new HttpError(400, `Router id "${routerId}" may use only letters, digits, "-" and "_".`, "invalid_request_error");
       }
-      const spec = await requestedSpec(request, routerId);
+      const spec = await requestedSpec(request);
       deps.routerSpecs.save(routerId, spec);
       deps.changed(routerId);
       return Response.json({ id: routerId, name: spec.name });
@@ -209,7 +216,7 @@ function routerNotFound(routerId: string): HttpError {
   return new HttpError(404, `Router ${routerId} is not configured on this gateway.`, "router_not_found");
 }
 
-async function requestedSpec(request: Request, routerId: string): Promise<StoredRouterSpec> {
+async function requestedSpec(request: Request): Promise<StoredRouterSpec> {
   const body: unknown = await request.json().catch(() => null);
   const payload = body !== null && typeof body === "object" && !Array.isArray(body)
     ? body as Record<string, unknown>
@@ -225,7 +232,7 @@ async function requestedSpec(request: Request, routerId: string): Promise<Stored
     ? payload.spec_yaml
     : routerSpecYaml(payload.spec);
   try {
-    return storedSpec(routerId, text);
+    return storedSpec(text);
   } catch (error) {
     throw new HttpError(400, error instanceof Error ? error.message : String(error), "invalid_router_spec");
   }

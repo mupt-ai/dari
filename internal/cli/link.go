@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/mupt-ai/dari/internal/api"
+	"github.com/mupt-ai/dari/internal/auth"
 	"github.com/mupt-ai/dari/internal/cli/agents"
 	"github.com/mupt-ai/dari/internal/gateway"
 )
@@ -409,4 +410,18 @@ func newLinkComputersCmd(gf *globalFlags) *cobra.Command {
 		},
 	})
 	return cmd
+}
+
+// linkRequest calls the routing service's Dari Link routes with your key.
+func linkRequest(cmd *cobra.Command, gf *globalFlags, method, path string, body, out any) error {
+	apiURL, err := gf.resolveAPIURL()
+	if err != nil {
+		return err
+	}
+	client, err := auth.OrgKeyClient(apiURL)
+	if err != nil {
+		return err
+	}
+	client.BaseURL = activityBaseURL(apiURL)
+	return client.Do(cmd.Context(), method, path, body, out)
 }

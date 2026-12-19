@@ -116,7 +116,7 @@ const child = `
       provider: "openai", native_model_id: "gpt-5.5", api: "openai-responses",
       base_url: "http://127.0.0.1:${provider.port}/v1", cost: { input: 0, output: 0 },
     } },
-    primary_retries: 0, routing_strategy: "dari", custom_config: null, evals: [],
+    primary_retries: 0, evals: [],
   });
   const serve = createRequestHandler({
     platform: testPlatform({ resolveRouter: async ({ apiKey }) => router(apiKey), planConcurrency: { openai_codex: 1 } }),

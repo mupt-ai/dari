@@ -17,7 +17,7 @@ function fixture() {
   database.run(`create table routing_tool_skill_events (id text primary key, routing_request_id text, event_type text,
     capability_id text, observed_name text, skill_version text, evidence_source text)`);
   database.run("create table users (id text primary key, display_name text, email text)");
-  database.run("create table model_routers (id text primary key, zdr integer not null default 0)");
+  database.run("create table model_routers (id text primary key, spec text)");
   database.run("create table organization_api_keys (id text primary key, organization_id text, label text, key_prefix text)");
   database.run("insert into users values ('u1', 'Ada', 'ada@example.com')");
   database.run("insert into organization_api_keys values ('k1', 'org', 'Batch', 'dari_abc')");

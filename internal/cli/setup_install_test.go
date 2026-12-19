@@ -50,7 +50,7 @@ func TestSetupMissingAgentBeforeRouting(t *testing.T) {
 			t.Setenv("DARI_GATEWAY_URL", "")
 			override := "DARI_" + strings.ToUpper(name) + "_PATH"
 			t.Setenv(override, "")
-			for _, flag := range []string{"--cli", "--mode=ordered", "--fallback-local"} {
+			for _, flag := range []string{"--cli"} {
 				cmd := newSetupCmd()
 				cmd.SetArgs([]string{name, flag})
 				cmd.SetIn(strings.NewReader(""))

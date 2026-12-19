@@ -127,7 +127,6 @@ function metaRouter(overrides: Partial<ResolvedRouter>): ResolvedRouter {
     strict: true,
     primary_retries: 0,
     lease_context_enabled: false,
-    routing_strategy: "dari",
     ...overrides,
   };
 }

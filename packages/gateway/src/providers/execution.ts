@@ -83,6 +83,8 @@ export type ProviderChoice = {
   // Which of the model's fallbacks serves, or undefined for its first
   // candidate.
   fallback?: number;
+  // Models that already ran out within this request (runtime/tiers.ts).
+  tried?: string[];
 };
 
 // The same model served by its next candidate; see ResolvedRouter.model_fallbacks.
@@ -999,12 +1001,12 @@ async function recoverSubscription(
       refusedTokenSha256: createHash("sha256").update(execution.apiKey).digest("hex"),
     });
   // A plan already retried on a refreshed sign-in is not retried on another.
-  const nextSubscription = switched && !execution.ordered && !execution.checkLinkPlan
+  const nextSubscription = switched && !execution.checkLinkPlan
     ? await nextSubscriptionFor(execution, { refreshed: refused && execution.subscriptionRefreshed !== true })
     : undefined;
   return {
     kind: "provider_failed",
-    message: refused ? failureWithStatus(message, failure) : failureWithSubscriptionUsageLimit(message, { ...failure, switched: switched && !execution.ordered }),
+    message: refused ? failureWithStatus(message, failure) : failureWithSubscriptionUsageLimit(message, { ...failure, switched }),
     latencyMs,
     retryable: false,
     ...(nextSubscription === undefined ? { failover: true as const } : { nextSubscription }),

@@ -3,11 +3,12 @@ import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import type { RequestRecord } from "../platform/platform.js";
 import type { SelectorBackend } from "../strategies/routing.js";
 import { testPlatform } from "../test_support/platform.js";
-import type { ResolvedRouter } from "../types.js";
+import type { ResolvedRouter, ResolvedTier } from "../types.js";
 import { createRequestHandler } from "./handler.js";
 
-// Role models end to end through the real handler: the selector always picks
-// MODEL_C, so any other served model proves the router's role model held.
+// Router tiers end to end through the real handler (runtime/tiers.ts): the
+// selector always picks MODEL_C when it may, so any other served model shows
+// which tier served and how.
 const MODEL_A = "openrouter/acme/model-a";
 const MODEL_B = "openrouter/acme/model-b";
 const MODEL_C = "openrouter/acme/model-c";
@@ -57,7 +58,12 @@ beforeAll(() => {
   });
   handler = createRequestHandler({
     platform: testPlatform({
-      resolveRouter: async () => router,
+      // As a platform resolves tiers: a subagent's walk starts with the
+      // subagent tiers; every other request walks main.
+      resolveRouter: async (request) => ({
+        ...router,
+        tiers: router.tiers?.filter((tier) => tier.list === "main" || request.role === "subagent"),
+      }),
       resolveProviderCredential: async () => ({
         apiKey: "upstream-key",
         baseUrl: `http://127.0.0.1:${upstream.port}/v1`,
@@ -78,55 +84,69 @@ beforeEach(() => {
   records.length = 0;
   upstreamBodies.length = 0;
   selections = 0;
-  router = resolvedRouter({ role_models: { main: MODEL_A, subagent: MODEL_B } });
+  router = resolvedRouter([
+    tier("main", 1, [MODEL_A], { route: "ordered" }),
+    tier("main", 2, [MODEL_C, MODEL_B]),
+  ]);
 });
 
-test("each role is served its fixed model without the selector", async () => {
+test("the top live tier serves, as its route says", async () => {
+  // An ordered tier serves its first model without the selector.
   expect(await served({ requestClass: "main" })).toBe(MODEL_A);
+  expect(selections).toBe(0);
+  // With the top tier out, the next tier routes automatically.
+  router = resolvedRouter([tier("main", 2, [MODEL_C, MODEL_B])]);
+  expect(await served({ requestClass: "main" })).toBe(MODEL_C);
+  expect(selections).toBe(1);
+
+  await waitForRecords(2);
+  expect(records.map((record) => record.row.decision_details)).toEqual([
+    expect.objectContaining({ tier: "Main · Tier 1", decision_source: "ordered_tier" }),
+    expect.objectContaining({ tier: "Main · Tier 2" }),
+  ]);
+});
+
+test("an ordered tier serves its first model to background work too, not the cheapest", async () => {
+  router = resolvedRouter([tier("main", 1, [MODEL_C, MODEL_A], { route: "ordered" })]);
+  expect(await served({ requestClass: "auxiliary" })).toBe(MODEL_C);
+  expect(selections).toBe(0);
+});
+
+test("subagents walk their own tiers first, then main", async () => {
+  router = resolvedRouter([
+    tier("subagents", 1, [MODEL_B], { route: "ordered" }),
+    tier("main", 1, [MODEL_A], { route: "ordered" }),
+  ]);
   expect(await served({ requestClass: "subagent", agentId: "agent_explore" })).toBe(MODEL_B);
   expect(await served({ requestClass: "workflow", agentId: "agent_step" })).toBe(MODEL_B);
-  // Requests without Claude Code's role headers are the main agent.
-  expect(await served({})).toBe(MODEL_A);
+});
+
+test("a tier that cannot take the request passes it to the next", async () => {
+  // MODEL_A reads no images, so the image request skips the tier it leads.
+  router = resolvedRouter([
+    tier("main", 1, [MODEL_A], { route: "ordered" }),
+    tier("main", 2, [MODEL_B], { route: "ordered" }),
+  ], { model_configs: { ...configs(), [MODEL_A]: { ...configs()[MODEL_A]!, input: ["text"] } } });
+  expect(await served({ requestClass: "main", image: true })).toBe(MODEL_B);
+});
+
+test("a named model skips the tiers", async () => {
+  expect(await served({ requestClass: "main", model: `dari/model/${MODEL_B}` })).toBe(MODEL_B);
   expect(selections).toBe(0);
-
-  await waitForRecords(4);
-  expect(records.map((record) => record.row.decision_details)).toContainEqual(expect.objectContaining({
-    decision_source: "role_model",
-    explicit_model: { model: MODEL_B, reasoning_effort: "off", role: "subagent" },
-  }));
 });
 
-test("a fixed role overrides the model the client asked for", async () => {
-  expect(await served({ requestClass: "main", model: `dari/model/${MODEL_C}` })).toBe(MODEL_A);
-});
-
-test("a role without a fixed model is routed", async () => {
-  router = resolvedRouter({ role_models: { main: null, subagent: MODEL_B } });
+test("a rules tier routes by its own rules", async () => {
+  router = resolvedRouter([
+    tier("main", 1, [MODEL_A, MODEL_C], { route: "rules", rules: [{ when: "everything", use: MODEL_C }] }),
+  ]);
   expect(await served({ requestClass: "main" })).toBe(MODEL_C);
-  expect(await served({ requestClass: "subagent", agentId: "agent_explore" })).toBe(MODEL_B);
-  expect(selections).toBe(1);
 });
 
-test("background requests keep their own routing", async () => {
-  router = resolvedRouter({ role_models: { main: MODEL_C, subagent: MODEL_C } });
-  // MODEL_A is the cheapest, which background work is served.
-  expect(await served({ requestClass: "auxiliary" })).toBe(MODEL_A);
-});
-
-test("routing rules do not hide a fixed role's model", async () => {
-  router = resolvedRouter({
-    role_models: { main: MODEL_A },
-    routing_strategy: "custom",
-    custom_config: { rules: [{ when: "everything", use: MODEL_C }] },
-  });
-  expect(await served({ requestClass: "main" })).toBe(MODEL_A);
-});
-
-test("each role's prompt ends its system prompt, routed or fixed", async () => {
-  router = resolvedRouter({
-    role_models: { subagent: MODEL_B },
-    role_prompts: { main: "Delegate exploration to subagents.", subagent: "Report back briefly." },
-  });
+test("the serving tier's prompt ends the agents' system prompts, not background work's", async () => {
+  router = resolvedRouter([
+    tier("subagents", 1, [MODEL_B], { route: "ordered", prompt: "Report back briefly." }),
+    tier("main", 1, [MODEL_A], { route: "ordered", prompt: "Delegate exploration to subagents." }),
+  ]);
   await served({ requestClass: "main", system: "You are Claude Code." });
   await served({ requestClass: "subagent", agentId: "agent_explore", system: "You are Claude Code." });
   await served({ requestClass: "auxiliary", system: "You are Claude Code." });
@@ -138,7 +158,7 @@ test("each role's prompt ends its system prompt, routed or fixed", async () => {
   ]);
 });
 
-async function served(args: { requestClass?: string; agentId?: string; model?: string; system?: string }): Promise<string> {
+async function served(args: { requestClass?: string; agentId?: string; model?: string; system?: string; image?: boolean }): Promise<string> {
   const response = await handler(new Request("http://gateway.test/v1/messages", {
     method: "POST",
     headers: {
@@ -154,7 +174,12 @@ async function served(args: { requestClass?: string; agentId?: string; model?: s
       model: args.model ?? "dari/routing",
       max_tokens: 64,
       ...(args.system === undefined ? {} : { system: args.system }),
-      messages: [{ role: "user", content: `task for ${args.agentId ?? "main"}` }],
+      messages: [{
+        role: "user",
+        content: args.image
+          ? [{ type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } }, { type: "text", text: "what is this" }]
+          : `task for ${args.agentId ?? "main"}`,
+      }],
     }),
   }));
   const body = await response.json() as { dari_routing?: { selected_model?: string } };
@@ -167,32 +192,41 @@ async function waitForRecords(count: number): Promise<void> {
   expect(records).toHaveLength(count);
 }
 
-function resolvedRouter(overrides: Partial<ResolvedRouter>): ResolvedRouter {
+function tier(list: ResolvedTier["list"], at: number, models: string[], extra: Partial<ResolvedTier> = {}): ResolvedTier {
+  return { list, tier: at, route: "auto", models, ...extra };
+}
+
+function configs(): NonNullable<ResolvedRouter["model_configs"]> {
   const config = (nativeId: string, price: number) => ({
     provider: "openrouter",
     native_model_id: nativeId,
     api: "openai-completions",
     supported_thinking_levels: ["off" as const],
     default_thinking_level: "off" as const,
+    input: ["text" as const, "image" as const],
     cost: { input: price, output: price, cached_input: price / 10, cache_write: price },
   });
   return {
-    router_id: "rtr_roles",
-    organization_id: "org_roles",
+    [MODEL_A]: config("acme/model-a", 1),
+    [MODEL_B]: config("acme/model-b", 2),
+    [MODEL_C]: config("acme/model-c", 3),
+  };
+}
+
+function resolvedRouter(tiers: ResolvedTier[], overrides: Partial<ResolvedRouter> = {}): ResolvedRouter {
+  return {
+    router_id: "rtr_tiers",
+    organization_id: "org_tiers",
     api_key_id: null,
     attributed_user_id: null,
     enabled_models: [MODEL_A, MODEL_B, MODEL_C],
+    tiers,
     provider_keys: { openrouter: "resolved-key" },
     primary_retries: 0,
     lease_context_enabled: false,
-    routing_strategy: "dari",
     model_thinking_levels: { [MODEL_A]: ["off"], [MODEL_B]: ["off"], [MODEL_C]: ["off"] },
     model_prices: { [MODEL_A]: { input: 1, output: 1 }, [MODEL_B]: { input: 2, output: 2 }, [MODEL_C]: { input: 3, output: 3 } },
-    model_configs: {
-      [MODEL_A]: config("acme/model-a", 1),
-      [MODEL_B]: config("acme/model-b", 2),
-      [MODEL_C]: config("acme/model-c", 3),
-    },
+    model_configs: configs(),
     ...overrides,
   };
 }

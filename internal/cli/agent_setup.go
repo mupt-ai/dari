@@ -51,7 +51,7 @@ func runAgentSetup(ctx context.Context, launch agentLaunch, stdin io.Reader, std
 	if launch.setupDesktop && agent.Setup.Desktop == "" {
 		return fmt.Errorf("Dari does not configure a desktop app for %s; use `dari setup %s --cli`", agent.Label, launch.name)
 	}
-	// Setup takes the launch's router choice (--router, --pay, --default),
+	// Setup takes the launch's router choice (--router, --default),
 	// which the routing step below reads, and no agent arguments.
 	if probe := launch; true {
 		if _, err := takeAgentRouterChoice(&probe); err != nil {

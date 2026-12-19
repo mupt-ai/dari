@@ -60,7 +60,7 @@ async function startDevice(chatGPT = false) {
   const relay = fakeRelay();
   const dir = mkdtempSync(join(tmpdir(), "dari-device-"));
   const configPath = join(dir, "dari-gateway.yaml");
-  writeRouterSpecs(join(dir, "routers"), { default: { models: ["anthropic/claude-sonnet-5-5"] } });
+  writeRouterSpecs(join(dir, "routers"), { default: { main: [{ models: ["anthropic/claude-sonnet-5-5"] }] } });
   writeFileSync(configPath, `
 providers:
   anthropic:

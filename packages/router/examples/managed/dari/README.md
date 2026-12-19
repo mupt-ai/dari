@@ -1,6 +1,6 @@
 # Dari Router
 
-The smallest managed-router example. Dari's selector automatically chooses between the enabled models, paid for with Dari credits.
+The smallest managed-router example. One tier: Dari's selector automatically chooses between its models, paid for with Dari credits (`sources: [managed]`).
 
 ## Create
 

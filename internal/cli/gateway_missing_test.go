@@ -25,7 +25,7 @@ var gatewayMissingCatalog = map[string][]string{
 // only a local gateway's API keys are the CLI's to add. An open-weights
 // model is served by every plan and key the catalog runs it on.
 func TestGatewayMissingModelsSayWhatToConnect(t *testing.T) {
-	offered := []gatewayModelConfig{
+	offered := []routerSpecModel{
 		{ID: "anthropic/claude-opus-5-5"},
 		{ID: "deepseek-ai/DeepSeek-V4.1-Flash-1017", Provider: "opencode-go"},
 		{ID: "openai/gpt-6.2-sol"},
@@ -84,8 +84,8 @@ func TestGatewayMissingPageOffersEverySourceOfAnOpenWeightsModel(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
-		case "/v1/router/models":
-			_ = json.NewEncoder(w).Encode(gatewayModelLists{Models: []gatewayModelConfig{{ID: "anthropic/claude-opus-5-5"}, {ID: "moonshotai/Kimi-K3.1-Pro"}}, Chosen: true})
+		case "/v1/routers/default":
+			_, _ = w.Write([]byte("name: Default\nmain:\n  - models:\n      - anthropic/claude-opus-5-5\n      - moonshotai/Kimi-K3.1-Pro\n      - local/qwen4-35b-a3b\n"))
 		case "/v1/canonical-models":
 			data := []map[string]any{}
 			for id, providers := range gatewayMissingCatalog {
@@ -120,7 +120,7 @@ func TestGatewayMissingPageOffersEverySourceOfAnOpenWeightsModel(t *testing.T) {
 
 // A Claude Code plan is not offered to another agent, and the page says why.
 func TestGatewayMissingNoteNamesAgentOnlyPlans(t *testing.T) {
-	missing := gatewayMissingModels(&gatewayConfig{local: true}, "codex", []gatewayModelConfig{{ID: "anthropic/claude-opus-5-5"}}, nil, gatewayMissingCatalog)
+	missing := gatewayMissingModels(&gatewayConfig{local: true}, "codex", []routerSpecModel{{ID: "anthropic/claude-opus-5-5"}}, nil, gatewayMissingCatalog)
 	if note := missing[0].note(); note != "Needs Anthropic key · Claude Code plans serve Claude Code only" {
 		t.Errorf("note = %q", note)
 	}

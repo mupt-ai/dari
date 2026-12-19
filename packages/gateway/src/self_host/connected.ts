@@ -1,15 +1,12 @@
-import { ORDERED_PREFIX } from "./ordered.js";
 import { hostname } from "node:os";
 
-import type { ReasoningEffort } from "@mupt-ai/dari-router/policy-engine";
 import { anthropicToken, bearerToken, geminiToken } from "../http/auth.js";
 import { errorResponse, HttpError } from "../http/errors.js";
 import { anthropicErrorResponse } from "../ingress/anthropic_messages.js";
 import { geminiErrorResponse } from "../ingress/gemini.js";
 import type { GatewayPlatform } from "../platform/platform.js";
 import { DEFAULT_ROUTER_ALIAS, HOSTED_DARI_PROVIDER, LOCAL_PROVIDER, PRIVATE_HEADER } from "../platform/routing_contract.js";
-import type { Source } from "../models/sources.js";
-import { parseRouterSpec, type RouterConfig } from "./config.js";
+import { parseRouterSpec, type RouterConfig } from "../router_spec.js";
 import type { HostedSync } from "./hosted_sync.js";
 import type { PrivateMode } from "./private_mode.js";
 import { createSelfHostedPlatform } from "./platform.js";
@@ -22,8 +19,9 @@ import { gatewayKeyIndex, resolveSelfHostedRouter } from "./resolve.js";
  * user's plans on this computer first and then on hosted Dari as a provider.
  *
  * - Routers are the user's hosted routers, by id (`/<router id>/v1/...`, or
- *   the default router at `/v1/...`), read from hosted Dari: every model, each
- *   with its sources (models/sources.ts), chosen by the hosted Auto Router API.
+ *   the default router at `/v1/...`), read from hosted Dari as router specs
+ *   (router_spec.ts) and walked here (runtime/tiers.ts), auto tiers choosing
+ *   with the hosted Auto Router API.
  * - A model's plans on this computer serve it first. Whatever comes next that
  *   only Dari can serve (the router's key, managed credits) is one candidate:
  *   hosted Dari, called for `dari/model/<id>` with the user's Dari key
@@ -83,7 +81,6 @@ export function createConnectedPlatform(deps: SelfHostedPlatformDeps & {
   return {
     ...platform,
     async resolveRouter(request) {
-      if (request.routerId.startsWith(ORDERED_PREFIX)) return platform.resolveRouter(request);
       const router = (await deps.hostedRouter(request.routerId)).config;
       return await resolveSelfHostedRouter({
         ...deps,
@@ -113,11 +110,11 @@ export function createConnectedPlatform(deps: SelfHostedPlatformDeps & {
 
 const ROUTER_CACHE_MS = 60_000;
 
-/** A hosted router as this gateway serves it, read from hosted Dari (cached for a minute). */
-/** A hosted router as this gateway serves it, and whether it uses custom rules. */
+/** A hosted router as this gateway serves it, and whether a tier routes by custom rules. */
 export type HostedRouterState = { config: RouterConfig; customRules: boolean };
 export type HostedRouters = (routerId: string) => Promise<HostedRouterState>;
 
+/** Hosted routers, read from hosted Dari (each cached for a minute). */
 export function hostedRouters(hosted: HostedConnection, fetchImpl: typeof fetch): HostedRouters {
   const cache = new Map<string, { router: HostedRouterState; readAt: number }>();
   return async (routerId: string): Promise<HostedRouterState> => {
@@ -136,24 +133,8 @@ export function hostedRouters(hosted: HostedConnection, fetchImpl: typeof fetch)
   };
 }
 
-/**
- * What hosted Dari says of a router (`GET /v1/gateway/routers/<id>`, or
- * `/v1/gateway/router` for the default): its every model, with the thinking
- * levels it offers and its sources, its reset threshold, and whether Codex may
- * compact natively.
- */
-type HostedRouter = {
-  models: Array<{ id: string; thinking: ReasoningEffort[] | null; sources: Source[] }>;
-  reset_min_hours: number;
-  native_compaction: boolean;
-  zdr: boolean;
-  session_pinning: boolean;
-  retries: number;
-  role_models: Record<string, string | null>;
-  role_prompts: Record<string, string | null>;
-  custom_rules: boolean;
-};
-
+// A router's spec from hosted Dari: `GET /v1/gateway/routers/<id>`, or
+// `/v1/gateway/router` for the default, answers `{ "spec": ... }`.
 async function readHostedRouter(hosted: HostedConnection, fetchImpl: typeof fetch, routerId: string): Promise<HostedRouterState> {
   let path = `/v1/gateway/routers/${encodeURIComponent(routerId)}`;
   if (routerId === DEFAULT_ROUTER_ALIAS) path = "/v1/gateway/router";
@@ -162,20 +143,10 @@ async function readHostedRouter(hosted: HostedConnection, fetchImpl: typeof fetc
     signal: AbortSignal.timeout(30_000),
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const router = await response.json() as HostedRouter;
-  // Read as the spec it amounts to. A model's null thinking offers every
-  // level it supports.
-  const role = (name: string) => ({ model: router.role_models[name] ?? null, prompt: router.role_prompts[name] ?? null });
-  const config = parseRouterSpec(routerId, {
-    name: routerId,
-    models: router.models,
-    reset_min_hours: router.reset_min_hours,
-    native_compaction: router.native_compaction,
-    private: router.zdr,
-    routing: { session_pinning: router.session_pinning, retries: router.retries },
-    roles: { main: role("main"), subagent: role("subagent") },
-  }).router;
-  return { config, customRules: router.custom_rules === true };
+  const { spec } = await response.json() as { spec: unknown };
+  const config = parseRouterSpec(spec).router;
+  const customRules = [...config.main, ...(config.subagents ?? [])].some((step) => step.kind === "tier" && step.route === "rules");
+  return { config, customRules };
 }
 
 // The calls this gateway serves itself: routed calls and model lists, Muse
@@ -239,10 +210,9 @@ export function connectedHandler(deps: {
     } catch (error) {
       return fail(error);
     }
-    if (pathname.startsWith(`/${ORDERED_PREFIX}`)) return await deps.gateway(request);
     if (!LOCAL_CALL.test(pathname) && !gemini) return await forward(request, deps, fail);
-    // Custom routing rules run only on hosted Dari: it serves those routers'
-    // calls whole.
+    // Custom routing rules run only on hosted Dari: it serves the calls of
+    // routers with a rules tier whole.
     if (request.method === "POST" && !confined && await usesCustomRules(deps.hostedRouter, pathname)) {
       return await forward(request, deps, fail);
     }

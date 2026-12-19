@@ -20,6 +20,10 @@
  *   (`position`). A request with no conversation stays on the subscription
  *   used last.
  * - When every subscription is past the threshold, the least used serves.
+ * - Once the owner sets the plan order of a provider (`setPlanOrder`, from
+ *   `dari accounts order`), the first plan in that order with headroom
+ *   serves instead, every request, so traffic returns to the top plan as soon
+ *   as it can serve. New plans go last.
  * A hold ends on its own once `unavailable_until` passes; reported usage
  * stops counting once its window resets. A model hold (one model at its own
  * limit) leaves the subscription serving its other models.
@@ -393,8 +397,9 @@ export class SubscriptionStore {
     const available = all.filter((credential) => !isHeld(credential, now)
       && (model === undefined || !activeModelHolds(credential, now).some((hold) => hold.model === model)));
     if (available.length === 0) return null;
-    const order = rotationFrom(all, lastUsed(all));
     const withHeadroom = available.filter((credential) => hasHeadroom(credential, now));
+    if (only === undefined && this.hasPlanOrder(provider)) return withHeadroom[0] ?? available[0]!;
+    const order = rotationFrom(all, lastUsed(all));
 
     const current = conversationId === undefined
       ? lastUsed(available)
@@ -407,6 +412,30 @@ export class SubscriptionStore {
     }
     if (conversationId !== undefined && model === undefined) this.pinConversation(conversationId, provider, chosen.id, now);
     return chosen;
+  }
+
+  /** Whether the owner set this provider's plan order (`setPlanOrder`). */
+  hasPlanOrder(provider: SubscriptionProvider): boolean {
+    return this.db.query<{ value: string }, [string]>("SELECT value FROM gateway_settings WHERE key = ?")
+      .get(planOrderKey(provider)) !== null;
+  }
+
+  /**
+   * Serve the owner's plans of a provider in this order: every plan of the
+   * provider, by name, first to last.
+   */
+  setPlanOrder(provider: SubscriptionProvider, names: readonly string[]): SubscriptionCredential[] {
+    const plans = this.list(provider);
+    const ordered = names.map((name) => plans.find((plan) => plan.name === normalizeName(name)));
+    if (ordered.some((plan) => plan === undefined) || new Set(ordered).size !== plans.length || ordered.length !== plans.length) {
+      throw new RangeError(`Name every ${provider} plan once: ${plans.map((plan) => plan.name).join(", ")}.`);
+    }
+    const slots = plans.map((plan) => plan.position).sort((a, b) => a - b);
+    this.db.transaction(() => {
+      ordered.forEach((plan, index) => this.db.run("UPDATE subscription_credentials SET position = ? WHERE id = ?", [slots[index]!, plan!.id]));
+      this.db.run("INSERT OR REPLACE INTO gateway_settings (key, value) VALUES (?, 'set')", [planOrderKey(provider)]);
+    })();
+    return this.list(provider);
   }
 
   /** Record the usage a response reported for a subscription. */
@@ -830,6 +859,10 @@ function leastUsedFirst(now: Date, order: Map<string, number>) {
   return (a: SubscriptionCredential, b: SubscriptionCredential): number =>
     (currentUsage(a, now)?.utilization ?? 0) - (currentUsage(b, now)?.utilization ?? 0)
     || order.get(a.id)! - order.get(b.id)!;
+}
+
+function planOrderKey(provider: SubscriptionProvider): string {
+  return `plan_order:${provider}`;
 }
 
 /** Subscription names are env-var-style identifiers; matching is case-insensitive. */

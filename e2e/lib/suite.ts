@@ -9,9 +9,11 @@ import { expect, test } from "bun:test";
 import { DONE, TOOL_OUTPUT, type ModelCall } from "./model.ts";
 import {
   DARI_ANTHROPIC_KEY,
+  DARI_GOOGLE_KEY,
   DARI_OPENAI_KEY,
   launch,
   ON_DARI_CLAUDE,
+  ON_DARI_GEMINI,
   ON_DARI_GPT,
   ON_PLAN_CLAUDE,
   ROLE_PROMPTS,
@@ -72,12 +74,32 @@ export const PICKED_EFFORT = "high";
 
 const TIMEOUT_MS = 180_000;
 
+// What each of two tiers of one router tells the model.
+const FIRST_TIER = "E2E_FIRST_TIER_PROMPT";
+const SECOND_TIER = "E2E_SECOND_TIER_PROMPT";
+
 export function agentSuite(spec: AgentSpec): void {
-  test.concurrent(`${spec.agent} uses an Ordered policy for a tool turn`, async () => {
+  test.concurrent(`${spec.agent} serves an ordered tier's first model for a tool turn`, async () => {
     const session = await launch(spec.agent, spec.args("e2e:tool", "computer"), { model: spec.onPlan.model, ordered: true });
     expectAnswer(session, `${DONE} ${TOOL_OUTPUT}`);
     expect(session.calls.length).toBeGreaterThan(0);
     for (const call of session.calls) expect(call.token).toBe(spec.onPlan.token);
+    for (const step of session.activity) expect(step).toMatchObject({ tier: "Main · Tier 1", decisionSource: "ordered_tier" });
+  }, TIMEOUT_MS);
+
+  // A tier nothing can pay for is skipped.
+  test.concurrent(`${spec.agent} is served by its router's second tier when nothing can pay for the first`, async () => {
+    const session = await launch(spec.agent, spec.args("e2e:tool", "computer"), {
+      model: spec.onPlan.model,
+      tiers: { main: [{ models: [UNPAID_MODEL], prompt: FIRST_TIER }, { models: [spec.onPlan.model], prompt: SECOND_TIER }] },
+    });
+    expectAnswer(session, `${DONE} ${TOOL_OUTPUT}`);
+    const turn = session.calls.filter((call) => call.step === "shell" || call.step === "answer");
+    for (const call of turn) {
+      expect(call.token).toBe(spec.onPlan.token);
+      expect([timesSent(call, FIRST_TIER), timesSent(call, SECOND_TIER)]).toEqual([0, 1]);
+    }
+    for (const step of session.activity.filter((step) => step.requestClass === "main")) expect(step.tier).toBe("Main · Tier 2");
   }, TIMEOUT_MS);
 
   // A router nothing can pay for stops the launch, saying what would pay,
@@ -196,6 +218,35 @@ export function agentSuite(spec: AgentSpec): void {
     }, TIMEOUT_MS);
   }
 
+  if (spec.atLimit) {
+    const { plan, dariKey } = spec.atLimit;
+    const onDari = spec.onPlan.model === ON_PLAN_CLAUDE ? ON_DARI_CLAUDE : ON_DARI_GPT;
+    const planOnly = { id: spec.onPlan.model, sources: ["plan"] };
+    const dariOnly = { id: onDari, sources: ["managed"] };
+    const falls = [
+      { to: "its next model", main: [{ models: [planOnly, dariOnly], prompt: FIRST_TIER }], tier: "Main · Tier 1", prompts: [1, 0] },
+      { to: "its next tier", main: [{ models: [planOnly], prompt: FIRST_TIER }, { models: [dariOnly], prompt: SECOND_TIER }], tier: "Main · Tier 2", prompts: [0, 1] },
+    ];
+    // The tier the plan's model is in is out of models: the next one serves, and its prompt applies.
+    for (const fall of falls) {
+      test.concurrent(`hosted Dari serves ${spec.agent} from the router's tier after ${fall.to} when this computer's ${plan} plan is at its limit`, async () => {
+        const session = await launch(spec.agent, spec.args("e2e:tool", "computer"), {
+          model: spec.onPlan.model,
+          plansAtLimit: true,
+          tiers: { main: fall.main },
+        });
+        expectAnswer(session, `${DONE} ${TOOL_OUTPUT}`);
+        const turn = session.calls.filter((call) => call.step === "shell" || call.step === "answer");
+        for (const call of turn) {
+          expect(call.token).toBe(dariKey);
+          expect([timesSent(call, FIRST_TIER), timesSent(call, SECOND_TIER)]).toEqual(fall.prompts);
+        }
+        const steps = session.activity.filter((step) => step.model === onDari && step.requestClass === "main");
+        expect(steps.map((step) => [step.servedBy, step.tier])).toEqual([["dari", fall.tier], ["dari", fall.tier]]);
+      }, TIMEOUT_MS);
+    }
+  }
+
   if (spec.private) {
     const { model, reachesTool } = spec.private;
     const args = spec.private.args ?? ((prompt: string) => spec.args(prompt, "computer"));
@@ -212,6 +263,26 @@ export function agentSuite(spec: AgentSpec): void {
       expect(session.calls.filter((call) => call.api !== "openai_chat")).toEqual([]);
       expect(session.dariRequests).toEqual([]);
       expect(session.activity).toEqual([]);
+    }, TIMEOUT_MS);
+  }
+
+  // Codex's requests ask for OpenAI's hosted web search, which Gemini cannot take: its subagents stay on main.
+  if (spec.subagentType !== undefined && spec.agent !== "codex") {
+    test.concurrent(`${spec.agent} runs its subagent on the Gemini model its router's subagent tier names`, async () => {
+      const session = await launch(spec.agent, spec.args("e2e:subagent", "computer"), {
+        model: spec.onPlan.model,
+        tiers: { subagents: [{ models: [ON_DARI_GEMINI], sources: ["managed"], prompt: ROLE_PROMPTS.subagent }] },
+      });
+      expectAnswer(session, DONE);
+      const child = session.calls.find((call) => call.step === "child");
+      expect(child).toMatchObject({ api: "google_generate_content", model: "gemini-4-carbon", token: DARI_GOOGLE_KEY });
+      expect(rolePrompts(child!)).toEqual({ main: 0, subagent: 1 });
+      expect(session.activity.find((step) => step.requestClass === "subagent")).toMatchObject({
+        model: ON_DARI_GEMINI,
+        servedBy: "dari",
+        tier: "Subagents · Tier 1",
+      });
+      expect(session.activity.find((step) => step.requestClass === "main")).toMatchObject({ tier: "Main · Tier 1", decisionSource: "selector" });
     }, TIMEOUT_MS);
   }
 
@@ -237,7 +308,7 @@ export function agentSuite(spec: AgentSpec): void {
       const steps = session.activity.filter((step) => step.model === path.model);
       expect(steps.length).toBeGreaterThanOrEqual(2);
       for (const step of steps) {
-        expect(step).toMatchObject({ servedBy: path.by, requestClass: "main", agentId: null });
+        expect(step).toMatchObject({ servedBy: path.by, requestClass: "main", agentId: null, tier: "Main · Tier 1" });
       }
       expect(steps[0]!.session).not.toBeNull();
       expect(steps[1]!.session).toBe(steps[0]!.session);
@@ -245,11 +316,13 @@ export function agentSuite(spec: AgentSpec): void {
         const auxiliary = session.activity.filter(step => step.agentType === spec.auxiliaryType);
         expect(auxiliary.length).toBeGreaterThan(0);
         for (const step of auxiliary) {
-          expect(step.requestClass).toBe("auxiliary");
+          expect(step).toMatchObject({ requestClass: "auxiliary", tier: "Main · Tier 1" });
           if (step.servedBy === path.by) expect(step.session).toBe(steps[0]!.session);
           if (step.servedBy === "dari" && path.by === "dari") expect(step.conversationRef).toBe(steps[0]!.conversationRef);
           if (spec.agent === "muse") expect(step.agentId).not.toBeNull();
         }
+        // Background work walks the main tiers but is never told their prompts.
+        for (const call of session.calls.filter((call) => call.step === "other")) expect(rolePrompts(call).main).toBe(0);
       }
       expectNamed(session, spec, path.by);
       expect(session.hostedModelLists).toEqual([]);
@@ -277,7 +350,7 @@ export function agentSuite(spec: AgentSpec): void {
       expect(steps).toHaveLength(main.length + subagent.length);
       expect(main.length).toBeGreaterThanOrEqual(2);
       expect(subagent).toHaveLength(1);
-      expect(subagent[0]).toMatchObject({ servedBy: path.by, agentType: subagentType });
+      expect(subagent[0]).toMatchObject({ servedBy: path.by, agentType: subagentType, tier: "Subagents · Tier 1" });
       expect(subagent[0]!.agentId).not.toBeNull();
       for (const step of main) expect(step.agentId).toBeNull();
       expect(main[0]!.session).not.toBeNull();
@@ -314,8 +387,11 @@ function expectNamed(session: Session, spec: AgentSpec, servedBy: ActivityStep["
 
 // How many times the model was sent each role's prompt.
 function rolePrompts(call: ModelCall): { main: number; subagent: number } {
-  const sent = JSON.stringify(call.body);
-  return { main: sent.split(ROLE_PROMPTS.main).length - 1, subagent: sent.split(ROLE_PROMPTS.subagent).length - 1 };
+  return { main: timesSent(call, ROLE_PROMPTS.main), subagent: timesSent(call, ROLE_PROMPTS.subagent) };
+}
+
+function timesSent(call: ModelCall, prompt: string): number {
+  return JSON.stringify(call.body).split(prompt).length - 1;
 }
 
 function describe(session: Session): string {

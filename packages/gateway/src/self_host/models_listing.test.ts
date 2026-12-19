@@ -22,7 +22,7 @@ test("the model list counts a Claude Code plan only for Claude Code", async () =
   subscriptions.connect(tokens({ expiresAt: new Date(Date.now() + 86_400_000) }), null);
   const platform = createSelfHostedPlatform({
     config: parseGatewayConfig({}),
-    routers: testRouters({ default: { models: ["anthropic/claude-sonnet-5-5", "openai/gpt-6.1-sol"] } }, db),
+    routers: testRouters({ default: { main: [{ models: ["anthropic/claude-sonnet-5-5", "openai/gpt-6.1-sol"], sources: ["plan", "key"] }] } }, db),
     activity: new ActivityStore(db),
     gatewayKeys: ["k"],
     subscriptions,

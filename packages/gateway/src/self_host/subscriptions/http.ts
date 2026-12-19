@@ -69,6 +69,24 @@ export async function handleSubscriptionRequest(
     if (path === "/oauth/sessions/complete" && request.method === "POST") {
       return json(200, await completeSession(deps, await readBody(request), now));
     }
+    if (path === "/plan-order" && request.method === "PUT") {
+      // `dari accounts order`: the order a provider's plans serve in.
+      const body = await readBody(request);
+      const provider = body.provider;
+      if (typeof provider !== "string" || !SUBSCRIPTION_PROVIDERS.includes(provider as SubscriptionProvider)) {
+        throw new HttpError(400, `provider must be one of: ${SUBSCRIPTION_PROVIDERS.join(", ")}.`);
+      }
+      if (!Array.isArray(body.names) || !body.names.every((name) => typeof name === "string")) {
+        throw new HttpError(400, "names must list the provider's plan names.");
+      }
+      try {
+        deps.store.setPlanOrder(provider as SubscriptionProvider, body.names as string[]);
+      } catch (error) {
+        if (error instanceof RangeError) throw new HttpError(400, error.message);
+        throw error;
+      }
+      return json(200, listBody(deps.store, now));
+    }
     const named = NAMED.exec(path);
     if (named === null) return null;
     const name = named[1]!;

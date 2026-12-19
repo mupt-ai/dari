@@ -1,6 +1,6 @@
 import type { Source } from "./models/sources.js";
 import type {
-  CustomRouterConfig,
+  CustomRouterRule,
   Provider,
   ReasoningEffort,
   RouterEval,
@@ -8,7 +8,6 @@ import type {
   RouterModelPrice,
   RouterPrefixHit,
   RoutingDecision,
-  RoutingStrategy,
 } from "@mupt-ai/dari-router/policy-engine";
 // The router resolution contract between the gateway runtime and its
 // platform. All algorithmic routing types live in @mupt-ai/dari-router.
@@ -188,8 +187,19 @@ export type LinkUnavailable = {
 
 // Subagents include workflow agents. Background requests have no role.
 export type RouterRole = "main" | "subagent";
-export type RouterRoleModels = Partial<Record<RouterRole, string | null>>;
-export type RouterRolePrompts = Partial<Record<RouterRole, string | null>>;
+
+/** A router tier with the models something can pay for now (runtime/tiers.ts). */
+export type ResolvedTier = {
+  list: "main" | "subagents";
+  // The tier's place in its list, from 1.
+  tier: number;
+  route: "auto" | "ordered" | "rules";
+  rules?: CustomRouterRule[];
+  // Text added to the system prompt when this tier serves.
+  prompt?: string;
+  // In the tier's order.
+  models: string[];
+};
 
 // One attempt of an ordered router: a model on one credential, at the
 // endpoint `config` names when it is not the catalog's.
@@ -306,14 +316,10 @@ export type ResolvedRouter = {
   selector_image_input_enabled?: boolean;
   public_eval_catalog?: PublicEvalCatalogCard[] | null;
   prefix_hits?: RouterPrefixHit[];
-  routing_strategy?: RoutingStrategy;
-  custom_config?: CustomRouterConfig | null;
-  // Fixed models for agent roles; a role with a model is served it without
-  // routing, whatever model the client asked for.
-  role_models?: RouterRoleModels;
-  // Text appended to the end of the system prompt of each request from a
-  // role, routed or fixed.
-  role_prompts?: RouterRolePrompts;
+  // The router's live tiers for this request's role, top first
+  // (runtime/tiers.ts); `enabled_models` holds every model in them. Absent:
+  // one auto tier of `enabled_models`.
+  tiers?: ResolvedTier[];
   subscription_limits?: Record<string, { levels: ReasoningEffort[]; resetsAt: number }>;
   model_thinking_levels?: Record<string, ReasoningEffort[]>;
   fast_models?: string[];

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -43,11 +44,42 @@ func init() {
 				return nil
 			},
 		})
-		local.AddCommand(&cobra.Command{Use: "fallback-session <model> <window>", Hidden: true, Args: cobra.ExactArgs(2), RunE: fallbackSession})
+		local.AddCommand(&cobra.Command{Use: "fallback-session <model>", Hidden: true, Args: cobra.ExactArgs(1), RunE: fallbackSession})
 		addLocalSubcommands(local)
 		local.AddCommand(localShareCommand(), localOptionsCommand())
 		root.AddCommand(local)
 	})
+}
+
+// fallbackSession is how the gateway serves a `local/<model>` tier: it starts
+// the engine with the context window saved in `dari local`, prints one JSON
+// line saying where it listens, and holds the session until stdin closes,
+// which releases the shared engine lock.
+func fallbackSession(cmd *cobra.Command, args []string) error {
+	model, err := localModel(args[0])
+	if err != nil {
+		return err
+	}
+	st := localSettingsStatus(model)
+	if st.planErr != nil {
+		return st.planErr
+	}
+	s, _, err := startLocalSession(cmd.Context(), agentLaunch{localModel: args[0], localWindow: st.plan.setting.ContextWindow}, cmd.ErrOrStderr())
+	if err != nil {
+		return err
+	}
+	defer s.close()
+	_, input := localLimits(args[0], s.window)
+	ready := struct {
+		BaseURL       string   `json:"base_url"`
+		ContextWindow int      `json:"context_window"`
+		Input         []string `json:"input"`
+	}{s.base + "/v1", s.window, input}
+	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(ready); err != nil {
+		return err
+	}
+	_, err = io.Copy(io.Discard, cmd.InOrStdin())
+	return err
 }
 
 // localStatus is everything the status page shows about one local model.

@@ -21,6 +21,9 @@ export type CanonicalModel = {
   // order: the provider its id names, alone, when that one serves it; else
   // every provider and gateway that runs it.
   providers: string[];
+  // Cloud-account providers (Amazon Bedrock, Azure) that serve it with an
+  // organization's own cloud credential, on hosted Dari only.
+  cloud_providers: string[];
 };
 
 /** The canonical models Dari serves, from the monorepo's router catalog. */
@@ -42,6 +45,11 @@ export function canonicalModelDeprecated(id: string): boolean {
  */
 export function modelKeyProviders(id: string): string[] {
   return CANONICAL_MODELS.find((model) => model.id === id)?.providers ?? [providerForModel(id)];
+}
+
+/** Whether `provider` serves a model through an organization's cloud account (hosted Dari only). */
+export function cloudAccountProvider(modelId: string, provider: string): boolean {
+  return CANONICAL_MODELS.find((model) => model.id === modelId)?.cloud_providers.includes(provider) ?? false;
 }
 
 /** A canonical model as a provider other than the one its id names serves it. */

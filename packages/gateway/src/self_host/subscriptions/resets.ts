@@ -16,7 +16,7 @@ import {
 import { codexUsageFromReport, fetchCodexUsageReport } from "../../providers/codex_usage.js";
 import { shouldSpendReset, type Source } from "../../models/sources.js";
 import { refreshedAccessToken } from "./access.js";
-import { isChatGPTSignIn, type OAuthFetch } from "../../sdk/oauth.js";
+import { isChatGPTSignIn, type OAuthFetch, type SubscriptionProvider } from "../../sdk/oauth.js";
 import { isHeld, type SubscriptionCredential, type SubscriptionStore } from "./store.js";
 
 /**
@@ -124,6 +124,25 @@ export async function recoverHeldPlans(deps: ResetDeps, held: SubscriptionCreden
     console.error("subscription recovery failed", error instanceof Error ? error.message : String(error));
   }
   return serving();
+}
+
+/**
+ * A router's reset step (runtime/tiers.ts), reached with nothing above it
+ * live: spend one banked reset on the first held plan of `kind` in plan
+ * order, when worth it (shouldSpendReset). Whether a plan serves again.
+ */
+export async function spendResetStep(deps: ResetDeps, kind: SubscriptionProvider, resetMinHours: number): Promise<boolean> {
+  const now = deps.now ?? new Date();
+  const policy: ResetPolicy = { sources: ["plan", "reset"], resetMinHours };
+  const held = deps.store.list(kind).filter((plan) => isHeld(plan, now) && hasBankedResets(plan));
+  for (const plan of held) {
+    const outcome = kind === "openai_codex"
+      ? await redeemOnHold(deps, plan, plan.unavailableUntil!, policy, now)
+      : await claimOnHold(deps, plan, policy, now);
+    // At most one reset per outage.
+    if (outcome !== "skipped") return outcome === "restored";
+  }
+  return false;
 }
 
 async function recoverClaude(deps: ResetDeps, policy: ResetPolicy, now: Date): Promise<void> {

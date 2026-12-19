@@ -9,7 +9,7 @@ import {
 } from "@mupt-ai/dari-router/policy-engine";
 
 import { buildRoutingContext } from "../context/routing_context.js";
-import type { InteractionRequest } from "../interaction/types.js";
+import { isBackgroundRequest, type InteractionRequest } from "../interaction/types.js";
 import {
   completeNonStreaming,
   executeNonStreaming,
@@ -40,7 +40,9 @@ import type { OrderedOutcome, ResolvedRouter } from "../types.js";
 import type { PreparedRoutedCompletion } from "./prepare_routed_completion.js";
 import { auxiliaryDecision } from "./claude_code/auxiliary_routing.js";
 import { explicitModelId } from "../protocol/input/router_model.js";
+import { subscriptionUsageLimitFromFailure } from "../providers/subscription_limits.js";
 import { explicitModelDecision, pickCandidate, strictModelDecision } from "./explicit_model.js";
+import { fallthrough, servesInOrder, tierLabel } from "./tiers.js";
 import {
   clearPendingLease,
   leaseHoldDecision,
@@ -233,6 +235,8 @@ async function prepareRuntimeExecution(args: {
   clientSignal?: AbortSignal;
 }): Promise<RuntimeExecutionPlan> {
   const { prepared } = args;
+  // Activity names the tier that served: "Main · Tier 2".
+  if (prepared.routing.tier !== undefined) prepared.reporter.attachDecisionDetails({ tier: tierLabel(prepared.routing.tier) });
 
   // A strict router never selects or leases: the pinned pair or an error.
   if (prepared.credentials.strict === true) {
@@ -248,6 +252,7 @@ async function prepareRuntimeExecution(args: {
     return selectedExecutionPlan(prepared, pinned);
   }
 
+  // The caller ranks every attempt itself (the embedded SDK).
   if (prepared.credentials.ordered) return orderedExecutionPlan(prepared);
 
   // A requested `dari/model/<id>` is served as chosen, before any lease.
@@ -255,14 +260,22 @@ async function prepareRuntimeExecution(args: {
   if (explicit) {
     prepared.reporter.attachServingDecision(explicit.decision);
     prepared.reporter.attachDecisionDetails({
-      decision_source: prepared.role === undefined ? "explicit_model" : "role_model",
+      decision_source: "explicit_model",
       explicit_model: {
         model: explicit.decision.selectedModel,
         reasoning_effort: explicit.decision.reasoningEffort,
-        ...(prepared.role === undefined ? {} : { role: prepared.role }),
       },
     });
     return selectedExecutionPlan(prepared, explicit);
+  }
+
+  // An ordered tier serves its first model that can take the request,
+  // background work included.
+  if (servesInOrder(prepared.routing.tier, prepared.credentials)) {
+    const first = orderedDecision(prepared);
+    prepared.reporter.attachServingDecision(first.decision);
+    prepared.reporter.attachDecisionDetails({ decision_source: "ordered_tier" });
+    return selectedExecutionPlan(prepared, first);
   }
 
   // Live background work bypasses task selection; explicit experiments
@@ -431,6 +444,21 @@ async function orderedExecutionPlan(prepared: PreparedRoutedCompletion): Promise
   const primary = await next();
   if (!primary) throw new HttpError(424, "No ordered model can serve this request.", "model_unavailable");
   return { primary, primaryRetries: 0, nextChoice: (_, failure) => next({ failure }) };
+}
+
+// The serving tier's first model, in its list order, among the candidates
+// that can take the request.
+function orderedDecision(prepared: PreparedRoutedCompletion): RoutedDecision {
+  const { candidates } = prepared.routing.candidateResolution;
+  const model = prepared.routing.tier!.models.find((id) => candidates.some((candidate) => candidate.model === id))!;
+  const candidate = pickCandidate(prepared, model, candidates.filter((c) => c.model === model));
+  return {
+    decision: {
+      selectedModel: model,
+      reasoningEffort: candidate.reasoningEffort,
+      reason: "First model of an ordered tier.",
+    },
+  };
 }
 
 function selectedExecutionPlan(
@@ -652,6 +680,7 @@ async function nextProviderChoice(
       return {
         decision: choice.decision,
         fallback: index,
+        ...(choice.tried === undefined ? {} : { tried: choice.tried }),
         execution: providerExecution(prepared, choice.decision, candidate),
       };
     } catch (error) {
@@ -661,6 +690,40 @@ async function nextProviderChoice(
       );
     }
   }
+  return fallthroughChoice(prepared, choice, failure);
+}
+
+/**
+ * When a usage limit leaves nothing to pay for the model, the tier's other
+ * models serve next, then later tiers' (runtime/tiers.ts fallthrough).
+ */
+function fallthroughChoice(
+  prepared: PreparedRoutedCompletion,
+  choice: ProviderChoice,
+  failure: Record<string, unknown>,
+): ProviderChoice | undefined {
+  const { tier } = prepared.routing;
+  const tiers = prepared.credentials.tiers;
+  if (tier === undefined || tiers === undefined || subscriptionUsageLimitFromFailure(failure) === null) return undefined;
+  const tried = new Set([...(choice.tried ?? []), choice.decision.selectedModel]);
+  for (const { tier: next, model } of fallthrough(tiers, tier, tried)) {
+    const levels = prepared.credentials.model_thinking_levels?.[model] ?? [];
+    const requested = prepared.interaction.reasoning?.effort;
+    const decision: RoutingDecision = {
+      selectedModel: model,
+      reasoningEffort: requested !== undefined && levels.includes(requested)
+        ? requested
+        : prepared.credentials.model_configs?.[model]?.default_thinking_level ?? levels[0] ?? null,
+      reason: `${choice.decision.selectedModel} ran out; ${model} serves next.`,
+    };
+    try {
+      const execution = providerExecution(prepared, decision, prepared.credentials, next);
+      prepared.reporter.attachDecisionDetails({ tier: tierLabel(next) });
+      return { decision, execution, tried: [...tried] };
+    } catch (error) {
+      console.error("fallthrough setup failed", scrubSecrets(error instanceof Error ? error.message : String(error)));
+    }
+  }
   return undefined;
 }
 
@@ -668,6 +731,7 @@ function providerExecution(
   prepared: PreparedRoutedCompletion,
   decision: RoutingDecision,
   credentials: ResolvedRouter = prepared.credentials,
+  tier = prepared.routing.tier,
 ): ProviderExecution {
   return prepareProviderExecution({
     decision,
@@ -679,7 +743,8 @@ function providerExecution(
     costEstimates: prepared.routing.reportingCostEstimates,
     promptCacheKey: prepared.interaction.promptCacheKey,
     tags: prepared.tags,
-    systemPromptSuffix: prepared.rolePrompt,
+    // The serving tier's prompt is for the agents, not their background work.
+    systemPromptSuffix: isBackgroundRequest(prepared.interaction) ? undefined : tier?.prompt,
     clientThinking: clientThinking(prepared.interaction.reasoning),
   });
 }

@@ -3,14 +3,16 @@ import { join } from "node:path";
 
 import { isReasoningEffort, providerForModel } from "@mupt-ai/dari-router/policy-engine";
 import { LOCAL_PROVIDER } from "../platform/routing_contract.js";
-import type { ModelInput, ProviderEndpointConfig, RouterModelConfig } from "./config.js";
+import type { RouterModelConfig } from "../router_spec.js";
+import type { ModelInput, ProviderEndpointConfig } from "./config.js";
 
 /**
  * Models an engine on this computer serves, which the Dari CLI registers for
  * the length of a launch (`DARI_GATEWAY_LOCAL_MODELS` names the directory):
  * one `<anything>.json` per launch, naming the launch's process, so a launch
- * that dies unregistered leaves nothing behind. Every router lists them after
- * its own models, and they are served by their engine, never by hosted Dari.
+ * that dies unregistered leaves nothing behind. A router's `local/` tier
+ * models are served by them, every router serves them when asked for by name,
+ * and they are served by their engine, never by hosted Dari.
  */
 export type LocalModels = {
   models: RouterModelConfig[];
@@ -57,6 +59,7 @@ function parseEntry(path: string, sharedOnly: boolean): { model: RouterModelConf
   return {
     model: {
       id,
+      sources: ["key"],
       ...(Array.isArray(thinking) ? { thinking: thinking.filter(isReasoningEffort) } : {}),
     },
     endpoint: {

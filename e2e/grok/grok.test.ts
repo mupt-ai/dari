@@ -15,8 +15,8 @@ test("Grok Build setup stops when nothing can pay for its router's models", asyn
   expectUnpaid(await launch("grok", ["-p", "Say hello"], { model: ON_PLAN_CLAUDE, setUp: true, unpaid: true }));
 }, 120_000);
 
-test("grok uses an Ordered policy", async () => {
-  const result = await launch("grok", ["-p", "Say hello"], { model: ON_PLAN_GPT, ordered: true });
+test("grok serves an ordered tier's first model", async () => {
+  const result = await launch("grok", ["-p", "Say hello"], { model: ON_PLAN_GPT, ordered: true, setUp: true });
   expect(result.exitCode, result.stderr).toBe(0);
   expect(result.calls.length).toBeGreaterThan(0);
   for (const call of result.calls) expect(call.token).toBe(CHATGPT_PLAN_TOKEN);

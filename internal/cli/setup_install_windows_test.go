@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestOrderedWindowsNpmInstaller(t *testing.T) {
+func TestWindowsNpmInstaller(t *testing.T) {
 	path, err := exec.LookPath("npm.cmd")
 	if err != nil {
 		t.Fatal(err)

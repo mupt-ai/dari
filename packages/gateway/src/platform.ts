@@ -6,6 +6,8 @@ export type * from "./types.js";
 export type { ActivityCaller, ActivityPlatform, SessionGitEvents } from "./activity/http.js";
 export type { SubscriptionUsage, SubscriptionUsageLimit } from "./providers/subscription_limits.js";
 export { withGatewayPlatform } from "./platform/platform.js";
+export * from "./router_spec.js";
+export { liveTiers, walkFor, type WalkStep } from "./runtime/tiers.js";
 export * from "./platform/routing_contract.js";
 export {
   createLlmSelectorBackend,
@@ -92,7 +94,6 @@ export {
 export { LINK_KEY_PROVIDERS, linkKeyProviderName } from "./link/key_providers.js";
 export { askLinkRelay } from "./link/relay_call.js";
 export {
-  LINK_PERSONAL_CLIENT_ID,
   linkPlatform,
   linkTokenGrant,
   newLinkApp,

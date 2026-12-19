@@ -14,7 +14,7 @@ import { CANONICAL_MODELS, providerModel } from "../models/canonical.js";
 import { chatgptPlanModelConfig, codexModelConfig, modelSubscriptions, subscriptionClient, subscriptionModelProvider } from "../models/subscriptions.js";
 import { buildModel, pi } from "../providers/pi.js";
 import { withGatewayPlatform, type GatewayPlatform, type RequestAccounting, type RequestRecord } from "../platform/platform.js";
-import { DEFAULT_ROUTER_ALIAS } from "../platform/routing_contract.js";
+import { DEFAULT_ROUTER_ALIAS, LOCAL_PROVIDER } from "../platform/routing_contract.js";
 import { explicitModelId, explicitModelSlug } from "../protocol/input/router_model.js";
 import { subscriptionUsageLimitFromFailure } from "../providers/subscription_limits.js";
 import { createPrioritySelectorBackend } from "../strategies/priority_selector.js";
@@ -98,22 +98,31 @@ const STATELESS = {
 // The router a request runs on: the models the routes name, each at the
 // endpoint of the first credential that can serve it. Nothing is listed as
 // `dari/routing`; each model is asked for by its `dari/model/<id>`.
-function embeddedRouter(entries: Iterable<[string, Credentials]>, ordered?: ResolvedRouter["ordered"]): ResolvedRouter {
+function embeddedRouter(entries: Iterable<[string, Credentials]>, ordered?: ResolvedRouter["ordered"], grant?: EmbeddedGrant): ResolvedRouter {
   const configs: Record<string, ResolvedRouterModelConfig> = {};
+  // A local engine's declared levels are the router's, as the CLI registers its launches.
+  const levels: Record<string, ReasoningEffort[]> = {};
   const models = new Set<string>();
   for (const [model, c] of entries) {
     if (models.has(model)) continue;
     models.add(model);
     const { config } = served(model, c);
     if (config) configs[model] = config;
+    if (isLocal(c) && c.thinking) levels[model] = c.thinking;
   }
   return {
     router_id: DEFAULT_ROUTER_ALIAS, organization_id: "embedded", api_key_id: null,
     // Subscription usage and hold callbacks require an attributed execution.
     attributed_user_id: "embedded",
-    enabled_models: [...models], model_configs: configs, provider_keys: {}, primary_retries: 0,
+    enabled_models: [...models], model_configs: configs, model_thinking_levels: levels, provider_keys: {}, primary_retries: 0,
     autorouting_enabled: false, lease_context_enabled: false, zdr: false,
     ...(ordered ? { ordered } : {}),
+    // The grant serves exactly the routes' models, at the client's own levels.
+    ...(grant ? {
+      link_grant_id: grant.id, link_app_id: grant.appId,
+      link_models: [...models], link_pins: [...models].map(model => ({ model, thinking: null })),
+      ...(grant.checkPlan ? { checkLinkPlan: grant.checkPlan } : {}),
+    } : {}),
   };
 }
 
@@ -176,14 +185,11 @@ export async function listModels(c: Credentials): Promise<string[]> {
 // catalog's, and what the provider is sent as the key.
 function served(model: string, c: Credentials): Pick<OrderedAttempt, "config" | "credential"> {
   if (isLocal(c)) return {
-    // A trusted OpenAI-compatible URL uses the custom HTTP transport, which
-    // exposes status and cancellation through providerFetch.
     config: {
-      provider: "custom", native_model_id: nativeModelId(model), api: "openai-completions", base_url: c.baseUrl, cost: FREE,
+      provider: LOCAL_PROVIDER, native_model_id: nativeModelId(model), api: "openai-completions", base_url: c.baseUrl, cost: FREE,
       ...(c.contextWindow === undefined ? {} : { context_window: c.contextWindow }),
       ...(c.maxOutputTokens === undefined ? {} : { max_output_tokens: c.maxOutputTokens }),
       ...(c.input === undefined ? {} : { input: c.input }),
-      ...(c.thinking === undefined ? {} : { supported_thinking_levels: c.thinking }),
     },
     credential: { apiKey: "no-key", baseUrl: c.baseUrl },
   };
@@ -226,6 +232,27 @@ function terminal(error: unknown) {
  * `/v1/models` and Gemini's `/v1beta/models`.
  */
 export async function handle(request: Request, options: HandleOptions): Promise<Response> {
+  return await serveRequest(request, options);
+}
+
+/**
+ * Internal, for the CLI's gateway (self_host/device_plan.ts): a Dari Link
+ * request served on the computer that holds its plan. The run is the grant's,
+ * so it serves only the routes' models, reports its usage to hosted Dari
+ * (`X-Dari-Usage`), and `checkPlan` rechecks the plan before every call.
+ */
+export type EmbeddedGrant = { id: string; appId: string; checkPlan?: ResolvedRouter["checkLinkPlan"] };
+export async function handleGranted(request: Request, options: HandleOptions, grant: EmbeddedGrant): Promise<Response> {
+  return await serveRequest(request, options, grant);
+}
+
+/** Internal: refuse a request before any route runs, in its endpoint's error shape. */
+export function refusal(request: Request, error: unknown): Response {
+  const endpoint = routedEndpoint(new URL(request.url).pathname);
+  return (endpoint ? REFUSALS[endpoint.protocol] : errorResponse)(terminal(error));
+}
+
+async function serveRequest(request: Request, options: HandleOptions, grant?: EmbeddedGrant): Promise<Response> {
   const endpoint = routedEndpoint(new URL(request.url).pathname);
   const listing = endpoint?.protocol === "models" || endpoint?.protocol === "gemini_models";
   if (!endpoint || endpoint.routerId !== DEFAULT_ROUTER_ALIAS || request.method !== (listing ? "GET" : "POST")) {
@@ -236,7 +263,7 @@ export async function handle(request: Request, options: HandleOptions): Promise<
       || (endpoint.protocol === "gemini" && endpoint.method === "countTokens")) {
       return await serveListing(request, endpoint, options.routes) ?? errorResponse(new HttpError(404, "Unknown inference endpoint."));
     }
-    return await run(request, endpoint, options);
+    return await run(request, endpoint, options, grant);
   } catch (error) {
     request.signal.throwIfAborted();
     const anthropic = endpoint.protocol === "models" && isAnthropicModelsClient(request.headers);
@@ -246,7 +273,7 @@ export async function handle(request: Request, options: HandleOptions): Promise<
 
 type Step = { model: string; c: Credentials; thinking?: ReasoningEffort };
 
-async function run(request: Request, endpoint: RoutedEndpoint, options: HandleOptions): Promise<Response> {
+async function run(request: Request, endpoint: RoutedEndpoint, options: HandleOptions, grant?: EmbeddedGrant): Promise<Response> {
   const refuse = REFUSALS[endpoint.protocol];
   const body: unknown = await request.json().catch(() => null);
   if (!isRecord(body)) return refuse(new HttpError(400, "Expected a JSON object."));
@@ -427,7 +454,7 @@ async function run(request: Request, endpoint: RoutedEndpoint, options: HandleOp
         throw error;
       }
     },
-    async resolveRouter() { return embeddedRouter(named(), ordered); },
+    async resolveRouter() { return embeddedRouter(named(), ordered, grant); },
     async markSubscriptionUnavailable({ credentialId, limit, signInRefused: refusal }) {
       const id = plans.get(credentialId ?? "");
       if (refusal) {
@@ -437,12 +464,15 @@ async function run(request: Request, endpoint: RoutedEndpoint, options: HandleOp
       if (refused()) return false;
       heldModel = limit.model;
       exhausted = true;
-      if (id) await update({ type: "hold", id, model: limit.model, until: limit.resetsAt.toISOString() });
+      if (id) await update({ type: "hold", id, model: limit.model, until: limit.resetsAt.toISOString(), reason: limit.reason });
       return false;
     },
     async recordSubscriptionUsage({ credentialId, usage }) {
       const id = plans.get(credentialId);
-      if (id) await update({ type: "usage", id, utilization: usage.utilization, until: usage.resetsAt.toISOString() });
+      if (id) await update({
+        type: "usage", id, utilization: usage.utilization, until: usage.resetsAt.toISOString(),
+        ...(usage.windows.length > 0 ? { windows: usage.windows.map(({ resetsAt, ...window }) => ({ ...window, until: resetsAt.toISOString() })) } : {}),
+      });
     },
     requestHistory: options.onRequest !== undefined,
     recordAccounting: record => void usage(record),

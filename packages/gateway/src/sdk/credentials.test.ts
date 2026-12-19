@@ -30,6 +30,10 @@ test("a local engine's model is listed and served with the limits it was started
   };
   expect(list.models).toMatchObject([{ slug: "dari/model/local/coder", context_window: 32_000 }]);
   expect(list.models[0]!.supported_reasoning_levels.map(l => l.effort)).toEqual(["low", "high"]);
+  // An engine that declares no levels is offered none.
+  const { thinking: _, ...undeclared } = local;
+  const bare = await (await handle(new Request("https://app.test/v1/models"), { routes: [{ credentials: undeclared }] })).json() as typeof list;
+  expect(bare.models[0]!.supported_reasoning_levels ?? []).toEqual([]);
 });
 
 test("a key or plan with its own endpoint is served there, and a ChatGPT sign-in on OpenAI's API", async () => {

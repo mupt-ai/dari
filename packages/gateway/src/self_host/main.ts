@@ -17,7 +17,7 @@ import { ActivityStore } from "./activity_store.js";
 import { checkForUpdate, claimUpdate } from "./updates.js";
 import { drainBackgroundTelemetryFor } from "../telemetry/background.js";
 import { DeviceRelay } from "./device_relay.js";
-import { devicePlatform } from "./device_plan.js";
+import { serveDevicePlan } from "./device_plan.js";
 import { CLIENT_HARNESSES, type ClientHarness } from "../harnesses/index.js";
 import { connectedHandler, createConnectedPlatform, hostedConnectionFromEnv, hostedRouters, type HostedConnection } from "./connected.js";
 import { HostedSync } from "./hosted_sync.js";
@@ -173,15 +173,11 @@ export async function startServerRuntime(
     fetch,
     baseUrls,
   });
-  function serve(request: Request, plan: string, model: string, binding?: string) {
-    const attemptKey = crypto.randomUUID();
-    request.headers.set("authorization", `Bearer ${attemptKey}`);
-    request.headers.set("x-api-key", attemptKey);
-    const delegate = devicePlatform(platform, {
-      attemptKey, subscriptions, resolver: { ...platformDeps, prefixHits: (args) => prefixes.hits(args) },
-    }, plan, model, binding);
-    return createRequestHandler({ platform: delegate, selectorBackend })(request);
-  }
+  const serve = (request: Request, plan: string, model: string, binding?: string) => serveDevicePlan({
+    subscriptions, fetch, providers: config.providers,
+    ...(platformDeps.localModels === undefined ? {} : { localModels: platformDeps.localModels }),
+    ...(config.planConcurrency === undefined ? {} : { planConcurrency: config.planConcurrency }),
+  }, request, plan, model, binding);
   const deviceId = hosted?.gatewayId ?? env.DARI_GATEWAY_ID?.trim();
   const relay = deviceRelayFromEnv(env, hosted);
   const deviceRelay = new DeviceRelay({

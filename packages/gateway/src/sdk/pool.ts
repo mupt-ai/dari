@@ -11,10 +11,13 @@ export type Credentials = ((SubscriptionCredentials | { provider: string; apiKey
   LocalCredentials) & { id?: string };
 export type RoutingUpdate =
   | { type: "pin"; id: string; conversationId: string }
-  | { type: "hold"; id: string; model?: string; until: string }
-  | { type: "usage"; id: string; utilization: number; until: string }
+  // `reason` is the provider's own words for the limit, when it gave them.
+  | { type: "hold"; id: string; model?: string; until: string; reason?: string }
+  // `windows` are the provider's per-window readings, shortest first, when it reports several.
+  | { type: "usage"; id: string; utilization: number; until: string; windows?: UsageWindow[] }
   // The provider refused the plan's access token: refresh it before its next request.
   | { type: "signInRefused"; id: string };
+export type UsageWindow = { minutes: number; utilization: number; until: string; modelFamily?: "fable" };
 export type RoutingState = readonly RoutingUpdate[];
 
 /** IDs belong to the application. Never derive a public identifier from a secret. */

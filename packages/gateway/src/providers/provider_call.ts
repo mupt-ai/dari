@@ -276,6 +276,10 @@ async function admitProviderAttempt(execution: ProviderExecution, attempt: Provi
   attempt.onSettled(await acquirePlanSlot(`${kind}:${account}`, cap, attempt.signal));
 }
 
+// The gateway calls the model's endpoint itself: a provider's, or an engine on
+// this computer.
+const callsDirectly = (execution: ProviderExecution) => execution.target === "provider" || execution.target === "local";
+
 function responseCaptureFor(execution: ProviderExecution): ProviderResponseCapture | undefined {
   // A subscription's failures carry its usage limit; a customer key's say
   // whether the provider refused the key itself.
@@ -283,7 +287,7 @@ function responseCaptureFor(execution: ProviderExecution): ProviderResponseCaptu
   return execution.providerKeySource === "managed"
     ? undefined
     : createProviderResponseCapture({
-      ...(execution.target === "provider" && { fetch: gatewayPlatform().providerFetch }),
+      ...(callsDirectly(execution) && { fetch: gatewayPlatform().providerFetch }),
       watchSubscriptionUsage: subscriptionOAuthProviderFor(execution.provider, execution.providerKeySource) === "meta_muse",
       // A plan on the user's computer, reached through the Link relay.
       watchDeviceOffline: execution.target === "gateway" || execution.target === "device",
@@ -314,7 +318,7 @@ function providerRequest(
     selectedReasoningEffort: execution.reasoningEffort,
     endpoint: execution.endpoint,
     signal: customerAbort.signal,
-    fetch: responseCapture?.fetch ?? (execution.target === "provider" ? gatewayPlatform().providerFetch : undefined),
+    fetch: responseCapture?.fetch ?? (callsDirectly(execution) ? gatewayPlatform().providerFetch : undefined),
     onProviderEvent: responseCapture?.providerEvent,
   };
 }

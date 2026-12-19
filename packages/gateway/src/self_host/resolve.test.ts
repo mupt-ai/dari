@@ -527,10 +527,8 @@ test("a provisional resolve neither marks a plan used nor refreshes it", async (
 });
 
 // A plan whose refresh token the provider refused cannot serve until its
-// owner signs in again. A relayed call says so with a 403, not a 500, and the
-// plan is held, so the computer reports it held and hosted Dari stops
-// sending it calls; on the owner's own gateway the next plan serves.
-test("a plan whose refresh the provider refused is held and answers a 403 to sign in again", async () => {
+// owner signs in again: it is held, and the owner's next plan serves.
+test("a plan whose refresh the provider refused is held, and the next plan serves", async () => {
   const resolver = deps();
   const refreshes: string[] = [];
   resolver.fetch = async (url) => {
@@ -540,12 +538,10 @@ test("a plan whose refresh the provider refused is held and answers a 403 to sig
   const expiring = { expiresAt: new Date(Date.now() + 60_000) };
   const dead = resolver.subscriptions.connect(tokens({ ...expiring, accountEmail: "ada@example.com" }), null)!;
 
-  const relayed = await rejection(resolveSelfHostedRouter({ ...resolver, devicePlan: { plan: dead.id, model: "anthropic/claude-sonnet-5-5" } }, request({ clientHarness: "claude_code" })));
-  expect(relayed.status).toBe(403);
-  expect(relayed.code).toBe("subscription_sign_in_refused");
-  expect(relayed.message).toBe("This Claude Pro/Max/Ultra plan's sign-in no longer works. Sign in to it again.");
-  expect(resolver.subscriptions.get(dead.id)).toMatchObject({ unavailableReason: relayed.message });
-  expect(resolver.subscriptions.get(dead.id)!.unavailableUntil!.getTime()).toBeGreaterThan(Date.now() + 9 * 60_000);
+  const refused = await rejection(resolveSelfHostedRouter(resolver, request({ clientHarness: "claude_code" })));
+  expect(refused.status).toBe(403);
+  expect(refused.code).toBe("subscription_sign_in_refused");
+  expect(resolver.subscriptions.get(dead.id)).toMatchObject({ unavailableReason: refused.message });
   expect(refreshes).toHaveLength(1);
 
   // Held, it is not refreshed again; the owner's next plan serves.
@@ -568,16 +564,3 @@ test("a plan whose refresh failed transiently is not held", async () => {
   expect(resolver.subscriptions.get(plan.id)!.unavailableUntil).toBeNull();
 });
 
-test("a relayed request cannot fall back to another plan or the gateway's provider key", async () => {
-  const resolver = deps({ apiKeys: { anthropic: "sk-ant-test" } });
-  const plan = resolver.subscriptions.connect(tokens({ accountEmail: "ada@example.com", expiresAt: FUTURE }), null)!;
-  resolver.subscriptions.connect(tokens({ accountEmail: "pat@example.com", expiresAt: FUTURE }), null);
-  const devicePlan = { plan: plan.id, model: "anthropic/claude-sonnet-5-5" };
-  const resolve = () => resolveSelfHostedRouter({ ...resolver, devicePlan }, request({ apiKey: "attempt", clientHarness: "claude_code" }));
-  const resolved = await resolve();
-  expect(resolved.enabled_models).toEqual([devicePlan.model]);
-  expect(resolved.provider_credentials?.[devicePlan.model]?.credentialId).toBe(plan.id);
-  expect(resolved.provider_keys).toEqual({});
-  resolver.subscriptions.markUnavailable(plan.id, FUTURE, "usage_limit");
-  expect((await rejection(resolve())).code).toBe("subscription_exhausted");
-});

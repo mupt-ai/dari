@@ -21,17 +21,13 @@ import { serveDevicePlan } from "./device_plan.js";
 import { CLIENT_HARNESSES, type ClientHarness } from "../harnesses/index.js";
 import { connectedHandler, createConnectedPlatform, hostedConnectionFromEnv, hostedRouters, type HostedConnection } from "./connected.js";
 import { HostedSync } from "./hosted_sync.js";
-import { createSelfHostedPlatform } from "./platform.js";
+import { createSelfHostedPlatform } from "./gateway_platform.js";
 import { checkProviderKey } from "../providers/key_check.js";
 import { CANONICAL_MODELS } from "../models/canonical.js";
 import { allRouterModels, keyProviders, type RouterConfig } from "../router_spec.js";
-import { loadGatewayConfig, type GatewayConfig } from "./config.js";
-import {
-  configuredProviderApiKey,
-  gatewayKeyIndex,
-  providersWithoutCredentials,
-  SELF_HOSTED_ORGANIZATION_ID,
-} from "./resolve.js";
+import { configuredProviderApiKey, loadGatewayConfig, type GatewayConfig } from "./config.js";
+import { gatewayKeyIndex, SELF_HOSTED_ORGANIZATION_ID } from "./gateway_keys.js";
+import { providersWithoutCredentials } from "../sdk/router/resolve.js";
 import { secretBoxFromEnv } from "./secret_box.js";
 import { PrefixStore } from "./prefix_store.js";
 import { handleRouterSpecsRequest, loadRouterSpecDirectory, ROUTERS_ROUTE, RouterSpecStore } from "./router_specs.js";
@@ -111,7 +107,7 @@ export async function startServerRuntime(
   const platformDeps = {
     activity,
     config,
-    routers: routerSpecs,
+    router: (routerId: string) => routerSpecs.router(routerId),
     gatewayKeys,
     subscriptions,
     prefixes,
@@ -128,7 +124,7 @@ export async function startServerRuntime(
   // A model without a credential is dropped at request time, so a missing key
   // would otherwise surface only as a 424 on the first request.
   const warnWithoutCredentials = async (routerId: string, router: RouterConfig) => {
-    const missing = await providersWithoutCredentials({ config, subscriptions, providerApiKey, env }, router);
+    const missing = await providersWithoutCredentials({ subscriptions, providerApiKey: (provider) => configuredProviderApiKey({ config, providerApiKey, env }, provider) }, router);
     if (missing.length > 0) {
       console.warn(
         "dari-gateway router has providers without credentials; their models are not served",

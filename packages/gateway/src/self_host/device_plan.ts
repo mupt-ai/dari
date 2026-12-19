@@ -97,7 +97,7 @@ async function deviceCredentials(deps: DevicePlanDeps, plan: string, model: stri
   }
   const accessToken = await freshAccessToken(deps.subscriptions, current, { fetch: deps.fetch });
   const fresh = deps.subscriptions.get(plan) ?? current;
-  // A ChatGPT plan's endpoint depends on how it signed in (resolve.ts candidateConfig).
+  // A ChatGPT plan's endpoint depends on how it signed in (sdk/router/resolve.ts candidateConfig).
   const endpoint = current.provider !== "openai_codex" ? subscriptionModelProvider(current.provider)
     : isChatGPTSignIn(fresh.refreshToken) ? "chatgpt" : "openai-codex";
   const baseUrl = deps.providers[endpoint]?.baseUrl;

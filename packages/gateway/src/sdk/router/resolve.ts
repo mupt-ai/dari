@@ -1,5 +1,3 @@
-import { timingSafeEqual } from "node:crypto";
-
 import {
   nativeModelId,
   providerForModel,
@@ -7,74 +5,97 @@ import {
   type RouterModelPrice,
   type RouterPrefixHit,
 } from "@mupt-ai/dari-router/policy-engine";
-import { HttpError } from "../http/errors.js";
-import type { ResolveRouterRequest } from "../platform/platform.js";
-import { DEFAULT_ROUTER_ALIAS, HOSTED_DARI_PROVIDER, LOCAL_PROVIDER, PRIVATE_HEADER } from "../platform/routing_contract.js";
-import { explicitModelSlug } from "../protocol/input/router_model.js";
-import { CLIENT_HARNESS_HEADER } from "../ingress/client_harness.js";
+import { HttpError } from "../../http/errors.js";
+import type { ResolveRouterRequest } from "../../platform/platform.js";
+import { DEFAULT_ROUTER_ALIAS, HOSTED_DARI_PROVIDER, LOCAL_PROVIDER, PRIVATE_HEADER } from "../../platform/routing_contract.js";
+import { explicitModelSlug } from "../../protocol/input/router_model.js";
+import { CLIENT_HARNESS_HEADER } from "../../ingress/client_harness.js";
 import {
   chatgptPlanModelConfig,
   codexModelConfig,
   modelSubscriptions,
   subscriptionClient,
   subscriptionModelProvider,
-} from "../models/subscriptions.js";
-import { cloudAccountProvider, providerModel } from "../models/canonical.js";
-import { candidatesFor, DEFAULT_RESET_MIN_HOURS, type PlanOption, type Source } from "../models/sources.js";
-import { buildModel, pi, registeredModelPrice } from "../providers/pi.js";
+} from "../../models/subscriptions.js";
+import { cloudAccountProvider, providerModel } from "../../models/canonical.js";
+import { candidatesFor, DEFAULT_RESET_MIN_HOURS, type PlanOption, type Source } from "../../models/sources.js";
+import { buildModel, pi, registeredModelPrice } from "../../providers/pi.js";
 import type {
   ModelFallback,
   ResolvedRouter,
   ResolvedRouterModelConfig,
-} from "../types.js";
-import { allRouterModels, keyProviders, type RouterConfig, type RouterModelConfig } from "../router_spec.js";
-import { liveTiers, walkFor, type WalkStep } from "../runtime/tiers.js";
-import type { GatewayConfig } from "./config.js";
-import type { HostedConnection } from "./connected.js";
-import { localEngine, type LocalEngine } from "./local_engine.js";
-import { readLocalModels } from "./local_models.js";
-import { providerBaseUrls, spendResetStep } from "../sdk/plans/resets.js";
-import { refreshedAccessToken } from "../sdk/plans/access.js";
-import {
-  activeModelHolds,
-  freshAccessToken,
-  isChatGPTSignIn,
-  planAccount,
-  type OAuthFetch,
-  type PlanRecord,
-  type SubscriptionProvider,
-  type SubscriptionStore,
-} from "./subscriptions/index.js";
+} from "../../types.js";
+import { allRouterModels, keyProviders, type RouterConfig, type RouterModelConfig } from "../../router_spec.js";
+import { liveTiers, walkFor, type WalkStep } from "../../runtime/tiers.js";
+import { freshAccessToken, refreshedAccessToken } from "../plans/access.js";
+import { providerBaseUrls, spendResetStep } from "../plans/resets.js";
+import { activeModelHolds, planAccount, type PlanRecord, type PlanStore } from "../plans/store.js";
+import { isChatGPTSignIn, type OAuthFetch, type SubscriptionProvider } from "../oauth.js";
 
-// A self-hosted gateway is one tenant; these stand in for the hosted
-// organization and the user a personal subscription belongs to.
-export const SELF_HOSTED_ORGANIZATION_ID = "self-hosted";
-export const SELF_HOSTED_USER_ID = "self-hosted";
+/** An endpoint for a provider id, used by every model with that prefix. */
+export type ProviderEndpointConfig = {
+  baseUrl: string;
+  // The wire API, e.g. `openai-completions` or `anthropic-messages`.
+  api: string;
+  // Environment variable holding the endpoint's API key; absent sends none.
+  apiKeyEnv?: string;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  // What the endpoint's models read: `text`, and `image` when they see images.
+  input?: ModelInput[];
+};
 
-export type RouterLookup = { router(routerId: string): RouterConfig | undefined };
+export type ModelInput = "text" | "image";
 
-export type SelfHostedResolverDeps = {
-  config: GatewayConfig;
-  // The router served for each id (router_specs.ts).
-  routers: RouterLookup;
-  gatewayKeys: readonly string[];
-  subscriptions: SubscriptionStore;
+/** A local engine serving a `local/<model>` tier. */
+export type LocalEngine = { baseUrl: string; contextWindow: number; input: ModelInput[] };
+
+/**
+ * Models engines already running serve: the router's `local/` tier models and
+ * any model asked for by name are served by them, never by hosted Dari.
+ */
+export type LocalModels = {
+  models: RouterModelConfig[];
+  // The endpoint of each model's provider, such as `local`.
+  providers: Record<string, ProviderEndpointConfig>;
+};
+
+/** Hosted Dari, as a provider of last resort for a connected gateway. */
+export type HostedConnection = {
+  // The hosted routing service, e.g. https://routing.dari.dev.
+  url: string;
+  // A Dari API key that acts for the user.
+  apiKey: string;
+};
+
+export type RouterResolverDeps = {
+  // The organization and user the gateway serves as.
+  organizationId: string;
+  userId: string;
+  // The id of the key presented, or null when it is not one this gateway accepts.
+  authenticate: (apiKey: string) => string | null;
+  // The router served for each id, undefined when there is none.
+  router: (routerId: string) => RouterConfig | undefined | Promise<RouterConfig | undefined>;
+  subscriptions: PlanStore;
   prefixHits: (args: {
     routerId: string;
     prefixHashes: readonly string[];
     conversationId?: string;
   }) => RouterPrefixHit[];
-  // The provider's API key from its standard environment variable.
+  // Endpoints for providers the model catalog does not know.
+  providers: Record<string, ProviderEndpointConfig>;
+  // The provider's API key, or undefined when it has none.
   providerApiKey: (provider: string) => Promise<string | undefined>;
   // Dari Auto Routing chooses among models. Without it `dari/routing` serves
   // the first available model, so model lists leave it out.
   autoRouting: boolean;
-  env: Record<string, string | undefined>;
   fetch: OAuthFetch;
-  // Set on a gateway connected to hosted Dari (connected.ts).
   hosted?: HostedConnection;
-  // A directory of the models engines on this computer serve (local_models.ts).
-  localModels?: string;
+  // The engines running now.
+  localModels?: () => LocalModels;
+  // Starts the engine for a `local/` model no running engine serves. Without
+  // it such a model is unserved.
+  startLocalEngine?: (model: string) => Promise<LocalEngine>;
 };
 
 // One way to serve a model: a connected plan, a provider key, or hosted Dari.
@@ -90,26 +111,26 @@ type Candidate =
  * (see models/subscriptions.ts), then by its provider's API key (on a
  * connected gateway, by hosted Dari), as its sources allow: the first
  * available serves and the rest fail over within the request. A `local/`
- * model is served by its engine on this computer, started once every tier
+ * model is served by its engine, started once every tier
  * above it is out. A relayed device request is served by device_plan.ts.
  */
-export async function resolveSelfHostedRouter(
-  deps: SelfHostedResolverDeps,
+export async function resolveRouter(
+  deps: RouterResolverDeps,
   request: ResolveRouterRequest,
 ): Promise<ResolvedRouter> {
-  const keyIndex = gatewayKeyIndex(deps.gatewayKeys, request.apiKey);
-  if (keyIndex === null) {
+  const apiKeyId = deps.authenticate(request.apiKey);
+  if (apiKeyId === null) {
     throw new HttpError(401, "Missing or invalid gateway key.", "authentication_error");
   }
-  const router = deps.routers.router(request.routerId);
+  const router = await deps.router(request.routerId);
   if (router === undefined) {
-    throw new HttpError(404, `Router ${request.routerId} is not configured on this gateway.`, "router_not_found");
+    throw new HttpError(404, `Router ${request.routerId} is not configured.`, "router_not_found");
   }
 
-  const local = readLocalModels(deps.localModels);
-  // A `local` endpoint in the gateway config serves `local/` models itself.
-  const localEndpoint = deps.config.providers[LOCAL_PROVIDER] !== undefined;
-  deps = { ...deps, config: { ...deps.config, providers: { ...deps.config.providers, ...local.providers } } };
+  const local = deps.localModels?.() ?? { models: [], providers: {} };
+  // A `local` endpoint in the providers serves `local/` models itself.
+  const localEndpoint = deps.providers[LOCAL_PROVIDER] !== undefined;
+  deps = { ...deps, providers: { ...deps.providers, ...local.providers } };
   const localIds = new Set(local.models.map((model) => model.id));
   // The steps this request walks: the router's for its role.
   const walk: WalkStep[] = walkFor(router, request.role);
@@ -144,15 +165,18 @@ export async function resolveSelfHostedRouter(
   };
   const apiKeys = new Map<string, Promise<string | undefined>>();
   const apiKey = (provider: string) => {
-    if (!apiKeys.has(provider)) apiKeys.set(provider, configuredProviderApiKey(deps, provider));
+    if (!apiKeys.has(provider)) {
+      // A running engine takes no key.
+      apiKeys.set(provider, local.providers[provider] === undefined ? deps.providerApiKey(provider) : Promise.resolve("no-key"));
+    }
     return apiKeys.get(provider)!;
   };
 
   const resolved: ResolvedRouter = {
     router_id: request.routerId,
-    organization_id: SELF_HOSTED_ORGANIZATION_ID,
-    api_key_id: `gateway_key_${keyIndex + 1}`,
-    attributed_user_id: SELF_HOSTED_USER_ID,
+    organization_id: deps.organizationId,
+    api_key_id: apiKeyId,
+    attributed_user_id: deps.userId,
     enabled_models: [],
     routing_listed: deps.autoRouting,
     provider_keys: {},
@@ -187,7 +211,7 @@ export async function resolveSelfHostedRouter(
   const serveModel = async (model: RouterModelConfig): Promise<boolean> => {
     const isLocal = providerForModel(model.id) === LOCAL_PROVIDER;
     if (isLocal && !localIds.has(model.id) && !localEndpoint) {
-      if (deps.env.DARI_LOCAL_CLI === undefined || process.platform === "win32") {
+      if (deps.startLocalEngine === undefined) {
         unserved.add(LOCAL_PROVIDER);
         return false;
       }
@@ -229,11 +253,11 @@ export async function resolveSelfHostedRouter(
       }
       return null;
     };
-    // A self-hosted gateway has no managed keys.
+    // No managed keys unless hosted Dari serves.
     let managedCandidate = async (): Promise<Candidate | null> => null;
     // On a gateway connected to hosted Dari, Dari serves the router's key and
     // managed credits. It holds no plans, so a model only plans serve is left
-    // out once this computer's are all at their limit, and the router routes
+    // out once the plans here are all at their limit, and the router routes
     // to its other models.
     const hosted = !localIds.has(model.id) ? deps.hosted : undefined;
     if (hosted !== undefined) {
@@ -303,7 +327,7 @@ export async function resolveSelfHostedRouter(
       // resolves never do.
       if (request.provisional === true || request.role === undefined) return false;
       for (const kind of step.plans) {
-        if (!await spendResetStep({ store: deps.subscriptions, fetch: deps.fetch, baseUrls: providerBaseUrls(deps.config.providers) }, kind, resolved.reset_min_hours ?? DEFAULT_RESET_MIN_HOURS)) continue;
+        if (!await spendResetStep({ store: deps.subscriptions, fetch: deps.fetch, baseUrls: providerBaseUrls(deps.providers) }, kind, resolved.reset_min_hours ?? DEFAULT_RESET_MIN_HOURS)) continue;
         // A plan serves again: walk with fresh plan choices.
         live.clear();
         committed.clear();
@@ -327,7 +351,7 @@ export async function resolveSelfHostedRouter(
       for (const id of tiers[0].models.filter((model) => startable.has(model))) {
         startable.delete(id);
         try {
-          serveLocally(resolved, id, await localEngine(deps.env.DARI_LOCAL_CLI, nativeModelId(id)));
+          serveLocally(resolved, id, await deps.startLocalEngine!(nativeModelId(id)));
         } catch (error) {
           failure = error;
           leave(id);
@@ -339,7 +363,7 @@ export async function resolveSelfHostedRouter(
   }
 
   const models = [...new Set(tiers.flatMap((tier) => tier.models))];
-  // An engine running on this computer is also served when asked for by name.
+  // An engine running is also served when asked for by name.
   for (const model of local.models) {
     if (!models.includes(model.id) && await serve(model)) models.push(model.id);
   }
@@ -356,7 +380,7 @@ export async function resolveSelfHostedRouter(
   return resolved;
 }
 
-// A `local/` model on the engine the CLI starts for it, or before it starts
+// A `local/` model on the engine started for it, or before it starts
 // (null), as a placeholder that model lists and routing read.
 function serveLocally(resolved: ResolvedRouter, id: string, engine: LocalEngine | null): void {
   resolved.provider_keys[LOCAL_PROVIDER] = "no-key";
@@ -377,36 +401,13 @@ function serveLocally(resolved: ResolvedRouter, id: string, engine: LocalEngine 
   };
 }
 
-// Configured endpoints read their own key variable, or send a placeholder
-// when they take none; known providers use their standard variable.
-export async function configuredProviderApiKey(
-  deps: Pick<SelfHostedResolverDeps, "config" | "providerApiKey" | "env">,
-  provider: string,
-): Promise<string | undefined> {
-  const endpoint = deps.config.providers[provider];
-  if (endpoint === undefined) return (await deps.providerApiKey(provider))?.trim() || undefined;
-  if (endpoint.apiKeyEnv === undefined) return "no-key";
-  return deps.env[endpoint.apiKeyEnv]?.trim() || undefined;
-}
-
-export function gatewayKeyIndex(keys: readonly string[], presented: string): number | null {
-  const candidate = Buffer.from(presented);
-  for (const [index, key] of keys.entries()) {
-    const expected = Buffer.from(key);
-    if (expected.length === candidate.length && timingSafeEqual(expected, candidate)) {
-      return index;
-    }
-  }
-  return null;
-}
-
 // How a candidate runs a model: hosted Dari's endpoint, a ChatGPT plan on
 // OpenAI's API with its Sign in with ChatGPT token or on the Codex backend
 // with a Codex sign-in's, a provider that serves another maker's model as
 // its own model, a configured endpoint, or (undefined) the model's own
 // provider as the catalog has it.
 function candidateConfig(
-  deps: Pick<SelfHostedResolverDeps, "config">,
+  deps: Pick<RouterResolverDeps, "providers">,
   modelId: string,
   candidate: Candidate,
 ): ResolvedRouterModelConfig | undefined {
@@ -415,11 +416,11 @@ function candidateConfig(
   const price = priceFor(modelId, provider);
   if ("plan" in candidate && candidate.plan.provider === "openai_codex") {
     return isChatGPTSignIn(candidate.plan.refreshToken)
-      ? chatgptPlanModelConfig(modelId, price, deps.config.providers.chatgpt?.baseUrl)
-      : codexModelConfig(modelId, price, deps.config.providers["openai-codex"]?.baseUrl);
+      ? chatgptPlanModelConfig(modelId, price, deps.providers.chatgpt?.baseUrl)
+      : codexModelConfig(modelId, price, deps.providers["openai-codex"]?.baseUrl);
   }
   const served = providerModel(modelId, provider);
-  const endpoint = deps.config.providers[provider];
+  const endpoint = deps.providers[provider];
   const limits = {
     ...(endpoint?.contextWindow !== undefined ? { context_window: endpoint.contextWindow } : {}),
     ...(endpoint?.maxOutputTokens !== undefined ? { max_output_tokens: endpoint.maxOutputTokens } : {}),
@@ -531,7 +532,7 @@ const SUBSCRIPTION_PLAN_NAMES: Record<SubscriptionProvider, string> = {
  * startup does not know the client.
  */
 export async function providersWithoutCredentials(
-  deps: Pick<SelfHostedResolverDeps, "subscriptions" | "providerApiKey" | "config" | "env">,
+  deps: Pick<RouterResolverDeps, "subscriptions" | "providerApiKey">,
   router: RouterConfig,
 ): Promise<string[]> {
   const missing = new Set<string>();
@@ -544,7 +545,7 @@ export async function providersWithoutCredentials(
     const providers = keyProviders(model);
     let keyed = false;
     for (const provider of providers) {
-      if (await configuredProviderApiKey(deps, provider) !== undefined) keyed = true;
+      if (await deps.providerApiKey(provider) !== undefined) keyed = true;
     }
     if (!keyed) for (const provider of providers) missing.add(provider);
   }

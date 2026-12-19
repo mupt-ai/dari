@@ -4,7 +4,7 @@ import type { OAuthTokens, SubscriptionProvider } from "../oauth.js";
 export type PlanRecord = {
   id: string;
   provider: SubscriptionProvider;
-  // Stable env-var-style handle the CLI addresses a subscription by.
+  // A stable handle the app addresses the plan by.
   name: string;
   // The user's own name for the subscription.
   label: string | null;

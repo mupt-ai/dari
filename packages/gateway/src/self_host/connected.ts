@@ -9,9 +9,10 @@ import { DEFAULT_ROUTER_ALIAS, HOSTED_DARI_PROVIDER, LOCAL_PROVIDER, PRIVATE_HEA
 import { parseRouterSpec, type RouterConfig } from "../router_spec.js";
 import type { HostedSync } from "./hosted_sync.js";
 import type { PrivateMode } from "./private_mode.js";
-import { createSelfHostedPlatform } from "./platform.js";
+import { createSelfHostedPlatform, type SelfHostedDeps } from "./gateway_platform.js";
 import { privateSessionPath, privateSessionRequest, readPrivateSession } from "./private_sessions.js";
-import { gatewayKeyIndex, resolveSelfHostedRouter } from "./resolve.js";
+import { gatewayKeyIndex } from "./gateway_keys.js";
+import type { HostedConnection as HostedDari } from "../sdk/router/resolve.js";
 
 /**
  * A self-hosted gateway connected to hosted Dari (the Dari CLI runs one for
@@ -25,7 +26,7 @@ import { gatewayKeyIndex, resolveSelfHostedRouter } from "./resolve.js";
  * - A model's plans on this computer serve it first. Whatever comes next that
  *   only Dari can serve (the router's key, managed credits) is one candidate:
  *   hosted Dari, called for `dari/model/<id>` with the user's Dari key
- *   (resolve.ts). Dari holds no plans, so a model with only plans is not sent
+ *   (sdk/router/resolve.ts). Dari holds no plans, so a model with only plans is not sent
  *   there.
  * - Every other path the gateway does not manage itself, such as commit
  *   reports, goes to hosted with the user's Dari key.
@@ -41,11 +42,7 @@ import { gatewayKeyIndex, resolveSelfHostedRouter } from "./resolve.js";
  *   alone until the user lets its agent leave private mode, and stays out of
  *   Activity after.
  */
-export type HostedConnection = {
-  // The hosted routing service, e.g. https://routing.dari.dev.
-  url: string;
-  // A Dari API key that acts for the user.
-  apiKey: string;
+export type HostedConnection = HostedDari & {
   // This gateway, as hosted Dari tells the user's gateways apart.
   gatewayId: string;
   gatewayName: string;
@@ -69,25 +66,18 @@ export function hostedConnectionFromEnv(env: Record<string, string | undefined>)
   return { url, apiKey, gatewayId, gatewayName: env.DARI_GATEWAY_NAME?.trim() || hostname() };
 }
 
-type SelfHostedPlatformDeps = Parameters<typeof createSelfHostedPlatform>[0];
-
 /** The self-hosted platform on hosted routers, reporting requests to hosted Dari. */
-export function createConnectedPlatform(deps: SelfHostedPlatformDeps & {
+export function createConnectedPlatform(deps: Omit<SelfHostedDeps, "router"> & {
   hosted: HostedConnection;
   sync: HostedSync;
   hostedRouter: HostedRouters;
 }): GatewayPlatform {
-  const platform = createSelfHostedPlatform(deps);
+  const platform = createSelfHostedPlatform({
+    ...deps,
+    router: async (routerId) => (await deps.hostedRouter(routerId)).config,
+  });
   return {
     ...platform,
-    async resolveRouter(request) {
-      const router = (await deps.hostedRouter(request.routerId)).config;
-      return await resolveSelfHostedRouter({
-        ...deps,
-        routers: { router: (routerId) => (routerId === request.routerId ? router : undefined) },
-        prefixHits: (args) => deps.prefixes.hits(args),
-      }, request);
-    },
     recordRequest(record) {
       if (record.private || record.row.zdr === true) return;
       console.info("routing request", JSON.stringify(record.summary));

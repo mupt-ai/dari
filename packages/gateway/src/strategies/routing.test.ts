@@ -34,7 +34,7 @@ mock.module("../providers/pi", () => ({
     throw new Error("streamInteractionModel should not be called in routing tests");
   },
   modelContextWindow: (modelId: string) => selectorContextWindows[modelId] ?? null,
-  // mock.module is process-wide, so keep this export for later importers such as self_host/resolve.
+  // mock.module is process-wide, so keep this export for later importers such as sdk/router/resolve.
   registeredModelPrice: realProvider.registeredModelPrice,
   modelMetadataLookup: () => (modelId: string) => ({
     model: { id: modelId, reasoning: false },

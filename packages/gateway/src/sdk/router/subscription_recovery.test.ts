@@ -1,15 +1,11 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 
-import { ActivityStore } from "./activity_store.js";
-import { parseGatewayConfig } from "./config.js";
-import { createSelfHostedPlatform } from "./platform.js";
-import { PrefixStore } from "./prefix_store.js";
-import { SessionPinStore } from "./session_pin_store.js";
-import { SubscriptionStore } from "./subscriptions/index.js";
-import { codexAccessToken, tokens } from "./subscriptions/test_support.js";
-import type { Source } from "../models/sources.js";
-import { testRouters } from "./routers_test_support.js";
+import { createRouterPlatform } from "./platform.js";
+import { SubscriptionStore } from "../../self_host/subscriptions/index.js";
+import { codexAccessToken, tokens } from "../../self_host/subscriptions/test_support.js";
+import type { Source } from "../../models/sources.js";
+import { noRoutingMemory, routerLookup } from "./test_support.js";
 
 // With every Claude Code plan at its limit, a banked reset is spent on the
 // plan out longest when the model's sources and the router's threshold say so
@@ -18,17 +14,16 @@ function gatewayWithTwoHeldPlans(policy: { sources: Source[]; resetMinHours: num
   const db = new Database(":memory:");
   const subscriptions = new SubscriptionStore(db);
   const calls: string[] = [];
-  const platform = createSelfHostedPlatform({
-    config: parseGatewayConfig({}),
-    routers: testRouters({ default: { main: [{ models: ["anthropic/claude-sonnet-5-5"] }] } }, db),
-    activity: new ActivityStore(db),
-    gatewayKeys: ["k"],
+  const platform = createRouterPlatform({
+    organizationId: "org",
+    userId: "user",
+    authenticate: (key) => (key === "k" ? "key-1" : null),
+    providers: {},
+    router: routerLookup({ default: { main: [{ models: ["anthropic/claude-sonnet-5-5"] }] } }),
     subscriptions,
-    prefixes: new PrefixStore(db),
-    sessionPins: new SessionPinStore(db),
+    ...noRoutingMemory,
     providerApiKey: async () => undefined,
     autoRouting: false,
-    env: {},
     fetch: async (url, init) => {
       calls.push(`${init.method ?? "GET"} ${url}`);
       if (url.includes("/api/oauth/usage")) {
@@ -94,17 +89,16 @@ function gatewayWithCodexPlans(
   const subscriptions = new SubscriptionStore(db);
   const calls: string[] = [];
   const spent: string[] = [];
-  const platform = createSelfHostedPlatform({
-    config: parseGatewayConfig({}),
-    routers: testRouters({ default: { main: [{ models: ["openai/gpt-5.5"] }] } }, db),
-    activity: new ActivityStore(db),
-    gatewayKeys: ["k"],
+  const platform = createRouterPlatform({
+    organizationId: "org",
+    userId: "user",
+    authenticate: (key) => (key === "k" ? "key-1" : null),
+    providers: {},
+    router: routerLookup({ default: { main: [{ models: ["openai/gpt-5.5"] }] } }),
     subscriptions,
-    prefixes: new PrefixStore(db),
-    sessionPins: new SessionPinStore(db),
+    ...noRoutingMemory,
     providerApiKey: async () => undefined,
     autoRouting: false,
-    env: {},
     fetch: async (url, init) => {
       calls.push(`${init.method ?? "GET"} ${url}`);
       const backend = "https://chatgpt.com/backend-api";

@@ -1,36 +1,38 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 
-import { HttpError } from "../http/errors.js";
-import type { ResolveRouterRequest } from "../platform/platform.js";
-import { parseRouterSpec } from "../router_spec.js";
-import { parseGatewayConfig } from "./config.js";
-import { providersWithoutCredentials, resolveSelfHostedRouter, type SelfHostedResolverDeps } from "./resolve.js";
-import type { RouterSpecStore } from "./router_specs.js";
-import { testRouters } from "./routers_test_support.js";
-import { SubscriptionStore } from "./subscriptions/index.js";
-import { codexAccessToken, tokens } from "./subscriptions/test_support.js";
+import { HttpError } from "../../http/errors.js";
+import type { ResolveRouterRequest } from "../../platform/platform.js";
+import { parseRouterSpec, type RouterConfig } from "../../router_spec.js";
+import { providersWithoutCredentials, resolveRouter, type ProviderEndpointConfig, type RouterResolverDeps } from "./resolve.js";
+import { SubscriptionStore } from "../../self_host/subscriptions/index.js";
+import { codexAccessToken, tokens } from "../../self_host/subscriptions/test_support.js";
 
 const FUTURE = new Date(Date.now() + 24 * 60 * 60_000);
 
 function deps(overrides: {
   apiKeys?: Record<string, string>;
-  config?: unknown;
+  providers?: Record<string, ProviderEndpointConfig>;
   routers?: Record<string, Record<string, unknown>>;
   autoRouting?: boolean;
-} = {}): SelfHostedResolverDeps & { subscriptions: SubscriptionStore; routers: RouterSpecStore } {
-  const db = new Database(":memory:");
+} = {}): RouterResolverDeps & { subscriptions: SubscriptionStore; routers: Record<string, RouterConfig> } {
+  const specs = overrides.routers ?? {
+    default: oneTier(["anthropic/claude-sonnet-4-5", { id: "openai/gpt-5.5", thinking: ["medium", "high"] }]),
+  };
+  const routers = Object.fromEntries(
+    Object.entries(specs).map(([id, spec]) => [id, parseRouterSpec({ name: id, ...spec }).router]),
+  );
   return {
-    config: parseGatewayConfig(overrides.config ?? {}),
-    routers: testRouters(overrides.routers ?? {
-      default: oneTier(["anthropic/claude-sonnet-4-5", { id: "openai/gpt-5.5", thinking: ["medium", "high"] }]),
-    }, db),
-    gatewayKeys: ["gw-1", "gw-2"],
-    subscriptions: new SubscriptionStore(db),
+    organizationId: "org",
+    userId: "user",
+    authenticate: (key) => ({ "gw-1": "key-1", "gw-2": "key-2" })[key] ?? null,
+    router: (id) => routers[id],
+    routers,
+    providers: overrides.providers ?? {},
+    subscriptions: new SubscriptionStore(new Database(":memory:")),
     prefixHits: () => [],
     providerApiKey: async (provider) => overrides.apiKeys?.[provider],
     autoRouting: overrides.autoRouting ?? false,
-    env: {},
     fetch: async () => {
       throw new Error("unexpected OAuth request");
     },
@@ -56,15 +58,17 @@ async function rejection(promise: Promise<unknown>): Promise<HttpError> {
   throw new Error("expected resolution to fail");
 }
 
-describe("resolveSelfHostedRouter", () => {
+describe("resolveRouter", () => {
   test("serves models with provider API keys and catalog prices", async () => {
-    const resolved = await resolveSelfHostedRouter(
+    const resolved = await resolveRouter(
       deps({ apiKeys: { anthropic: "sk-ant", openai: "sk-openai" } }),
       request(),
     );
     expect(resolved).toMatchObject({
       router_id: "default",
-      api_key_id: "gateway_key_2",
+      api_key_id: "key-2",
+      organization_id: "org",
+      attributed_user_id: "user",
       enabled_models: ["anthropic/claude-sonnet-4-5", "openai/gpt-5.5"],
       provider_keys: { anthropic: "sk-ant", openai: "sk-openai" },
       provider_key_sources: { anthropic: "user", openai: "user" },
@@ -75,14 +79,14 @@ describe("resolveSelfHostedRouter", () => {
   });
 
   test("refuses unknown keys and routers", async () => {
-    expect((await rejection(resolveSelfHostedRouter(deps(), request({ apiKey: "nope" })))).status).toBe(401);
-    expect((await rejection(resolveSelfHostedRouter(deps(), request({ routerId: "other" })))).status).toBe(404);
+    expect((await rejection(resolveRouter(deps(), request({ apiKey: "nope" })))).status).toBe(401);
+    expect((await rejection(resolveRouter(deps(), request({ routerId: "other" })))).status).toBe(404);
   });
 
   test("leaves out models no credential can serve", async () => {
-    const resolved = await resolveSelfHostedRouter(deps({ apiKeys: { openai: "sk-openai" } }), request());
+    const resolved = await resolveRouter(deps({ apiKeys: { openai: "sk-openai" } }), request());
     expect(resolved.enabled_models).toEqual(["openai/gpt-5.5"]);
-    const missing = await rejection(resolveSelfHostedRouter(deps(), request()));
+    const missing = await rejection(resolveRouter(deps(), request()));
     expect(missing).toMatchObject({ status: 424, code: "provider_credentials_missing" });
   });
 
@@ -90,7 +94,7 @@ describe("resolveSelfHostedRouter", () => {
     const resolver = deps({ apiKeys: { openai: "sk-openai" } });
     const plan = resolver.subscriptions.connect(tokens({ expiresAt: FUTURE }), null)!;
 
-    const claudeCode = await resolveSelfHostedRouter(resolver, request({ clientHarness: "claude_code" }));
+    const claudeCode = await resolveRouter(resolver, request({ clientHarness: "claude_code" }));
     expect(claudeCode.provider_credentials?.["anthropic/claude-sonnet-4-5"]).toEqual({
       apiKey: "sk-ant-oat01-access",
       subscription: "anthropic_claude_code",
@@ -99,7 +103,7 @@ describe("resolveSelfHostedRouter", () => {
     });
     expect(claudeCode.provider_keys.anthropic).toBeUndefined();
 
-    const otherClient = await resolveSelfHostedRouter(resolver, request());
+    const otherClient = await resolveRouter(resolver, request());
     expect(otherClient.enabled_models).toEqual(["openai/gpt-5.5"]);
   });
 
@@ -113,7 +117,7 @@ describe("resolveSelfHostedRouter", () => {
       null,
     )!;
 
-    const museCode = await resolveSelfHostedRouter(resolver, request({ clientHarness: "muse_code" }));
+    const museCode = await resolveRouter(resolver, request({ clientHarness: "muse_code" }));
     expect(museCode.provider_credentials).toEqual({
       "meta/muse-spark-1.3": { apiKey: "meta-minted-key", subscription: "meta_muse", credentialId: plan.id, account: "one@example.com" },
     });
@@ -124,12 +128,12 @@ describe("resolveSelfHostedRouter", () => {
       { config: expect.objectContaining({ provider: "meta", native_model_id: "muse-spark-1.3" }) },
     ]);
 
-    const otherClient = await resolveSelfHostedRouter(resolver, request());
+    const otherClient = await resolveRouter(resolver, request());
     expect(otherClient.provider_keys).toEqual({ meta: "meta-api-key" });
     expect(otherClient.provider_key_sources).toEqual({ meta: "user" });
 
     resolver.subscriptions.markUnavailable(plan.id, FUTURE, "usage_limit");
-    const held = await resolveSelfHostedRouter(resolver, request({ clientHarness: "muse_code" }));
+    const held = await resolveRouter(resolver, request({ clientHarness: "muse_code" }));
     expect(held.provider_keys).toEqual({ meta: "meta-api-key" });
     expect(held.provider_credentials).toEqual({});
   });
@@ -138,7 +142,7 @@ describe("resolveSelfHostedRouter", () => {
     const resolver = deps({ routers: { default: oneTier(["meta/muse-spark-1.3"]) } });
     const plan = resolver.subscriptions.connect(tokens({ provider: "meta_muse", expiresAt: FUTURE }), null)!;
     resolver.subscriptions.markUnavailable(plan.id, FUTURE, "usage_limit");
-    const exhausted = await rejection(resolveSelfHostedRouter(resolver, request({ clientHarness: "muse_code" })));
+    const exhausted = await rejection(resolveRouter(resolver, request({ clientHarness: "muse_code" })));
     expect(exhausted).toMatchObject({ status: 424, code: "personal_subscription_unavailable" });
     expect(exhausted.message).toContain("Every connected Muse Code subscription is at its usage limit");
   });
@@ -150,7 +154,7 @@ describe("resolveSelfHostedRouter", () => {
       tokens({ provider: "openai_codex", accessToken, accountId: "acct_1", expiresAt: FUTURE }),
       null,
     )!;
-    const resolved = await resolveSelfHostedRouter(resolver, request());
+    const resolved = await resolveRouter(resolver, request());
     expect(resolved.provider_credentials?.["openai/gpt-5.5"]).toEqual({
       apiKey: accessToken,
       subscription: "openai_codex",
@@ -179,7 +183,7 @@ describe("resolveSelfHostedRouter", () => {
       tokens({ provider: "openai_codex", refreshToken: "codex-refresh", accessToken, accountId: "acct_1", expiresAt: FUTURE }),
       null,
     )!;
-    const resolved = await resolveSelfHostedRouter(resolver, request());
+    const resolved = await resolveRouter(resolver, request());
     expect(resolved.model_configs?.["openai/gpt-5.5"]).toMatchObject({
       provider: "openai-codex",
       native_model_id: "gpt-5.5",
@@ -194,7 +198,7 @@ describe("resolveSelfHostedRouter", () => {
     const withKey = deps({ apiKeys: { anthropic: "sk-ant" } });
     const plan = withKey.subscriptions.connect(tokens({ expiresAt: FUTURE }), null)!;
     withKey.subscriptions.markUnavailable(plan.id, FUTURE, "usage_limit");
-    const resolved = await resolveSelfHostedRouter(withKey, request({ clientHarness: "claude_code" }));
+    const resolved = await resolveRouter(withKey, request({ clientHarness: "claude_code" }));
     expect(resolved.provider_keys.anthropic).toBe("sk-ant");
     expect(resolved.provider_key_sources?.anthropic).toBe("user");
 
@@ -204,7 +208,7 @@ describe("resolveSelfHostedRouter", () => {
     const held = withoutKey.subscriptions.connect(tokens({ expiresAt: FUTURE }), null)!;
     withoutKey.subscriptions.markUnavailable(held.id, FUTURE, "usage_limit");
     const exhausted = await rejection(
-      resolveSelfHostedRouter(withoutKey, request({ clientHarness: "claude_code" })),
+      resolveRouter(withoutKey, request({ clientHarness: "claude_code" })),
     );
     expect(exhausted).toMatchObject({ status: 424, code: "personal_subscription_unavailable" });
   });
@@ -218,19 +222,19 @@ describe("resolveSelfHostedRouter", () => {
       ] } },
     });
     const plan = both.subscriptions.connect(tokens({ expiresAt: FUTURE }), null)!;
-    const onPlan = await resolveSelfHostedRouter(both, request({ clientHarness: "claude_code", role: "main" }));
+    const onPlan = await resolveRouter(both, request({ clientHarness: "claude_code", role: "main" }));
     // The plan's tier is on top and pays; the key's tier stays live below it.
     expect(onPlan.tiers?.map((tier) => tier.tier)).toEqual([1, 2]);
     expect(onPlan.model_sources?.["anthropic/claude-sonnet-4-5"]).toEqual(["plan"]);
 
     both.subscriptions.markUnavailable(plan.id, FUTURE, "usage_limit");
-    const onKey = await resolveSelfHostedRouter(both, request({ clientHarness: "claude_code", role: "main" }));
+    const onKey = await resolveRouter(both, request({ clientHarness: "claude_code", role: "main" }));
     expect(onKey.tiers?.map((tier) => tier.tier)).toEqual([2]);
     expect(onKey.model_sources?.["anthropic/claude-sonnet-4-5"]).toEqual(["key"]);
     expect(onKey.provider_keys.anthropic).toBe("sk-ant");
   });
 
-  test.skipIf(process.platform === "win32")("a local engine below the top tier is not started, so its model leaves the lower tiers", async () => {
+  test("a local engine below the top tier is not started, so its model leaves the lower tiers", async () => {
     const lower = deps({
       apiKeys: { anthropic: "sk-ant" },
       routers: { default: { main: [
@@ -238,10 +242,35 @@ describe("resolveSelfHostedRouter", () => {
         { models: ["local/qwen4-35b-a3b"] },
       ] } },
     });
-    lower.env = { DARI_LOCAL_CLI: "/nonexistent/dari" };
-    const resolved = await resolveSelfHostedRouter(lower, request({ role: "main" }));
+    lower.startLocalEngine = async () => {
+      throw new Error("engine unavailable");
+    };
+    const resolved = await resolveRouter(lower, request({ role: "main" }));
     expect(resolved.tiers?.map((tier) => tier.models)).toEqual([["anthropic/claude-sonnet-4-5"]]);
     expect(resolved.enabled_models).toEqual(["anthropic/claude-sonnet-4-5"]);
+  });
+
+  test("a connected gateway serves a local model from its running engine, not hosted Dari", async () => {
+    const resolver = deps({
+      routers: { default: { main: [{ models: ["anthropic/claude-sonnet-5-5"], sources: ["plan", "key"] }] } },
+      // A configured provider of the same name never takes the engine's traffic.
+      providers: { local: { baseUrl: "http://elsewhere.example/v1", api: "openai-completions" } },
+    });
+    resolver.hosted = { url: "https://routing.example", apiKey: "dari-key" };
+    resolver.localModels = () => ({
+      models: [{ id: "local/qwen", sources: ["key"] }],
+      providers: { local: { baseUrl: "http://127.0.0.1:8123/v1", api: "openai-completions", contextWindow: 32768, maxOutputTokens: 8192 } },
+    });
+    const resolved = await resolveRouter(resolver, request());
+    expect(resolved.enabled_models).toEqual(["anthropic/claude-sonnet-5-5", "local/qwen"]);
+    expect(resolved.model_configs!["anthropic/claude-sonnet-5-5"]!.provider).toBe("dari");
+    expect(resolved.model_configs!["local/qwen"]).toMatchObject({
+      provider: "local",
+      native_model_id: "qwen",
+      base_url: "http://127.0.0.1:8123/v1",
+      context_window: 32768,
+    });
+    expect(resolved.provider_keys.local).toBe("no-key");
   });
 
   test("a model held at its own limit leaves routing while the plan serves the rest", async () => {
@@ -250,12 +279,12 @@ describe("resolveSelfHostedRouter", () => {
     });
     const plan = resolver.subscriptions.connect(tokens({ expiresAt: FUTURE }), null)!;
     resolver.subscriptions.holdModel(plan.id, "anthropic/claude-fable-5", FUTURE, "seven day fable");
-    const resolved = await resolveSelfHostedRouter(resolver, request({ clientHarness: "claude_code" }));
+    const resolved = await resolveRouter(resolver, request({ clientHarness: "claude_code" }));
     expect(resolved.enabled_models).toEqual(["anthropic/claude-sonnet-5-5"]);
     expect(Object.keys(resolved.provider_credentials ?? {})).toEqual(["anthropic/claude-sonnet-5-5"]);
 
     resolver.subscriptions.holdModel(plan.id, "anthropic/claude-sonnet-5-5", FUTURE, "seven day sonnet");
-    const exhausted = await rejection(resolveSelfHostedRouter(resolver, request({ clientHarness: "claude_code" })));
+    const exhausted = await rejection(resolveRouter(resolver, request({ clientHarness: "claude_code" })));
     expect(exhausted).toMatchObject({ status: 424, code: "personal_subscription_unavailable" });
     expect(exhausted.message).toContain("Every connected Claude Code subscription is at its usage limit for the models");
   });
@@ -269,12 +298,12 @@ describe("resolveSelfHostedRouter", () => {
           { id: "anthropic/claude-sonnet-5-5", sources: ["plan", "key"] },
         ]) },
       }),
-      hosted: { url: "https://routing.example", apiKey: "dari-key", gatewayId: "g", gatewayName: "g" },
+      hosted: { url: "https://routing.example", apiKey: "dari-key" },
     };
     const plan = resolver.subscriptions.connect(tokens({ expiresAt: FUTURE }), null)!;
     resolver.subscriptions.holdModel(plan.id, "anthropic/claude-fable-5", FUTURE, "seven day fable");
     resolver.subscriptions.holdModel(plan.id, "anthropic/claude-sonnet-5-5", FUTURE, "seven day sonnet");
-    const resolved = await resolveSelfHostedRouter(resolver, request({ clientHarness: "claude_code" }));
+    const resolved = await resolveRouter(resolver, request({ clientHarness: "claude_code" }));
     // Hosted Dari holds no plans; it serves only a model whose sources reach its key or credits.
     expect(resolved.enabled_models).toEqual(["anthropic/claude-opus-5-5", "anthropic/claude-sonnet-5-5"]);
     expect(resolved.model_configs!["anthropic/claude-sonnet-5-5"]!.provider).toBe("dari");
@@ -293,7 +322,7 @@ describe("resolveSelfHostedRouter", () => {
       } },
     });
     resolver.subscriptions.connect(tokens({ expiresAt: FUTURE }), null);
-    const resolved = await resolveSelfHostedRouter(resolver, request({ clientHarness: "claude_code" }));
+    const resolved = await resolveRouter(resolver, request({ clientHarness: "claude_code" }));
     expect(resolved.provider_keys.anthropic).toBe("sk-ant");
     expect(resolved.provider_credentials?.["anthropic/claude-sonnet-4-5"]).toBeUndefined();
     expect(resolved.model_fallbacks?.["anthropic/claude-sonnet-4-5"]).toEqual([expect.objectContaining({ subscription: "anthropic_claude_code" })]);
@@ -310,12 +339,10 @@ describe("resolveSelfHostedRouter", () => {
   test("configured endpoints get an execution config and their own key", async () => {
     const resolver = deps({
       routers: { default: oneTier(["local/qwen3"]) },
-      config: {
-        providers: { local: { baseUrl: "http://127.0.0.1:8000/v1/", apiKeyEnv: "LOCAL_KEY" } },
-      },
+      providers: { local: { baseUrl: "http://127.0.0.1:8000/v1", api: "openai-completions" } },
+      apiKeys: { local: "local-secret" },
     });
-    resolver.env = { LOCAL_KEY: "local-secret" };
-    const resolved = await resolveSelfHostedRouter(resolver, request());
+    const resolved = await resolveRouter(resolver, request());
     expect(resolved.provider_keys).toEqual({ local: "local-secret" });
     expect(resolved.model_configs?.["local/qwen3"]).toMatchObject({
       provider: "local",
@@ -335,7 +362,7 @@ describe("resolveSelfHostedRouter", () => {
       tokens({ provider: "opencode_go", accessToken: "go-plan-key", expiresAt: FUTURE }),
       null,
     )!;
-    const resolved = await resolveSelfHostedRouter(resolver, request());
+    const resolved = await resolveRouter(resolver, request());
     expect(resolved).toMatchObject({
       enabled_models: ["deepseek-ai/DeepSeek-V4.1-Flash-1017"],
       provider_credentials: {
@@ -361,7 +388,7 @@ describe("resolveSelfHostedRouter", () => {
       tokens({ provider: "vercel_token_pass", accessToken: "vck_pass", refreshToken: "vck_pass", expiresAt: FUTURE }),
       null,
     );
-    const resolved = await resolveSelfHostedRouter(resolver, request());
+    const resolved = await resolveRouter(resolver, request());
     expect(resolved).toMatchObject({
       enabled_models: ["zai-org/GLM-5.3"],
       provider_credentials: { "zai-org/GLM-5.3": { apiKey: "vck_pass", subscription: "vercel_token_pass" } },
@@ -380,8 +407,8 @@ describe("resolveSelfHostedRouter", () => {
   // the catalog runs it on serves it with its key.
   test("a model its maker does not serve runs on the key of a provider that runs it", async () => {
     const routers = { default: oneTier(["moonshotai/Kimi-K3.1-Pro"]) };
-    expect((await rejection(resolveSelfHostedRouter(deps({ routers }), request()))).status).toBe(424);
-    const fireworks = await resolveSelfHostedRouter(
+    expect((await rejection(resolveRouter(deps({ routers }), request()))).status).toBe(424);
+    const fireworks = await resolveRouter(
       deps({ routers, apiKeys: { fireworks: "fw-key", openrouter: "or-key" } }),
       request(),
     );
@@ -394,7 +421,7 @@ describe("resolveSelfHostedRouter", () => {
       ["openrouter", "https://openrouter.ai/api/v1"],
       ["vercel-ai-gateway", "https://ai-gateway.vercel.sh/v1"],
     ] as const) {
-      const resolved = await resolveSelfHostedRouter(deps({ routers, apiKeys: { [gateway]: "gw-provider-key" } }), request());
+      const resolved = await resolveRouter(deps({ routers, apiKeys: { [gateway]: "gw-provider-key" } }), request());
       expect(resolved.provider_keys).toEqual({ [gateway]: "gw-provider-key" });
       expect(resolved.model_configs?.["moonshotai/Kimi-K3.1-Pro"]).toMatchObject({
         provider: gateway,
@@ -406,7 +433,7 @@ describe("resolveSelfHostedRouter", () => {
     }
     // A model its maker serves stays with its maker's key.
     const openai = deps({ routers: { default: oneTier(["openai/gpt-6.1-sol"]) }, apiKeys: { openrouter: "or-key" } });
-    expect((await rejection(resolveSelfHostedRouter(openai, request()))).status).toBe(424);
+    expect((await rejection(resolveRouter(openai, request()))).status).toBe(424);
   });
 
   test("xAI models are served on a Grok plan, and on the xAI key without one", async () => {
@@ -414,9 +441,9 @@ describe("resolveSelfHostedRouter", () => {
       apiKeys: { xai: "xai-key" },
       routers: { default: oneTier(["xai/grok-4.7"]) },
     });
-    expect((await resolveSelfHostedRouter(resolver, request())).provider_key_sources).toEqual({ xai: "user" });
+    expect((await resolveRouter(resolver, request())).provider_key_sources).toEqual({ xai: "user" });
     resolver.subscriptions.connect(tokens({ provider: "xai_grok", accessToken: "grok-access", expiresAt: FUTURE }), null);
-    expect(await resolveSelfHostedRouter(resolver, request())).toMatchObject({
+    expect(await resolveRouter(resolver, request())).toMatchObject({
       provider_credentials: { "xai/grok-4.7": { apiKey: "grok-access", subscription: "xai_grok" } },
       provider_keys: { xai: "xai-key" },
       model_fallbacks: { "xai/grok-4.7": [{ config: expect.objectContaining({ provider: "xai" }) }] },
@@ -437,7 +464,7 @@ describe("resolveSelfHostedRouter", () => {
       null,
     )!;
 
-    const resolved = await resolveSelfHostedRouter(resolver, request());
+    const resolved = await resolveRouter(resolver, request());
     expect(resolved.provider_credentials?.["moonshotai/Kimi-K3"]).toMatchObject({
       subscription: "opencode_go",
       credentialId: goPlan.id,
@@ -447,37 +474,19 @@ describe("resolveSelfHostedRouter", () => {
       { config: expect.objectContaining({ provider: "vercel-token-pass" }), subscription: "vercel_token_pass" },
     ]);
   });
-
-  test("a saved router spec is served in place of a spec file's", async () => {
-    const resolver = deps({ apiKeys: { openai: "sk-openai", anthropic: "sk-ant" } });
-    resolver.routers.save("default", {
-      ...parseRouterSpec({ name: "Spec", main: [{ models: ["openai/gpt-6.1-sol"], sources: ["key"] }] }),
-      text: "",
-    });
-    resolver.routers.save("specced", {
-      ...parseRouterSpec({ name: "Other", main: [{ models: ["anthropic/claude-opus-5-5"], sources: ["key"] }] }),
-      text: "",
-    });
-    expect((await resolveSelfHostedRouter(resolver, request())).enabled_models).toEqual(["openai/gpt-6.1-sol"]);
-    expect((await resolveSelfHostedRouter(resolver, request({ routerId: "specced" }))).enabled_models)
-      .toEqual(["anthropic/claude-opus-5-5"]);
-    resolver.routers.remove("default");
-    expect((await resolveSelfHostedRouter(resolver, request())).enabled_models)
-      .toEqual(["anthropic/claude-sonnet-4-5", "openai/gpt-5.5"]);
-  });
 });
 
 describe("providersWithoutCredentials", () => {
   test("lists providers that neither an API key nor a connected subscription can serve", async () => {
     const resolverDeps = deps({ apiKeys: { openai: "sk-openai" } });
-    expect(await providersWithoutCredentials(resolverDeps, resolverDeps.routers.router("default")!)).toEqual([
+    expect(await providersWithoutCredentials(resolverDeps, resolverDeps.routers.default!)).toEqual([
       "anthropic",
     ]);
   });
 
   test("counts the key of a provider that runs a model its maker does not serve", async () => {
     const resolverDeps = deps({ apiKeys: { "vercel-ai-gateway": "vck" }, routers: { default: oneTier(["moonshotai/Kimi-K3"]) } });
-    expect(await providersWithoutCredentials(resolverDeps, resolverDeps.routers.router("default")!)).toEqual([]);
+    expect(await providersWithoutCredentials(resolverDeps, resolverDeps.routers.default!)).toEqual([]);
   });
 
   // Muse Spark Open runs on Fireworks and the gateways, not Meta: a Meta key
@@ -487,7 +496,7 @@ describe("providersWithoutCredentials", () => {
       apiKeys: { meta: "meta-key" },
       routers: { default: oneTier(["meta/muse-spark-open", "meta/muse-spark-1.2"]) },
     });
-    expect(await providersWithoutCredentials(resolverDeps, resolverDeps.routers.router("default")!)).toEqual([
+    expect(await providersWithoutCredentials(resolverDeps, resolverDeps.routers.default!)).toEqual([
       "fireworks",
       "openrouter",
       "vercel-ai-gateway",
@@ -497,7 +506,7 @@ describe("providersWithoutCredentials", () => {
   test("counts a plan that serves the provider's model though another provider", async () => {
     const resolverDeps = deps({ routers: { default: oneTier(["moonshotai/Kimi-K3"]) } });
     resolverDeps.subscriptions.connect(tokens({ provider: "opencode_go", accessToken: "go-key", expiresAt: FUTURE }), null);
-    expect(await providersWithoutCredentials(resolverDeps, resolverDeps.routers.router("default")!)).toEqual([]);
+    expect(await providersWithoutCredentials(resolverDeps, resolverDeps.routers.default!)).toEqual([]);
   });
 });
 
@@ -505,8 +514,8 @@ describe("providersWithoutCredentials", () => {
 // model lists leave it out; with it, they offer it.
 test("routing is listed only with Dari Auto Routing", async () => {
   const apiKeys = { anthropic: "sk-ant", openai: "sk-openai" };
-  expect((await resolveSelfHostedRouter(deps({ apiKeys }), request())).routing_listed).toBe(false);
-  expect((await resolveSelfHostedRouter(deps({ apiKeys, autoRouting: true }), request())).routing_listed).toBe(true);
+  expect((await resolveRouter(deps({ apiKeys }), request())).routing_listed).toBe(false);
+  expect((await resolveRouter(deps({ apiKeys, autoRouting: true }), request())).routing_listed).toBe(true);
 });
 
 // Claude Code requests resolve twice and only the second resolve's
@@ -517,12 +526,12 @@ test("a provisional resolve neither marks a plan used nor refreshes it", async (
   // Expires within the refresh margin, and the deps' fetch fails any refresh.
   const plan = resolver.subscriptions.connect(tokens({ expiresAt: new Date(Date.now() + 60_000) }), null)!;
 
-  const provisional = await resolveSelfHostedRouter(resolver, request({ clientHarness: "claude_code", provisional: true }));
+  const provisional = await resolveRouter(resolver, request({ clientHarness: "claude_code", provisional: true }));
   expect(provisional.provider_credentials?.["anthropic/claude-sonnet-4-5"]?.apiKey).toBe("sk-ant-oat01-access");
   expect(resolver.subscriptions.get(plan.id)?.lastUsedAt).toBeNull();
 
   // The serving resolve does both, and here the refresh fails.
-  await expect(resolveSelfHostedRouter(resolver, request({ clientHarness: "claude_code" }))).rejects.toThrow();
+  await expect(resolveRouter(resolver, request({ clientHarness: "claude_code" }))).rejects.toThrow();
   expect(resolver.subscriptions.get(plan.id)?.lastUsedAt).not.toBeNull();
 });
 
@@ -538,7 +547,7 @@ test("a plan whose refresh the provider refused is held, and the next plan serve
   const expiring = { expiresAt: new Date(Date.now() + 60_000) };
   const dead = resolver.subscriptions.connect(tokens({ ...expiring, accountEmail: "ada@example.com" }), null)!;
 
-  const refused = await rejection(resolveSelfHostedRouter(resolver, request({ clientHarness: "claude_code" })));
+  const refused = await rejection(resolveRouter(resolver, request({ clientHarness: "claude_code" })));
   expect(refused.status).toBe(403);
   expect(refused.code).toBe("subscription_sign_in_refused");
   expect(resolver.subscriptions.get(dead.id)).toMatchObject({ unavailableReason: refused.message });
@@ -546,7 +555,7 @@ test("a plan whose refresh the provider refused is held, and the next plan serve
 
   // Held, it is not refreshed again; the owner's next plan serves.
   const next = resolver.subscriptions.connect(tokens({ accessToken: "sk-ant-oat01-next", accountEmail: "pat@example.com", expiresAt: FUTURE }), null)!;
-  const resolved = await resolveSelfHostedRouter(resolver, request({ clientHarness: "claude_code" }));
+  const resolved = await resolveRouter(resolver, request({ clientHarness: "claude_code" }));
   expect(resolved.provider_credentials?.["anthropic/claude-sonnet-4-5"]).toMatchObject({ credentialId: next.id, apiKey: "sk-ant-oat01-next" });
   expect(refreshes).toHaveLength(1);
 });
@@ -558,7 +567,7 @@ test("a plan whose refresh failed transiently is not held", async () => {
   resolver.fetch = async () => Response.json({ error: "server_error" }, { status: 503 });
   const plan = resolver.subscriptions.connect(tokens({ expiresAt: new Date(Date.now() + 60_000) }), null)!;
 
-  const failed = await resolveSelfHostedRouter(resolver, request({ clientHarness: "claude_code" })).catch((error: unknown) => error);
+  const failed = await resolveRouter(resolver, request({ clientHarness: "claude_code" })).catch((error: unknown) => error);
   expect(failed).toBeInstanceOf(Error);
   expect(failed).not.toBeInstanceOf(HttpError);
   expect(resolver.subscriptions.get(plan.id)!.unavailableUntil).toBeNull();

@@ -32,7 +32,7 @@ export async function refreshStaleUsage(
   const now = options.now ?? new Date();
   const due = (at: number | undefined) => now.getTime() - (at ?? 0) >= READ_INTERVAL_MS;
   const stale = [...store.list("anthropic_claude_code"), ...store.list("opencode_go"), ...store.list("vercel_token_pass")];
-  // Accounts and the CLI may ask for a Codex report; the idle sync doesn't poll for it.
+  // An on-demand read includes Codex reports; the idle sync doesn't poll for it.
   if (options.onDemand) stale.push(...store.list("openai_codex").filter(codexSignIn));
   await Promise.all(stale.map((credential) => {
     if (!options.onDemand && !due(credential.usage?.observedAt.getTime())) return;

@@ -1,8 +1,5 @@
 import { HttpError } from "../http/errors.js";
-import type { ModelInput } from "./config.js";
-
-/** A local engine the CLI started for a router's `local/<model>` tier. */
-export type LocalEngine = { baseUrl: string; contextWindow: number; input: ModelInput[] };
+import type { LocalEngine, ModelInput } from "../sdk/router/resolve.js";
 
 // The CLI owns engine discovery, offline startup and session locking. Keep its
 // stdin open while in use; gateway exit (even a crash) releases the session.

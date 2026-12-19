@@ -1,45 +1,47 @@
-import { activityError } from "../activity/params.js";
-import { bearerToken } from "../http/auth.js";
-import { errorCode } from "../http/errors.js";
-import type { GatewayPlatform } from "../platform/platform.js";
-import { subscriptionOAuthProviderFor } from "../providers/subscription_limits.js";
-import { SELF_HOSTED_BLOB_BUCKET, type ActivityStore } from "./activity_store.js";
-import type { PrefixStore } from "./prefix_store.js";
-import type { SessionPinStore } from "./session_pin_store.js";
-import {
-  gatewayKeyIndex,
-  resolveSelfHostedRouter,
-  SELF_HOSTED_ORGANIZATION_ID,
-  type SelfHostedResolverDeps,
-} from "./resolve.js";
-import { isChatGPTSignIn, planAccount, type SubscriptionStore } from "./subscriptions/index.js";
-import { refreshedAccessToken, refreshRefusedToken } from "../sdk/plans/access.js";
-import { hasBankedResets, providerBaseUrls, recoverHeldPlans } from "../sdk/plans/resets.js";
+import { errorCode } from "../../http/errors.js";
+import type { GatewayPlatform, PendingLeaseWrite, PrefixStateWrite, SessionPin, SessionPinKey } from "../../platform/platform.js";
+import { subscriptionOAuthProviderFor } from "../../providers/subscription_limits.js";
+import { resolveRouter, type RouterResolverDeps } from "./resolve.js";
+import { isChatGPTSignIn } from "../oauth.js";
+import { planAccount } from "../plans/store.js";
+import { refreshedAccessToken, refreshRefusedToken } from "../plans/access.js";
+import { hasBankedResets, providerBaseUrls, recoverHeldPlans } from "../plans/resets.js";
+
+/** The prefix-cache evidence the gateway remembers between requests. */
+export type PrefixMemory = {
+  hits: RouterResolverDeps["prefixHits"];
+  write(write: PrefixStateWrite): unknown;
+  writePendingLease(write: PendingLeaseWrite, zdr: boolean): unknown;
+};
+
+/** The session pins the gateway remembers between requests. */
+export type SessionPins = {
+  read(key: SessionPinKey): SessionPin | null;
+  write(write: SessionPinKey & SessionPin): unknown;
+};
+
+export type RouterPlatformDeps = Omit<RouterResolverDeps, "prefixHits"> & {
+  prefixes: PrefixMemory;
+  sessionPins: SessionPins;
+  planConcurrency?: GatewayPlatform["planConcurrency"];
+};
 
 /**
- * The self-hosted platform: routers from router specs,
- * subscriptions, prefix-cache state, session pins, and
- * Activity in the gateway's SQLite database, and one content-free log line
- * per request.
+ * The platform behind a routed gateway: routers resolved with
+ * resolveRouter, plans served and held, and routing memory (prefix leases,
+ * session pins). The embedder adds what records requests (`recordRequest`)
+ * and any Activity.
  */
-export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "prefixHits"> & {
-  activity: ActivityStore;
-  prefixes: PrefixStore;
-  sessionPins: SessionPinStore;
-  subscriptions: SubscriptionStore;
-}): GatewayPlatform {
-  const resolver: SelfHostedResolverDeps = {
-    ...deps,
-    prefixHits: (args) => deps.prefixes.hits(args),
-  };
+export function createRouterPlatform(deps: RouterPlatformDeps): Omit<GatewayPlatform, "recordRequest" | "activity"> {
+  const resolver: RouterResolverDeps = { ...deps, prefixHits: (args) => deps.prefixes.hits(args) };
   return {
-    ...(deps.config.planConcurrency === undefined ? {} : { planConcurrency: deps.config.planConcurrency }),
-    resolveRouter: (request) => resolveSelfHostedRouter(resolver, request),
+    ...(deps.planConcurrency === undefined ? {} : { planConcurrency: deps.planConcurrency }),
+    resolveRouter: (request) => resolveRouter(resolver, request),
     writePrefixState: async (write) => {
       deps.prefixes.write(write);
     },
     writePendingLease: async (write) => {
-      deps.prefixes.writePendingLease(write, deps.routers.router(write.router_id)?.zdr ?? false);
+      deps.prefixes.writePendingLease(write, (await deps.router(write.router_id))?.zdr ?? false);
     },
     readSessionPin: async (key) => deps.sessionPins.read(key),
     writeSessionPin: async (write) => {
@@ -86,22 +88,12 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
       return await recoverHeldPlans({
         store: deps.subscriptions,
         fetch: deps.fetch,
-        baseUrls: providerBaseUrls(deps.config.providers),
+        baseUrls: providerBaseUrls(deps.providers),
       }, held, { sources, resetMinHours });
     },
     async recordUsage() {
       // Resolution never reports a "managed" key source here.
-      throw new Error("The self-hosted gateway has no managed provider keys to account.");
-    },
-    recordRequest(record) {
-      if (!record.private && record.row.zdr !== true) {
-        console.info("routing request", JSON.stringify(record.summary));
-        try {
-          deps.activity.record(record.row);
-        } catch (error) {
-          console.error("activity record failed", error instanceof Error ? error.message : String(error));
-        }
-      }
+      throw new Error("This gateway has no managed provider keys to account.");
     },
     captureRequestError(error, context) {
       if (context.status < 500) return;
@@ -126,31 +118,6 @@ export function createSelfHostedPlatform(deps: Omit<SelfHostedResolverDeps, "pre
           error: error instanceof Error ? error.message : String(error),
         }),
       );
-    },
-    // Any gateway key reads the gateway's Activity, as the one organization
-    // it serves (`current`).
-    activity: {
-      db: deps.activity.reads,
-      saveSessionGitEvents: (write) => deps.activity.saveSessionGitEvents(write),
-      async authorize(request, organizationRef) {
-        let key: string;
-        try {
-          key = bearerToken(request.headers);
-        } catch {
-          throw activityError(401, "Missing or invalid API key");
-        }
-        if (gatewayKeyIndex(deps.gatewayKeys, key) === null) throw activityError(401, "Missing or invalid API key");
-        if (organizationRef !== "current" && organizationRef !== SELF_HOSTED_ORGANIZATION_ID) {
-          throw activityError(404, `Unknown organization ${organizationRef}.`);
-        }
-        return { organizationId: SELF_HOSTED_ORGANIZATION_ID };
-      },
-      async readBlob(bucket, key) {
-        return bucket === SELF_HOSTED_BLOB_BUCKET ? deps.activity.readBlob(key) : null;
-      },
-      async importRequest({ organizationId }, report) {
-        return deps.activity.importRequest(organizationId, report);
-      },
     },
   };
 }

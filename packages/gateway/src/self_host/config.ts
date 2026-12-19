@@ -2,6 +2,7 @@ import { isRecord } from "@mupt-ai/dari-router/policy-engine";
 
 import { DEVICE_PLAN_KINDS } from "../models/subscriptions.js";
 import type { SubscriptionKind } from "../types.js";
+import type { ModelInput, ProviderEndpointConfig } from "../sdk/router/resolve.js";
 
 /**
  * The self-hosted gateway's configuration file (YAML or JSON):
@@ -32,23 +33,6 @@ export type GatewayConfig = {
   // named (GatewayPlatform.planConcurrency).
   planConcurrency?: Partial<Record<SubscriptionKind, number>>;
 };
-
-// An endpoint for a provider id, used by every model with that prefix. Known
-// providers need no entry; their endpoints and API keys come from the model
-// catalog and standard environment variables.
-export type ProviderEndpointConfig = {
-  baseUrl: string;
-  // The wire API, e.g. `openai-completions` (default) or `anthropic-messages`.
-  api: string;
-  // Environment variable holding the endpoint's API key; absent sends none.
-  apiKeyEnv?: string;
-  contextWindow?: number;
-  maxOutputTokens?: number;
-  // What the endpoint's models read: `text`, and `image` when they see images.
-  input?: ModelInput[];
-};
-
-export type ModelInput = "text" | "image";
 
 export const ROUTER_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9.-]*$/;
@@ -153,3 +137,19 @@ function parseProvider(id: string, raw: unknown): ProviderEndpointConfig {
   };
 }
 
+
+// Configured endpoints read their own key variable, or send a placeholder
+// when they take none; known providers use their standard variable.
+export async function configuredProviderApiKey(
+  deps: {
+    config: GatewayConfig;
+    providerApiKey: (provider: string) => Promise<string | undefined>;
+    env: Record<string, string | undefined>;
+  },
+  provider: string,
+): Promise<string | undefined> {
+  const endpoint = deps.config.providers[provider];
+  if (endpoint === undefined) return (await deps.providerApiKey(provider))?.trim() || undefined;
+  if (endpoint.apiKeyEnv === undefined) return "no-key";
+  return deps.env[endpoint.apiKeyEnv]?.trim() || undefined;
+}

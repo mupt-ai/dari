@@ -18,6 +18,10 @@ export const claudeCode = {
   ],
   // A Claude Code plan serves only Claude Code.
   ownPlanOnly: true,
+  // Everything it injects into a user turn (CLAUDE.md, memory, attribution,
+  // hook output) is a text part of its own opening with this tag; the typed
+  // prompt is always a separate part.
+  injectedText: (text) => text.startsWith("<system-reminder>"),
 } as const satisfies Harness;
 
 const REQUEST_CLASSES = new Set<AgentRequestClass>([

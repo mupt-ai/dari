@@ -1,3 +1,4 @@
+import type { ClientHarness } from "../harnesses/index.js";
 import {
   prepareCandidates,
   RouterCoreError,
@@ -114,6 +115,8 @@ export async function buildRoutingContext(args: {
   routerId: string;
   interaction: InteractionRequest;
   credentials: ResolvedRouter;
+  // The agent that sent it, whose view of its conversation the policy reads.
+  clientHarness?: ClientHarness;
   previousDecision?: PreviousDecision;
   explicitConversationId?: string;
   // Warmth freshness is measured from request arrival; callers without a
@@ -131,6 +134,7 @@ export async function buildRoutingContext(args: {
   const { messages: selectorMessages, images: selectorImages } =
     selectorMessagesForInteraction(args.interaction, {
       imageInput: args.credentials.selector_image_input_enabled === true,
+      harness: args.clientHarness,
     });
   const leaseDepth = interactionLeaseFenceDepth(args.interaction);
   const metadataLookup = modelMetadataLookup(args.credentials.model_configs);

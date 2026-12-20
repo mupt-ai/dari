@@ -210,6 +210,7 @@ export async function prepareRoutedCompletion(args: {
     routerId: prefixFingerprintRouterId,
     interaction: args.interaction,
     credentials,
+    clientHarness: args.clientHarness,
     explicitConversationId: harnessConversationId,
     receivedAt: args.receivedAt,
   });

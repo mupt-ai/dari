@@ -12,6 +12,12 @@ export const opencode = {
     "x-opencode-agent",
     "x-session-affinity",
   ],
+  // OpenCode writes its Plan mode notices (entering and leaving Plan) and the
+  // TUI's editor context (an opened file, a selection) as user messages of
+  // their own, each one whole `<system-reminder>` block. Project instructions
+  // and the environment go in the system prompt; the user's typed text, with
+  // any attached files appended, is always a message of its own.
+  injectedText: (text) => text.startsWith("<system-reminder>") && text.endsWith("</system-reminder>"),
 } as const satisfies Harness;
 
 // OpenCode names the session behind every request, and a subagent's parent

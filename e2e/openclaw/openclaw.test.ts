@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 
 import { DONE, LOCAL_MODEL } from "../lib/model.ts";
 import { CHATGPT_PLAN_TOKEN, launch, ON_PLAN_GPT } from "../lib/stack.ts";
-import { expectAnswer, expectUnpaid, PICKED_EFFORT } from "../lib/suite.ts";
+import { expectAnswer, expectRoutedOnTypedRequest, expectUnpaid, PICKED_EFFORT, PROJECT_FILES, TYPED } from "../lib/suite.ts";
 
 test.concurrent("openclaw setup routes a native session into Activity", async () => {
   const session = await launch("openclaw", ["agent", "--local", "--agent", "main", "--message", "hello"], { model: ON_PLAN_GPT });
@@ -50,6 +50,11 @@ test.concurrent("openclaw --local runs on the local model through this computer'
 
 test.concurrent("openclaw setup stops when nothing can pay for its router's models", async () => {
   expectUnpaid(await launch("openclaw", ["agent", "--local", "--agent", "main", "--message", "hello"], { model: ON_PLAN_GPT, unpaid: true }));
+}, 180_000);
+
+test("openclaw's routing decisions read the user's request without the agent's injected context", async () => {
+  const session = await launch("openclaw", ["agent", "--local", "--agent", "main", "--message", TYPED], { model: ON_PLAN_GPT, seed: () => PROJECT_FILES });
+  expectRoutedOnTypedRequest(session);
 }, 180_000);
 
 test("openclaw serves an ordered tier's first model", async () => {

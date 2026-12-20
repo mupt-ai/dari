@@ -74,6 +74,26 @@ export const PICKED_EFFORT = "high";
 
 const TIMEOUT_MS = 180_000;
 
+// What the project's instruction files say, and what the user types.
+export const PROJECT_INSTRUCTIONS = "E2E_PROJECT_INSTRUCTIONS_MARKER";
+export const TYPED = "e2e:tool E2E_TYPED_REQUEST_MARKER";
+// The project files every agent is seeded with, so each reads them.
+export const PROJECT_FILES = {
+  "work/AGENTS.md": `# Project rules\n${PROJECT_INSTRUCTIONS}\n`,
+  "work/CLAUDE.md": `# Project rules\n${PROJECT_INSTRUCTIONS}\n`,
+};
+
+// Every routing decision read the user's request and none of the project's
+// instructions.
+export function expectRoutedOnTypedRequest(session: Session): void {
+  expect(session.selectorConversations.length).toBeGreaterThan(0);
+  for (const conversation of session.selectorConversations) {
+    const userTurns = conversation.filter((message) => message.role === "user").map((message) => JSON.stringify(message.content));
+    expect(userTurns.some((turn) => turn.includes("E2E_TYPED_REQUEST_MARKER"))).toBe(true);
+    expect(userTurns.filter((turn) => turn.includes(PROJECT_INSTRUCTIONS))).toEqual([]);
+  }
+}
+
 // What each of two tiers of one router tells the model.
 const FIRST_TIER = "E2E_FIRST_TIER_PROMPT";
 const SECOND_TIER = "E2E_SECOND_TIER_PROMPT";
@@ -100,6 +120,17 @@ export function agentSuite(spec: AgentSpec): void {
       expect([timesSent(call, FIRST_TIER), timesSent(call, SECOND_TIER)]).toEqual([0, 1]);
     }
     for (const step of session.activity.filter((step) => step.requestClass === "main")) expect(step.tier).toBe("Main · Tier 2");
+  }, TIMEOUT_MS);
+
+  // The routing decision reads what the user typed, not the project
+  // instructions and other context the agent writes into user turns.
+  test.concurrent(`${spec.agent}'s routing decisions read the user's request without the agent's injected context`, async () => {
+    const session = await launch(spec.agent, spec.args(TYPED, "computer"), {
+      model: spec.onPlan.model,
+      seed: () => PROJECT_FILES,
+    });
+    expectAnswer(session, `${DONE} ${TOOL_OUTPUT}`);
+    expectRoutedOnTypedRequest(session);
   }, TIMEOUT_MS);
 
   // A router nothing can pay for stops the launch, saying what would pay,

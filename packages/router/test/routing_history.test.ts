@@ -3,7 +3,8 @@ import { expect, test } from "bun:test";
 import {
   compactRoutingHistory,
   ROUTER_HISTORY_CHAR_BUDGET,
-  ROUTER_USER_MESSAGE_CHAR_CAP,
+  ROUTER_LATEST_USER_MESSAGE_CHAR_CAP,
+  ROUTER_LEAD_CHAR_CAP,
 } from "../src/routing_history.js";
 import type { ChatMessage } from "../src/types.js";
 
@@ -42,7 +43,7 @@ test("keeps a short request between long harness context parts", () => {
   const user = compacted.find((message) => message.role === "user");
 
   expect(JSON.stringify(compacted).length).toBeLessThanOrEqual(ROUTER_HISTORY_CHAR_BUDGET);
-  expect(JSON.stringify(user).length).toBeLessThanOrEqual(ROUTER_USER_MESSAGE_CHAR_CAP);
+  expect(JSON.stringify(user).length).toBeLessThanOrEqual(ROUTER_LATEST_USER_MESSAGE_CHAR_CAP);
   const parts = user?.content as Array<{ type: string; text: string }>;
   expect(parts).toHaveLength(3);
   expect(parts[0]!.text).toStartWith("<system-reminder>");
@@ -61,6 +62,32 @@ test("compacts an escape-heavy user message instead of dropping it", () => {
   const user = compacted.find((message) => message.role === "user");
 
   expect(user).toBeDefined();
-  expect(JSON.stringify(user).length).toBeLessThanOrEqual(ROUTER_USER_MESSAGE_CHAR_CAP);
+  expect(JSON.stringify(user).length).toBeLessThanOrEqual(ROUTER_LATEST_USER_MESSAGE_CHAR_CAP);
   expect(String(user?.content)).toStartWith(REQUEST);
 });
+
+test("caps a harness-sized system prompt so it cannot outweigh the conversation", () => {
+  const messages: ChatMessage[] = [
+    { role: "system", content: harnessText("tool", 2_000) },
+    { role: "user", content: REQUEST },
+    ...agentTurns(10),
+  ];
+
+  const compacted = compactRoutingHistory(messages, ROUTER_HISTORY_CHAR_BUDGET);
+
+  expect(JSON.stringify(compacted[0]).length).toBeLessThanOrEqual(ROUTER_LEAD_CHAR_CAP);
+  expect(compacted.find((message) => message.role === "user")?.content).toBe(REQUEST);
+});
+
+test("caps the system prompt even when the conversation already fits", () => {
+  const messages: ChatMessage[] = [
+    { role: "system", content: harnessText("tool", 2_000) },
+    { role: "user", content: REQUEST },
+  ];
+
+  const compacted = compactRoutingHistory(messages, ROUTER_HISTORY_CHAR_BUDGET);
+
+  expect(JSON.stringify(compacted[0]).length).toBeLessThanOrEqual(ROUTER_LEAD_CHAR_CAP);
+  expect(compacted[1]).toEqual(messages[1]!);
+});
+

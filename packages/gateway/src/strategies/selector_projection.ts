@@ -1,5 +1,6 @@
 import type { ChatMessage } from "@mupt-ai/dari-router/policy-engine";
 
+import { harnessSelectorMessages, type ClientHarness } from "../harnesses/index.js";
 import { toolWireName } from "../interaction/tool_identity.js";
 import type {
   InteractionContent,
@@ -36,7 +37,7 @@ export type SelectorProjection = {
 // the pre-image-input shape, which the deployed policy was trained on.
 export function selectorMessagesForInteraction(
   interaction: InteractionRequest,
-  options: { imageInput?: boolean } = {},
+  options: { imageInput?: boolean; harness?: ClientHarness } = {},
 ): SelectorProjection {
   const messages: ChatMessage[] = [];
   const images: SelectorImage[] = [];
@@ -127,7 +128,7 @@ export function selectorMessagesForInteraction(
     messages.push({ role: item.role, ...content });
   }
 
-  return { messages, images };
+  return { messages: harnessSelectorMessages(options.harness, messages), images };
 }
 
 function appendToolCall(

@@ -6,7 +6,13 @@ import type { Harness } from "./index.js";
 export const openclaw = {
   id: "openclaw",
   headers: ["x-dari-openclaw-kind", "x-dari-openclaw-session", "x-dari-openclaw-parent"],
+  injectedText: (text) => text.startsWith(INTERNAL_CONTEXT_START) && text.trimEnd().endsWith(INTERNAL_CONTEXT_END),
 } as const satisfies Harness;
+
+// OpenClaw appends a user message of its own on every call (active exec
+// sessions, subagents), wrapped whole in these markers.
+const INTERNAL_CONTEXT_START = "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>";
+const INTERNAL_CONTEXT_END = "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>";
 
 export function openClawRequest(headers: Headers) {
   const kind = headers.get("x-dari-openclaw-kind");

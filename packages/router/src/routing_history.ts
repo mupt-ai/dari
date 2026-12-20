@@ -6,6 +6,12 @@ export const ROUTER_HISTORY_CHAR_BUDGET = 16_000;
 // A session has no single task: the user's intent is spread across their
 // messages, so compaction keeps every one, each shortened to this size.
 export const ROUTER_USER_MESSAGE_CHAR_CAP = 2_000;
+// The newest user message is the task the next turns act on, so it keeps more.
+export const ROUTER_LATEST_USER_MESSAGE_CHAR_CAP = 6_000;
+// The leading instructions are the harness's boilerplate, not the task: a
+// harness system prompt runs tens of thousands of characters and would
+// otherwise outweigh the conversation the policy is there to read.
+export const ROUTER_LEAD_CHAR_CAP = 2_000;
 
 type RoutingHistoryMessage = {
   role?: unknown;
@@ -13,7 +19,7 @@ type RoutingHistoryMessage = {
   [key: string]: unknown;
 };
 
-// Keeps the leading instructions verbatim, every user message (capped, newest
+// Keeps the leading instructions (capped), every user message (capped, newest
 // first, within half the budget), and the most recent agent turns in what is
 // left, all in their original order.
 export function compactRoutingHistory<T extends RoutingHistoryMessage>(
@@ -25,11 +31,16 @@ export function compactRoutingHistory<T extends RoutingHistoryMessage>(
     throw new Error("GRPO routing history character budget must be an integer of at least 512");
   }
   const leadRole = messages[0]?.role;
-  const lead = leadRole === "system" || leadRole === "developer" ? messages.slice(0, 1) : [];
-  const history = messages.slice(lead.length);
+  const leadMessages = leadRole === "system" || leadRole === "developer" ? messages.slice(0, 1) : [];
+  const history = messages.slice(leadMessages.length);
+  const lead = leadMessages.flatMap((message) => {
+    if (JSON.stringify(message).length <= ROUTER_LEAD_CHAR_CAP) return [message];
+    const capped = compactRoutingMessage(message, ROUTER_LEAD_CHAR_CAP);
+    return capped === undefined ? [] : [capped];
+  });
   const sizes = history.map((message) => JSON.stringify(message).length);
   const totalChars = sizes.reduce((total, size) => total + size, 0);
-  if (totalChars <= historyCharBudget) return messages;
+  if (totalChars <= historyCharBudget) return [...lead, ...history];
 
   // The final marker embeds omission counts, so budget against a
   // worst-case-width placeholder to keep the result within the char budget.
@@ -47,7 +58,11 @@ export function compactRoutingHistory<T extends RoutingHistoryMessage>(
   for (let index = history.length - 1; index >= 0; index -= 1) {
     const message = history[index] as T;
     if (message.role !== "user") continue;
-    const limit = Math.min(ROUTER_USER_MESSAGE_CHAR_CAP, userChars);
+    const isLatest = kept.size === 0;
+    const limit = Math.min(
+      isLatest ? ROUTER_LATEST_USER_MESSAGE_CHAR_CAP : ROUTER_USER_MESSAGE_CHAR_CAP,
+      userChars,
+    );
     const capped = sizes[index]! <= limit ? message : compactRoutingMessage(message, limit);
     if (capped === undefined) break;
     const cappedChars = JSON.stringify(capped).length;
@@ -144,7 +159,8 @@ function fitRoutingMessage<T>(maxChars: number, render: (textBudget: number) => 
 
 // Harnesses wrap the user's request in long context parts (Claude Code's
 // system reminders and environment listing), so short parts stay whole and
-// the longest parts share what is left.
+// the longest parts share what is left. The gateway's harness views remove
+// what they recognize before this runs.
 function fitTextParts(texts: string[], budget: number): string[] {
   const fitted = [...texts];
   const byLength = texts.map((_, index) => index).sort((left, right) => texts[left]!.length - texts[right]!.length);

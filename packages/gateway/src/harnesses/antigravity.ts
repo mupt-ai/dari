@@ -10,7 +10,16 @@ import type { Harness } from "./index.js";
 export const antigravity = {
   id: "antigravity",
   headers: ["x-dari-agy-cascade", "x-dari-agy-root", "x-dari-agy-source", "x-dari-agy-parent", "x-dari-agy-agent"],
+  injectedText: (text) => AGENT_WRITTEN.some((opening) => text.startsWith(opening)),
 } as const satisfies Harness;
+
+// Antigravity writes notices into the conversation as user turns of its own
+// (stopped subagents and background tasks, reminders), each opening with one
+// of these. The user's own turn is one part that opens with `<USER_REQUEST>`.
+const AGENT_WRITTEN = [
+  "The following is a <SYSTEM_MESSAGE> not actually sent by the user.",
+  "The following is an <EPHEMERAL_MESSAGE> not actually sent by the user.",
+];
 
 /* Antigravity CLI changes a model's thinking level only between models whose
    names end in its own levels, as `dari/model/<id>-high` shown as

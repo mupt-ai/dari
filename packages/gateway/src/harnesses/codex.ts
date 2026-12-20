@@ -9,7 +9,26 @@ import type { Harness } from "./index.js";
 export const codex = {
   id: "codex",
   headers: ["x-codex-turn-metadata", "thread-id"],
+  injectedText: isCodexContext,
 } as const satisfies Harness;
+
+// Codex adds context to user turns as content parts of their own, each opened
+// and closed by a fixed marker: AGENTS.md, the environment, a skill the user
+// named (loaded in full), a `!` shell command with its output, an interrupted
+// turn, and a finished subagent. The typed prompt is always a message of its
+// own. Hook output and the rest of its instructions are developer messages.
+const CODEX_CONTEXT = [
+  ["# AGENTS.md instructions for ", "</INSTRUCTIONS>"],
+  ["<environment_context>", "</environment_context>"],
+  ["<skill>", "</skill>"],
+  ["<user_shell_command>", "</user_shell_command>"],
+  ["<turn_aborted>", "</turn_aborted>"],
+  ["<subagent_notification>", "</subagent_notification>"],
+] as const;
+
+function isCodexContext(text: string): boolean {
+  return CODEX_CONTEXT.some(([open, close]) => text.startsWith(open) && text.endsWith(close));
+}
 
 export function codexConversationIdentity(
   headers: Headers,

@@ -114,6 +114,8 @@ export type Session = {
    * none, so its list would not be the router's as the agent is served it.
    */
   hostedModelLists: string[];
+  /** The conversation each routing decision hosted Dari was asked for read. */
+  selectorConversations: Array<Array<{ role: string; content: unknown }>>;
   /**
    * Claude Code's status line after its latest session, as Dari renders it in the
    * environment Claude Code runs commands in, and where the Activity link at
@@ -227,6 +229,7 @@ export async function launch(agent: Agent, args: string[], options: {
   const uploads: Array<Record<string, unknown>> = [];
   const dariRequests: Session["dariRequests"] = [];
   const hostedModelLists: string[] = [];
+  const selectorConversations: Session["selectorConversations"] = [];
   // A plan first; hosted Dari when no plan can serve.
   const onPlan = (id: string) => ({ id, sources: ["plan", "managed"] });
   const models = [onPlan(ON_PLAN_CLAUDE), onPlan(ON_PLAN_GPT), { id: ON_DARI_CLAUDE, sources: ["managed"] }, { id: ON_DARI_GPT, sources: ["managed"] }];
@@ -292,7 +295,9 @@ export async function launch(agent: Agent, args: string[], options: {
         const body = await request.json() as { messages: Array<{ role: string; content: string }> };
         const input = JSON.parse(body.messages.find((message) => message.role === "user")!.content) as {
           candidate_pairs: Array<{ model: string; thinking_level: string }>;
+          messages: Session["selectorConversations"][number];
         };
+        selectorConversations.push(input.messages);
         const pair = input.candidate_pairs.find((candidate) => candidate.model === options.model) ?? input.candidate_pairs[0]!;
         return Response.json({ selected_model: pair.model, reasoning_effort: pair.thinking_level, reason: "e2e", lease_turns_remaining: 1 });
       }
@@ -498,7 +503,7 @@ export async function launch(agent: Agent, args: string[], options: {
       // the shell it is told.
       const setup = await run([dari, "setup", agent, "--cli"], { SHELL: "/bin/bash" });
       if (setup.exitCode !== 0 && options.unpaid) {
-        return { ...setup, calls: model.calls, activity: [], dariRequests, hostedModelLists, statusLine: null, files: {} };
+        return { ...setup, calls: model.calls, activity: [], dariRequests, hostedModelLists, selectorConversations, statusLine: null, files: {} };
       }
       if (setup.exitCode !== 0) throw new Error(`dari setup ${agent} --cli failed:\n${setup.stderr}${gatewayLog(gatewayDir)}`);
     }
@@ -536,7 +541,7 @@ export async function launch(agent: Agent, args: string[], options: {
       ...await dariActivity(dariGateway.url),
     ];
     const statusLine = agent === "claude" ? await claudeStatusLine(dari, home, uploads, dariGateway.url) : null;
-    return { exitCode, stdout, stderr, calls: model.calls, activity, dariRequests, hostedModelLists, statusLine, files };
+    return { exitCode, stdout, stderr, calls: model.calls, activity, dariRequests, hostedModelLists, selectorConversations, statusLine, files };
   } finally {
     stopGateway(gatewayDir);
     await dariGateway.stop();

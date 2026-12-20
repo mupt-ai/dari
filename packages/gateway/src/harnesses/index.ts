@@ -1,3 +1,5 @@
+import type { ChatMessage } from "@mupt-ai/dari-router/policy-engine";
+
 import { antigravity } from "./antigravity.js";
 import { claudeCode } from "./claude_code.js";
 import { codex } from "./codex.js";
@@ -17,6 +19,11 @@ export type Harness = {
   headers: readonly string[];
   // Its own plan serves only it, so only its own headers name it.
   ownPlanOnly?: true;
+  // Whether a user message or text part is one this agent wrote itself
+  // (project instructions, memory, environment listings, hook output),
+  // recognized whole by the agent's fixed structure. The routing policy reads
+  // the conversation without them; provider-bound requests keep them.
+  injectedText?: (text: string) => boolean;
 };
 
 export const HARNESSES = [claudeCode, codex, museCode, opencode, pi, openclaw, hermes, antigravity, grokBuild] as const;
@@ -29,3 +36,26 @@ export const CLIENT_HARNESSES: readonly string[] = HARNESSES.map((harness) => ha
 export const OWN_PLAN_HARNESSES: readonly ClientHarness[] = HARNESSES
   .filter((harness) => "ownPlanOnly" in harness)
   .map((harness) => harness.id);
+
+/**
+ * The routing policy's view of a conversation from `harness`: without the
+ * user messages and text parts the agent wrote itself. A user message left
+ * empty goes too. Text is never cut out of a part.
+ */
+export function harnessSelectorMessages(
+  harness: ClientHarness | undefined,
+  messages: ChatMessage[],
+): ChatMessage[] {
+  const injected = (HARNESSES.find((entry) => entry.id === harness) as Harness | undefined)?.injectedText;
+  if (injected === undefined) return messages;
+  return messages.flatMap((message) => {
+    if (message.role !== "user") return [message];
+    if (typeof message.content === "string") return injected(message.content) ? [] : [message];
+    if (!Array.isArray(message.content)) return [message];
+    const content = message.content.filter(
+      (part) => !(part.type === "text" && typeof part.text === "string" && injected(part.text)),
+    );
+    if (content.length === message.content.length) return [message];
+    return content.length === 0 ? [] : [{ ...message, content }];
+  });
+}

@@ -91,3 +91,35 @@ test("caps the system prompt even when the conversation already fits", () => {
   expect(compacted[1]).toEqual(messages[1]!);
 });
 
+
+test("drops the harness's later system messages so they cannot bury the request", () => {
+  const messages: ChatMessage[] = [
+    { role: "system", content: "You are Claude Code." },
+    { role: "user", content: REQUEST },
+    { role: "system", content: `# Environment\n${harnessText("skill", 1_000)}` },
+    { role: "developer", content: "agent/goal_objective: ship the billing export" },
+  ];
+
+  const compacted = compactRoutingHistory(messages, ROUTER_HISTORY_CHAR_BUDGET);
+
+  expect(compacted).toEqual([messages[0]!, messages[1]!, messages[3]!]);
+});
+
+test("a tool result whose call was compacted away goes, even behind a developer note", () => {
+  const messages: ChatMessage[] = [
+    { role: "system", content: "You are Codex." },
+    { role: "user", content: REQUEST },
+    {
+      role: "assistant",
+      content: `call-${"c".repeat(20_000)}`,
+      tool_calls: [{ id: "call-big", type: "function", function: { name: "Bash", arguments: "{}" } }],
+    },
+    // Big enough that the call no longer fits beside it.
+    { role: "developer", content: `agent/goal_objective: ${"g".repeat(1_550)}` },
+    { role: "tool", tool_call_id: "call-big", content: "result" },
+  ];
+
+  const compacted = compactRoutingHistory(messages, 2_000);
+
+  expect(compacted.map((message) => message.role)).toEqual(["system", "system", "user", "developer"]);
+});

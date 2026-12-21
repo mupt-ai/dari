@@ -19,7 +19,7 @@ type RoutingHistoryMessage = {
   [key: string]: unknown;
 };
 
-// Keeps the leading instructions (capped), every user message (capped, newest
+// Keeps the leading instructions (capped) and drops later system messages, every user message (capped, newest
 // first, within half the budget), and the most recent agent turns in what is
 // left, all in their original order.
 export function compactRoutingHistory<T extends RoutingHistoryMessage>(
@@ -30,9 +30,12 @@ export function compactRoutingHistory<T extends RoutingHistoryMessage>(
   if (!Number.isSafeInteger(historyCharBudget) || historyCharBudget < 512) {
     throw new Error("GRPO routing history character budget must be an integer of at least 512");
   }
-  const leadRole = messages[0]?.role;
-  const leadMessages = leadRole === "system" || leadRole === "developer" ? messages.slice(0, 1) : [];
-  const history = messages.slice(leadMessages.length);
+  const leadMessages = isInstructions(messages[0]) ? messages.slice(0, 1) : [];
+  // A later system message is the harness's too (Claude Code's environment,
+  // skills, and hook output), often longer than the whole conversation; kept,
+  // it buries the user's request under the agent's tooling. Later developer
+  // messages stay: the gateway carries task state in them (Codex's goal).
+  const history = messages.slice(leadMessages.length).filter((message) => message.role !== "system");
   const lead = leadMessages.flatMap((message) => {
     if (JSON.stringify(message).length <= ROUTER_LEAD_CHAR_CAP) return [message];
     const capped = compactRoutingMessage(message, ROUTER_LEAD_CHAR_CAP);
@@ -90,7 +93,8 @@ export function compactRoutingHistory<T extends RoutingHistoryMessage>(
   for (const index of [...kept.keys()].sort((left, right) => left - right)) {
     if (history[index]?.role === "tool") {
       let owner = index - 1;
-      while (owner >= 0 && history[owner]?.role === "tool") owner -= 1;
+      // A developer note (Codex's goal) can sit between a call and its result.
+      while (owner >= 0 && (history[owner]?.role === "tool" || history[owner]?.role === "developer")) owner -= 1;
       if (owner < 0 || !kept.has(owner)) continue;
     }
     retained.push(kept.get(index)!);
@@ -107,6 +111,10 @@ export function compactRoutingHistory<T extends RoutingHistoryMessage>(
     ),
   } as T;
   return [...lead, marker, ...retained];
+}
+
+function isInstructions(message: RoutingHistoryMessage | undefined): boolean {
+  return message?.role === "system" || message?.role === "developer";
 }
 
 function compactRoutingMessage<T extends RoutingHistoryMessage>(

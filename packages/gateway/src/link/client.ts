@@ -921,6 +921,34 @@ export function linkFetch(args: Client & LinkTokens & {
   };
 }
 
+/** Pick an explicit model from one native connection. A grant containing
+ * ChatGPT stays entirely on loopback, including its local models. A pure
+ * Local Inference grant uses the existing device relay, never a cloud model. */
+export async function nativeLinkResponse(
+  client: TokenStorage & { clientId: string; fetch?: Fetch; port?: number },
+  body: { model: string; input: unknown; [key: string]: unknown },
+  signal?: AbortSignal,
+): Promise<Response> {
+  const current = await client.loadTokens();
+  if (!current) throw new LinkError("not_linked", "Connect with Dari first.", 0);
+  if (current.plans.some(plan => plan.local_chatgpt)) return localChatGPTResponse(client, body, signal);
+  if (!body.model.startsWith("dari/model/local/") || !current.plans.length ||
+    !current.plans.every(plan => plan.kind === "local" && plan.kept_by === "device")) {
+    throw new LinkError("invalid_request", "Choose a connected local model.", 0);
+  }
+  return linkFetch({
+    ...client, gatewayUrl: "https://routing.dari.dev",
+    async loadTokens() {
+      // Never relay a prompt if storage switched to a different connection.
+      const stored = await client.loadTokens();
+      return stored?.grantId === current.grantId ? stored : null;
+    },
+  })("/v1/responses", {
+    method: "POST", redirect: "error", headers: { "content-type": "application/json" },
+    body: JSON.stringify(body), ...(signal && { signal }),
+  });
+}
+
 /** Native clients only. Send a Responses request to Dari on this Mac, never
  * to the hosted model API or a URL supplied by the grant. */
 export async function localChatGPTResponse(
@@ -929,14 +957,14 @@ export async function localChatGPTResponse(
   signal?: AbortSignal,
 ): Promise<Response> {
   const port = client.port ?? 7340;
-  if (!Number.isInteger(port) || port < 1 || port > 65535 || !body.model.startsWith("dari/model/openai/")) {
-    throw new LinkError("invalid_request", "Use a local port and an explicit ChatGPT model.", 0);
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || !/^dari\/model\/(openai|local)\//.test(body.model)) {
+    throw new LinkError("invalid_request", "Use a local port and an explicit ChatGPT or local model.", 0);
   }
   const tokens = await tokenSource({
     ...client, gatewayUrl: "https://routing.dari.dev",
     async loadTokens() {
       const current = await client.loadTokens();
-      if (!current || current.plans.length !== 1 || !current.plans[0]?.local_chatgpt) {
+      if (!current || current.plans.filter(plan => plan.local_chatgpt).length !== 1) {
         throw new LinkError("not_linked", "Connect ChatGPT on this Mac first.", 0);
       }
       return current;

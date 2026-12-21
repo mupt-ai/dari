@@ -141,7 +141,7 @@ import { listedContextWindow } from "../models/context_limits.js";
 import { gatewayFor, isGatewayModel } from "../models/gateways.js";
 import { budgetBody, limitsBody, nextMonthStart, spendBody, validBudget, validLimits } from "./budget.js";
 import { catalogModelFor } from "./grant_access.js";
-import { appServes, localChatGPT, nativeChatGPTClient, shareableDevicePlan, DEFAULT_KEEP, INFERENCES, KEEP_MODES, registeredRedirect } from "./grants.js";
+import { appServes, devicePlanReady, localChatGPT, nativeChatGPTClient, validDeviceSelection, shareableDevicePlan, DEFAULT_KEEP, INFERENCES, KEEP_MODES, registeredRedirect } from "./grants.js";
 import { planProperties } from "./service.js";
 import { requestTags } from "../runtime/request_tags.js";
 import type { ClientHarness, SubscriptionKind } from "../types.js";
@@ -1324,10 +1324,15 @@ async function grantBody(
     && (subscription.provider === "local" || (link.keeps[kind] ?? []).includes(subscription.keptBy));
   const onMac = !!link.approval?.deviceOnboarding && detail.subscriptions.some(localChatGPT);
   const served = onMac ? null : await servedRouter(platform, accessToken, undefined, linkCredentials);
-  const available = onMac && detail.subscriptions.length === 1 && detail.subscriptions.every(plan =>
-    planState(plan, detail.spend.find(entry => entry.credentialId === plan.id), keptWell, now).state === "ready");
-  const servedModels = available ? CANONICAL_MODELS.map(entry => entry.id)
-    .filter(id => id.startsWith("openai/") && modelSubscriptions(id).includes("openai_codex")) : served?.link_models ?? served?.enabled_models ?? [];
+  // Native grants never resolve through hosted routing. Offer only the exact
+  // selected engines and the ready account's supported OpenAI models.
+  const servedModels = onMac ? detail.subscriptions.flatMap(plan => {
+    const spend = detail.spend.find(entry => entry.credentialId === plan.id);
+    if (planState(plan, spend, keptWell, now).state !== "ready") return [];
+    if (plan.provider === "local") return [plan.name];
+    return localChatGPT(plan) ? CANONICAL_MODELS.map(entry => entry.id)
+      .filter(id => id.startsWith("openai/") && modelSubscriptions(id).includes("openai_codex")) : [];
+  }) : served?.link_models ?? served?.enabled_models ?? [];
   // What each client the grant's own-client plans serve is served now.
   const clients = grantClients(detail);
   const clientRouters = new Map<ClientHarness, LinkAvailability | null>();
@@ -1371,7 +1376,7 @@ async function grantBody(
       ...(keyFor === undefined ? {} : { provider: keyFor }),
       // A gateway key serves any model named with this prefix; `models` lists none.
       ...(keyFor !== undefined && gatewayFor(keyFor) !== undefined ? { model_prefix: `${keyFor}/` } : {}),
-      plan: onMac ? "ChatGPT" : keyFor === undefined ? SUBSCRIPTION_PLAN_LABELS[kind] ?? kind : `${subscription.name} API Key`,
+      plan: localChatGPT(subscription) ? "ChatGPT" : keyFor === undefined ? SUBSCRIPTION_PLAN_LABELS[kind] ?? kind : `${subscription.name} API Key`,
       label: planLabel(subscription),
       account_email: subscription.accountEmail,
       // The id of that account's first plan here, never the provider's own id.
@@ -1951,68 +1956,74 @@ async function authorizePage(link: LinkPlatform, request: Request, params: URLSe
   return under ?? await homePage(approval, authorize, session, current, params.get("added") ?? undefined);
 }
 
-// New device connections share exactly one model or one freshly authenticated
+// New device connections share selected local models or one freshly authenticated
 // ChatGPT plan. A provider name on an existing plan is not proof of its login.
 async function deviceOnboarding(
   approval: LinkApprovalPage, request: Request, authorize: AuthorizeRequest, session: Session, form?: URLSearchParams,
 ): Promise<Response> {
   const app = escapeHtml(authorize.app.name);
-  const local = offersLocal(approval, authorize) && !authorize.plans && !authorize.keyProviders && !authorize.allowPooling
-    && (!authorize.rawKeep || Object.values(authorize.keep).every(modes => modes.join() === "device"));
-  const chatgpt = approval.deviceOnboarding?.chatgpt === true && !authorize.webMessage
+  const incompatibleOptions = !!authorize.plans || !!authorize.keyProviders || authorize.allowPooling ||
+    (!!authorize.rawKeep && Object.values(authorize.keep).some(modes => modes.join() !== "device"));
+  const local = offersLocal(approval, authorize) && !incompatibleOptions;
+  const chatgpt = local && approval.deviceOnboarding?.chatgpt === true && !authorize.webMessage
     && nativeChatGPTClient(authorize.app, authorize.redirectUri)
-    && local
     && effectiveModes(approval, authorize, "openai_codex").includes("device");
+  const remedy = authorize.inference === "cloud"
+    ? "Cancel and ask its developer to enable Local Inference and request it instead of cloud inference."
+    : "Cancel and ask its developer to request Local Inference.";
   const flow = approvalFlow(approval, authorize);
   flow.fields += `<input type="hidden" name="csrf" value="${session.csrf}">`;
   flow.kinds = chatgpt ? ["openai_codex"] : [];
   flow.keys = [];
   flow.keepFor = () => "device";
   const end = clearCookie(request, CONNECT_COOKIE);
-  const home = (error?: string) => pane(flow, {
-    title: flow.title, step: "connect_subscription", error, cookies: [end],
-    body: `<h1>Connect ${app}</h1>
-<p class="lede">Choose how ${app} can run models. You’ll review access before connecting.</p>
-<div class="list device-choices">
-<button class="nrow" name="decision" value="chatgpt"${chatgpt ? "" : " disabled"}>${logo("openai_codex", "ChatGPT")}<span class="grow provider-copy"><strong>Sign in with ChatGPT</strong><small>${chatgpt ? "Sign in on your Mac. OpenAI runs the model." : "Requires a supported native app on your Mac."}</small></span>${chatgpt ? ICONS.right : ""}</button>
-<button class="nrow" name="decision" value="local"${local ? "" : " disabled"}>${ICONS.laptop}<span class="grow provider-copy"><strong>Local Inference</strong><small>${local ? "Run a model on your Mac while it’s online." : "This connection doesn’t support local models."}</small></span>${local ? ICONS.right : ""}</button>
-</div>${chatgpt || local ? "" : `<p class="notice">Return to ${app} and ask its developer to enable Local Inference.</p>`}`,
-    footer: `<button class="btn outline wide" name="decision" value="deny">Cancel</button>${session.account ? SIGN_OUT : ""}`,
-  });
-  const decision = form?.get("decision");
+  const subscriptions = local ? await approval.subscriptions(session.subject) : [];
+  const choices = subscriptions.filter(plan => plan.keptBy === "device" &&
+    (plan.provider === "local" || (chatgpt && localChatGPT(plan))));
+  const now = Date.now();
+  const ready = (plan: LinkSubscription) => devicePlanReady(plan, now);
+  const home = async (error?: string) => {
+    const models = choices.filter(plan => plan.provider === "local");
+    const accounts = choices.filter(localChatGPT);
+    const available = choices.some(ready);
+    const list = (plans: LinkSubscription[]) => `<div class="list device-choices">${plans.map(plan => {
+      const gpt = localChatGPT(plan);
+      const name = gpt ? plan.accountEmail ?? "ChatGPT" : plan.name;
+      const status = !plan.device?.online ? "Offline · Bring your Mac online and open Dari."
+        : plan.needsReconnect ? "Reconnect in Dari on your Mac."
+        : !ready(plan) ? "Unavailable · Try Reload again later." : "";
+      return `<label class="nrow">${gpt ? logo("openai_codex", "ChatGPT") : ICONS.laptop}<span class="grow provider-copy"><strong>${escapeHtml(name)}</strong><small>${escapeHtml(plan.device?.name ?? "Mac")}${status ? ` · ${status}` : ""}</small></span><input class="box" type="checkbox" data-device="${gpt ? "account" : "model"}" name="credential_id" value="${escapeHtml(plan.id)}"${status ? " disabled" : ""}></label>`;
+    }).join("")}</div>`;
+    const localSection = models.length
+      ? `<p class="label">Local Inference via Dari</p>${list(models)}`
+      : accounts.length ? "" : `<p>Enable a model in <a class="setup-link" href="dari://setup/local">Dari for Mac</a>, then select Reload.</p>`;
+    const accountSection = !chatgpt ? "" : accounts.length
+      ? `<p class="label">ChatGPT</p>${list(accounts)}`
+      : `<a class="btn outline wide" href="dari://setup/chatgpt">Sign in with ChatGPT</a><p class="hint">Sign in on this Mac, then select Reload.</p>`;
+    const setupLink = !choices.length ? '<a href="https://dari.dev/download/mac">Download for Mac</a>'
+      : !available ? '<a href="dari://setup/local">Open Dari for Mac</a>' : "";
+    const needsReload = !available || choices.some(plan => !ready(plan)) || (chatgpt && !accounts.length);
+    const setup = needsReload ? `<div class="quiet">${setupLink}<button name="decision" value="reload">Reload</button></div>` : "";
+    return pane(flow, {
+      title: flow.title, step: "choose_plans", error, cookies: [end],
+      body: `<h1>Connect ${app}</h1>
+${authorize.purpose ? `<p>${escapeHtml(authorize.purpose)}</p>` : ""}
+${local ? `${localSection}${accountSection}${setup}`
+        : `<p>${app} can’t connect with these settings.</p><p class="notice">${remedy}${incompatibleOptions ? " Send the request without provider, pooling or storage options." : ""}</p>`}`,
+      footer: `${available ? '<button class="btn primary" name="decision" value="approve" data-allow>Allow</button>' : ""}<button class="${available ? "link-alt" : "btn outline wide"}" name="decision" value="deny">Cancel</button>${session.account ? await signOutRow(approval, session.subject) : ""}`,
+    });
+  };
   if (!form) return home();
   if (!sameText(form.get("csrf") ?? "", session.csrf)) return home("Approval expired. Start again.");
-  const subscriptions = await approval.subscriptions(session.subject);
-  const choices = subscriptions.filter(plan => plan.keptBy === "device" &&
-    (plan.provider === "local" ? local : chatgpt && localChatGPT(plan)));
-  const ready = (plan: LinkSubscription) => plan.device?.online && !plan.needsReconnect && !plan.unavailableUntil;
-  if ((decision === "local" && local) || (decision === "chatgpt" && chatgpt)) {
-    const gpt = decision === "chatgpt";
-    const title = gpt ? "Sign in with ChatGPT" : "Local Inference";
-    const plans = choices.filter(plan => localChatGPT(plan) === gpt);
-    return pane(flow, {
-      title, step: "choose_plans", back: "home", cookies: [end],
-      body: `<h1>${title}</h1><p>${gpt ? "Use the Mac running this app. Your sign-in stays there. OpenAI runs the model." : "Enable a model in Dari for Mac and keep your Mac online."}</p>
-<div class="list device-choices">${plans.map(plan => `<button class="nrow" name="model" value="${escapeHtml(plan.id)}"${ready(plan) ? "" : " disabled"}>${ICONS.laptop}<span class="grow provider-copy"><strong>${escapeHtml(gpt ? plan.accountEmail ?? "ChatGPT" : plan.name)}</strong><small>${escapeHtml(plan.device?.name ?? "Mac")}${ready(plan) ? "" : " · Unavailable"}</small></span>${ICONS.right}</button>`).join("")}</div>
-<p><a href="dari://setup/${decision}">Open Dari for Mac</a> · <a href="https://dari.dev/download/mac">Download</a></p>`,
-      footer: `<button class="btn outline wide" name="decision" value="${decision}">Reload</button>`,
-    });
+  if (form.get("decision") !== "approve") return home();
+  const ids = [...new Set(form.getAll("credential_id"))];
+  if (!ids.length) return home("Select at least one connection.");
+  const selected = choices.filter(plan => ids.includes(plan.id));
+  if (selected.length !== ids.length || !selected.every(ready)) {
+    return home("A selected connection isn’t available. Check your Mac and try again.");
   }
-  const id = decision === "approve" ? form.get("credential_id") : form.get("model");
-  if (!id) return home();
-  const plan = choices.find(item => item.id === id);
-  if (!plan?.device || !ready(plan)) return home("This connection isn’t available. Check your Mac and try again.");
-  if (decision === "approve") return approveSelection(approval, authorize, session, subscriptions, null, [plan.id], [], end, home);
-  const mac = escapeHtml(plan.device.name);
-  return pane(flow, {
-    title: flow.title, step: "choose_plans", back: "home",
-    body: `<h1>Allow ${app}?</h1><p>${plan.provider === "local"
-      ? `${app} can send requests through Dari to <strong>${escapeHtml(plan.name)}</strong> on ${mac}. The model runs on that Mac, not in the cloud.`
-      : `${app} can use your ChatGPT plan${plan.accountEmail ? ` (${escapeHtml(plan.accountEmail)})` : ""}. Only the app running on ${mac} can send requests directly to OpenAI. Your sign-in stays on ${mac}.`}</p>
-${authorize.purpose ? `<p>${escapeHtml(authorize.purpose)}</p>` : ""}<p>Keep ${mac} online. You can disconnect ${app} any time in Connected Apps.</p>
-<input type="hidden" name="credential_id" value="${escapeHtml(plan.id)}">`,
-    footer: `<button class="btn primary" name="decision" value="approve">Allow</button><button class="link-alt" name="decision" value="deny">Cancel</button>`,
-  });
+  if (!validDeviceSelection(selected)) return home("Choose one ChatGPT account and models on the same Mac.");
+  return approveSelection(approval, authorize, session, subscriptions, null, ids, [], end, home);
 }
 
 // Where the user stands without a sign-in under way: choosing among the plans
@@ -2551,7 +2562,7 @@ async function connectionsPage(approval: LinkApprovalPage, request: Request, err
     `<div class="apps"><nav class="side"><h1>${title}</h1>
 ${connections.length === 0 ? "<p>No apps are connected.</p>" : connections.map((connection) => link(connection.id, `<span class="tile sm">${escapeHtml(connection.appName.trim().charAt(0).toUpperCase())}</span>`, connection.appName, connectionSummary(connection))).join("\n")}
 <hr>${link(PLANS_PANE, `<span class="tile sm">${ICONS.key}</span>`, "Your Plans And Keys", `${plans.length} connected`)}
-${session.account ? `<form method="post" action="${CONNECTIONS_PATH}">${csrf}${SIGN_OUT}</form>` : ""}</nav>
+${session.account ? `<form method="post" action="${CONNECTIONS_PATH}">${csrf}${await signOutRow(approval, session.subject)}</form>` : ""}</nav>
 ${connections.map((connection) => connectionCard(connection, csrf, back, shown(connection.id), alert(connection.id))).join("\n")}
 <div class="app${shown(PLANS_PANE)}" id="${PLANS_PANE}">${back}<div class="body"><h1>Your Plans And Keys</h1>${alert(PLANS_PANE)}
 ${plans.length === 0 ? "" : `<div class="list">${removable.join("\n")}</div>`}
@@ -2955,7 +2966,10 @@ function shareable(
 // account, so they can sign out (as on a shared computer).
 type Session = { subject: string; csrf: string; account: boolean };
 
-const SIGN_OUT = `<button class="btn ghost" type="submit" name="decision" value="sign_out" formnovalidate>Sign Out</button>`;
+async function signOutRow(approval: LinkApprovalPage, subject: string): Promise<string> {
+  const account = await approval.accountName?.(subject) ?? "";
+  return `<div class="account-row"><small>${escapeHtml(account)}</small><button type="submit" name="decision" value="sign_out" formnovalidate>${ICONS.signOut}Sign Out</button></div>`;
+}
 
 function sessionFrom(request: Request, approval: LinkApprovalPage): Session | null {
   const secret = approval.sessionSecret();
@@ -3874,6 +3888,20 @@ function page(
   if (!(button instanceof HTMLButtonElement) || button.form?.target) return;
   setTimeout(() => { button.disabled = true; button.setAttribute("aria-busy", "true"); button.prepend(Object.assign(document.createElement("span"), { className: "spin" })); });
 });
+// Choosing an account does not change the selected models.
+const allow = document.querySelector("[data-allow]");
+if (allow) {
+  const boxes = document.querySelectorAll("input[data-device]");
+  const update = () => { allow.disabled = !document.querySelector("input[data-device]:checked:enabled"); };
+  for (const box of boxes) box.addEventListener("change", () => {
+    if (box.checked && box.dataset.device === "account") for (const other of boxes) {
+      if (other !== box && other.dataset.device === "account") other.checked = false;
+    }
+    update();
+  });
+  update();
+  window.addEventListener("pageshow", update);
+}
 // Without pooling, sharing one account of a provider unshares its others.
 document.addEventListener("change", (event) => {
   const box = event.target;
@@ -4016,6 +4044,10 @@ header{flex:none;height:52px;display:flex;align-items:center;justify-content:cen
 form{flex:1;display:flex;flex-direction:column;min-height:0}
 .body{flex:1;min-height:0;overflow-y:auto;padding:28px 24px 16px}
 .foot{flex:none;padding:8px 24px 24px}
+.account-row{display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid var(--rule);margin-top:20px;padding-top:12px}
+.account-row small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
+.account-row button{display:flex;flex:none;align-items:center;gap:6px;padding:6px 0;border:0;background:none;color:var(--muted);font:inherit;font-size:13px;cursor:pointer}
+.account-row button:hover{color:var(--ink)}.account-row .icon{width:15px;height:15px}
 .center{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding-bottom:64px}
 h1{font-size:20px;font-weight:550;letter-spacing:-.02em;line-height:1.3;margin:0 0 20px}
 p{color:var(--muted);margin:0 0 16px}strong{color:var(--ink);font-weight:550}
@@ -4102,8 +4134,10 @@ summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:n
 .nrow{display:flex;align-items:center;gap:12px;width:100%;min-height:48px;padding:10px 12px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;text-decoration:none;cursor:pointer;transition:background-color .15s}
 .list>*+*{border-top:1px solid var(--rule)}
 .nrow:hover{background:var(--hover)}.mo{display:none}.nrow:focus-visible{outline:1px solid var(--mint);outline-offset:-1px}
-.device-choices .nrow{display:grid;grid-template-columns:20px minmax(0,1fr) 14px}.device-choices .nrow>:first-child{width:20px;height:20px}
-.nrow .provider-copy small{white-space:normal}.nrow:disabled{cursor:not-allowed;color:var(--muted);background:none}.nrow .provider-copy{overflow-wrap:anywhere}
+.setup-link{color:var(--ink);text-underline-offset:3px}
+[data-allow]:disabled{opacity:.45;cursor:not-allowed}
+.device-choices .nrow{display:grid;grid-template-columns:20px minmax(0,1fr) 16px}.device-choices .nrow>:first-child{width:20px;height:20px}
+.nrow .provider-copy small{white-space:normal}.device-choices .nrow:has(:disabled),.device-choices input:disabled{cursor:not-allowed;color:var(--muted);background:none}.nrow .provider-copy{overflow-wrap:anywhere}
 .nrow strong{display:block;font-size:14px;line-height:1.35}.nrow>small{flex:none}.nrow>.icon{width:14px;height:14px;color:var(--faint)}
 .stack{flex:none;display:flex;gap:6px}.stack .logo{width:14px;height:14px;color:var(--faint)}
 .tile.sm{flex:none;width:28px;height:28px;font-size:13px}.tile.sm .icon{width:14px;height:14px;color:var(--muted)}

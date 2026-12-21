@@ -10,7 +10,7 @@ import { fakeRelay } from "./device_relay_test_support.js";
 import { secretBoxFromEnv } from "./secret_box.js";
 import { SubscriptionStore } from "./subscriptions/index.js";
 import { tokens } from "./subscriptions/test_support.js";
-import { anthropicReply } from "./stub_gateway.fixtures.js";
+import { anthropicReply, chatReply } from "./stub_gateway.fixtures.js";
 import { writeRouterSpecs } from "./routers_test_support.js";
 
 // End to end through the gateway as its own process, so no other test file's
@@ -39,6 +39,10 @@ async function startDevice(chatGPT = false) {
     hostname: "127.0.0.1",
     fetch(request) {
       const { pathname } = new URL(request.url);
+      if (pathname === "/v1/chat/completions") {
+        providerCalls.push({ token: request.headers.get("authorization"), path: pathname });
+        return chatReply("qwen");
+      }
       if (!pathname.endsWith("/messages")) return Response.json({ data: [] });
       providerCalls.push({
         token: request.headers.get("authorization")?.replace("Bearer ", "") ?? request.headers.get("x-api-key"),
@@ -78,6 +82,10 @@ providers:
   const preload = join(dir, "offline.ts");
   const log = join(dir, "calls");
   if (chatGPT) {
+    writeFileSync(join(dir, "model.json"), JSON.stringify({
+      pid: process.pid, id: "local/qwen", baseUrl: `http://127.0.0.1:${provider.port}/v1`,
+      contextWindow: 32768, maxOutputTokens: 8192, input: ["text"], share: true,
+    }));
     subscriptions.connect(tokens({ provider: "openai_codex", accountId: "workspace", accessToken: "local-test", expiresAt }), null);
     // Intercept both fixed HTTPS destinations in the test process. No
     // configurable issuer or provider override on the real local endpoint.
@@ -108,6 +116,7 @@ providers:
       DARI_GATEWAY_DB: dbPath,
       DARI_GATEWAY_ENCRYPTION_KEY: encryptionKey,
       DARI_GATEWAY_ID: "gw_ada",
+      ...(chatGPT && { DARI_GATEWAY_LOCAL_MODELS: dir }),
       DARI_GATEWAY_NAME: "Ada's MacBook",
       DARI_LINK_RELAY_URL: relay.url,
       DARI_LINK_DEVICE_TOKEN: "ldv_secret",
@@ -127,17 +136,20 @@ providers:
   return { relay, state, plan, pat, dir, log, providerCalls, dbPath, baseUrl: `http://127.0.0.1:${readFileSync(portFile, "utf8")}` };
 }
 
-test("a native app reaches only its local ChatGPT plan via Responses and loses access on revocation", async () => {
-  const { relay, dir, log, baseUrl } = await startDevice(true);
+test("a native app selects either model with one token and loses both on revocation", async () => {
+  const { relay, dir, log, baseUrl, providerCalls } = await startDevice(true);
   const binding = relay.plans()!.find(p => p.provider === "openai_codex")!.id;
   expect(binding).toMatch(/^siwc_[0-9a-f]{64}$/);
   const model = "dari/model/openai/gpt-5.6-sol";
   const grant = join(dir, "grant");
-  const call = (token: string) => fetch(`${baseUrl}/v1/link/local/responses`, {
+  const local = "dari/model/local/qwen";
+  const call = (token: string, selected = model) => fetch(`${baseUrl}/v1/link/local/responses`, {
     method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ model, input: "hello", stream: true }),
+    body: JSON.stringify({ model: selected, input: "hello", stream: true }),
   });
   writeFileSync(grant, JSON.stringify({ scope: "route", state: "ready", plans: [{
+    device: { id: "gw_ada", online: true }, kind: "local", kept_by: "device", state: "ready", models: [{ id: local }],
+  }, {
     device: { id: "gw_ada", online: true }, kind: "openai_codex", kept_by: "device", local_chatgpt: binding,
     state: "ready", models: [{ id: model }],
   }] }));
@@ -145,7 +157,14 @@ test("a native app reaches only its local ChatGPT plan via Responses and loses a
   const reply = await response.text();
   expect(response.status, reply).toBe(200);
   expect(reply).toContain("hi");
+  const engine = await call("dlk_at_test", local);
+  const output = await engine.text();
+  expect(engine.status, output).toBe(200);
+  expect(output).toContain("hi");
+  expect((await call("dlk_at_test", "dari/model/local/other")).status).toBe(403);
   expect((await call("dlk_at_revoked")).status).toBe(403);
+  expect((await call("dlk_at_revoked", local)).status).toBe(403);
+  expect(providerCalls).toEqual([{ token: "Bearer no-key", path: "/v1/chat/completions" }]);
   expect(readFileSync(log, "utf8")).toBe("Bearer local-test\n");
 });
 

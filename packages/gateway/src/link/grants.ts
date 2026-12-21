@@ -118,6 +118,22 @@ export function localChatGPT(plan: LinkSubscription): boolean {
   return plan.provider === "openai_codex" && plan.keptBy === "device" && /^siwc_[a-f0-9]{64}$/.test(plan.localChatGPT ?? "");
 }
 
+// Native connections run every selected model on the consenting Mac's gateway.
+// Local-only connections may still use several computers over the relay.
+export function validDeviceSelection(plans: readonly LinkSubscription[]): boolean {
+  const account = plans.find(localChatGPT);
+  if (!account) return true;
+  const deviceId = account.device?.id;
+  return !!deviceId && plans.every(plan => plan.device?.id === deviceId
+    && (plan === account || (plan.provider === "local" && plan.keptBy === "device")));
+}
+
+// The picker and the final approval both check the current device state.
+export function devicePlanReady(plan: LinkSubscription, now = Date.now()): boolean {
+  return plan.device?.online === true && !plan.needsReconnect
+    && (plan.unavailableUntil === null || Date.parse(plan.unavailableUntil) <= now);
+}
+
 // Share Another can add local models, never change the account of a ChatGPT grant.
 export function shareableDevicePlan(plan: LinkSubscription): boolean {
   return plan.provider === "local" && plan.keptBy === "device" && plan.device?.online === true && !plan.needsReconnect;

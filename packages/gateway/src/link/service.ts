@@ -53,6 +53,8 @@ import {
   appServes,
   localChatGPT,
   nativeChatGPTClient,
+  validDeviceSelection,
+  devicePlanReady,
   shareableDevicePlan,
   DEFAULT_KEEP,
   LINK_CLIENT_SECRET_PREFIX,
@@ -499,13 +501,17 @@ export function linkPlatform(linkStore: LinkStore, users: LinkUsers): LinkPlatfo
             if (!users.deviceOnboarding) return plan.keptBy !== "app" || plan.appClientId === request.clientId;
             if (request.grantId !== undefined) return plan.provider === "local" || plan.provider === "api_key";
             return shareableDevicePlan(plan) || (users.deviceOnboarding.chatgpt && localChatGPT(plan)
-              && plan.device?.online === true && !plan.needsReconnect && !plan.unavailableUntil
-              && !request.budget.length && !request.limits.length && request.credentialIds.length === 1);
+              && devicePlanReady(plan)
+              && !request.budget.length && !request.limits.length);
           })
         ) {
           throw new HttpError(400, "Choose one or more connected subscriptions.", "invalid_request");
         }
         const selected = request.credentialIds.map((id) => byId.get(id)!);
+        if (users.deviceOnboarding && selected.some(localChatGPT) &&
+          (!validDeviceSelection(selected) || !selected.every(plan => devicePlanReady(plan)))) {
+          throw new HttpError(400, "Choose one ChatGPT account and models on the same Mac.", "invalid_request");
+        }
         if (users.deviceOnboarding && request.grantId !== undefined) {
           const current = await ownGrant(request.subject, request.grantId);
           if (!current || current.subscriptionBlocked || current.clientId !== request.clientId) throw new HttpError(400, "Unknown grant.", "invalid_request");

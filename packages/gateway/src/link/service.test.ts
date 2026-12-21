@@ -456,6 +456,16 @@ test("managed Link permits one signed-in account for native PKCE apps, never a s
   expect(await codeOf(() => approve(["key_openai"]))).toBe("invalid_request");
   const server = addTestApp(store, "Server", [redirectUri], true, ["device"], "local");
   expect(await codeOf(() => hosted.approval.approve({ ...request, clientId: server.clientId, credentialIds: ["ldp_chatgpt"] }))).toBe("invalid_request");
+  plans[2]!.unavailableUntil = new Date(Date.now() + 60000).toISOString();
+  expect(await codeOf(() => approve(["ldp_chatgpt"]))).toBe("invalid_request");
+  plans[2]!.unavailableUntil = new Date(0).toISOString();
   expect((await approve(["ldp_chatgpt"])).code).toStartWith("dlk_code_");
+  const device = { id: "gw_ada", name: "Ada’s Mac", online: true };
+  plans.push({ ...plan("local", "local", undefined, "device"), device });
+  plans.push({ ...plans[2]!, id: "second" });
+  expect((await approve(["local", "ldp_chatgpt"])).code).toStartWith("dlk_code_");
+  expect(await codeOf(() => approve(["second", "ldp_chatgpt"]))).toBe("invalid_request");
+  device.id = "different";
+  expect(await codeOf(() => approve(["local", "ldp_chatgpt"]))).toBe("invalid_request");
   expect((await hosted.grants(KEY))[0]?.canShareLocal).toBe(false);
 });

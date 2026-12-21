@@ -51,6 +51,7 @@ const icon = (paths: string) =>
 
 // Lucide's line icons, as the Dari app draws them.
 export const ICONS = {
+  signOut: icon(`<path d="M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h5M16 17l5-5-5-5M21 12H9"/>`),
   back: icon(`<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>`),
   close: icon(`<path d="M18 6 6 18"/><path d="m6 6 12 12"/>`),
   external: icon(`<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>`),

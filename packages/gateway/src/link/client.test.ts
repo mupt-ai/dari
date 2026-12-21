@@ -8,6 +8,7 @@ import {
   LinkError,
   linkFetch,
   localChatGPTResponse,
+  nativeLinkResponse,
   refreshCredentials,
   type LinkCredentialsStorage,
 } from "./client.js";
@@ -86,6 +87,29 @@ test("native ChatGPT sends only the Link access token to loopback, never follows
   expect((await localChatGPTResponse(args, { model: "dari/model/openai/gpt-5.6-sol", input: "hi" })).status).toBe(200);
   await expect(localChatGPTResponse(args, { model: "dari/routing", input: "hi" })).rejects.toThrow();
   expect(calls).toEqual(["https://routing.dari.dev/v1/link/token", "http://127.0.0.1:7340/v1/link/local/responses"]);
+});
+
+test("native apps pick local and ChatGPT models on one token without hosted fallback", async () => {
+  const calls: string[] = [];
+  const client = { gatewayUrl: GATEWAY, clientId: "native", fetch: (async (input, init) => {
+    if (String(input).endsWith("/token")) return Response.json(tokenPayload({ plans: [
+      { kind: "local", kept_by: "device" },
+      { kind: "openai_codex", kept_by: "device", local_chatgpt: `siwc_${"a".repeat(64)}` },
+    ] }));
+    calls.push(String(input));
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer dlk_at_1");
+    return new Response(null, { status: 403 });
+  }) as typeof fetch };
+  const tokens = await exchange({ ...client, code: "demo", codeVerifier: "demo", redirectUri: "http://127.0.0.1/cb" });
+  const app = { ...client, loadTokens: () => tokens, saveTokens: () => {} };
+  for (const model of ["dari/model/local/qwen", "dari/model/openai/gpt-5.6-sol"]) {
+    expect((await nativeLinkResponse(app, { model, input: "hi" })).status).toBe(403);
+  }
+  expect(calls).toEqual(Array(2).fill("http://127.0.0.1:7340/v1/link/local/responses"));
+  tokens.plans.pop();
+  await expect(nativeLinkResponse(app, { model: "dari/model/openai/gpt-5.6-sol", input: "hi" })).rejects.toThrow();
+  await nativeLinkResponse(app, { model: "dari/model/local/qwen", input: "hi" });
+  expect(calls.slice(2)).toEqual(["https://routing.dari.dev/v1/responses"]);
 });
 
 test("createLinkToken forwards keep (string, list, per-kind map) and surfaces keep_unavailable", async () => {

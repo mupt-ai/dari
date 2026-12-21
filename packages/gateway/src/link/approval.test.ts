@@ -940,19 +940,28 @@ function onboarding(chatgpt: boolean, params: Record<string, string> = {}) {
 test("device onboarding needs explicit local consent, rechecks availability and returns state on cancellation", async () => {
   const { browser, state, macbook, approved, submit } = onboarding(false, { inference: "local" });
   const page = await browser.page();
-  expect(page).toContain("Sign in with ChatGPT");
-  expect(page).toContain('value="chatgpt" disabled');
+  expect(page).not.toMatch(/chatgpt/i);
+  expect(page).toContain('type="checkbox" data-device="model" name="credential_id" value="ldp_local"');
+  expect(page).not.toContain(" checked");
+  expect(page).toContain("Local Inference via Dari");
+  expect(page).not.toContain("Open Dari for Mac");
+  expect(page).not.toContain('value="reload"');
+  expect(page).not.toMatch(/Choose what|Keep your Mac online/);
+  expect(page).toContain('value="approve"');
   expect(page).not.toContain("API Key");
-  expect(await (await submit({ decision: "local" })).text()).toContain("local/inkling-2-mini");
-  expect(await (await submit({ model: "ldp_local" })).text()).toContain("Allow Notes App?");
+  expect(page).toContain("local/inkling-2-mini");
+  expect(await (await submit({ decision: "approve" })).text()).toContain("Select at least one");
   expect(approved).toHaveLength(0);
   const deny = await submit({ decision: "deny" });
   expect(deny.headers.get("location")).toContain("error=access_denied&state=demo-state");
   const allow = () => submit({ decision: "approve", credential_id: "ldp_local" });
   macbook.online = false;
-  expect(await (await allow()).text()).toContain("Check your Mac");
+  const offline = await (await allow()).text();
+  expect(offline).toContain("Check your Mac");
+  expect(offline).toContain("Open Dari for Mac");
+  expect(offline).toContain('value="reload"');
   state.plans = [];
-  expect(await (await submit({ decision: "local" })).text()).toContain("Dari for Mac");
+  expect(await browser.page()).toContain("Dari for Mac");
   expect(approved).toHaveLength(0);
   macbook.online = true;
   state.plans = [localModelOn(macbook)];
@@ -960,9 +969,37 @@ test("device onboarding needs explicit local consent, rechecks availability and 
   expect(approved[0]?.credentialIds).toEqual(["ldp_local"]);
 });
 
+test("the first page offers all local models and approves only a valid selection as a whole", async () => {
+  const { browser, state, macbook, approved } = onboarding(true);
+  state.plans[1]!.localChatGPT = `siwc_${"a".repeat(64)}`;
+  state.plans.push({ ...localModelOn(macbook), id: "second", name: "Second Model" });
+  const page = await browser.page();
+  expect(page.match(/type="checkbox" data-device=/g)).toHaveLength(3);
+  const csrf = /name="csrf" value="([^"]+)"/.exec(page)![1]!;
+  const allow = (...ids: string[]) => browser.submit([
+    ["csrf", csrf], ["decision", "approve"], ...ids.map((id): [string, string] => ["credential_id", id]),
+  ]);
+  state.plans.push({ ...state.plans[1]!, id: "other" });
+  await allow("gpt", "other");
+  state.plans[2]!.device = { ...macbook, id: "different" };
+  await allow("second", "gpt");
+  state.plans[2]!.device = macbook;
+  await allow("ldp_local", "unknown");
+  state.plans[2]!.needsReconnect = true;
+  await allow("ldp_local", "second");
+  expect(approved).toHaveLength(0);
+  state.plans[2]!.needsReconnect = false;
+  expect((await allow("ldp_local", "second")).headers.get("location")).toContain("code=demo-code");
+  expect(approved[0]?.credentialIds).toEqual(["ldp_local", "second"]);
+  expect((await allow("ldp_local", "second", "gpt")).headers.get("location")).toContain("code=demo-code");
+  expect(approved[1]?.credentialIds).toEqual(["ldp_local", "second", "gpt"]);
+});
+
 test("a cloud-only client cannot fall back to local, a stored plan, or a managed login", async () => {
   const { browser, state, approved, submit } = onboarding(false, { inference: "cloud", keep: "dari" });
-  expect(await browser.page()).toContain("ask its developer");
+  const page = await browser.page();
+  expect(page).toContain("instead of cloud inference");
+  expect(page).toContain("without provider, pooling or storage options");
   await submit({ connect: "openai_codex", grant_id: "missing" });
   await submit({ decision: "chatgpt" });
   for (const credential_id of ["ldp_local", "gpt"]) await submit({ decision: "approve", credential_id });
@@ -972,21 +1009,82 @@ test("a cloud-only client cannot fall back to local, a stored plan, or a managed
 
 test("ChatGPT consent only lists locally signed-in accounts, never starts a remote login", async () => {
   const { browser, state, macbook, approved, submit } = onboarding(true, { inference: "local" });
-  expect(await browser.page()).toContain("OpenAI runs the model");
+  const page = await browser.page();
+  expect(page).toContain('href="dari://setup/chatgpt"');
+  expect(page).toContain("Sign in with ChatGPT");
+
   const allow = () => submit({ decision: "approve", credential_id: "gpt" });
-  const choose = async () => (await submit({ decision: "chatgpt" })).text();
-  expect(await choose()).toContain("dari://setup/chatgpt");
-  expect(await choose()).not.toContain('value="gpt"');
+  const choose = browser.page;
+  expect(page).toContain("Sign in on this Mac, then select Reload.");
+  expect(page).not.toContain('value="gpt"');
   await allow();
   state.plans[1]!.localChatGPT = `siwc_${"a".repeat(64)}`;
   expect(await choose()).toContain('value="gpt"');
-  expect(await (await submit({ model: "gpt" })).text()).toContain("directly to OpenAI");
+  expect(await choose()).not.toContain("Use this Mac’s account");
   expect((await submit({ decision: "deny" })).headers.get("location")).toContain("access_denied");
   macbook.online = false;
+  expect(await choose()).toContain("Bring your Mac online");
   await allow();
   expect(state.startedFor).toEqual([]);
   expect(approved).toHaveLength(0);
   macbook.online = true;
   expect((await allow()).headers.get("location")).toContain("code=demo-code");
   expect(approved[0]?.credentialIds).toEqual(["gpt"]);
+});
+
+test("a popup cannot share ChatGPT even with a paired Mac and a signed-in plan", async () => {
+  const { browser, state, submit, approved } = onboarding(true, { response_mode: "web_message" });
+  state.plans[1]!.localChatGPT = `siwc_${"a".repeat(64)}`;
+  const page = await browser.page();
+  expect(page).not.toMatch(/chatgpt/i);
+  expect(page).toContain('name="credential_id" value="ldp_local"');
+  expect(await (await submit({ decision: "chatgpt" })).text()).not.toContain("dari://setup/chatgpt");
+  await submit({ decision: "approve", credential_id: "gpt" });
+  expect(approved).toHaveLength(0);
+});
+
+test("device onboarding shows the escaped Dari identity and signs out of that account", async () => {
+  const { signIn, signedInThere } = accountSignIn();
+  const browser = gateway(signIn, { inference: "local" }, {
+    deviceOnboarding: { chatgpt: true },
+    keeps: { openai_codex: ["device"] },
+    accountName: async subject => subject === "usr_me" ? "<ada>@example.test" : null,
+  });
+  await browser.get(signedInThere(await browser.open(), "usr_me"));
+  const page = await browser.page();
+  expect(page).toContain("&lt;ada&gt;@example.test");
+  expect(page).toContain('value="sign_out"');
+  const out = await browser.submit({ decision: "sign_out" });
+  expect(out.headers.get("location")).toStartWith(signIn.signOutUrl());
+  expect(browser.cookies.has("dari_link_user")).toBe(false);
+});
+
+test("incompatible request options need an app change, not Mac setup", async () => {
+  const { browser } = onboarding(true, { allow_pooling: "true" });
+  const page = await browser.page();
+  expect(page).toContain("without provider, pooling or storage options");
+  expect(page).not.toMatch(/chatgpt/i);
+  expect(page).not.toContain('class="list device-choices"');
+  expect(page).toContain('value="deny"');
+});
+
+test("an existing online plan may need reconnecting or waiting, not installation", async () => {
+  const { state, browser } = onboarding(true);
+  const plan = state.plans[1]!;
+  plan.localChatGPT = `siwc_${"a".repeat(64)}`;
+  plan.needsReconnect = true;
+  const choose = browser.page;
+  expect(await choose()).toContain("Reconnect in Dari");
+  plan.needsReconnect = false;
+  plan.unavailableUntil = new Date(Date.now() + 60000).toISOString();
+  const page = await choose();
+  expect(page).toContain("Try Reload again later");
+  expect(page).not.toContain("Download for Mac");
+  expect(page).toContain('value="gpt" disabled');
+  state.plans.push({ ...plan, id: "other", device: { id: "other", name: "Offline Mac", online: false } });
+  const mixed = await choose();
+  expect(mixed).toContain("Bring your Mac online");
+  expect(mixed).toContain("Try Reload again later");
+  plan.unavailableUntil = new Date(0).toISOString();
+  expect(await choose()).not.toContain('value="gpt" disabled');
 });

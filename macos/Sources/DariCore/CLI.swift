@@ -13,6 +13,9 @@ public struct LinkStatus: Decodable, Equatable {
         public let name: String?
         public let label: String?
         public let accountEmail: String?
+        public let signIn: String?
+        public let linkEligible: Bool?
+        public let needsReconnect: Bool?
         /// Set while the plan is held at its usage limit.
         public let unavailableUntil: String?
         /// The quota windows the plan last reported; nil from a gateway that
@@ -25,6 +28,9 @@ public struct LinkStatus: Decodable, Equatable {
 
         enum CodingKeys: String, CodingKey {
             case id, provider, name, label, usage
+            case signIn = "sign_in"
+            case linkEligible = "link_eligible"
+            case needsReconnect = "needs_reconnect"
             case accountEmail = "account_email"
             case unavailableUntil = "unavailable_until"
             case usageObservedAt = "usage_observed_at"
@@ -58,13 +64,16 @@ public struct LinkStatus: Decodable, Equatable {
 
         public var lastUsed: Date? { parseDate(lastUsedAt) }
 
-        /// What the menu calls it, as `dari accounts` does: the plan, then the
-        /// user's label, else the account's email ("ChatGPT · ada@example.com").
-        /// `name` is the gateway's credential name, such as
-        /// `OPENAI_CODEX_OAUTH_TOKEN`, which is never shown.
-        /// The plan's kind as people call it: "ChatGPT".
+        // A provider alone doesn't distinguish Codex from Sign in with ChatGPT.
         public var providerName: String {
-            Plan.providerNames[provider]
+            if provider == "openai_codex" {
+                switch signIn {
+                case "chatgpt": return "Sign in with ChatGPT"
+                case "codex": return "Codex"
+                default: return "ChatGPT"
+                }
+            }
+            return PlanKind.all.first { $0.provider == provider }?.name
                 ?? provider.split(separator: "_").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
         }
 
@@ -72,8 +81,6 @@ public struct LinkStatus: Decodable, Equatable {
         public var detail: String? { [label, accountEmail].compactMap { $0 }.first { !$0.isEmpty } }
 
         public var title: String { detail.map { "\(providerName) · \($0)" } ?? providerName }
-
-        static let providerNames = Dictionary(uniqueKeysWithValues: PlanKind.all.map { ($0.provider, $0.name) })
     }
 
     /// A quota window a plan reported: a share of it used, and when it resets.
@@ -145,6 +152,23 @@ public struct LinkStatus: Decodable, Equatable {
     /// Whether "Sign In" is what this Mac needs before apps can reach it.
     public var needsSignIn: Bool { !isSetUp || refused }
 
+    public enum PlanGroup: String, CaseIterable {
+        case shareable = "Shareable via Dari Link"
+        case unavailable = "Sharing Unavailable"
+        case localOnly = "This Mac Only"
+    }
+
+    public var planGroups: [(group: PlanGroup, plans: [Plan])] {
+        let subscriptions = plans.filter { $0.provider != "local" }
+        let groups = Dictionary(grouping: subscriptions) { plan -> PlanGroup in
+            guard plan.provider == "openai_codex", plan.signIn != "codex" else { return .localOnly }
+            guard plan.signIn == "chatgpt", plan.linkEligible == true, plan.needsReconnect == false,
+                  plan.unavailableUntil == nil, !needsSignIn, state == .online else { return .unavailable }
+            return .shareable
+        }
+        return PlanGroup.allCases.compactMap { group in groups[group].map { (group, $0) } }
+    }
+
     public enum State { case online, connecting, paused, off }
 
     public var state: State {
@@ -158,28 +182,37 @@ public struct LinkStatus: Decodable, Equatable {
     }
 }
 
-/// A kind of plan this Mac can sign in to: the gateway's provider, the name
-/// `dari accounts subscription connect` takes, and what people call it.
 public enum LinkSetup: String {
     case chatgpt = "dari://setup/chatgpt"
     case local = "dari://setup/local"
 }
 
+/// A sign-in choice, including the exact CLI arguments for the two OpenAI flows.
 public struct PlanKind: Equatable {
     public let provider: String
     public let alias: String
     public let name: String
-    /// Who sells it: "Anthropic".
-    public let vendor: String
+    public let detail: String
+    public private(set) var signIn: String? = nil
 
-    public static let all = [
-        PlanKind(provider: "anthropic_claude_code", alias: "claude-code", name: "Claude", vendor: "Anthropic"),
-        PlanKind(provider: "openai_codex", alias: "codex", name: "ChatGPT", vendor: "OpenAI"),
-        PlanKind(provider: "xai_grok", alias: "grok", name: "Grok", vendor: "xAI"),
-        PlanKind(provider: "meta_muse", alias: "muse-code", name: "Muse", vendor: "Meta"),
-        PlanKind(provider: "opencode_go", alias: "opencode-go", name: "OpenCode Go", vendor: "OpenCode"),
-        PlanKind(provider: "vercel_token_pass", alias: "vercel-token-pass", name: "Token Pass", vendor: "Vercel"),
+    public var startArguments: [String] {
+        var args = ["accounts", "subscription", "connect", alias, "--start"]
+        if let signIn { args += ["--sign-in", signIn] }
+        return args
+    }
+
+    public static let chatGPT = PlanKind(provider: "openai_codex", alias: "codex", name: "ChatGPT",
+        detail: "Allow a supported app on this Mac to send requests directly to OpenAI.", signIn: "chatgpt")
+    public static let localOnly = [
+        PlanKind(provider: "openai_codex", alias: "codex", name: "Codex",
+                 detail: "Codex CLI sign-in uses your ChatGPT plan. No Dari Link sharing.", signIn: "codex"),
+        PlanKind(provider: "anthropic_claude_code", alias: "claude-code", name: "Claude", detail: "Anthropic"),
+        PlanKind(provider: "xai_grok", alias: "grok", name: "Grok", detail: "xAI"),
+        PlanKind(provider: "meta_muse", alias: "muse-code", name: "Muse", detail: "Meta"),
+        PlanKind(provider: "opencode_go", alias: "opencode-go", name: "OpenCode Go", detail: "OpenCode"),
+        PlanKind(provider: "vercel_token_pass", alias: "vercel-token-pass", name: "Token Pass", detail: "Vercel"),
     ]
+    public static let all = [chatGPT] + localOnly
 }
 
 /// The gateway's times, as JavaScript writes them: with milliseconds, or without.
@@ -284,9 +317,12 @@ public enum DariCLI {
     /// Starts a plan's sign-in on this Mac. Sign in with ChatGPT returns to
     /// this Mac, so its call lasts until the browser comes back, connected.
     public static func connect(_ kind: PlanKind) async throws -> SignIn {
-        var args = ["accounts", "subscription", "connect", kind.alias, "--start"]
-        if kind.provider == "openai_codex" { args += ["--sign-in", "chatgpt"] }
-        return try JSONDecoder().decode(SignIn.self, from: try await run(args))
+        let result = try JSONDecoder().decode(SignIn.self, from: try await run(kind.startArguments))
+        // Never present a device code in place of the requested browser callback.
+        if kind == .chatGPT && !result.connected {
+            throw Failure(message: "Sign in with ChatGPT is unavailable. Update Dari and try again.")
+        }
+        return result
     }
 
     /// Asks whether a started sign-in has finished, handing over what its page gave.

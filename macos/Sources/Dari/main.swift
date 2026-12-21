@@ -226,18 +226,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         // The local half: the plans on this Mac.
         menu.addItem(.separator())
-        menu.addItem(sectionHeader("Plans On This Mac"))
-        let plans = status.plans.filter { $0.provider != "local" }
-        if plans.isEmpty {
-            menu.addItem(info("No Plans Yet"))
-        }
-        for plan in plans {
-            // As the Dari window lists it: the plan's mark, then which account.
-            let logo = PlanLogo.image(plan.provider, size: 16)
-            let row = info(logo == nil ? plan.title : plan.detail ?? plan.providerName)
-            row.image = logo
-            row.setAccessibilityLabel(plan.title)
-            menu.addItem(row)
+        let groups = status.planGroups
+        if groups.isEmpty { menu.addItem(info("No Plans Yet")) }
+        for (group, plans) in groups {
+            menu.addItem(sectionHeader(group.rawValue))
+            for plan in plans {
+                let row = info(plan.title)
+                row.image = PlanLogo.image(plan.provider, size: 16)
+                menu.addItem(row)
+            }
         }
         menu.addItem(item("Manage…", #selector(manage)))
         menu.addItem(.separator())

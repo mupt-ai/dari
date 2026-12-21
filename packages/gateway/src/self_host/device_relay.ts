@@ -76,6 +76,9 @@ export type DeviceStatus = {
 
 /** A plan on this computer, with its usage, as the relay and the menu bar app see it. */
 type DevicePlan = {
+  // Only in local status. Binding eligibility is not an app grant.
+  sign_in?: "chatgpt" | "codex";
+  link_eligible?: boolean;
   id: string;
   provider: string;
   name: string;
@@ -187,7 +190,14 @@ export class DeviceRelay {
         const plan = devicePlan(credential);
         // Keep the real id for local management. Give Link a distinct account
         // binding, so old Codex grants never become local ChatGPT grants.
-        if (reporting) plan.id = localChatGPTBinding(this.options.subscriptions, credential) ?? plan.id;
+        if (credential.provider === "openai_codex") {
+          const binding = localChatGPTBinding(this.options.subscriptions, credential);
+          if (reporting) plan.id = binding ?? plan.id;
+          else {
+            plan.sign_in = isChatGPTSignIn(credential.refreshToken) ? "chatgpt" : "codex";
+            plan.link_eligible = binding !== null;
+          }
+        }
         return plan;
       });
     for (const { id } of readLocalModels(this.options.localModels, true).models) {

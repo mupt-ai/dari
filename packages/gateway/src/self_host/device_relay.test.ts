@@ -46,6 +46,22 @@ function computer(overrides: Partial<DeviceRelayOptions> = {}, relay = fakeRelay
 }
 
 describe("a computer on the relay", () => {
+  test("local status distinguishes ChatGPT sign-ins without changing relay metadata", async () => {
+    const { relay, subscriptions, device } = computer();
+    const gpt = subscriptions.connect(tokens({ provider: "openai_codex", accountId: "workspace" }), null)!;
+    const codex = subscriptions.connect(tokens({ provider: "openai_codex", accountEmail: "other@example.com", refreshToken: "codex" }), null)!;
+    const unknown = subscriptions.connect(tokens({ provider: "openai_codex", accountEmail: null }), null)!;
+    const plans = device.status().plans;
+    expect(plans.find(p => p.id === gpt.id)).toMatchObject({ sign_in: "chatgpt", link_eligible: true });
+    expect(plans.find(p => p.id === codex.id)).toMatchObject({ sign_in: "codex", link_eligible: false });
+    expect(plans.find(p => p.id === unknown.id)).toMatchObject({ sign_in: "chatgpt", link_eligible: false });
+    await relay.until(() => relay.plans()?.some(p => String(p.id).startsWith("siwc_")));
+    for (const plan of relay.plans()!) {
+      expect(plan).not.toHaveProperty("sign_in");
+      expect(plan).not.toHaveProperty("link_eligible");
+    }
+  });
+
   test("introduces itself and reports the plans that live on it, never another user's", async () => {
     const { relay, plan } = computer();
     const plans = await relay.until(() => relay.plans());

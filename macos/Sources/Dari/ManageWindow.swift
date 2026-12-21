@@ -206,8 +206,12 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         let now = Date()
 
         add(Text.heading("Your Plans"), above: 0)
-        if !plans.isEmpty {
-            add(LinkList(rows: plans.map { planRow($0, now: now) }), above: 20)
+        for (group, accounts) in status?.planGroups ?? [] {
+            add(Text.label(group.rawValue, size: 13, weight: .medium, color: Theme.muted), above: 18)
+            add(LinkList(rows: accounts.map { planRow($0, now: now) }), above: 8)
+            if group == .shareable {
+                add(Text.wrapping("Open Dari Link in a supported app on this Mac to approve access.", size: 12, color: Theme.muted), above: 8)
+            }
         }
         let addPlan = QuietLink("Add A Plan", symbol: "plus") { [weak self] in self?.showPlanPicker() }
         add(addPlan, above: plans.isEmpty ? 6 : 10, fill: false)
@@ -260,6 +264,14 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         let used = plan.lastUsed.map { "Used " + Self.since($0, now: now) }
         let read = plan.staleUsageReadAt(now: now).map { "Usage as of " + Self.time($0, now: now) }
         var trailing: [NSView] = []
+        var badges: [NSView] = []
+        if plan.needsReconnect == true {
+            badges.append(Badge("Sign In Again", .warning))
+        } else if plan.provider == "openai_codex" && plan.signIn == nil {
+            badges.append(Badge("Sign-In Unknown", .neutral))
+        } else if held != nil {
+            badges.append(Badge("At Limit", .warning))
+        }
         if let window = plan.currentWindow(now: now) {
             let label = Text.label(window.label, size: 12, weight: .regular, color: Theme.faint)
             let percent = Text.label("\(min(100, window.percent))%", size: 12, weight: .regular,
@@ -276,14 +288,14 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
                 "\(item.label) · \(min(100, item.percent))% used · Resets \(Self.time(item.resets ?? now, now: now))"
             }.joined(separator: "\n")
             trailing.append(usage)
-        } else if let held {
+        } else if let held, plan.needsReconnect != true {
             trailing.append(Text.label("Resets \(Self.time(held, now: now))", size: 12, weight: .regular, color: Theme.faint))
         }
         trailing.append(IconButton(symbol: "trash", label: "Remove \(plan.title)") { [weak self] in self?.remove(plan) })
         return linkRow(
             icon: rowIcon(logo: logo, label: plan.providerName),
             title: plan.providerName,
-            badges: held == nil ? [] : [Badge("At Limit", .warning)],
+            badges: badges,
             detail: [plan.detail, used, read].compactMap { $0 }.joined(separator: " · "),
             trailing: trailing
         )
@@ -294,7 +306,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         let icon = rowIcon(logo: nil, symbol: "laptopcomputer", label: nil)
         let name = status?.device.name ?? Host.current().localizedName ?? "This Mac"
         guard let status, !status.needsSignIn else {
-            return linkRow(icon: icon, title: name, detail: "Sign in to Dari so apps you approve can use these plans.",
+            return linkRow(icon: icon, title: name, detail: "Sign in to share eligible plans or local models.",
                            trailing: [RowButton("Sign In", filled: true) { [weak self] in self?.onSignIn?() }])
         }
         let serving = status.serving
@@ -375,7 +387,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
             return linkRow(icon: rowIcon(logo: nil, symbol: "cpu", label: nil), title: model.title,
                            detail: detail, trailing: [action])
         }
-        showPicker("Add A Model", rows: rows)
+        showPicker("Add A Model") { add(LinkList(rows: rows), above: 20, to: pickPane) }
     }
 
     private func modelRow(_ model: LocalModel) -> NSView {
@@ -480,25 +492,36 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
 
     // MARK: Add A Plan
 
-    /// Link's Add A Plan: each kind with its seller, one click to sign in.
-    private func showPlanPicker(chatGPTOnly: Bool = false) {
-        let kinds = PlanKind.all.filter { !chatGPTOnly || $0.provider == "openai_codex" }
-        let rows: [NSView] = kinds.map { kind in
-            let chevron = NSImageView(image: NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)!
-                .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))!)
-            chevron.contentTintColor = Theme.faint
-            let row = linkRow(icon: rowIcon(logo: PlanLogo.image(kind.provider, size: 20), label: kind.name),
-                              title: kind.name, detail: kind.vendor, trailing: [chevron])
-            row.edgeInsets.right = 14
-            return PickRow(row, label: "Add \(kind.name)") { [weak self] in self?.connect(kind) }
-        }
-        showPicker(chatGPTOnly ? "Sign in with ChatGPT" : "Add A Plan", rows: rows)
+    private func planChoice(_ kind: PlanKind) -> NSView {
+        let title = kind == .chatGPT ? "Sign in with ChatGPT" : kind.name
+        let chevron = NSImageView(image: NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)!
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))!)
+        chevron.contentTintColor = Theme.faint
+        let row = linkRow(icon: rowIcon(logo: PlanLogo.image(kind.provider, size: 20), label: title),
+                          title: title, detail: kind.detail, trailing: [chevron])
+        row.edgeInsets.right = 14
+        return PickRow(row, label: "\(title). \(kind.detail)") { [weak self] in self?.connect(kind) }
     }
 
-    private func showPicker(_ title: String, rows: [NSView]) {
+    private func showPlanPicker(chatGPTOnly: Bool = false) {
+        showPicker(chatGPTOnly ? "Share via Dari Link" : "Add A Plan") {
+            if !chatGPTOnly { pickerLabel("Share via Dari Link") }
+            add(LinkList(rows: [planChoice(.chatGPT)]), above: 8, to: pickPane)
+            if !chatGPTOnly {
+                pickerLabel("This Mac Only")
+                add(LinkList(rows: PlanKind.localOnly.map(planChoice)), above: 8, to: pickPane)
+            }
+        }
+    }
+
+    private func pickerLabel(_ title: String) {
+        add(Text.label(title, size: 13, weight: .medium, color: Theme.muted), above: 18, to: pickPane)
+    }
+
+    private func showPicker(_ title: String, content: () -> Void) {
         for view in pickPane.arrangedSubviews { view.removeFromSuperview() }
         add(Text.heading(title), above: 0, to: pickPane)
-        add(LinkList(rows: rows), above: 20, to: pickPane)
+        content()
         let back = LinkButton()
         back.title = "Cancel"
         back.target = self
@@ -549,7 +572,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         signIn = nil
         input.field.stringValue = ""
         // Sign in with ChatGPT comes back to this Mac by itself.
-        show(kind.provider == "openai_codex" ? .browser : .starting)
+        show(kind == .chatGPT ? .browser : .starting)
         // After a cancelled sign-in's command has exited: it may hold the
         // port Sign in with ChatGPT returns to.
         let earlier = work
@@ -650,12 +673,12 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         connectLogo.image = PlanLogo.image(kind.provider, size: 24)
         connectLogo.setAccessibilityLabel(kind.name)
         connectTile.isHidden = connectLogo.image == nil
-        connectTitle.attributedStringValue = Text.heading("Add \(kind.name)").attributedStringValue
+        connectTitle.attributedStringValue = Text.heading(kind == .chatGPT ? "Sign in with ChatGPT" : "Add \(kind.name)").attributedStringValue
         switch step {
         case .starting:
             connectHelper.stringValue = "Starting the sign-in."
         case .browser:
-            connectHelper.stringValue = "Sign in to \(kind.name) in your browser. This window continues by itself."
+            connectHelper.stringValue = "Sign in to \(kind.name) in your browser. Then return to Dari Link to approve the app."
         case .code:
             connectHelper.stringValue = "Enter this code on the page that opened. This window continues by itself."
             userCode.stringValue = signIn?.userCode ?? ""

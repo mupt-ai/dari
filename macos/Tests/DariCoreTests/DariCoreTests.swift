@@ -159,3 +159,37 @@ import Testing
     #expect(CLISync.version(fromOutput: "dari 1.0.420\n") == "1.0.420")
     #expect(CLISync.version(fromOutput: "something else") == nil)
 }
+
+@Test func sharingRequiresAnAvailableBoundChatGPTSignIn() throws {
+    func groups(_ relay: String) throws -> [LinkStatus.PlanGroup: [String]] {
+        let json = """
+        {"paired":true,"signed_in":false,"paused":false,"gateway":"running","relay":"\(relay)",
+         "device":{"id":"test","name":"Mac"},"plans":[
+          {"id":"a","provider":"openai_codex","sign_in":"chatgpt","link_eligible":true,"needs_reconnect":false},
+          {"id":"b","provider":"openai_codex","sign_in":"codex","link_eligible":true,"needs_reconnect":false},
+          {"id":"c","provider":"openai_codex","sign_in":"chatgpt","link_eligible":false,"needs_reconnect":false},
+          {"id":"d","provider":"openai_codex","sign_in":"chatgpt","link_eligible":true,"needs_reconnect":true},
+          {"id":"e","provider":"openai_codex"},
+          {"id":"f","provider":"openai_codex","sign_in":"chatgpt","link_eligible":true,"needs_reconnect":false,
+           "unavailable_until":"2099-01-01T00:00:00Z"},
+          {"id":"g","provider":"anthropic_claude_code"},
+          {"id":"h","provider":"local"}]}
+        """
+        let status = try JSONDecoder().decode(LinkStatus.self, from: Data(json.utf8))
+        #expect(status.plans.prefix(2).map(\.title) == ["Sign in with ChatGPT", "Codex"])
+        return Dictionary(uniqueKeysWithValues: status.planGroups.map { ($0.group, $0.plans.map(\.id)) })
+    }
+    let online = try groups("connected")
+    #expect(online[.shareable] == ["a"])
+    #expect(online[.unavailable] == ["c", "d", "e", "f"])
+    #expect(online[.localOnly] == ["b", "g"])
+    #expect(try groups("off")[.shareable] == nil)
+}
+
+@Test func openAISignInsUseExplicitDistinctFlows() throws {
+    let start = ["accounts", "subscription", "connect", "codex", "--start", "--sign-in"]
+    #expect(PlanKind.chatGPT.startArguments == start + ["chatgpt"])
+    let codex = try #require(PlanKind.localOnly.first { $0.provider == "openai_codex" })
+    #expect(codex.startArguments == start + ["codex"])
+    #expect(!PlanKind.localOnly.contains(.chatGPT))
+}

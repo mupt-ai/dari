@@ -1032,6 +1032,49 @@ test("ChatGPT consent only lists locally signed-in accounts, never starts a remo
   expect(approved[0]?.credentialIds).toEqual(["gpt"]);
 });
 
+test("native project methods restrict both the picker and forged submissions", async () => {
+  for (const access of ["local", "chatgpt", "both"] as const) {
+    const { browser, state, submit, approved } = onboarding(true);
+    const record = browser.links.appRecord.bind(browser.links);
+    browser.links.appRecord = id => ({ ...record(id)!, deviceAccess: access });
+    state.plans[1]!.localChatGPT = `siwc_${"a".repeat(64)}`;
+    const page = await browser.page();
+    expect(page.includes('value="ldp_local"')).toBe(access !== "chatgpt");
+    expect(page.includes('value="gpt"')).toBe(access !== "local");
+    if (access === "both") continue;
+    await submit({ decision: "approve", credential_id: access === "local" ? "gpt" : "ldp_local" });
+    expect(approved).toHaveLength(0);
+    state.plans = [];
+    const setup = await browser.page();
+    if (access === "local") expect(setup).not.toMatch(/chatgpt/i);
+    else {
+      expect(setup).toContain("Sign in with ChatGPT");
+      expect(setup).not.toContain("dari://setup/local");
+    }
+  }
+});
+
+test("a disabled service does not send a native-only project back to Mac setup", async () => {
+  const { browser } = onboarding(false);
+  const record = browser.links.appRecord.bind(browser.links);
+  browser.links.appRecord = id => ({ ...record(id)!, deviceAccess: "chatgpt" });
+  const page = await browser.page();
+  expect(page).not.toMatch(/chatgpt|dari:\/\/setup|value="approve"/i);
+  expect(page).toContain("check connection availability");
+});
+
+test("an incompatible request to a native-only project has no fallback", async () => {
+  const { browser, state, submit, approved } = onboarding(true, { response_mode: "web_message" });
+  const record = browser.links.appRecord.bind(browser.links);
+  browser.links.appRecord = id => ({ ...record(id)!, deviceAccess: "chatgpt" });
+  state.plans[1]!.localChatGPT = `siwc_${"a".repeat(64)}`;
+  const page = await browser.page();
+  expect(page).not.toMatch(/chatgpt|data-device="model"|value="approve"/i);
+  expect(page).toContain("reconnect from the supported Mac app");
+  await submit({ decision: "approve", credential_id: "ldp_local" });
+  expect(approved).toHaveLength(0);
+});
+
 test("a popup cannot share ChatGPT even with a paired Mac and a signed-in plan", async () => {
   const { browser, state, submit, approved } = onboarding(true, { response_mode: "web_message" });
   state.plans[1]!.localChatGPT = `siwc_${"a".repeat(64)}`;

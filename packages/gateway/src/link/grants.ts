@@ -106,10 +106,10 @@ export function storedInference(stored: unknown): LinkInference | null {
  * local model when the app takes local models; a subscription or key when
  * it takes those, kept where it allows.
  */
-export function appServes(app: Pick<LinkApp, "inference" | "keepModes">, plan: { provider: string; keptBy: LinkKeep; localChatGPT?: string }): boolean {
+export function appServes(app: Pick<LinkApp, "inference" | "keepModes" | "deviceAccess">, plan: { provider: string; keptBy: LinkKeep; localChatGPT?: string }): boolean {
   const inference = app.inference ?? "both";
-  if (plan.localChatGPT) return inference !== "cloud" && app.keepModes.includes("device") && plan.keptBy === "device";
-  if (plan.provider === "local") return inference !== "cloud";
+  if (plan.localChatGPT) return app.deviceAccess !== "local" && inference !== "cloud" && app.keepModes.includes("device") && plan.keptBy === "device";
+  if (plan.provider === "local") return app.deviceAccess !== "chatgpt" && inference !== "cloud";
   return inference !== "local" && app.keepModes.includes(plan.keptBy);
 }
 
@@ -151,7 +151,7 @@ const LOOPBACK_HOSTS = ["127.0.0.1", "[::1]"];
 // grant. A hosted callback or a server secret cannot enable it.
 export function nativeChatGPTClient(app: LinkApp, redirectUri: string): boolean {
   const url = new URL(redirectUri);
-  return !app.confidential && app.chatgptSignIn !== "codex" && app.inference !== "cloud"
+  return app.deviceAccess !== "local" && !app.confidential && app.chatgptSignIn !== "codex" && app.inference !== "cloud"
     && app.keepModes.includes("device") && url.protocol === "http:" && LOOPBACK_HOSTS.includes(url.hostname);
 }
 

@@ -1964,22 +1964,27 @@ async function deviceOnboarding(
   const app = escapeHtml(authorize.app.name);
   const incompatibleOptions = !!authorize.plans || !!authorize.keyProviders || authorize.allowPooling ||
     (!!authorize.rawKeep && Object.values(authorize.keep).some(modes => modes.join() !== "device"));
-  const local = offersLocal(approval, authorize) && !incompatibleOptions;
-  const chatgpt = local && approval.deviceOnboarding?.chatgpt === true && !authorize.webMessage
+  const device = offersLocal(approval, authorize) && !incompatibleOptions;
+  const local = device && authorize.app.deviceAccess !== "chatgpt";
+  const chatgpt = device && approval.deviceOnboarding?.chatgpt === true && !authorize.webMessage
     && nativeChatGPTClient(authorize.app, authorize.redirectUri)
     && effectiveModes(approval, authorize, "openai_codex").includes("device");
-  const remedy = authorize.inference === "cloud"
-    ? "Cancel and ask its developer to enable Local Inference and request it instead of cloud inference."
-    : "Cancel and ask its developer to request Local Inference.";
+  const remedy = authorize.app.deviceAccess === "chatgpt"
+    ? authorize.webMessage || !nativeChatGPTClient(authorize.app, authorize.redirectUri)
+      ? "Cancel and reconnect from the supported Mac app."
+      : "Cancel and ask the app developer to check connection availability."
+    : authorize.inference === "cloud"
+      ? "Cancel and ask its developer to enable Local Inference and request it instead of cloud inference."
+      : "Cancel and ask its developer to request Local Inference.";
   const flow = approvalFlow(approval, authorize);
   flow.fields += `<input type="hidden" name="csrf" value="${session.csrf}">`;
   flow.kinds = chatgpt ? ["openai_codex"] : [];
   flow.keys = [];
   flow.keepFor = () => "device";
   const end = clearCookie(request, CONNECT_COOKIE);
-  const subscriptions = local ? await approval.subscriptions(session.subject) : [];
+  const subscriptions = local || chatgpt ? await approval.subscriptions(session.subject) : [];
   const choices = subscriptions.filter(plan => plan.keptBy === "device" &&
-    (plan.provider === "local" || (chatgpt && localChatGPT(plan))));
+    ((local && plan.provider === "local") || (chatgpt && localChatGPT(plan))));
   const now = Date.now();
   const ready = (plan: LinkSubscription) => devicePlanReady(plan, now);
   const home = async (error?: string) => {
@@ -1994,21 +1999,21 @@ async function deviceOnboarding(
         : !ready(plan) ? "Unavailable · Try Reload again later." : "";
       return `<label class="nrow">${gpt ? logo("openai_codex", "ChatGPT") : ICONS.laptop}<span class="grow provider-copy"><strong>${escapeHtml(name)}</strong><small>${escapeHtml(plan.device?.name ?? "Mac")}${status ? ` · ${status}` : ""}</small></span><input class="box" type="checkbox" data-device="${gpt ? "account" : "model"}" name="credential_id" value="${escapeHtml(plan.id)}"${status ? " disabled" : ""}></label>`;
     }).join("")}</div>`;
-    const localSection = models.length
+    const localSection = !local ? "" : models.length
       ? `<p class="label">Local Inference via Dari</p>${list(models)}`
       : accounts.length ? "" : `<p>Enable a model in <a class="setup-link" href="dari://setup/local">Dari for Mac</a>, then select Reload.</p>`;
     const accountSection = !chatgpt ? "" : accounts.length
       ? `<p class="label">ChatGPT</p>${list(accounts)}`
       : `<a class="btn outline wide" href="dari://setup/chatgpt">Sign in with ChatGPT</a><p class="hint">Sign in on this Mac, then select Reload.</p>`;
     const setupLink = !choices.length ? '<a href="https://dari.dev/download/mac">Download for Mac</a>'
-      : !available ? '<a href="dari://setup/local">Open Dari for Mac</a>' : "";
+      : !available ? `<a href="dari://setup/${local ? "local" : "chatgpt"}">Open Dari for Mac</a>` : "";
     const needsReload = !available || choices.some(plan => !ready(plan)) || (chatgpt && !accounts.length);
     const setup = needsReload ? `<div class="quiet">${setupLink}<button name="decision" value="reload">Reload</button></div>` : "";
     return pane(flow, {
       title: flow.title, step: "choose_plans", error, cookies: [end],
       body: `<h1>Connect ${app}</h1>
 ${authorize.purpose ? `<p>${escapeHtml(authorize.purpose)}</p>` : ""}
-${local ? `${localSection}${accountSection}${setup}`
+${local || chatgpt ? `${localSection}${accountSection}${setup}`
         : `<p>${app} can’t connect with these settings.</p><p class="notice">${remedy}${incompatibleOptions ? " Send the request without provider, pooling or storage options." : ""}</p>`}`,
       footer: `${available ? '<button class="btn primary" name="decision" value="approve" data-allow>Allow</button>' : ""}<button class="${available ? "link-alt" : "btn outline wide"}" name="decision" value="deny">Cancel</button>${session.account ? await signOutRow(approval, session.subject) : ""}`,
     });
@@ -2946,7 +2951,7 @@ function shareable(
   return subscriptions.filter((subscription) => {
     if (approval.deviceOnboarding && current && !current.credentialIds.includes(subscription.id) && !shareableDevicePlan(subscription)) return false;
     if (subscription.provider === "local") {
-      return subscription.keptBy === "device" && offersLocal(approval, authorize);
+      return subscription.keptBy === "device" && authorize.app.deviceAccess !== "chatgpt" && offersLocal(approval, authorize);
     }
     if (authorize.inference === "local") return false;
     if (subscription.keptBy === "app" && subscription.appClientId !== authorize.app.clientId) return false;

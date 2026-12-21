@@ -438,6 +438,8 @@ export type LinkApp = {
   // How a ChatGPT plan connected for this app signs in; Sign in with ChatGPT
   // when unset. The developer picks it on hosted Dari (see `ChatGPTSignIn`).
   chatgptSignIn?: ChatGPTSignIn;
+  // Managed project restriction, in addition to app and request eligibility.
+  deviceAccess?: "local" | "chatgpt" | "both" | null;
   // What users can connect to this app: `local`, models on their own
   // computer; `cloud`, their subscriptions and API keys; or `both`. Link
   // offers, approves, and serves only that. Null for an app from before apps

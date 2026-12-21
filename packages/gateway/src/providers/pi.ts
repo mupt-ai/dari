@@ -28,7 +28,7 @@ import {
 } from "@mupt-ai/dari-router/policy-engine";
 import { HttpError } from "../http/errors.js";
 import { HOSTED_DARI_PROVIDER } from "../platform/routing_contract.js";
-import { CANONICAL_MODELS } from "../models/canonical.js";
+import { CANONICAL_MODELS, catalogContextLimits } from "../models/canonical.js";
 import { effectiveContextWindow } from "../models/context_limits.js";
 import { defaultBaseUrl } from "../models/provider_defaults.js";
 import {
@@ -435,7 +435,8 @@ export function buildModel(
     input: config?.input ?? registered?.input ?? inputModalitiesOverride(modelId) ?? ["text"],
     cost: price ?? registered?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow,
-    maxTokens: config?.max_output_tokens ?? registered?.maxTokens ?? contextWindow,
+    maxTokens: config?.max_output_tokens ?? registered?.maxTokens ??
+      Math.min(contextWindow, catalogContextLimits(modelId, provider)?.max_output_tokens ?? contextWindow),
     ...(defaultThinkingLevel !== undefined ? { defaultThinkingLevel } : {}),
     ...(configuredThinking ? { thinkingLevelMap: configuredThinking.thinkingLevelMap } : {}),
     ...(effectiveThinkingLevels

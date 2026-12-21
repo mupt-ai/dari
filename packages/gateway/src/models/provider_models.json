@@ -5,6 +5,7 @@
     "native_model_id": "accounts/fireworks/models/muse-spark-open",
     "api": "anthropic-messages",
     "base_url": "https://api.fireworks.ai/inference",
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -14,6 +15,7 @@
     "native_model_id": "accounts/fireworks/models/kimi-k3",
     "api": "openai-completions",
     "base_url": "https://api.fireworks.ai/inference/v1",
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -23,6 +25,7 @@
     "native_model_id": "accounts/fireworks/models/glm-5p3",
     "api": "openai-completions",
     "base_url": "https://api.fireworks.ai/inference/v1",
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -32,6 +35,7 @@
     "native_model_id": "accounts/fireworks/models/glm-5p3-flash",
     "api": "openai-completions",
     "base_url": "https://api.fireworks.ai/inference/v1",
+    "max_output_tokens": null,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -41,6 +45,7 @@
     "native_model_id": "accounts/fireworks/models/deepseek-v4-pro-0813",
     "api": "openai-completions",
     "base_url": "https://api.fireworks.ai/inference/v1",
+    "max_output_tokens": 384000,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -50,6 +55,7 @@
     "native_model_id": "accounts/fireworks/models/glm-5p2",
     "api": "openai-completions",
     "base_url": "https://api.fireworks.ai/inference/v1",
+    "max_output_tokens": 131072,
     "context_window": 1048575,
     "standard_context_limit": null
   },
@@ -59,6 +65,7 @@
     "native_model_id": "accounts/fireworks/models/deepseek-v4-flash-0731",
     "api": "openai-completions",
     "base_url": "https://api.fireworks.ai/inference/v1",
+    "max_output_tokens": 384000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -68,6 +75,7 @@
     "native_model_id": "accounts/fireworks/models/deepseek-v4p1-flash",
     "api": "openai-completions",
     "base_url": "https://api.fireworks.ai/inference/v1",
+    "max_output_tokens": null,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -77,6 +85,7 @@
     "native_model_id": "deepseek/deepseek-v4.1-flash",
     "api": "anthropic-messages",
     "base_url": "https://ai-gateway.vercel.sh",
+    "max_output_tokens": 32768,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -86,6 +95,7 @@
     "native_model_id": "accounts/fireworks/models/deepseek-v4p1-flash-1017",
     "api": "openai-completions",
     "base_url": "https://api.fireworks.ai/inference/v1",
+    "max_output_tokens": 393216,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -95,6 +105,7 @@
     "native_model_id": "kimi-k3",
     "api": "openai-completions",
     "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -104,6 +115,7 @@
     "native_model_id": "moonshotai/kimi-k3",
     "api": "anthropic-messages",
     "base_url": "https://ai-gateway.vercel.sh",
+    "max_output_tokens": 131072,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -113,6 +125,7 @@
     "native_model_id": "accounts/fireworks/models/kimi-k3p1-pro",
     "api": "openai-completions",
     "base_url": "https://api.fireworks.ai/inference/v1",
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -122,6 +135,7 @@
     "native_model_id": "kimi-k3.1-pro",
     "api": "openai-completions",
     "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -131,6 +145,7 @@
     "native_model_id": "moonshotai/kimi-k3.1-pro",
     "api": "anthropic-messages",
     "base_url": "https://ai-gateway.vercel.sh",
+    "max_output_tokens": 131072,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -140,6 +155,7 @@
     "native_model_id": "glm-5.3",
     "api": "openai-completions",
     "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "max_output_tokens": 131072,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -149,6 +165,7 @@
     "native_model_id": "zai/glm-5.3",
     "api": "anthropic-messages",
     "base_url": "https://ai-gateway.vercel.sh",
+    "max_output_tokens": 131072,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -158,6 +175,7 @@
     "native_model_id": "glm-5.3-flash",
     "api": "openai-completions",
     "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "max_output_tokens": 131072,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -167,6 +185,7 @@
     "native_model_id": "zai/glm-5.3-flash",
     "api": "anthropic-messages",
     "base_url": "https://ai-gateway.vercel.sh",
+    "max_output_tokens": 131000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -176,6 +195,7 @@
     "native_model_id": "glm-5.2",
     "api": "openai-completions",
     "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "max_output_tokens": 131072,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -185,6 +205,7 @@
     "native_model_id": "deepseek-v4.1-flash",
     "api": "openai-completions",
     "base_url": "https://opencode.ai/inference/go/openai/v1",
+    "max_output_tokens": 384000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -194,6 +215,7 @@
     "native_model_id": "openai/gpt-6.3-astra",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000
   },
@@ -203,6 +225,7 @@
     "native_model_id": "openai/gpt-6.2-astra",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000
   },
@@ -212,6 +235,7 @@
     "native_model_id": "openai/gpt-6-astra",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000
   },
@@ -221,6 +245,7 @@
     "native_model_id": "openai/gpt-5.6-sol",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000
   },
@@ -230,6 +255,7 @@
     "native_model_id": "openai/gpt-5.6-terra",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000
   },
@@ -239,6 +265,7 @@
     "native_model_id": "openai/gpt-5.6-luna",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000
   },
@@ -248,6 +275,7 @@
     "native_model_id": "anthropic/claude-opus-5.6",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -257,6 +285,7 @@
     "native_model_id": "anthropic/claude-opus-5.5",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -266,6 +295,7 @@
     "native_model_id": "anthropic/claude-opus-5",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -275,6 +305,7 @@
     "native_model_id": "anthropic/claude-sonnet-5.6",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -284,6 +315,7 @@
     "native_model_id": "anthropic/claude-sonnet-5.5",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -293,6 +325,7 @@
     "native_model_id": "anthropic/claude-sonnet-5",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -302,6 +335,7 @@
     "native_model_id": "anthropic/claude-fable-5",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -311,6 +345,7 @@
     "native_model_id": "anthropic/claude-haiku-5.5",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -320,6 +355,7 @@
     "native_model_id": "anthropic/claude-haiku-5.5",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -329,6 +365,7 @@
     "native_model_id": "anthropic/claude-haiku-4.5",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 64000,
     "context_window": 200000,
     "standard_context_limit": null
   },
@@ -338,6 +375,7 @@
     "native_model_id": "moonshotai/kimi-k3",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -347,6 +385,7 @@
     "native_model_id": "moonshotai/kimi-k3.1-pro",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -356,6 +395,7 @@
     "native_model_id": "z-ai/glm-5.4",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -365,6 +405,7 @@
     "native_model_id": "z-ai/glm-5.3",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -374,6 +415,7 @@
     "native_model_id": "z-ai/glm-5.3-flash",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -383,6 +425,7 @@
     "native_model_id": "deepseek/deepseek-v4-pro-0813",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 384000,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -392,6 +435,7 @@
     "native_model_id": "z-ai/glm-5.2",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -401,6 +445,7 @@
     "native_model_id": "deepseek/deepseek-v4-flash-0731",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 65536,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -410,6 +455,7 @@
     "native_model_id": "deepseek/deepseek-v4.1-flash-1214",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 393216,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -419,6 +465,7 @@
     "native_model_id": "deepseek/deepseek-v4.1-flash-1017",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 393216,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -428,6 +475,7 @@
     "native_model_id": "deepseek/deepseek-v4.1-flash",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 384000,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -437,6 +485,7 @@
     "native_model_id": "x-ai/grok-4.6",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 500000,
     "context_window": 500000,
     "standard_context_limit": 200000
   },
@@ -446,6 +495,7 @@
     "native_model_id": "x-ai/grok-4.7",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 500000,
     "context_window": 500000,
     "standard_context_limit": 200000
   },
@@ -455,6 +505,7 @@
     "native_model_id": "meta/muse-ember",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": null,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -464,6 +515,7 @@
     "native_model_id": "meta/muse-spark-1.2",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": null,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -473,6 +525,7 @@
     "native_model_id": "meta/muse-spark-1.3",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 943718,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -482,6 +535,7 @@
     "native_model_id": "meta/muse-wonder",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 943718,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -491,6 +545,7 @@
     "native_model_id": "meta/muse-glimmer-1.5",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 943718,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -500,6 +555,7 @@
     "native_model_id": "meta/muse-spark-open",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -509,6 +565,7 @@
     "native_model_id": "openai/gpt-6.3-astra",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000
   },
@@ -518,6 +575,7 @@
     "native_model_id": "openai/gpt-6.2-astra",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000
   },
@@ -527,6 +585,7 @@
     "native_model_id": "openai/gpt-6-astra",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000
   },
@@ -536,6 +595,7 @@
     "native_model_id": "openai/gpt-6.1-terra",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000
   },
@@ -545,6 +605,7 @@
     "native_model_id": "openai/gpt-6.1-terra",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000
   },
@@ -554,6 +615,7 @@
     "native_model_id": "openai/gpt-6.2-sol",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000
   },
@@ -563,6 +625,7 @@
     "native_model_id": "openai/gpt-6.1-sol",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000
   },
@@ -572,6 +635,7 @@
     "native_model_id": "openai/gpt-6.2-sol",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000
   },
@@ -581,6 +645,7 @@
     "native_model_id": "openai/gpt-6.1-sol",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000
   },
@@ -590,6 +655,7 @@
     "native_model_id": "openai/gpt-6-sol",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000
   },
@@ -599,6 +665,7 @@
     "native_model_id": "openai/gpt-6-luna",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000
   },
@@ -608,6 +675,7 @@
     "native_model_id": "openai/gpt-5.6-sol",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000
   },
@@ -617,6 +685,7 @@
     "native_model_id": "openai/gpt-5.6-terra",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000
   },
@@ -626,6 +695,7 @@
     "native_model_id": "openai/gpt-5.6-luna",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000
   },
@@ -635,6 +705,7 @@
     "native_model_id": "anthropic/claude-opus-5.6",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -644,6 +715,7 @@
     "native_model_id": "anthropic/claude-opus-5.5",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -653,6 +725,7 @@
     "native_model_id": "anthropic/claude-opus-5",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -662,6 +735,7 @@
     "native_model_id": "anthropic/claude-sonnet-5.6",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -671,6 +745,7 @@
     "native_model_id": "anthropic/claude-sonnet-5.5",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -680,6 +755,7 @@
     "native_model_id": "anthropic/claude-sonnet-5",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -689,6 +765,7 @@
     "native_model_id": "anthropic/claude-fable-5.2",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -698,6 +775,7 @@
     "native_model_id": "anthropic/claude-fable-5.2",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -707,6 +785,7 @@
     "native_model_id": "anthropic/claude-fable-5.1",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -716,6 +795,7 @@
     "native_model_id": "anthropic/claude-fable-5.1",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -725,6 +805,7 @@
     "native_model_id": "anthropic/claude-fable-5",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -734,6 +815,7 @@
     "native_model_id": "anthropic/claude-haiku-4.5",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 64000,
     "context_window": 200000,
     "standard_context_limit": null
   },
@@ -743,6 +825,7 @@
     "native_model_id": "moonshotai/kimi-k3",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 131072,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -752,6 +835,7 @@
     "native_model_id": "moonshotai/kimi-k3.1-pro",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 131072,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -761,6 +845,7 @@
     "native_model_id": "zai/glm-5.3",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 131072,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -770,6 +855,7 @@
     "native_model_id": "zai/glm-5.3-flash",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 131000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -779,6 +865,7 @@
     "native_model_id": "deepseek/deepseek-v4-pro-0813",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 384000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -788,6 +875,7 @@
     "native_model_id": "zai/glm-5.2",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -797,6 +885,7 @@
     "native_model_id": "deepseek/deepseek-v4-flash-0731",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 384000,
     "context_window": 1000000,
     "standard_context_limit": null
   },
@@ -806,6 +895,7 @@
     "native_model_id": "deepseek/deepseek-v4.1-flash-1017",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 393216,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -815,6 +905,7 @@
     "native_model_id": "deepseek/deepseek-v4.1-flash",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 32768,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -824,6 +915,7 @@
     "native_model_id": "spacexai/grok-4.6",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 500000,
     "context_window": 500000,
     "standard_context_limit": 200000
   },
@@ -833,6 +925,7 @@
     "native_model_id": "spacexai/grok-4.7",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 500000,
     "context_window": 500000,
     "standard_context_limit": 200000
   },
@@ -842,6 +935,7 @@
     "native_model_id": "meta/muse-ember",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 524288,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -851,6 +945,7 @@
     "native_model_id": "meta/muse-spark-1.2",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -860,6 +955,7 @@
     "native_model_id": "meta/muse-spark-1.3",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -869,6 +965,7 @@
     "native_model_id": "meta/muse-wonder-1.0",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null
   },
@@ -878,6 +975,7 @@
     "native_model_id": "meta/muse-spark-open",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null
   }

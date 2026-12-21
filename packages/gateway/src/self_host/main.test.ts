@@ -395,7 +395,7 @@ test("the canonical models are listed for the model picker", async () => {
   const { data } = await response.json() as { data: CanonicalModel[] };
   expect(data.length).toBeGreaterThan(0);
   // Each also carries its context limits, which the picker does not show.
-  for (const { context_window, standard_context_limit, ...model } of data) {
+  for (const { context_window, standard_context_limit, max_output_tokens, ...model } of data) {
     expect<unknown>(model).toEqual({
       id: expect.stringMatching(/^[a-z0-9.-]+\/\S+$/),
       name: expect.any(String),

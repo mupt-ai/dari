@@ -11,6 +11,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000,
     "providers": [
@@ -30,6 +31,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000,
     "providers": [
@@ -49,6 +51,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000,
     "providers": [
@@ -71,6 +74,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000,
     "providers": [
@@ -90,6 +94,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000,
     "providers": [
@@ -110,6 +115,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000,
     "providers": [
@@ -130,6 +136,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000,
     "providers": [
@@ -150,6 +157,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": 128000,
     "context_window": 1050000,
     "standard_context_limit": 272000,
     "providers": [
@@ -170,6 +178,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": null,
     "context_window": 1050000,
     "standard_context_limit": 272000,
     "providers": [
@@ -193,6 +202,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": null,
     "context_window": 1050000,
     "standard_context_limit": 272000,
     "providers": [
@@ -216,6 +226,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": null,
     "context_window": 1050000,
     "standard_context_limit": 272000,
     "providers": [
@@ -238,6 +249,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null,
     "providers": [
@@ -261,6 +273,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null,
     "providers": [
@@ -284,6 +297,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null,
     "providers": [
@@ -306,6 +320,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null,
     "providers": [
@@ -328,6 +343,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null,
     "providers": [
@@ -351,6 +367,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null,
     "providers": [
@@ -373,6 +390,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null,
     "providers": [
@@ -394,6 +412,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null,
     "providers": [
@@ -416,6 +435,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": null,
     "context_window": 1000000,
     "standard_context_limit": null,
     "providers": [
@@ -437,6 +457,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": 128000,
     "context_window": 1000000,
     "standard_context_limit": null,
     "providers": [
@@ -457,6 +478,7 @@
       "medium",
       "high"
     ],
+    "max_output_tokens": null,
     "context_window": 200000,
     "standard_context_limit": null,
     "providers": [
@@ -479,6 +501,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null,
     "providers": [
@@ -499,6 +522,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null,
     "providers": [
@@ -519,6 +543,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": 524288,
     "context_window": 1048576,
     "standard_context_limit": null,
     "providers": [
@@ -539,6 +564,7 @@
       "xhigh",
       "max"
     ],
+    "max_output_tokens": 524288,
     "context_window": 1048576,
     "standard_context_limit": null,
     "providers": [
@@ -557,6 +583,7 @@
       "high",
       "xhigh"
     ],
+    "max_output_tokens": 943718,
     "context_window": 1048576,
     "standard_context_limit": null,
     "providers": [
@@ -575,6 +602,7 @@
       "high",
       "xhigh"
     ],
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null,
     "providers": [
@@ -596,6 +624,7 @@
       "high",
       "xhigh"
     ],
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null,
     "providers": [
@@ -613,6 +642,7 @@
       "high",
       "max"
     ],
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null,
     "providers": [
@@ -634,6 +664,7 @@
       "high",
       "max"
     ],
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null,
     "providers": [
@@ -655,6 +686,7 @@
       "high",
       "max"
     ],
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null,
     "providers": [
@@ -672,6 +704,7 @@
       "high",
       "max"
     ],
+    "max_output_tokens": 131072,
     "context_window": 1048576,
     "standard_context_limit": null,
     "providers": [
@@ -693,6 +726,7 @@
       "high",
       "max"
     ],
+    "max_output_tokens": null,
     "context_window": 1048576,
     "standard_context_limit": null,
     "providers": [
@@ -714,6 +748,7 @@
       "high",
       "max"
     ],
+    "max_output_tokens": 384000,
     "context_window": 1048576,
     "standard_context_limit": null,
     "providers": [
@@ -733,6 +768,7 @@
       "high",
       "max"
     ],
+    "max_output_tokens": 131072,
     "context_window": 1048575,
     "standard_context_limit": null,
     "providers": [
@@ -753,6 +789,7 @@
       "high",
       "max"
     ],
+    "max_output_tokens": 384000,
     "context_window": 1000000,
     "standard_context_limit": null,
     "providers": [
@@ -774,6 +811,7 @@
       "high",
       "max"
     ],
+    "max_output_tokens": 393216,
     "context_window": 1048576,
     "standard_context_limit": null,
     "providers": [
@@ -791,6 +829,7 @@
       "high",
       "max"
     ],
+    "max_output_tokens": 393216,
     "context_window": 1048576,
     "standard_context_limit": null,
     "providers": [
@@ -811,6 +850,7 @@
       "high",
       "max"
     ],
+    "max_output_tokens": null,
     "context_window": 1048576,
     "standard_context_limit": null,
     "providers": [
@@ -832,6 +872,7 @@
       "high",
       "xhigh"
     ],
+    "max_output_tokens": 500000,
     "context_window": 500000,
     "standard_context_limit": 200000,
     "providers": [
@@ -852,6 +893,7 @@
       "high",
       "xhigh"
     ],
+    "max_output_tokens": 500000,
     "context_window": 500000,
     "standard_context_limit": 200000,
     "providers": [
@@ -871,6 +913,7 @@
       "medium",
       "high"
     ],
+    "max_output_tokens": 32768,
     "context_window": 1048576,
     "standard_context_limit": null,
     "providers": [
@@ -888,6 +931,7 @@
       "medium",
       "high"
     ],
+    "max_output_tokens": 32768,
     "context_window": 1048576,
     "standard_context_limit": null,
     "providers": [
@@ -906,6 +950,7 @@
       "high",
       "xhigh"
     ],
+    "max_output_tokens": 65536,
     "context_window": 1048576,
     "standard_context_limit": null,
     "providers": [
@@ -925,6 +970,7 @@
       "high",
       "xhigh"
     ],
+    "max_output_tokens": 65536,
     "context_window": 1048576,
     "standard_context_limit": null,
     "providers": [
@@ -943,6 +989,7 @@
       "high",
       "xhigh"
     ],
+    "max_output_tokens": 65536,
     "context_window": 1048576,
     "standard_context_limit": null,
     "providers": [
@@ -960,6 +1007,7 @@
       "medium",
       "high"
     ],
+    "max_output_tokens": 65536,
     "context_window": 1048576,
     "standard_context_limit": null,
     "providers": [

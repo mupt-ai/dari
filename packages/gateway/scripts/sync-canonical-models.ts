@@ -13,7 +13,11 @@ import { join, resolve } from "node:path";
 import { gatewayFor } from "../src/models/gateways.ts";
 
 type CatalogModel = { id: string; display_name: string; default_provider: string; deprecated?: boolean };
-type ContextLimits = { context_window?: number | null; standard_context_limit?: number | null };
+type ContextLimits = {
+  max_output_tokens?: number | null;
+  context_window?: number | null;
+  standard_context_limit?: number | null;
+};
 type ProviderMapping = ContextLimits & {
   model_id: string;
   provider: string;
@@ -30,6 +34,7 @@ type GatewayMapping = ContextLimits & {
 };
 
 const contextLimits = (row: ContextLimits) => ({
+  max_output_tokens: row.max_output_tokens ?? null,
   context_window: row.context_window ?? null,
   standard_context_limit: row.standard_context_limit ?? null,
 });

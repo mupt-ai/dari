@@ -15,6 +15,7 @@ export type CanonicalModel = {
   // The default provider's accepted thinking levels.
   thinking_levels: string[];
   // The default provider's context limits.
+  max_output_tokens: number | null;
   context_window: number | null;
   standard_context_limit: number | null;
   // The providers whose API keys serve it when a router spec names none, in
@@ -59,6 +60,7 @@ export type ProviderModel = {
   native_model_id: string;
   api: string;
   base_url: string | null;
+  max_output_tokens: number | null;
   context_window: number | null;
   standard_context_limit: number | null;
 };
@@ -82,7 +84,7 @@ export function otherModelProviders(modelId: string): string[] {
 export function catalogContextLimits(
   modelId: string,
   provider: string | undefined,
-): Pick<ResolvedRouterModelConfig, "context_window" | "standard_context_limit"> | undefined {
+): Pick<ResolvedRouterModelConfig, "context_window" | "standard_context_limit" | "max_output_tokens"> | undefined {
   return (provider === undefined ? undefined : providerModel(modelId, provider))
     ?? CANONICAL_MODELS.find((model) => model.id === modelId);
 }

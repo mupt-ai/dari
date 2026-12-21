@@ -216,6 +216,11 @@ test("builds Claude Opus 5.6 and Sonnet 5.6 from catalog config before Pi regist
       },
     });
 
+    expect(buildModel(pi, expected.id, null, { ...config, max_output_tokens: 8_192 }).maxTokens).toBe(8_192);
+    expect(buildModel(pi, expected.id, null, {
+      ...config, context_window: 32_000, max_output_tokens: null,
+    }).maxTokens).toBe(32_000);
+
     const selfHosted = buildModel(pi, expected.id, null);
     expect(selfHosted).toMatchObject({
       id: expected.nativeId,
@@ -224,6 +229,7 @@ test("builds Claude Opus 5.6 and Sonnet 5.6 from catalog config before Pi regist
       reasoning: true,
       input: ["text", "image"],
       contextWindow: 1_000_000,
+      maxTokens: 128_000,
       supportedThinkingLevels: ["low", "medium", "high", "xhigh", "max"],
       thinkingLevelMap: { off: null, minimal: null, xhigh: "xhigh", max: "max" },
       compat: {

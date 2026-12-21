@@ -1,0 +1,16 @@
+{
+  "muse-glimmer-1.5-30b": {
+    "adapter": "dari_engine.engines.glimmer.backend",
+    "repository": "meta-models/Muse-Glimmer-1.5-30B-INT4",
+    "revision": "a40eef960bfbb0afd41ced4ba1fc168f46d968bf",
+    "download_gb": 16.0,
+    "input": ["text"],
+    "weights": ["4bit"],
+    "settings": [
+      {"memory_gb": 24, "context_window": 8192, "weights": "4bit", "warning": "Muse Glimmer 1.5 fills about 17 GB of this Mac's memory. Close other apps to keep it fast; 32 GB or more is recommended."},
+      {"memory_gb": 32, "context_window": 32768, "weights": "4bit"},
+      {"memory_gb": 48, "context_window": 65536, "weights": "4bit"},
+      {"memory_gb": 64, "context_window": 131072, "weights": "4bit"}
+    ]
+  }
+}

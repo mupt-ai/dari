@@ -202,7 +202,7 @@ func TestListNamesSupportedModelsBeforeAnyPull(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	if want := "NAME            STATUS\ninkling-2-mini  model and runtime not installed\nqwen4-35b-a3b   model and runtime not installed\n"; out.String() != want {
+	if want := "NAME                  STATUS\ninkling-2-mini        model and runtime not installed\nmuse-glimmer-1.5-30b  model and runtime not installed\nqwen4-35b-a3b         model and runtime not installed\n"; out.String() != want {
 		t.Errorf("printed %q, want %q", out.String(), want)
 	}
 }

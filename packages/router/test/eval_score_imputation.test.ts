@@ -82,6 +82,21 @@ test("Sol walks to the nearest scored generation and reports the actual source",
   }
 });
 
+test("Claude 5.6 walks to the nearest scored 5.5 or 5 generation", () => {
+  const opusGens = ["anthropic/claude-opus-5", "anthropic/claude-opus-5-5"];
+  for (const [index, source] of opusGens.entries()) {
+    const scores = opusGens.slice(0, index + 1).map((model_id, score) => ({ model_id, score: score + 70 }));
+    expect(resolveRouterEvalScore({ scores, modelId: "anthropic/claude-opus-5-6", thinkingLevel: "high",
+      minScore: 0, maxScore: 100, impute: true })).toEqual({ score: index + 70, imputed: true, sourceModelId: source });
+  }
+  const sonnetGens = ["anthropic/claude-sonnet-5", "anthropic/claude-sonnet-5-5"];
+  for (const [index, source] of sonnetGens.entries()) {
+    const scores = sonnetGens.slice(0, index + 1).map((model_id, score) => ({ model_id, score: score + 60 }));
+    expect(resolveRouterEvalScore({ scores, modelId: "anthropic/claude-sonnet-5-6", thinkingLevel: "high",
+      minScore: 0, maxScore: 100, impute: true })).toEqual({ score: index + 60, imputed: true, sourceModelId: source });
+  }
+});
+
 test("uses GPT-6 Sol scores for GPT-6.1 Sol only when its score is missing", () => {
   const scores = [
     { model_id: "openai/gpt-6-sol", thinking_level: "high" as const, score: 87 },

@@ -34,6 +34,11 @@ const MODEL_COMPAT_OVERRIDES: Record<string, Record<string, unknown>> = {
     forceAdaptiveThinking: true,
     supportsTemperature: false,
   },
+  "anthropic/claude-opus-5-6": {
+    forceAdaptiveThinking: true,
+    supportsTemperature: false,
+    supportsMidConvoEffort: true,
+  },
   "anthropic/claude-opus-5-5": {
     forceAdaptiveThinking: true,
     supportsTemperature: false,
@@ -42,6 +47,11 @@ const MODEL_COMPAT_OVERRIDES: Record<string, Record<string, unknown>> = {
   "anthropic/claude-opus-5": {
     forceAdaptiveThinking: true,
     supportsTemperature: false,
+  },
+  "anthropic/claude-sonnet-5-6": {
+    forceAdaptiveThinking: true,
+    supportsTemperature: false,
+    supportsMidConvoEffort: true,
   },
   "anthropic/claude-sonnet-5-5": {
     forceAdaptiveThinking: true,
@@ -175,6 +185,8 @@ const NATIVE_REASONING_COMPAT_KEYS: ReadonlySet<string> = new Set([
 // miss the registry and would otherwise be pruned as text-only.
 const MODEL_INPUT_OVERRIDES: Record<string, string[]> = {
   "anthropic/claude-haiku-5-5": ["text", "image"],
+  "anthropic/claude-opus-5-6": ["text", "image"],
+  "anthropic/claude-sonnet-5-6": ["text", "image"],
   "anthropic/claude-sonnet-5-5": ["text", "image"],
   "meta/muse-ember-1.1": ["text", "image"],
   "meta/muse-ember": ["text", "image"],

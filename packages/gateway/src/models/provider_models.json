@@ -243,6 +243,15 @@
     "standard_context_limit": 272000
   },
   {
+    "model_id": "anthropic/claude-opus-5-6",
+    "provider": "openrouter",
+    "native_model_id": "anthropic/claude-opus-5.6",
+    "api": "openai-completions",
+    "base_url": "https://openrouter.ai/api/v1",
+    "context_window": 1000000,
+    "standard_context_limit": null
+  },
+  {
     "model_id": "anthropic/claude-opus-5-5",
     "provider": "openrouter",
     "native_model_id": "anthropic/claude-opus-5.5",
@@ -255,6 +264,15 @@
     "model_id": "anthropic/claude-opus-5",
     "provider": "openrouter",
     "native_model_id": "anthropic/claude-opus-5",
+    "api": "openai-completions",
+    "base_url": "https://openrouter.ai/api/v1",
+    "context_window": 1000000,
+    "standard_context_limit": null
+  },
+  {
+    "model_id": "anthropic/claude-sonnet-5-6",
+    "provider": "openrouter",
+    "native_model_id": "anthropic/claude-sonnet-5.6",
     "api": "openai-completions",
     "base_url": "https://openrouter.ai/api/v1",
     "context_window": 1000000,
@@ -612,6 +630,15 @@
     "standard_context_limit": 272000
   },
   {
+    "model_id": "anthropic/claude-opus-5-6",
+    "provider": "vercel-ai-gateway",
+    "native_model_id": "anthropic/claude-opus-5.6",
+    "api": "openai-completions",
+    "base_url": "https://ai-gateway.vercel.sh/v1",
+    "context_window": 1000000,
+    "standard_context_limit": null
+  },
+  {
     "model_id": "anthropic/claude-opus-5-5",
     "provider": "vercel-ai-gateway",
     "native_model_id": "anthropic/claude-opus-5.5",
@@ -624,6 +651,15 @@
     "model_id": "anthropic/claude-opus-5",
     "provider": "vercel-ai-gateway",
     "native_model_id": "anthropic/claude-opus-5",
+    "api": "openai-completions",
+    "base_url": "https://ai-gateway.vercel.sh/v1",
+    "context_window": 1000000,
+    "standard_context_limit": null
+  },
+  {
+    "model_id": "anthropic/claude-sonnet-5-6",
+    "provider": "vercel-ai-gateway",
+    "native_model_id": "anthropic/claude-sonnet-5.6",
     "api": "openai-completions",
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "context_window": 1000000,

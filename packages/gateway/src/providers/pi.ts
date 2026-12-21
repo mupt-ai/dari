@@ -28,6 +28,7 @@ import {
 } from "@mupt-ai/dari-router/policy-engine";
 import { HttpError } from "../http/errors.js";
 import { HOSTED_DARI_PROVIDER } from "../platform/routing_contract.js";
+import { CANONICAL_MODELS } from "../models/canonical.js";
 import { effectiveContextWindow } from "../models/context_limits.js";
 import { defaultBaseUrl } from "../models/provider_defaults.js";
 import {
@@ -389,12 +390,21 @@ export function buildModel(
   // built-in provider with its own thinking levels (Meta) serves ids newer
   // than the registry the same way, with only its key configured.
   const providerThinking = providerThinkingLevelOverrides(provider);
+  const canonical = registered === undefined ? CANONICAL_MODELS.find((entry) => entry.id === modelId) : undefined;
+  const canonicalThinkingLevels =
+    configuredThinkingLevels == null && canonical !== undefined
+      ? canonical.thinking_levels.filter((level): level is ReasoningEffort =>
+          (REASONING_EFFORTS as readonly string[]).includes(level),
+        )
+      : [];
   const fallbackThinkingLevels =
-    (config !== undefined || providerThinking !== undefined) &&
-    configuredThinkingLevels == null &&
-    registered === undefined
-      ? REASONING_EFFORTS
-      : undefined;
+    canonicalThinkingLevels.length > 0
+      ? canonicalThinkingLevels
+      : (config !== undefined || providerThinking !== undefined) &&
+          configuredThinkingLevels == null &&
+          registered === undefined
+        ? REASONING_EFFORTS
+        : undefined;
   const effectiveThinkingLevels = Array.isArray(configuredThinkingLevels)
     ? configuredThinkingLevels
     : fallbackThinkingLevels;
@@ -502,8 +512,12 @@ function contextWindowForModel(
 ): number | null {
   const registeredWindow = typeof registered?.contextWindow === "number" ? registered.contextWindow : null;
   const configWindow = effectiveContextWindow(config, config?.allow_long_context === true);
+  const canonicalWindow =
+    registeredWindow === null && configWindow === null
+      ? (CANONICAL_MODELS.find((entry) => entry.id === modelId)?.context_window ?? null)
+      : null;
   const override = contextWindowOverride(modelId);
-  const configured = configWindow ?? registeredWindow;
+  const configured = configWindow ?? registeredWindow ?? canonicalWindow;
   if (configWindow !== null || override === undefined) return configured;
   return Math.max(configured ?? 0, override);
 }

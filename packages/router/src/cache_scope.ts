@@ -29,6 +29,7 @@ export const DEFAULT_REASONING_CACHE_SCOPES: Readonly<Record<string, ReasoningCa
   "openai:openai/gpt-5.6-terra": "effort_keyed",
   "openai:openai/gpt-5.6-luna": "effort_keyed",
   "anthropic:anthropic/claude-opus-4-8": "effort_keyed",
+  "anthropic:anthropic/claude-opus-5-6": "shared",
   "anthropic:anthropic/claude-opus-5-5": "shared",
   "anthropic:anthropic/claude-haiku-4-5": "effort_keyed", // via executor message-block cache_control; see note above
   "fireworks:deepseek-ai/DeepSeek-V4-Pro-0813": "shared",

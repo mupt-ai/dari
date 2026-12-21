@@ -176,6 +176,65 @@ test("builds GPT-6 Astra from resolved catalog metadata without Pi registry supp
   });
 });
 
+test("builds Claude Opus 5.6 and Sonnet 5.6 from catalog config before Pi registry support", () => {
+  const models = [
+    { id: "anthropic/claude-opus-5-6", nativeId: "claude-opus-5-6", input: 4, output: 20, cached: 0.2, write: 5 },
+    { id: "anthropic/claude-sonnet-5-6", nativeId: "claude-sonnet-5-6", input: 2, output: 10, cached: 0.1, write: 2.5 },
+  ] as const;
+
+  for (const expected of models) {
+    expect(pi.getModel?.("anthropic", expected.nativeId)).toBeUndefined();
+    const config: ResolvedRouterModelConfig = {
+      provider: "anthropic",
+      native_model_id: expected.nativeId,
+      api: "anthropic-messages",
+      base_url: "https://api.anthropic.com",
+      context_window: 1_000_000,
+      max_output_tokens: 128_000,
+      supported_thinking_levels: ["low", "medium", "high", "xhigh", "max"],
+      default_thinking_level: "medium",
+      supports_managed_key: true,
+      cost: { input: expected.input, output: expected.output, cached_input: expected.cached, cache_write: expected.write },
+    };
+
+    const model = buildModel(pi, expected.id, null, config);
+
+    expect(model).toMatchObject({
+      id: expected.nativeId,
+      provider: "anthropic",
+      api: "anthropic-messages",
+      input: ["text", "image"],
+      contextWindow: 1_000_000,
+      maxTokens: 128_000,
+      defaultThinkingLevel: "medium",
+      supportedThinkingLevels: ["low", "medium", "high", "xhigh", "max"],
+      cost: { input: expected.input, output: expected.output, cacheRead: expected.cached, cacheWrite: expected.write },
+      compat: {
+        forceAdaptiveThinking: true,
+        supportsTemperature: false,
+        supportsMidConvoEffort: true,
+      },
+    });
+
+    const selfHosted = buildModel(pi, expected.id, null);
+    expect(selfHosted).toMatchObject({
+      id: expected.nativeId,
+      provider: "anthropic",
+      api: "anthropic-messages",
+      reasoning: true,
+      input: ["text", "image"],
+      contextWindow: 1_000_000,
+      supportedThinkingLevels: ["low", "medium", "high", "xhigh", "max"],
+      thinkingLevelMap: { off: null, minimal: null, xhigh: "xhigh", max: "max" },
+      compat: {
+        forceAdaptiveThinking: true,
+        supportsTemperature: false,
+        supportsMidConvoEffort: true,
+      },
+    });
+  }
+});
+
 test("builds GPT-6 Sol variants and Luna with cache-safe Responses metadata before Pi registry support", () => {
   const models = [
     { id: "openai/gpt-6.2-sol", nativeId: "gpt-6.2-sol", input: 2, output: 10 },

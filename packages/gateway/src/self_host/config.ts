@@ -46,8 +46,8 @@ export const DEFAULT_GATEWAY_CONFIG: GatewayConfig = { providers: {} };
 export const DEFAULT_ROUTER_SPEC = `name: Default
 main:
   - models:
-      - anthropic/claude-sonnet-5-5
-      - anthropic/claude-opus-5-5
+      - anthropic/claude-sonnet-5-6
+      - anthropic/claude-opus-5-6
       - anthropic/claude-fable-5-2
       - anthropic/claude-haiku-5-5
       - openai/gpt-6.2-sol

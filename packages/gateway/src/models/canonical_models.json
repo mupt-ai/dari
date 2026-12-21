@@ -227,10 +227,32 @@
     ]
   },
   {
+    "id": "anthropic/claude-opus-5-6",
+    "name": "Claude Opus 5.6",
+    "maker": "Anthropic",
+    "deprecated": false,
+    "thinking_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "context_window": 1000000,
+    "standard_context_limit": null,
+    "providers": [
+      "anthropic"
+    ],
+    "cloud_providers": [
+      "amazon-bedrock",
+      "azure"
+    ]
+  },
+  {
     "id": "anthropic/claude-opus-5-5",
     "name": "Claude Opus 5.5",
     "maker": "Anthropic",
-    "deprecated": false,
+    "deprecated": true,
     "thinking_levels": [
       "off",
       "low",
@@ -273,10 +295,32 @@
     ]
   },
   {
+    "id": "anthropic/claude-sonnet-5-6",
+    "name": "Claude Sonnet 5.6",
+    "maker": "Anthropic",
+    "deprecated": false,
+    "thinking_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "context_window": 1000000,
+    "standard_context_limit": null,
+    "providers": [
+      "anthropic"
+    ],
+    "cloud_providers": [
+      "amazon-bedrock",
+      "azure"
+    ]
+  },
+  {
     "id": "anthropic/claude-sonnet-5-5",
     "name": "Claude Sonnet 5.5",
     "maker": "Anthropic",
-    "deprecated": false,
+    "deprecated": true,
     "thinking_levels": [
       "low",
       "medium",

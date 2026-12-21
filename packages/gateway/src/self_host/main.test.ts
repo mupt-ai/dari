@@ -432,12 +432,12 @@ test("without router specs the gateway serves default models nobody chose", asyn
     const listed = await (await fetch(url, { headers: authorized() })).json() as { routers: { id: string; name: string; source: string }[] };
     expect(listed.routers).toEqual([{ id: "default", name: "Default", source: "default" }]);
     const spec = await (await fetch(`${url}/default`, { headers: authorized() })).text();
-    expect(spec).toContain("- anthropic/claude-sonnet-5-5");
+    expect(spec).toContain("- anthropic/claude-sonnet-5-6");
 
     const chosen = await fetch(`${url}/default`, {
       method: "PUT",
       headers: authorized(),
-      body: JSON.stringify({ spec: { name: "Mine", main: [{ models: ["anthropic/claude-sonnet-5-5"] }] } }),
+      body: JSON.stringify({ spec: { name: "Mine", main: [{ models: ["anthropic/claude-sonnet-5-6"] }] } }),
     });
     expect(chosen.status).toBe(200);
     expect((await (await fetch(url, { headers: authorized() })).json() as { routers: { source: string }[] }).routers[0]!.source)

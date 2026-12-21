@@ -250,6 +250,39 @@ describe("resolveRouter", () => {
     expect(resolved.enabled_models).toEqual(["anthropic/claude-sonnet-4-5"]);
   });
 
+  test("a tier of several local models starts only the first this computer has", async () => {
+    const any = deps({
+      routers: { default: { main: [{ models: ["local/inkling-2-mini", "local/qwen4-35b-a3b", "local/muse-glimmer-1.5-30b"] }] } },
+    });
+    const started: string[] = [];
+    any.startLocalEngine = async (model) => {
+      started.push(model);
+      if (model === "inkling-2-mini") throw new Error("not installed");
+      return { baseUrl: "http://127.0.0.1:8200/v1", contextWindow: 32768, input: ["text"] };
+    };
+    const resolved = await resolveRouter(any, request({ role: "main" }));
+    expect(started).toEqual(["inkling-2-mini", "qwen4-35b-a3b"]);
+    expect(resolved.enabled_models).toEqual(["local/qwen4-35b-a3b"]);
+  });
+
+  test("a running local engine serves its tier without starting another", async () => {
+    const any = deps({
+      routers: { default: { main: [{ models: ["local/inkling-2-mini", "local/qwen4-35b-a3b"] }] } },
+    });
+    any.localModels = () => ({
+      models: [{ id: "local/qwen4-35b-a3b", sources: ["key"] }],
+      providers: { local: { baseUrl: "http://127.0.0.1:8123/v1", api: "openai-completions", contextWindow: 32768, maxOutputTokens: 8192 } },
+    });
+    const started: string[] = [];
+    any.startLocalEngine = async (model) => {
+      started.push(model);
+      return { baseUrl: "http://127.0.0.1:8200/v1", contextWindow: 32768, input: ["text"] };
+    };
+    const resolved = await resolveRouter(any, request({ role: "main" }));
+    expect(started).toEqual([]);
+    expect(resolved.enabled_models).toEqual(["local/qwen4-35b-a3b"]);
+  });
+
   test("a connected gateway serves a local model from its running engine, not hosted Dari", async () => {
     const resolver = deps({
       routers: { default: { main: [{ models: ["anthropic/claude-sonnet-5-5"], sources: ["plan", "key"] }] } },

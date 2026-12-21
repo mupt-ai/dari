@@ -347,11 +347,22 @@ export async function resolveRouter(
       for (const tier of tiers) tier.models = tier.models.filter((model) => model !== id);
       tiers.splice(0, tiers.length, ...tiers.filter((tier) => tier.models.length > 0));
     };
+    // A tier's local models share one engine, as a Mac holds one model at a
+    // time: one already running serves, else the first in the tier's order
+    // that starts; the rest leave. A tier listing several local models means
+    // "whichever of these this computer has".
     while (tiers[0]?.models.some((model) => startable.has(model))) {
-      for (const id of tiers[0].models.filter((model) => startable.has(model))) {
+      const top = tiers[0];
+      let serving = top.models.some((model) => providerForModel(model) === LOCAL_PROVIDER && !startable.has(model));
+      for (const id of top.models.filter((model) => startable.has(model))) {
         startable.delete(id);
+        if (serving) {
+          leave(id);
+          continue;
+        }
         try {
           serveLocally(resolved, id, await deps.startLocalEngine!(nativeModelId(id)));
+          serving = true;
         } catch (error) {
           failure = error;
           leave(id);

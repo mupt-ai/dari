@@ -26,6 +26,15 @@ test("small conversations pass through untrimmed", () => {
   expect(built.selectorRequest.response_format?.type).toBe("json_schema");
 });
 
+test("trimming long startup instructions leaves the first user message as the task", () => {
+  const task = { role: "user", content: "fix the parser" } as const;
+  const { selectorInput } = build([
+    { role: "system", content: "instructions".repeat(4_000) },
+    task,
+  ], 32_000);
+  expect(selectorInput.messages.find((message) => message.role === "user")).toEqual(task);
+});
+
 test("oversized conversations trim oldest messages first", () => {
   const built = build(
     [
@@ -60,13 +69,14 @@ test("trimming drops older agent turns before the user's earlier requests", () =
   expect(sent).not.toContain("y".repeat(100));
 });
 
-test("an oversized single message keeps its tail", () => {
+test("an oversized single message keeps its task and tail", () => {
   const built = build([{ role: "user", content: `start-${"x".repeat(300_000)}-end` }], 65_536 * 4);
 
   expect(JSON.stringify(built.selectorRequest.messages).length).toBeLessThanOrEqual(65_536 * 4);
   expect(String(built.selectorInput.messages[0]?.content)).toStartWith(
     "<earlier messages truncated for routing>",
   );
+  expect(String(built.selectorInput.messages[0]?.content)).toContain("start-");
   expect(String(built.selectorInput.messages[0]?.content)).toEndWith("-end");
 });
 
@@ -229,4 +239,32 @@ test("a roster that imputes still fits, with public cards in both lists", () => 
   expect(JSON.stringify(built.selectorRequest.messages).length).toBeLessThanOrEqual(window);
   expect(built.selectorInput.imported_evals.length).toBeGreaterThan(0);
   expect(built.selectorInput.imported_evals.length).toBeLessThan(cards.length);
+});
+
+for (const last of [
+  { role: "tool", tool_call_id: "read", content: "z".repeat(40_000) },
+  { role: "assistant", content: null, tool_calls: [{
+    id: "write", type: "function", function: { name: "write", arguments: "z".repeat(40_000) },
+  }] },
+] satisfies ChatMessage[]) {
+  test(`an oversized final ${last.role} cannot displace the latest request`, () => {
+    const { selectorInput, selectorRequest } = build([
+      { role: "user", content: "old request" },
+      { role: "assistant", content: "old reply" },
+      { role: "user", content: "fresh request" },
+      last,
+    ], 32_000);
+    expect(selectorInput.messages).toContainEqual({ role: "user", content: "fresh request" });
+    expect(JSON.stringify(selectorRequest.messages).length).toBeLessThanOrEqual(32_000);
+  });
+}
+
+test("escaped user text keeps both ends within the wire budget", () => {
+  const { selectorInput, selectorRequest } = build([
+    { role: "user", content: `inspect ${'"'.repeat(40_000)} for errors` },
+  ], 32_000);
+  const text = String(selectorInput.messages[0]?.content);
+  expect(text).toContain("inspect ");
+  expect(text).toEndWith(" for errors");
+  expect(JSON.stringify(selectorRequest.messages).length).toBeLessThanOrEqual(32_000);
 });

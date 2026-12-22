@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, setSystemTime, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -77,6 +77,13 @@ beforeAll(async () => {
         headers: Object.fromEntries(request.headers),
         body: await request.text(),
       });
+      if (pathname === "/v1/gateway/routers/rtr_refresh") {
+        const id = "anthropic/claude-opus-future";
+        return Response.json({
+          spec: { name: "Refresh", main: [{ route: "ordered", models: [id] }] },
+          model_limits: { [id]: { context_window: 1_000_000, max_output_tokens: 128_000, base_url: "http://invalid.test" } },
+        });
+      }
       if (pathname === "/v1/gateway/routers/rtr_1") {
         const models = [
           { id: SONNET, sources: ["plan", "key"] },
@@ -178,8 +185,8 @@ afterAll(async () => {
   await stub.stop(true);
 });
 
-const claudeCode = (model: string, key = "local-key", fields: Record<string, unknown> = {}, headers: Record<string, string> = {}) =>
-  fetch(`${baseUrl}/rtr_1/v1/messages`, {
+const claudeCode = (model: string, key = "local-key", fields: Record<string, unknown> = {}, headers: Record<string, string> = {}, router = "rtr_1") =>
+  fetch(`${baseUrl}/${router}/v1/messages`, {
     method: "POST",
     headers: {
       "x-api-key": key,
@@ -437,6 +444,31 @@ test("hands hosted Dari a router with a rules tier whole, since only it runs rul
   expect(hosted("/rtr_rules/v1/messages")[0]!.authorization).toBe(`Bearer ${HOSTED_KEY}`);
 });
 
+test("router refresh replaces the model and its limits together, leaving active turns alone", async () => {
+  const next = "anthropic/claude-opus-future";
+  let model = SONNET;
+  const read = hostedRouters(
+    { url: "https://hosted.test", apiKey: "k", gatewayId: "gw", gatewayName: "mac" },
+    (async () => Response.json({
+      spec: { name: "Hosted", main: [{ models: [model] }] },
+      model_limits: { [model]: { context_window: 500_000, max_output_tokens: 64_000 } },
+    })) as unknown as typeof fetch,
+  );
+  const active = await read("rtr_x");
+  model = next;
+  expect(await read("rtr_x")).toBe(active);
+  try {
+    setSystemTime(Date.now() + 61_000);
+    const refreshed = await read("rtr_x");
+    expect(refreshed.config.main).toMatchObject([{ models: [{ id: next }] }]);
+    expect(refreshed.config.modelLimits?.get(next)).toEqual({ context_window: 500_000, max_output_tokens: 64_000 });
+    expect(active.config.main).toMatchObject([{ models: [{ id: SONNET }] }]);
+    expect(active.config.modelLimits?.size).toBe(0);
+  } finally {
+    setSystemTime();
+  }
+});
+
 test("applies the hosted router's spec: its tiers and settings", async () => {
   const read = hostedRouters(
     { url: "https://hosted.test", apiKey: "k", gatewayId: "gw", gatewayName: "mac" },
@@ -644,4 +676,15 @@ test("local model pickers offer explicit Off without forcing it on an omitted ef
     default_reasoning_level: null,
     supported_reasoning_levels: [{ effort: "none" }, { effort: "low" }, { effort: "max" }],
   });
+});
+
+test("a plan uses hosted limits for a new Claude model on a long turn without changing endpoints", async () => {
+  const response = await claudeCode("dari/routing", "local-key", {
+    max_tokens: 32_000,
+    messages: [{ role: "user", content: "a".repeat(900_000) }],
+  }, {}, "rtr_refresh");
+  expect(response.status).toBe(200);
+  expect(await response.text()).toContain("hi");
+  expect(JSON.parse(providerBodies.at(-1)!)).toMatchObject({ model: "claude-opus-future", max_tokens: 32_000 });
+  expect(providerTokens.at(-1)).toBe("sk-ant-oat01-local");
 });

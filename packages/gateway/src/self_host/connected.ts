@@ -1,4 +1,5 @@
 import { hostname } from "node:os";
+import { isRecord } from "@mupt-ai/dari-router/policy-engine";
 
 import { anthropicToken, bearerToken, geminiToken } from "../http/auth.js";
 import { errorResponse, HttpError } from "../http/errors.js";
@@ -6,7 +7,8 @@ import { anthropicErrorResponse } from "../ingress/anthropic_messages.js";
 import { geminiErrorResponse } from "../ingress/gemini.js";
 import type { GatewayPlatform } from "../platform/platform.js";
 import { DEFAULT_ROUTER_ALIAS, HOSTED_DARI_PROVIDER, LOCAL_PROVIDER, PRIVATE_HEADER } from "../platform/routing_contract.js";
-import { parseRouterSpec, type RouterConfig } from "../router_spec.js";
+import { modelContextWindow } from "../providers/pi.js";
+import { allRouterModels, parseRouterSpec, type RouterConfig, type RouterModelLimits } from "../router_spec.js";
 import type { HostedSync } from "./hosted_sync.js";
 import type { PrivateMode } from "./private_mode.js";
 import { createSelfHostedPlatform, type SelfHostedDeps } from "./gateway_platform.js";
@@ -133,10 +135,27 @@ async function readHostedRouter(hosted: HostedConnection, fetchImpl: typeof fetc
     signal: AbortSignal.timeout(30_000),
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const { spec } = await response.json() as { spec: unknown };
+  const { spec, model_limits } = await response.json() as { spec: unknown; model_limits?: unknown };
   const config = parseRouterSpec(spec).router;
+  if (isRecord(model_limits)) {
+    const limits = new Map<string, RouterModelLimits>();
+    for (const { id } of allRouterModels(config)) {
+      if (id.startsWith("local/") || modelContextWindow(id) !== null) continue;
+      const row = model_limits[id];
+      if (!isRecord(row)) continue;
+      const { context_window, max_output_tokens, standard_context_limit } = row;
+      if (!positiveLimit(context_window) || !positiveLimit(max_output_tokens) || max_output_tokens > context_window) continue;
+      if (standard_context_limit != null && !positiveLimit(standard_context_limit)) continue;
+      limits.set(id, { context_window, max_output_tokens, ...(standard_context_limit == null ? {} : { standard_context_limit }) });
+    }
+    config.modelLimits = limits;
+  }
   const customRules = [...config.main, ...(config.subagents ?? [])].some((step) => step.kind === "tier" && step.route === "rules");
   return { config, customRules };
+}
+
+function positiveLimit(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
 // The calls this gateway serves itself: routed calls and model lists, Muse

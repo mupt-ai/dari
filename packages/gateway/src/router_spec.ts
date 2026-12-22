@@ -15,7 +15,15 @@ import { checkSources, DEFAULT_RESET_MIN_HOURS, DEFAULT_SOURCES, type Source } f
 import { cloudAccountProvider, modelKeyProviders, otherModelProviders, providerModel } from "./models/canonical.js";
 import type { SubscriptionProvider } from "./sdk/oauth.js";
 
+export type RouterModelLimits = {
+  context_window: number;
+  max_output_tokens: number;
+  standard_context_limit?: number;
+};
+
 export type RouterConfig = {
+  // Read alongside a hosted spec, never from user-authored spec fields.
+  modelLimits?: ReadonlyMap<string, RouterModelLimits>;
   // The steps main-agent and background requests walk, top to bottom.
   main: RouterStep[];
   // The steps subagent (and workflow agent) requests walk first, then `main`.

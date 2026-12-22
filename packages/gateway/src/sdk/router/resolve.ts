@@ -281,7 +281,16 @@ export async function resolveRouter(
     committed.add(model.id);
     resolved.model_sources![model.id] = [...sources];
     const [first, ...rest] = candidates;
-    const firstConfig = candidateConfig(deps, model.id, first!);
+    const configFor = (candidate: Candidate) => {
+      const config = candidateConfig(deps, model.id, candidate);
+      const limits = router.modelLimits?.get(model.id);
+      if (!limits || (candidate.provider !== HOSTED_DARI_PROVIDER && candidate.provider !== providerForModel(model.id))) return config;
+      // Keep the local endpoint, credentials and explicit limits. A direct
+      // plan normally has no config, so materialize its usual endpoint here.
+      const endpoint = config ?? registryConfig(model.id, candidate.provider);
+      return endpoint === undefined ? undefined : { ...limits, ...endpoint };
+    };
+    const firstConfig = configFor(first!);
     const price = priceFor(model.id, first!.provider);
     if (price !== null) resolved.model_prices![model.id] = price;
     if (firstConfig !== undefined) resolved.model_configs![model.id] = firstConfig;
@@ -298,7 +307,7 @@ export async function resolveRouter(
       resolved.provider_key_sources![first!.provider] = "user";
     }
     const fallbacks = rest.flatMap((candidate): ModelFallback[] => {
-      const config = candidateConfig(deps, model.id, candidate) ?? registryConfig(model.id, candidate.provider);
+      const config = configFor(candidate) ?? registryConfig(model.id, candidate.provider);
       if (config === undefined) return [];
       if ("plan" in candidate) return [{ config, subscription: candidate.plan.provider }];
       resolved.provider_keys[candidate.provider] = candidate.key;

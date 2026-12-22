@@ -139,12 +139,8 @@ export async function prepareRoutedCompletion(args: {
         identity: args.harnessConversationIdentity,
         sourceProtocol: args.interaction.activitySourceProtocol ?? args.interaction.sourceProtocol,
         scope: harnessScope,
-        conversationPrefix: args.interaction.agentContext === undefined
-          ? interactionConversationPrefix(args.interaction)
-          : JSON.stringify([
-              args.interaction.agentContext.requestClass,
-              interactionConversationPrefix(args.interaction),
-            ]),
+        requestClass: args.interaction.agentContext?.requestClass,
+        conversationPrefix: interactionConversationPrefix(args.interaction),
       });
   if (!background && harnessConversationId !== undefined) {
     // Hash matches may contain only older history after a client rewrites its
@@ -307,12 +303,13 @@ async function agentConversationRow(args: {
   const namedAgent = (args.identity.qualifiers?.length ?? 0) > 0
     || (args.identity.kind === "codex_thread" && args.identity.parentThreadId !== undefined);
   const prefix = interactionConversationPrefix(args.interaction);
-  for (const requestClass of namedAgent ? ["subagent", "workflow", "main"] : ["main"]) {
+  for (const requestClass of namedAgent ? ["subagent", "workflow", "main"] as const : ["main"] as const) {
     const conversationId = scopedHarnessConversationId({
       identity: args.identity,
       sourceProtocol: args.interaction.activitySourceProtocol ?? args.interaction.sourceProtocol,
       scope: args.scope,
-      conversationPrefix: JSON.stringify([requestClass, prefix]),
+      requestClass,
+      conversationPrefix: prefix,
     });
     // Read-only: none of this resolve's credentials serve the request.
     const resolved = await resolveRouter({ ...args.resolveRequest, conversationId, provisional: true });

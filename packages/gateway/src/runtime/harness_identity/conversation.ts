@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import type { SourceProtocol } from "../../interaction/types.js";
+import type { AgentRequestClass, SourceProtocol } from "../../interaction/types.js";
 
 export type HarnessConversationIdentity =
   | {
@@ -17,6 +17,12 @@ export type HarnessConversationIdentity =
     }
   | {
       kind: "openai_chat_session";
+      value: string;
+      qualifiers?: string[];
+    }
+  | {
+      kind: "openclaw_session";
+      revision?: string;
       value: string;
       qualifiers?: string[];
     }
@@ -53,7 +59,9 @@ export function scopedHarnessSessionId(args: {
   const identity = args.identity.kind === "codex_thread" && args.identity.parentThreadId
     ? { ...args.identity, value: args.identity.parentThreadId }
     : args.identity;
-  return scopedHarnessId({ ...args, identity });
+  // A reset starts a new lease but still belongs to the same browsing session.
+  return scopedHarnessId({ ...args, identity: identity.kind === "openclaw_session"
+    ? { ...identity, revision: undefined } : identity });
 }
 
 // One agent of a session: the main agent on the bare session, each subagent
@@ -72,8 +80,16 @@ export function scopedHarnessConversationId(args: {
   sourceProtocol: SourceProtocol;
   scope: HarnessConversationScope;
   conversationPrefix: string;
+  requestClass?: AgentRequestClass;
 }): string {
-  return scopedHarnessId(args, args.conversationPrefix);
+  // /new and /reset change the lifecycle revision, not necessarily the session
+  // ID. Without a revision keep the transcript discriminator for safety.
+  if (args.identity.kind === "openclaw_session" && args.identity.revision) {
+    return scopedHarnessId(args, args.requestClass ?? "unknown");
+  }
+  return scopedHarnessId(args, args.requestClass === undefined
+    ? args.conversationPrefix
+    : JSON.stringify([args.requestClass, args.conversationPrefix]));
 }
 
 function scopedHarnessId(
@@ -91,6 +107,8 @@ function scopedHarnessId(
       : ["organization_runtime", args.scope.organizationId];
   const identity = [
     args.identity.kind,
+    // Two users can present the same explicit OpenClaw session name on a shared key.
+    ...(args.identity.kind === "openclaw_session" ? [args.scope.attributedUserId, args.identity.revision ?? null] : []),
     args.identity.value,
     ...(args.identity.qualifiers ?? []),
   ];

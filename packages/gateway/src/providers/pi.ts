@@ -417,7 +417,8 @@ export function buildModel(
   if (!baseUrl) {
     throw new HttpError(502, `No base URL is configured for provider ${provider}.`, "provider_configuration_error");
   }
-  const contextWindow = contextWindowForModel(modelId, registered, config) ?? 128000;
+  const contextWindow = contextWindowForModel(modelId, registered, config);
+  const fallbackLimit = contextWindow ?? 128_000;
   const compat = gatewayRuntimeCompat(api, runtimeCompat(provider, registered, modelId), provider, nativeId);
   if (config?.adaptive_thinking && api === "anthropic-messages" && isRecord(compat)) {
     // Let Pi map named efforts before it would clamp the thinking budget to the output cap.
@@ -434,9 +435,11 @@ export function buildModel(
     reasoning: configuredThinking?.reasoning ?? registered?.reasoning ?? false,
     input: config?.input ?? registered?.input ?? inputModalitiesOverride(modelId) ?? ["text"],
     cost: price ?? registered?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow,
+    // A Claude plan can serve models newer than this gateway. Pi treats zero
+    // as unknown; a guessed window clamps long conversations to one token.
+    contextWindow: contextWindow ?? (provider === "anthropic" ? 0 : fallbackLimit),
     maxTokens: config?.max_output_tokens ?? registered?.maxTokens ??
-      Math.min(contextWindow, catalogContextLimits(modelId, provider)?.max_output_tokens ?? contextWindow),
+      Math.min(fallbackLimit, catalogContextLimits(modelId, provider)?.max_output_tokens ?? fallbackLimit),
     ...(defaultThinkingLevel !== undefined ? { defaultThinkingLevel } : {}),
     ...(configuredThinking ? { thinkingLevelMap: configuredThinking.thinkingLevelMap } : {}),
     ...(effectiveThinkingLevels

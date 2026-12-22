@@ -942,6 +942,41 @@ async function capturePayload(payloadCase: PayloadCase): Promise<Record<string, 
   return captureInteractionPayload(request, payloadCase.model, payloadCase.config);
 }
 
+test("a Claude model newer than the gateway catalog keeps its output budget on long conversations", async () => {
+  const model = "anthropic/claude-opus-future";
+  const turn = (max_tokens: number) => anthropicMessagesToInteraction({
+    model: "dari/routing",
+    max_tokens,
+    messages: [{ role: "user", content: "a".repeat(900_000) }],
+  });
+  // Direct Claude plans can serve a model before the local catalog or Pi knows its window.
+  expect((await captureInteractionPayload(turn(32_000), model)).max_tokens).toBe(32_000);
+  expect((await captureInteractionPayload(turn(128_000), model)).max_tokens).toBe(128_000);
+
+  const config = modelConfig("anthropic", "claude-opus-future", "anthropic-messages", 300_000, ["off"], "off", 64_000);
+  const capped = await captureInteractionPayload(turn(128_000), model, { ...config, context_window: null });
+  expect(capped.max_tokens).toBe(64_000);
+  const thinking = turn(128_000);
+  thinking.reasoning = { enabled: true, budgetTokens: 80_000, clientOnly: true };
+  const cappedThinking = await captureInteractionPayload(thinking, model, { ...config, context_window: null });
+  expect(cappedThinking.thinking).toMatchObject({ type: "enabled", budget_tokens: 62_976 });
+  const small = await captureInteractionPayload(thinking, model, { ...config, context_window: null, max_output_tokens: 1024 });
+  expect(small.thinking).toEqual({ type: "disabled" });
+  const beta = {
+    ...config, context_window: null, headers: { "anthropic-beta": "interleaved-thinking-2025-05-14" },
+  };
+  expect((await captureInteractionPayload(thinking, model, beta)).thinking).toEqual(cappedThinking.thinking);
+  const multiTurn = turn(64_000);
+  multiTurn.reasoning = thinking.reasoning;
+  const interleaved = await captureInteractionPayload(multiTurn, model, { ...beta, max_output_tokens: 32_000 });
+  expect(interleaved.thinking).toMatchObject({ type: "enabled", budget_tokens: 80_000 });
+  const refreshed = await captureInteractionPayload(turn(128_000), model, { ...config, context_window: 1_000_000 });
+  expect(refreshed.max_tokens).toBe(64_000);
+  const limited = await captureInteractionPayload(turn(128_000), model, config);
+  expect(limited.max_tokens).toBeGreaterThan(0);
+  expect(limited.max_tokens).toBeLessThan(64_000);
+});
+
 test("Claude Code's tool additions reach Claude in place, leaving the tool list as it was", async () => {
   const turn = (messages: unknown[]) => anthropicMessagesToInteraction({
     model: "dari/routing",
@@ -1026,7 +1061,7 @@ test("Claude Code's tool additions by reference reach Claude by value, leaving t
 async function captureInteractionPayload(
   request: InteractionRequest,
   modelName: string,
-  config: ResolvedRouterModelConfig,
+  config?: ResolvedRouterModelConfig,
 ): Promise<Record<string, unknown>> {
   let captured: Record<string, unknown> | undefined;
   globalThis.fetch = (async (_input, init) => {

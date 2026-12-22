@@ -94,7 +94,12 @@ export function buildOptions(
   if (!(isRecord(model.compat) && model.compat.supportsTemperature === false)) {
     options.temperature = generation.temperature;
   }
-  options.maxTokens = generation.maxOutputTokens;
+  // Pi fits explicit budgets to context, not to the model's output cap.
+  // Honor that cap both before and after a Claude model's window is known.
+  const requested = generation.maxOutputTokens;
+  const capped = model.provider === "anthropic" && isAnthropic(api) && typeof model.maxTokens === "number" &&
+    requested !== undefined && requested > model.maxTokens;
+  options.maxTokens = capped ? model.maxTokens : requested;
   if (generation.topP !== undefined || generation.stop !== undefined) {
     patches.push((payload) => payloadWithSamplingControls(payload, request, api));
   }
@@ -221,6 +226,21 @@ export function buildOptions(
   }
   if (model.chatgptPlan === true) patches.push(payloadForChatGPTPlan);
   if (claudeCode !== undefined) patches.push((payload) => payloadAsClaudeCode(payload, claudeCode));
+  if (capped && request.reasoning?.budgetTokens !== undefined) {
+    // Both client-only and routed thinking patches can restore the original
+    // budget. Fit it to the final cap, after any adaptive conversion.
+    patches.push((payload) => {
+      // Only repair conflicts introduced by our cap. A client can already
+      // request multi-turn thinking beyond its own limit; a beta header alone
+      // doesn't tell us whether a new model supports interleaving.
+      const thinking = asRecord(payload.thinking);
+      const limit = payload.max_tokens;
+      if (thinking.type !== "enabled" || typeof thinking.budget_tokens !== "number" ||
+          thinking.budget_tokens >= requested || typeof limit !== "number" || thinking.budget_tokens < limit) return;
+      // Explicit thinking requires at least 1024 tokens and room for an answer.
+      return { ...payload, thinking: limit <= 1024 ? { type: "disabled" } : { ...thinking, budget_tokens: Math.max(1024, limit - 1024) } };
+    });
+  }
 
   // Some clients send the default tool_choice even after omitting tools for
   // a turn. OpenAI rejects every tool_choice value when the lowered payload

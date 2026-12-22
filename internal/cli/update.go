@@ -104,6 +104,11 @@ func newUpdateCmd(gf *globalFlags) *cobra.Command {
 				_ = tray.Process.Release()
 				return printJSON(map[string]bool{"desktop_update_requested": true})
 			}
+			// Read before the file is replaced: Linux then names the old one.
+			exe, err := os.Executable()
+			if err != nil {
+				return err
+			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
 			defer cancel()
 			result, err := selfupdate.Update(ctx, gf.version, selfupdate.UpdateOptions{
@@ -120,6 +125,15 @@ func newUpdateCmd(gf *globalFlags) *cobra.Command {
 			}
 			if err := syncDesktop(ctx, version); err != nil {
 				fmt.Fprintln(cmd.ErrOrStderr(), err)
+			}
+			// Sessions already open move to the new gateway now, not at the
+			// next launch. The CLI just installed starts the one it came with.
+			if gateway.Healthy(ctx) {
+				start := exec.CommandContext(ctx, exe, "gateway", "start")
+				start.Stderr = cmd.ErrOrStderr()
+				if err := start.Run(); err != nil {
+					fmt.Fprintln(cmd.ErrOrStderr(), err)
+				}
 			}
 			return printJSON(result)
 		},

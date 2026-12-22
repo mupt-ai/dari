@@ -62,7 +62,7 @@ jobs:
           kill %1
           test "$status" != "000"
 
-      - name: Test idle handoff and rollback against the compiled gateway
+      - name: Test handover and rollback against the compiled gateway
         run: DARI_TEST_GATEWAY_BINARY="$PWD/smoke/dari-gateway" go test ./internal/gateway -run TestGatewayUpdateHandoff
 
       # set-version edits package.json files and the smoke test leaves files;

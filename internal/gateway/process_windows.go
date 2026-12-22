@@ -3,6 +3,7 @@ package gateway
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -55,8 +56,9 @@ func alive(pid int) bool {
 	return ok
 }
 
-// gatewayPid is the process running binary, 0 when there is none.
-func gatewayPid(binary string) int {
+// gatewayPid is a process running binary, other than those in except, 0 when
+// there is none.
+func gatewayPid(binary string, except []int) int {
 	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
 		return 0
@@ -66,8 +68,9 @@ func gatewayPid(binary string) int {
 	name, aside := filepath.Base(binary), filepath.Base(selfupdate.MovedAside(binary))
 	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
 		exe := windows.UTF16ToString(entry.ExeFile[:])
-		if (strings.EqualFold(exe, name) || strings.EqualFold(exe, aside)) && gatewayRunning(int(entry.ProcessID), binary) {
-			return int(entry.ProcessID)
+		pid := int(entry.ProcessID)
+		if (strings.EqualFold(exe, name) || strings.EqualFold(exe, aside)) && !slices.Contains(except, pid) && gatewayRunning(pid, binary) {
+			return pid
 		}
 	}
 	return 0

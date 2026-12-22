@@ -1,18 +1,62 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 
-// Only a gateway launched by this computer's CLI has this private file.
-// Claim it synchronously with the idle check, before accepting more work.
-// A cancelled, stale, or different process's request must never stop us.
-export function claimUpdate(path: string, pending: number, serving: () => number): boolean {
-  if (pending !== 0 || !existsSync(path) || serving() !== 0) return false;
+const TAKEOVER_WAIT_MS = 10_000;
+const START_LIMIT_MS = 20_000;
+
+/**
+ * End this process if it is not ready to take over in time: the CLI waits for
+ * it to serve or exit. The returned function lifts the limit.
+ */
+export function limitStart(): () => void {
+  const limit = setTimeout(() => {
+    console.error(`dari-gateway: Not ready after ${START_LIMIT_MS / 1000} seconds.`);
+    process.exit(1);
+  }, START_LIMIT_MS);
+  return () => clearTimeout(limit);
+}
+
+/**
+ * Whether this gateway was asked to leave, in a private file only a gateway
+ * launched by this computer's CLI has: `<pid> <expires>`, and `now` from a
+ * gateway that is ready to serve in its place (`takeOver`). An older CLI asks
+ * without it and starts the next gateway only once this process is gone, so
+ * that one waits until it is idle. A cancelled, stale, or
+ * different process's request must never stop us.
+ */
+export function claimUpdate(path: string, idle: () => boolean): boolean {
+  if (!existsSync(path)) return false;
   try {
-    const [pid, expires] = readFileSync(path, "utf8").split(" ");
+    const [pid, expires, now] = readFileSync(path, "utf8").split(" ");
     if (pid !== String(process.pid) || !(Number(expires) > Date.now())) return false;
+    if (now !== "now" && !idle()) return false;
     unlinkSync(path);
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Take the port from the gateway serving it, process `pid`. It stops listening
+ * as it claims the request, so new connections are refused only for the moment
+ * until `listen` succeeds. One that never claims it keeps the port, and this
+ * throws.
+ */
+export async function takeOver<T>(path: string, pid: string, listen: () => T): Promise<T> {
+  const expires = Date.now() + TAKEOVER_WAIT_MS;
+  writeFileSync(path, `${pid} ${expires} now`, { mode: 0o600 });
+  try {
+    for (;;) {
+      try {
+        return listen();
+      } catch (error) {
+        if ((error as { code?: unknown }).code !== "EADDRINUSE" || Date.now() > expires) throw error;
+      }
+      await Bun.sleep(1);
+    }
+  } finally {
+    rmSync(path, { force: true });
   }
 }
 

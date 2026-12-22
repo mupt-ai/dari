@@ -14,7 +14,7 @@ import { createAutoRoutingSelectorBackend } from "../strategies/auto_routing_sel
 import { createPrioritySelectorBackend } from "../strategies/priority_selector.js";
 import type { SelectorBackend } from "../strategies/routing.js";
 import { ActivityStore } from "./activity_store.js";
-import { checkForUpdate, claimUpdate } from "./updates.js";
+import { checkForUpdate, claimUpdate, limitStart, takeOver } from "./updates.js";
 import { drainBackgroundTelemetryFor } from "../telemetry/background.js";
 import { DeviceRelay } from "./device_relay.js";
 import { serveDevicePlan } from "./device_plan.js";
@@ -49,6 +49,11 @@ const IDLE_USAGE_INTERVAL_MS = 5 * 60_000;
 // DARI_GATEWAY_RETENTION_DAYS says otherwise, and how often old ones go.
 const DEFAULT_RETENTION_DAYS = 7;
 const PRUNE_INTERVAL_MS = 60 * 60_000;
+// How often a gateway looks for the one that replaces it.
+const HANDOVER_CHECK_MS = 250;
+// A replaced gateway finishes its requests however long they stream, short of
+// one that never ends.
+const HANDOVER_LIMIT_MS = 60 * 60_000;
 
 type RuntimeSettings = {
   gatewayKeys: string[];
@@ -60,6 +65,9 @@ export async function startServerRuntime(
   env: Record<string, string>,
   { gatewayKeys, databasePath, port }: RuntimeSettings,
 ) {
+  const updateRequest = env.DARI_GATEWAY_UPDATE_REQUEST;
+  const replaces = env.DARI_GATEWAY_REPLACES;
+  const ready = replaces ? limitStart() : null;
   const hosted = hostedConnectionFromEnv(env);
   const secrets = secretBoxFromEnv(env.DARI_GATEWAY_ENCRYPTION_KEY);
   const retentionDays = retentionDaysFromEnv(env.DARI_GATEWAY_RETENTION_DAYS);
@@ -70,6 +78,9 @@ export async function startServerRuntime(
   const created = databasePath !== ":memory:" && !existsSync(databasePath);
   const db = new Database(databasePath, { create: true });
   if (created) chmodSync(databasePath, 0o600);
+  // The gateway this one replaces finishes its requests on the same database,
+  // so a schema change must leave the version before it able to write.
+  db.exec("PRAGMA busy_timeout = 5000");
   db.exec("PRAGMA journal_mode = WAL");
   if (secrets === null) {
     console.warn(
@@ -230,7 +241,21 @@ export async function startServerRuntime(
   };
 
   const hostname = "127.0.0.1";
-  const server = startServer({ port, hostname, gateway: { fetch: handler } });
+  let leaving = false;
+  const listen = () => startServer({
+    port,
+    hostname,
+    gateway: {
+      async fetch(request) {
+        const response = await handler(request);
+        // An agent's next call opens a connection, which the new gateway has.
+        if (leaving) response.headers.set("connection", "close");
+        return response;
+      },
+    },
+  });
+  ready?.();
+  const server = updateRequest && replaces ? await takeOver(updateRequest, replaces, listen) : listen();
   console.info(
     "dari-gateway listening",
     JSON.stringify({
@@ -244,6 +269,9 @@ export async function startServerRuntime(
       ...(hosted === null ? {} : { connected: { hosted_url: hosted.url, gateway_id: hosted.gatewayId } }),
     }),
   );
+  // The CLI replaces a gateway that names itself here without waiting for it to
+  // be idle.
+  if (updateRequest) await Bun.write(`${updateRequest}.now`, String(process.pid));
   if (env.DARI_SESSION_PORT_FILE) await Bun.write(env.DARI_SESSION_PORT_FILE, String(server.port));
   sync?.start();
   deviceRelay.start();
@@ -268,15 +296,27 @@ export async function startServerRuntime(
     void refreshStaleUsage(subscriptions, { fetch, baseUrls });
   }, IDLE_USAGE_INTERVAL_MS);
   idleUsage?.unref?.();
-  const request = env.DARI_GATEWAY_UPDATE_REQUEST;
   const cli = env.DARI_UPDATE_CLI;
-  const checks = request && cli ? setInterval(() => checkForUpdate(cli, env), 60 * 60_000) : null;
+  const checks = updateRequest && cli ? setInterval(() => checkForUpdate(cli, env), 60 * 60_000) : null;
   checks?.unref?.();
-  async function yieldToUpdater() {
-    // No requests remain, but idle keep-alive sockets can live indefinitely.
-    // Bound both stops and the drain well inside the CLI's 20 second wait.
+  const busy = () => ("pendingRequests" in server && server.pendingRequests > 0) || deviceRelay.activeRequests() > 0;
+  // Leaves the port to the gateway replacing this one, finishes the requests
+  // already here, and exits.
+  async function handOver() {
+    const deadline = Date.now() + HANDOVER_LIMIT_MS;
     try {
+      leaving = true;
+      void server.stop(false);
       stopBackgroundWork();
+      deviceRelay.leave();
+      do {
+        while (busy() && Date.now() < deadline) await Bun.sleep(100);
+        // An agent may still send its next call on a connection it kept open:
+        // they go first, then whatever arrived just before.
+        if ("closeIdleConnections" in server) server.closeIdleConnections();
+        await Bun.sleep(100);
+      } while (busy() && Date.now() < deadline);
+      deviceRelay.stop();
       await stopServerForShutdown(server, 2_000, 1_000, platform);
       await drainBackgroundTelemetryFor(5_000);
       db.close();
@@ -284,24 +324,21 @@ export async function startServerRuntime(
       process.exit(0);
     }
   }
-  // pendingRequests includes streaming HTTP responses. Link requests arrive
-  // on a separate socket. Stop both listeners in this same event-loop turn.
-  const handoff = request ? setInterval(() => {
-    if (!("pendingRequests" in server) || !claimUpdate(request, server.pendingRequests, () => deviceRelay.activeRequests())) return;
-    void yieldToUpdater();
-  }, 1_000) : null;
-  handoff?.unref?.();
+  const handover = updateRequest ? setInterval(() => {
+    if (!deviceRelay.connecting() && claimUpdate(updateRequest, () => !busy())) void handOver();
+  }, HANDOVER_CHECK_MS) : null;
+  handover?.unref?.();
   function stopBackgroundWork() {
     closed = true;
     clearInterval(pruning);
-    if (handoff) clearInterval(handoff);
+    if (handover) clearInterval(handover);
     if (checks) clearInterval(checks);
     if (idleUsage !== null) clearInterval(idleUsage);
     sync?.stop();
-    deviceRelay.stop();
   }
   const close = () => {
     stopBackgroundWork();
+    deviceRelay.stop();
     db.close();
   };
   return {

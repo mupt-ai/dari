@@ -2,24 +2,44 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { claimUpdate, updateEnvironment } from "./updates.js";
+import { claimUpdate, takeOver, updateEnvironment } from "./updates.js";
 
-test("only an idle gateway claims its own pending update once", () => {
+test("a gateway claims its own pending update once, and one without `now` only when idle", () => {
   const dir = mkdtempSync(join(tmpdir(), "dari-update-"));
   try {
     const request = join(dir, "update");
     const future = Date.now() + 30_000;
-    for (const stale of ["", `${process.pid} 0`, `${process.pid + 1} ${future}`]) {
+    for (const stale of ["", `${process.pid} 0 now`, `${process.pid + 1} ${future} now`]) {
       writeFileSync(request, stale);
-      expect(claimUpdate(request, 0, () => 0)).toBe(false);
+      expect(claimUpdate(request, () => true)).toBe(false);
     }
     writeFileSync(request, `${process.pid} ${future}`);
-    expect(claimUpdate(request, 1, () => 0)).toBe(false);
-    expect(claimUpdate(request, 0, () => 1)).toBe(false);
+    expect(claimUpdate(request, () => false)).toBe(false);
     expect(existsSync(request)).toBe(true);
-    expect(claimUpdate(request, 0, () => 0)).toBe(true);
-    expect(claimUpdate(request, 0, () => 0)).toBe(false);
+    expect(claimUpdate(request, () => true)).toBe(true);
+    expect(claimUpdate(request, () => true)).toBe(false);
+    writeFileSync(request, `${process.pid} ${future} now`);
+    expect(claimUpdate(request, () => false)).toBe(true);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a gateway takes the port once the one serving claims its request", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "dari-update-"));
+  const request = join(dir, "update");
+  const old = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("old") });
+  const checks = setInterval(() => {
+    if (claimUpdate(request, () => false)) void old.stop(false);
+  }, 10);
+  try {
+    const next = await takeOver(request, String(process.pid), () =>
+      Bun.serve({ hostname: "127.0.0.1", port: old.port!, fetch: () => new Response("new") }));
+    expect(await (await fetch(next.url)).text()).toBe("new");
+    expect(existsSync(request)).toBe(false);
+    await next.stop(true);
+  } finally {
+    clearInterval(checks);
     rmSync(dir, { recursive: true, force: true });
   }
 });

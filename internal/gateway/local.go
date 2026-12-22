@@ -260,7 +260,7 @@ func EnsureRunning(ctx context.Context, settings Settings, cliVersion string, pr
 	// A gateway still starting soon holds the port. Starting another beside
 	// it would fail on the port and leave the pid file naming a process that
 	// is gone.
-	if !Healthy(ctx) && gatewayPid(p.binary) != 0 {
+	if !Healthy(ctx) && findGateway(p) != 0 {
 		for deadline := time.Now().Add(startTimeout); !listening(ctx) && time.Now().Before(deadline); {
 			select {
 			case <-ctx.Done():
@@ -285,10 +285,30 @@ func EnsureRunning(ctx context.Context, settings Settings, cliVersion string, pr
 		if !runsOldBinary(installed, running) && sameSettings {
 			return nil
 		}
-		// A newer binary alone waits for the gateway to be idle. Stopping it
-		// cuts every response it is streaming, in every session on this
-		// computer (2026-12-17: `dari update` ended them all). The login item
-		// and each launch ask again until it hands off.
+		// Stopping it cuts every response it is streaming, in every session on
+		// this computer (2026-12-17: `dari update` ended them all), so the new
+		// one takes over while it finishes them.
+		if handsOver(p) {
+			if sameSettings && askedRecently(p) {
+				return nil
+			}
+			err := replaceRunning(p, settings)
+			if err == nil {
+				return nil
+			}
+			if !listening(context.WithoutCancel(ctx)) {
+				// The new one died after the old one left.
+				return startAndWait(ctx, p, settings, progress)
+			}
+			if !sameSettings {
+				return err
+			}
+			_ = os.WriteFile(busyPath(p), nil, 0o600)
+			progress("Dari Gateway v" + running + " keeps running: " + err.Error())
+			return nil
+		}
+		// One before that hands off only while idle; the login item and each
+		// launch ask again until it does.
 		yielded := false
 		if sameSettings && handsOffWhenIdle(running) {
 			if askedRecently(p) {
@@ -312,7 +332,7 @@ func EnsureRunning(ctx context.Context, settings Settings, cliVersion string, pr
 				return nil
 			}
 		}
-	} else if gatewayPid(p.binary) != 0 && listening(ctx) {
+	} else if findGateway(p) != 0 && listening(ctx) {
 		// One that holds the port but is slow to answer is busy, as on a
 		// computer out of memory, not broken: stopping it would cut every
 		// response it is streaming.
@@ -326,6 +346,87 @@ func EnsureRunning(ctx context.Context, settings Settings, cliVersion string, pr
 		return err
 	}
 	return startAndWait(ctx, p, settings, progress)
+}
+
+// replaceRunning starts a gateway beside the one serving. Once it is ready it
+// takes the port over, and the old one finishes the responses it is streaming
+// and exits on its own. A gateway that does not start leaves the old one
+// serving. There is no canceling it: stopped as the old one leaves, the new one
+// would leave nothing serving. It gives up by itself when it is not ready in
+// time (updates.ts), well before replaceTimeout.
+func replaceRunning(p localPaths, settings Settings) error {
+	old, err := servingPid(p)
+	if err != nil {
+		return err
+	}
+	ready := p.pid + ".ready"
+	_ = os.Remove(ready)
+	defer os.Remove(ready)
+	pid, err := spawn(p, settings, "DARI_GATEWAY_REPLACES="+strconv.Itoa(old), "DARI_SESSION_PORT_FILE="+ready)
+	if err != nil {
+		return err
+	}
+	for deadline := time.Now().Add(replaceTimeout); time.Now().Before(deadline) && alive(pid); time.Sleep(100 * time.Millisecond) {
+		if _, err := os.Stat(ready); err == nil {
+			leaving := append(leavingPids(p), old)
+			if err := os.WriteFile(leavingPath(p), []byte(strings.Trim(fmt.Sprint(leaving), "[]")), 0o600); err != nil {
+				return err
+			}
+			_ = os.Remove(busyPath(p))
+			return record(p, pid, settings)
+		}
+	}
+	if process, err := os.FindProcess(pid); err == nil {
+		_ = process.Kill()
+	}
+	return startError(p)
+}
+
+// replaceTimeout is past the longest a gateway takes to start or give up: one
+// still there is stuck.
+const replaceTimeout = time.Minute
+
+// takeOver replaces the gateway serving, and reports whether it could: one
+// that does not hand over is left as it is.
+func takeOver(settings Settings) (bool, error) {
+	p, err := paths()
+	if err != nil {
+		return false, err
+	}
+	release, err := lifecycleLock(p)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	if !handsOver(p) {
+		return false, nil
+	}
+	if err := EnsureIdentity(&settings); err != nil {
+		return false, err
+	}
+	return true, replaceRunning(p, settings)
+}
+
+// leavingPids are the gateways still finishing responses after another took
+// their place. None of them is the one serving.
+func leavingPids(p localPaths) []int {
+	raw, _ := os.ReadFile(leavingPath(p))
+	var pids []int
+	for _, field := range strings.Fields(string(raw)) {
+		if pid, err := strconv.Atoi(field); err == nil && gatewayRunning(pid, p.binary) {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+func leavingPath(p localPaths) string {
+	return p.pid + ".leaving"
+}
+
+// findGateway is the process running this CLI's gateway, 0 when there is none.
+func findGateway(p localPaths) int {
+	return gatewayPid(p.binary, leavingPids(p))
 }
 
 func startAndWait(ctx context.Context, p localPaths, settings Settings, progress func(string)) error {
@@ -353,6 +454,10 @@ func startAndWait(ctx context.Context, p localPaths, settings Settings, progress
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
+	return startError(p)
+}
+
+func startError(p localPaths) error {
 	if reason := startFailure(p.log); reason != "" {
 		return fmt.Errorf("the local gateway did not start: %s (log: %s)", reason, p.log)
 	}
@@ -541,37 +646,50 @@ func Start(settings Settings) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(p.log), 0o700); err != nil {
+	pid, err := spawn(p, settings)
+	if err != nil {
 		return err
+	}
+	return record(p, pid, settings)
+}
+
+// spawn starts a gateway process, detached from this one.
+func spawn(p localPaths, settings Settings, env ...string) (int, error) {
+	if err := os.MkdirAll(filepath.Dir(p.log), 0o700); err != nil {
+		return 0, err
 	}
 	if info, err := os.Stat(p.log); err == nil && info.Size() > maxLogBytes {
 		if err := os.Rename(p.log, p.log+".1"); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	log, err := os.OpenFile(p.log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer log.Close()
 	cmd, err := command(settings, log)
 	if err != nil {
-		return err
+		return 0, err
 	}
+	cmd.Env = append(cmd.Env, env...)
 	detach(cmd)
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start the local gateway: %w", err)
+		return 0, fmt.Errorf("start the local gateway: %w", err)
 	}
-	if err := os.WriteFile(p.pid, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600); err != nil {
+	pid := cmd.Process.Pid
+	return pid, cmd.Process.Release()
+}
+
+// record names pid as the gateway serving.
+func record(p localPaths, pid int, settings Settings) error {
+	if err := os.WriteFile(p.pid, []byte(strconv.Itoa(pid)), 0o600); err != nil {
 		return err
 	}
 	if err := markRunning(); err != nil {
 		return err
 	}
-	if err := os.WriteFile(fingerprintPath(p), []byte(fingerprint(settings)), 0o600); err != nil {
-		return err
-	}
-	return cmd.Process.Release()
+	return os.WriteFile(fingerprintPath(p), []byte(fingerprint(settings)), 0o600)
 }
 
 // runsOldBinary reports whether the serving gateway is older than the
@@ -580,6 +698,22 @@ func Start(settings Settings) error {
 // unknown.
 func runsOldBinary(installed, running string) bool {
 	return installed != "" && running != installed
+}
+
+// handsOver reports whether the gateway serving leaves the port to a new one
+// while it finishes the responses it is streaming. One that does says so in
+// this file, by its pid.
+func handsOver(p localPaths) bool {
+	raw, err := os.ReadFile(handsOverPath(p))
+	if err != nil {
+		return false
+	}
+	pid, err := servingPid(p)
+	return err == nil && pid != 0 && strings.TrimSpace(string(raw)) == strconv.Itoa(pid)
+}
+
+func handsOverPath(p localPaths) string {
+	return p.pid + ".update.now"
 }
 
 // idleHandoffVersion is the first gateway that hands off to a newer one when
@@ -689,8 +823,8 @@ func runningVersionPath(p localPaths) string {
 	return p.pid + ".version"
 }
 
-// Stop stops a local gateway started in the background. It reports whether
-// one was running.
+// Stop stops a local gateway started in the background, and those it replaced
+// that are still finishing responses. It reports whether one was running.
 func Stop(ctx context.Context) (bool, error) {
 	p, err := paths()
 	if err != nil {
@@ -701,6 +835,11 @@ func Stop(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	defer release()
+	for _, pid := range leavingPids(p) {
+		if err := end(ctx, pid, p.binary); err != nil {
+			return false, err
+		}
+	}
 	return stop(ctx)
 }
 
@@ -718,23 +857,30 @@ func stop(ctx context.Context) (bool, error) {
 		clearRunning()
 		return false, nil
 	}
-	process, err := os.FindProcess(pid)
-	if err != nil {
+	if err := end(ctx, pid, p.binary); err != nil {
 		return false, err
 	}
-	// Ask it to stop, then force it; report success only once it has exited,
-	// so a restart never mistakes the old process for the new one.
+	_ = os.Remove(p.pid)
+	clearRunning()
+	return true, nil
+}
+
+// end asks a gateway to stop, then forces it. It succeeds only once the
+// process has exited, so a restart never mistakes the old one for the new.
+func end(ctx context.Context, pid int, binary string) error {
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
 	for _, signal := range stopSignals {
-		if err := process.Signal(signal); err != nil && gatewayRunning(pid, p.binary) {
-			return false, fmt.Errorf("stop the local gateway (pid %d): %w", pid, err)
+		if err := process.Signal(signal); err != nil && gatewayRunning(pid, binary) {
+			return fmt.Errorf("stop the local gateway (pid %d): %w", pid, err)
 		}
-		if waitForExit(ctx, pid, p.binary, 5*time.Second) {
-			_ = os.Remove(p.pid)
-			clearRunning()
-			return true, nil
+		if waitForExit(ctx, pid, binary, 5*time.Second) {
+			return nil
 		}
 	}
-	return false, fmt.Errorf("the local gateway (pid %d) did not exit", pid)
+	return fmt.Errorf("the local gateway (pid %d) did not exit", pid)
 }
 
 // servingPid is the process running this CLI's gateway, 0 when there is none.
@@ -751,7 +897,7 @@ func servingPid(p localPaths) (int, error) {
 		// The pid file can lose a gateway that is still serving: two starts at
 		// once, and the one whose gateway found the port taken wrote last. The
 		// process running this binary is still this CLI's gateway.
-		pid = gatewayPid(p.binary)
+		pid = findGateway(p)
 	}
 	return pid, nil
 }
@@ -780,6 +926,9 @@ func waitForExit(ctx context.Context, pid int, binary string, timeout time.Durat
 // Restart restarts the local gateway so it serves current settings and
 // config. A gateway that was not running stays stopped.
 func Restart(ctx context.Context, settings Settings, cliVersion string) error {
+	if done, err := takeOver(settings); done || err != nil {
+		return err
+	}
 	stopped, err := Stop(ctx)
 	if err != nil {
 		return err

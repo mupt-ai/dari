@@ -9,7 +9,8 @@
    relay to device: `request` (id, method, path, headers, base64 body),
    `cancel` (id), `pong`, `move`. On a move the computer opens another
    socket and waits for its pong before sending `moved` on the first. Each
-   socket finishes the requests it received. */
+   socket finishes the requests it received. A gateway another one replaces
+   sends `leaving` and finishes its requests while the new one connects. */
 
 import { localChatGPTBinding } from "./local_chatgpt.js";
 import { Buffer } from "node:buffer";
@@ -46,6 +47,8 @@ const DEFAULT_TIMING: DeviceRelayTiming = {
   backoffMinMs: 1_000,
   backoffMaxMs: 30_000,
 };
+
+const CONNECT_SETTLE_MS = 2_000;
 
 export type DeviceRelayOptions = {
   // The relay's address, as `https://...` or `wss://...`, or how to look it
@@ -127,6 +130,7 @@ export class DeviceRelay {
   private dialing = false;
   private state: DeviceStatus["relay"];
   private stopped = false;
+  private left = false;
   private backoffMs: number;
   private reconnect: ReturnType<typeof setTimeout> | null = null;
   private timers: Array<ReturnType<typeof setInterval>> = [];
@@ -162,6 +166,28 @@ export class DeviceRelay {
       connection.socket.close();
       for (const controller of connection.active.values()) controller.abort();
     }
+  }
+
+  /**
+   * Whether a connection is being opened. The relay may still accept it after
+   * this gateway closes it, and take it for the newest, so `leave` waits for it.
+   * Only for as long as a relay that answers takes: every update, and the
+   * launch that brings it, would otherwise wait up to `deadMs` on one that does
+   * not. Should such a relay accept it after all, it closes the new gateway's
+   * connection, which that gateway opens again (`onclose`, code 4002).
+   */
+  connecting(): boolean {
+    return this.candidate !== null && Date.now() - this.candidate.lastFrameAt < CONNECT_SETTLE_MS;
+  }
+
+  /** Take no new requests: the gateway replacing this one connects for them. */
+  leave(): void {
+    this.left = true;
+    if (this.reconnect !== null) clearTimeout(this.reconnect);
+    this.candidate?.socket.close();
+    this.candidate = null;
+    this.state = "off";
+    if (this.primary !== null) this.send(this.primary, { type: "leaving" });
   }
 
   activeRequests(): number {
@@ -249,10 +275,10 @@ export class DeviceRelay {
       url = typeof address === "string" ? address : await address();
     } catch (error) {
       console.error("Dari Link relay lookup failed", error instanceof Error ? error.message : String(error));
-      if (!this.stopped) this.retry();
+      if (!this.stopped && !this.left) this.retry();
       return;
     }
-    if (this.stopped) return;
+    if (this.stopped || this.left) return;
     const { id, name, version } = this.options.gateway;
     let socket: WebSocket;
     try {
@@ -290,7 +316,7 @@ export class DeviceRelay {
       if (connection.moveAgain) void this.connect();
     };
     socket.onopen = () => {
-      if (this.stopped) return;
+      if (this.stopped || this.left) return;
       connection.lastFrameAt = Date.now();
       if (moving) this.send(connection, { type: "ping" });
       else promote();
@@ -308,7 +334,7 @@ export class DeviceRelay {
     socket.onclose = (event) => {
       this.connections.delete(connection);
       for (const controller of connection.active.values()) controller.abort();
-      if (this.stopped) return;
+      if (this.stopped || this.left) return;
       if (event.code === 4001) {
         this.stop();
         this.state = "refused";

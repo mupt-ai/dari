@@ -267,7 +267,7 @@ export class SubscriptionStore implements PlanStore {
           row.token,
         ]);
       }
-    })();
+    }).immediate();
   }
 
   private seal(value: string, place: string): string {
@@ -525,7 +525,7 @@ export class SubscriptionStore implements PlanStore {
         ],
       );
       return this.get(id);
-    })();
+    }).immediate();
     return connected;
   }
 

@@ -5,6 +5,7 @@ package gateway
 import (
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -34,8 +35,9 @@ func alive(pid int) bool {
 	return err == nil && stat != "" && !strings.HasPrefix(stat, "Z")
 }
 
-// gatewayPid is the process running binary, 0 when there is none.
-func gatewayPid(binary string) int {
+// gatewayPid is a process running binary, other than those in except, 0 when
+// there is none.
+func gatewayPid(binary string, except []int) int {
 	out, err := exec.Command("ps", "-axo", "pid=,stat=,command=").Output()
 	if err != nil {
 		return 0
@@ -46,7 +48,7 @@ func gatewayPid(binary string) int {
 		if strings.HasPrefix(stat, "Z") || !runs(command, binary) {
 			continue
 		}
-		if pid, err := strconv.Atoi(id); err == nil {
+		if pid, err := strconv.Atoi(id); err == nil && !slices.Contains(except, pid) {
 			return pid
 		}
 	}

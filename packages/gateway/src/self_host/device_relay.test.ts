@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 
+import { DEVICE_PLAN_HEADER } from "../link/device_attempt.js";
 import { DeviceRelay, type DeviceRelayOptions } from "./device_relay.js";
 import { fakeRelay } from "./device_relay_test_support.js";
 import { handleSubscriptionRequest, SubscriptionStore, XAI_APPROVAL_PENDING } from "./subscriptions/index.js";
@@ -815,8 +816,10 @@ for (const code of [4001, 4002]) test(`retiring socket close ${code} aborts only
   call(a, "old");
   move(a, b);
   await b.until(() => b.frames.some(f => f.type === "ping"));
+  expect(device.connecting()).toBe(true);
   b.send({ type: "pong" });
   await a.until(() => a.frames.some(f => f.type === "moved"));
+  expect(device.connecting()).toBe(false);
   call(b, "new");
   await b.until(() => device.status().serving.active === 2);
   a.close(code);
@@ -857,4 +860,23 @@ test("a move whose new socket never opens is given up, so the computer still rec
   a.close(1012);
   await b.until(() => b.plans());
   expect(device.status().relay).toBe("connected");
+});
+
+test("a gateway another one replaces finishes its requests and does not reconnect", async () => {
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const { relay, device } = computer({
+    serve: async () => new Response(new ReadableStream({ start(controller) { stream = controller; controller.enqueue(Buffer.from("one")); } })),
+  });
+  await relay.until(() => relay.plans());
+  relay.send(relay.inference("old", "/v1/messages", { [DEVICE_PLAN_HEADER]: "plan" }));
+  await relay.until(() => relay.frames.some((frame) => frame.type === "data"));
+  device.leave();
+  await relay.until(() => relay.frames.some((frame) => frame.type === "leaving"));
+  expect(device.activeRequests()).toBe(1);
+  stream.enqueue(Buffer.from("two"));
+  stream.close();
+  expect((await relay.answer("old")).body).toBe("onetwo");
+  relay.close(1000);
+  await Bun.sleep(FAST.backoffMaxMs * 2);
+  expect(relay.handshakes).toHaveLength(1);
 });

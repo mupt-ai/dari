@@ -442,7 +442,7 @@ export class ActivityStore {
          )`,
       ).run(before, limit);
       return old.length + events.changes;
-    })();
+    }).immediate();
   }
 
   /** A retained body, or null. */

@@ -119,7 +119,8 @@ func autoUpdate(ctx context.Context, exe, version string, hosted Hosted, fetch f
 		return "", ctx.Err()
 	}
 	var restart *Settings
-	if changeGateway && (gatewayPid(p.binary) != 0 || listening(ctx)) {
+	takesOver := handsOver(p)
+	if changeGateway && (findGateway(p) != 0 || listening(ctx)) {
 		settings, ok, err := Load()
 		if err != nil || !ok {
 			return "", err
@@ -127,13 +128,18 @@ func autoUpdate(ctx context.Context, exe, version string, hosted Hosted, fetch f
 		if err := resumeConnection(&settings, runningFingerprint(), hosted); err != nil {
 			return "", err
 		}
-		if err := yieldGateway(p, 4*time.Second); err != nil {
-			return "", err
+		if !takesOver {
+			if err := yieldGateway(p, 4*time.Second); err != nil {
+				return "", err
+			}
 		}
 		restart = &settings
 	}
 	// Once the previous process has yielded, finish even if the check times out.
 	err = selfupdate.ReplaceAll(files, func() error {
+		if restart != nil && takesOver {
+			return replaceRunning(p, *restart)
+		}
 		if restart != nil {
 			if err := startAndWait(context.Background(), p, *restart, func(string) {}); err != nil {
 				_, stopErr := stop(context.Background())
@@ -142,7 +148,8 @@ func autoUpdate(ctx context.Context, exe, version string, hosted Hosted, fetch f
 		}
 		return nil
 	})
-	if err != nil && restart != nil {
+	// A gateway the new one could not take over from is still serving.
+	if err != nil && restart != nil && !listening(context.Background()) {
 		err = errors.Join(err, startAndWait(context.Background(), p, *restart, func(string) {}))
 	}
 	if err != nil {

@@ -40,6 +40,7 @@ const SORTS = {
 export const conversations: ActivityRoute = async (request) => {
   const { params, db } = request;
   const scope = readSourceScope(params);
+  const kind = params.literal("session_kind", ["all", "sessions", "background", "unclassified"] as const, "all");
   const search = params.string("search", { maxLength: 200 }) ?? "";
   const sortBy = params.literal("sort_by", Object.keys(SORTS) as Array<keyof typeof SORTS>, "last_active");
   const direction = params.literal("sort_direction", ["asc", "desc"] as const, "desc");
@@ -65,6 +66,22 @@ export const conversations: ActivityRoute = async (request) => {
                  select t.routing_request_id from routing_request_texts t
                  where t.organization_id = ${organizationId} and ${textMatch(db, pattern)})
              then 1 else 0 end)`;
+  // Partition whole visible sessions, never individual steps. A main turn wins
+  // over its helpers. Isolated OpenClaw completions carry no purpose marker.
+  const harness = db.dialect === "postgres" ? sql`r.request_metadata ->> 'client_harness'`
+    : sql`json_extract(r.request_metadata, '$.client_harness')`;
+  const requestClass = db.dialect === "postgres" ? sql`r.request_metadata -> 'agent_context' ->> 'requestClass'`
+    : sql`json_extract(r.request_metadata, '$.agent_context.requestClass')`;
+  // Main and scheduled turns own their attached helpers, including compaction.
+  const having = kind === "all" ? sql`` : sql`
+    having case max(case
+      when coalesce(${harness}, '') <> 'openclaw' or ${requestClass} = 'main' then 3
+      when ${requestClass} in ('workflow', 'auxiliary') then 2
+      when ${requestClass} in ('subagent', 'compaction', 'side_reply') then 1
+      else 0 end)
+      when 2 then 'background'
+      when 0 then 'unclassified'
+      else 'sessions' end = ${kind}`;
   const groups = sql`
     select
       r.source_protocol,
@@ -82,7 +99,8 @@ export const conversations: ActivityRoute = async (request) => {
       ${correlationMatch} as correlation_match
     from routing_requests r
     where ${where}
-    group by r.source_protocol, ${AGENT_SESSION_KEY}, r.router_id, r.api_key_id, r.attributed_user_id`;
+    group by r.source_protocol, ${AGENT_SESSION_KEY}, r.router_id, r.api_key_id, r.attributed_user_id
+    ${having}`;
 
   // A search keeps the conversations matching on a correlation ID or a
   // step's text, the ID or name of their router, key, or person, or their

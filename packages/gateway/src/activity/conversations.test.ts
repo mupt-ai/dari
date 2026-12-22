@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { handleActivityRequest, type ActivityCaller, type ActivityPlatform } from "./http.js";
-import { sqliteActivityDb } from "./sql.js";
+import { sql, sqliteActivityDb } from "./sql.js";
 import { canonicalInstant } from "./values.js";
 
 const ORG = "org_1";
@@ -160,4 +160,33 @@ test("a router turned ZDR later shows none of its earlier steps", async () => {
 test("an excerpt is cut around the match even where lowercasing changes a length", async () => {
   const { excerpt } = await import("./conversations.js");
   expect(excerpt("İİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİİ needle here", "needle")).toContain("needle");
+});
+
+test("session type partitions groups before totals and pagination without guessing from the router", async () => {
+  const p = platform();
+  await p.db.all(sql`update model_routers set name = 'OpenClaw'`);
+  const list = async (kind: string) => JSON.parse((await get(p, `conversations?${RANGE}&session_kind=${kind}`)).body);
+  expect((await list("sessions")).conversation_count).toBe(1);
+  await p.db.all(sql`update routing_requests set request_metadata = '{"client_harness":"openclaw"}'`);
+  expect((await list("unclassified")).conversation_count).toBe(1);
+  await p.db.all(sql`update routing_requests set request_metadata =
+    '{"client_harness":"openclaw","agent_context":{"requestClass":"workflow"}}'`);
+  expect((await list("background")).model_switches).toBe(1);
+  expect((await list("sessions")).conversation_count).toBe(0);
+  for (const requestClass of ["compaction", "subagent", "side_reply"]) {
+    const metadata = JSON.stringify({ client_harness: "openclaw", agent_context: { requestClass } });
+    await p.db.all(sql`update routing_requests set request_metadata = ${metadata} where id = 'rreq_1'`);
+    expect((await list("background")).conversations[0].model_steps).toBe(2);
+    expect((await list("sessions")).conversation_count).toBe(0);
+  }
+  await p.db.all(sql`update routing_requests set request_metadata =
+    '{"client_harness":"openclaw","agent_context":{"requestClass":"main"}}' where id = 'rreq_1'`);
+  expect((await list("sessions")).conversations[0].model_steps).toBe(2);
+  expect((await list("background")).conversation_count).toBe(0);
+  await p.db.all(sql`update routing_requests set conversation_id = 'conv-b' where id = 'rreq_2'`);
+  expect((await list("all")).conversation_count).toBe(2);
+  const empty = await list("background&limit=1&offset=1");
+  expect(empty.conversation_count).toBe(1);
+  expect(empty.conversations).toEqual([]);
+  expect((await get(p, `conversations?${RANGE}&session_kind=dream`)).status).toBe(422);
 });

@@ -237,6 +237,7 @@ export async function prepareRoutedCompletion(args: {
     sessionPin = { key, pin };
   }
   const reporter = new RequestReporter({
+    clientHarness: args.clientHarness,
     requestId: args.requestId,
     clientRequestId: args.clientRequestId,
     tags,

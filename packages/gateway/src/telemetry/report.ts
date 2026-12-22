@@ -45,7 +45,7 @@ import {
   type SelectorRun,
   type SelectorTrace,
 } from "../strategies/routing.js";
-import type { ResolvedRouter } from "../types.js";
+import type { ClientHarness, ResolvedRouter } from "../types.js";
 import type { HarnessConversationIdentity } from "../runtime/harness_identity/index.js";
 import { trackBackgroundTelemetry } from "./background.js";
 import { modelCost } from "./model_cost.js";
@@ -142,6 +142,7 @@ export class RequestReporter {
       credentials: ResolvedRouter;
       routerId: string;
       interaction: InteractionRequest;
+      clientHarness?: ClientHarness;
       harnessConversationIdentity?: HarnessConversationIdentity;
       leaseDepth: number;
       providerBlockDepthFor: (model: string) => number;
@@ -648,9 +649,11 @@ export class RequestReporter {
       prefix_warm_tokens: record.summary.prefix_warm_tokens,
       message_count: observability.messageCount,
       has_tools: observability.hasTools,
-      request_metadata: subscriptionAccount === undefined
-        ? observability.metadata
-        : { ...observability.metadata, subscription_account: subscriptionAccount },
+      request_metadata: {
+        ...observability.metadata,
+        ...(a.clientHarness === "openclaw" ? { client_harness: a.clientHarness } : {}),
+        ...(subscriptionAccount === undefined ? {} : { subscription_account: subscriptionAccount }),
+      },
       selector_latency_ms: record.summary.selector_latency_ms,
       provider_latency_ms: record.summary.provider_latency_ms,
       total_latency_ms: record.summary.total_latency_ms,

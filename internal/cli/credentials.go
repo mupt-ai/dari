@@ -274,6 +274,7 @@ type subscriptionCredential struct {
 	LastUsedAt        *string           `json:"last_used_at"`
 	UnavailableUntil  *string           `json:"unavailable_until"`
 	UnavailableReason *string           `json:"unavailable_reason"`
+	NeedsReconnect    bool              `json:"needs_reconnect,omitempty"`
 	// ModelHolds are models at their own usage limit while the plan still
 	// serves the rest; routing skips each until its reset.
 	ModelHolds         []subscriptionModelHold `json:"model_holds"`
@@ -339,6 +340,7 @@ type subscriptionUsageWindow struct {
 	// Label is what to call the window: "5 Hour", "Weekly", "Claude Fable Weekly".
 	Label       string  `json:"label"`
 	ModelFamily string  `json:"model_family,omitempty"`
+	ObservedAt  string  `json:"observed_at,omitempty"`
 	Minutes     int     `json:"minutes"`
 	Utilization float64 `json:"utilization"`
 	ResetsAt    string  `json:"resets_at"`

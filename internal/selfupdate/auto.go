@@ -94,6 +94,19 @@ func Due() bool {
 	return errors.Is(err, os.ErrNotExist) || (err == nil && (time.Since(info.ModTime()) >= CheckInterval || time.Since(info.ModTime()) < 0))
 }
 
+// RequestCheck lets an explicit update request wake the Windows tray even
+// within the hourly interval. BeginCheck still serializes the actual swap.
+func RequestCheck() error {
+	p, err := autoPath("auto-update-check")
+	if err != nil {
+		return err
+	}
+	if err = os.Remove(p); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 func BeginCheck() (func(), error) {
 	p, err := autoPath("auto-update-check")
 	if err != nil {

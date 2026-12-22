@@ -93,7 +93,7 @@ async function deviceCredentials(deps: DevicePlanDeps, plan: string, model: stri
   const now = new Date();
   const modelHold = activeModelHolds(current, now).find((hold) => hold.model === model);
   if (modelHold !== undefined || isHeld(current, now)) {
-    throw linkUnavailableError(plansExhausted([current.provider], modelHold?.until ?? current.unavailableUntil));
+    throw linkUnavailableError(plansExhausted([current.provider], null));
   }
   const accessToken = await freshAccessToken(deps.subscriptions, current, { fetch: deps.fetch });
   const fresh = deps.subscriptions.get(plan) ?? current;

@@ -403,10 +403,11 @@ export class SubscriptionStore implements PlanStore {
     if (usage.windows.length > 0) {
       // Responses may omit meters belonging to another model family. Only
       // replace matching windows, including explicit resets, and age out the rest.
-      const previous = this.get(id)?.usage?.windows ?? [];
-      const windows = [...previous.filter((old) => !usage.windows.some((window) =>
+      const previous = this.get(id)?.usage;
+      const retained = previous ? previous.windows.filter((old) => !usage.windows.some((window) =>
         window.minutes === old.minutes && window.modelFamily === old.modelFamily,
-      )), ...usage.windows];
+      )).map((old) => ({ ...old, observedAt: old.observedAt ?? previous.observedAt.toISOString() })) : [];
+      const windows = [...retained, ...usage.windows];
       usage = subscriptionUsageFromWindows(windows.map((window) => ({ ...window, used: window.utilization })), now) ?? usage;
     }
     this.db.run(

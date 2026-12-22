@@ -201,7 +201,9 @@ type linkStatus struct {
 	// AddPlanURL opens Dari Link's page for adding a plan to this computer.
 	AddPlanURL string          `json:"add_plan_url"`
 	Plans      json.RawMessage `json:"plans"`
-	Serving    json.RawMessage `json:"serving,omitempty"`
+	// Built on this computer for the desktop. Never included in Link relay frames.
+	LocalLimits map[string][]limitRow `json:"local_limits,omitempty"`
+	Serving     json.RawMessage       `json:"serving,omitempty"`
 }
 
 type linkStatusOwner struct {
@@ -260,9 +262,38 @@ func readLinkStatus(ctx context.Context) (linkStatus, error) {
 	}
 	if len(device.Plans) > 0 && string(device.Plans) != "null" {
 		status.Plans = device.Plans
+		status.LocalLimits = desktopLimits(device.Plans, time.Now())
 	}
 	status.Serving = device.Serving
 	return status, nil
+}
+
+// Polling local status reads only the gateway cache. A refresh from either
+// desktop or `accounts limits` updates that same cache for both.
+func desktopLimits(raw json.RawMessage, now time.Time) map[string][]limitRow {
+	var plans []struct {
+		ID             string                    `json:"id"`
+		Provider       string                    `json:"provider"`
+		SignIn         string                    `json:"sign_in"`
+		NeedsReconnect bool                      `json:"needs_reconnect"`
+		Usage          []subscriptionUsageWindow `json:"usage"`
+		ObservedAt     *string                   `json:"usage_observed_at"`
+		Until          *string                   `json:"unavailable_until"`
+		Holds          []subscriptionModelHold   `json:"model_holds"`
+	}
+	if json.Unmarshal(raw, &plans) != nil {
+		return nil
+	}
+	result := make(map[string][]limitRow)
+	for _, p := range plans {
+		if p.Provider == "local" || p.ID == "" {
+			continue
+		}
+		plan := subscriptionCredential{NeedsReconnect: p.NeedsReconnect, OAuthProvider: p.Provider, SafeMetadata: map[string]string{"sign_in": p.SignIn},
+			Usage: &subscriptionUsage{Windows: p.Usage, ObservedAt: p.ObservedAt}, UnavailableUntil: p.Until, ModelHolds: p.Holds}
+		result[p.ID] = limitsFor(plan, now).displayRows(now)
+	}
+	return result
 }
 
 func cmpOr(first, second string) string {

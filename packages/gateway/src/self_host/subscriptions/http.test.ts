@@ -269,6 +269,12 @@ describe("managing", () => {
     // The plan's hold fills its weekly window, never the Fable one.
     g.store.markUnavailable(id, week, "usage_limit", now);
     expect(await windows()).toEqual([["5 Hour", 0.4], ["Weekly", 1], ["Claude Fable Weekly", 0.02]]);
+    const reported = (await g.call("GET", "?reported_only=true"))!.body.credentials[0];
+    expect(reported.unavailable_until).toBe(week.toISOString());
+    expect(reported.needs_reconnect).toBe(false);
+    g.store.markSignInRefused(id, week, "Sign in again", now);
+    expect((await g.call("GET", "?reported_only=true"))!.body.credentials[0].needs_reconnect).toBe(true);
+    expect(reported.usage.windows.map((w: any) => w.utilization)).toEqual([0.4, 0.01, 0.02]);
   });
 
   test("rename, mark-available, and disconnect", async () => {

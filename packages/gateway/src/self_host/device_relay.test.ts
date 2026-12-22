@@ -33,7 +33,7 @@ function computer(overrides: Partial<DeviceRelayOptions> = {}, relay = fakeRelay
         signal: request.signal,
         plan, model,
       });
-      return new Response("served");
+      return new Response("served", { headers: { "content-type": "text/plain;charset=utf-8", "x-codex-primary-used-percent": "42", "anthropic-ratelimit-unified-reset": "123", "retry-after": "99" } });
     },
     manage: async () => null,
     openBrowser: () => {},
@@ -79,8 +79,6 @@ describe("a computer on the relay", () => {
       account_id: null,
       unavailable_until: null,
       needs_reconnect: false,
-      usage: [],
-      usage_observed_at: null,
       last_used_at: null,
     }]);
   });
@@ -107,19 +105,26 @@ describe("a computer on the relay", () => {
     expect(relay.plans()?.[0]?.last_used_at).toBe("2026-12-05T18:42:00.000Z");
   });
 
-  test("reports a plan's usage with when it was read", async () => {
-    const { relay, subscriptions, plan } = computer();
+  test("quotas and holds stay on loopback, even on a later plans frame", async () => {
+    const { device, relay, subscriptions, plan } = computer();
     await relay.until(() => relay.plans());
-
     const observedAt = new Date();
     const resetsAt = new Date(observedAt.getTime() + 3_600_000);
-    subscriptions.recordUsage(plan.id, { utilization: 0.4, resetsAt, windows: [{ minutes: 300, utilization: 0.4, resetsAt }] }, observedAt);
-    await relay.until(() => relay.plans()?.[0]?.usage_observed_at !== null);
-
-    expect(relay.plans()?.[0]).toMatchObject({
-      usage: [{ minutes: 300, utilization: 0.4, resets_at: resetsAt.toISOString() }],
-      usage_observed_at: observedAt.toISOString(),
+    subscriptions.recordUsage(plan.id, { utilization: 0.4, resetsAt, windows: [
+      { minutes: 10080, utilization: 0.4, resetsAt, modelFamily: "fable" },
+    ] }, observedAt);
+    subscriptions.holdModel(plan.id, "anthropic/claude-fable-5", resetsAt, "limit", observedAt);
+    subscriptions.markUnavailable(plan.id, resetsAt, "limit", observedAt);
+    subscriptions.rename(plan.name, "Work");
+    await relay.until(() => relay.plans()?.[0]?.label === "Work");
+    expect(device.status().plans[0]).toMatchObject({
+      usage: [expect.objectContaining({ label: "Claude Fable Weekly", observed_at: observedAt.toISOString() })],
+      model_holds: [expect.objectContaining({ model: "anthropic/claude-fable-5" })],
+      unavailable_until: resetsAt.toISOString(),
     });
+    const reported = relay.plans()![0]!;
+    for (const key of ["usage", "usage_observed_at", "model_holds"]) expect(reported).not.toHaveProperty(key);
+    expect(reported.unavailable_until).toBeNull();
   });
 
   test("reports a plan whose sign-in the provider refused as needing to reconnect", async () => {
@@ -129,7 +134,7 @@ describe("a computer on the relay", () => {
 
     subscriptions.markSignInRefused(plan.id, new Date(Date.now() + 600_000), "Sign in again.");
     await relay.until(() => relay.plans()?.[0]?.needs_reconnect === true);
-    expect(relay.plans()?.[0]).toMatchObject({ needs_reconnect: true, unavailable_until: expect.any(String) });
+    expect(relay.plans()?.[0]).toMatchObject({ needs_reconnect: true, unavailable_until: null });
   });
 
   test("reconnects with the same credential after the relay drops it, and stops when it is revoked", async () => {
@@ -185,6 +190,7 @@ describe("a computer on the relay", () => {
         account_id: null,
         unavailable_until: null,
         needs_reconnect: false,
+        model_holds: [],
         usage: [],
         usage_observed_at: null,
         last_used_at: null,
@@ -223,6 +229,17 @@ describe("a computer on the relay", () => {
 });
 
 describe("a relayed request", () => {
+  test("keeps limits out of a duplicate sign-in reply", async () => {
+    const { relay } = computer({ manage: async () => Response.json({
+      detail: "Already connected", connected: { name: "work", usage: { utilization: 1 }, unavailable_until: "private" },
+    }, { status: 409 }) });
+    await relay.until(() => relay.plans());
+    relay.send(relay.request("duplicate", "POST", "/v1/subscriptions/oauth/sessions/complete", {}, { session_token: "s" }));
+    const answer = await relay.answer("duplicate");
+    expect(answer.status).toBe(200);
+    expect(JSON.parse(answer.body)).toEqual({ name: "work" });
+  });
+
   test("is served in process on its plan, and its answer streams back", async () => {
     const { relay, served, plan } = computer();
     await relay.until(() => relay.plans());
@@ -237,6 +254,7 @@ describe("a relayed request", () => {
     const answer = await relay.answer("r1");
 
     expect(answer).toMatchObject({ status: 200, body: "served" });
+    expect(relay.frames.find(frame => frame.type === "response" && frame.id === "r1")?.headers).toEqual({ "content-type": "text/plain;charset=utf-8" });
     expect(served).toHaveLength(1);
     expect(served[0]!.method).toBe("POST");
     expect(new URL(served[0]!.url).pathname).toBe("/v1/responses");
@@ -353,7 +371,7 @@ describe("a relayed request", () => {
       manage: async (request) => {
         // The subscription API removes a plan by its name, as the CLI does.
         const { pathname, search } = new URL(request.url);
-        return Response.json({ called: `${request.method} ${pathname}${search}` });
+        return Response.json({ usage: { utilization: 1 }, model_holds: [], unavailable_until: "private", called: `${request.method} ${pathname}${search}` });
       },
     });
     await relay.until(() => relay.plans());

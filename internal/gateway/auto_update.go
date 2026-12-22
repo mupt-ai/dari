@@ -45,34 +45,35 @@ func lifecycleLock(p localPaths) (func(), error) {
 	return state.LockFile(p.pid + ".lock")
 }
 
-// AutoUpdate is run by the installed CLI, including bin/dari.exe in a
+// AutoUpdate returns the installed CLI release or an empty string for no change.
+// It runs in the installed CLI, including bin/dari.exe in a
 // Windows bundle. Reconstruct the connection only for a running hosted
 // gateway and only if the new process would have the same identity.
-func AutoUpdate(ctx context.Context, version string, hosted Hosted) (bool, error) {
+func AutoUpdate(ctx context.Context, version string, hosted Hosted) (string, error) {
 	return autoUpdate(ctx, updaterPath, version, hosted, selfupdate.LatestBundle)
 }
 
-func autoUpdate(ctx context.Context, exe, version string, hosted Hosted, fetch func(context.Context, string, string) (*selfupdate.Bundle, error)) (bool, error) {
+func autoUpdate(ctx context.Context, exe, version string, hosted Hosted, fetch func(context.Context, string, string) (*selfupdate.Bundle, error)) (string, error) {
 	if !selfupdate.Eligible(version, exe) {
-		return false, nil
+		return "", nil
 	}
 	original, err := os.Stat(exe)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	unlock, err := selfupdate.BeginCheck()
 	if unlock == nil {
-		return false, err
+		return "", err
 	}
 	defer unlock()
 	p, err := paths()
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	installed := InstalledVersion()
 	b, err := fetch(ctx, version, installed)
 	if err != nil || b == nil {
-		return false, err
+		return "", err
 	}
 	var files []*selfupdate.Replacement
 	defer func() {
@@ -88,46 +89,46 @@ func autoUpdate(ctx context.Context, exe, version string, hosted Hosted, fetch f
 		return err
 	}
 	if err := stage(exe, b.CLI); err != nil {
-		return false, err
+		return "", err
 	}
 	if b.Tray != nil {
 		if err := stage(selfupdate.TrayPath(exe), b.Tray); err != nil {
-			return false, err
+			return "", err
 		}
 	}
 	changeGateway := b.Gateway != nil
 	if changeGateway {
 		if err := stage(p.binary, b.Gateway); err != nil {
-			return false, err
+			return "", err
 		}
 		if err := stage(versionPath(p), []byte(b.Version)); err != nil {
-			return false, err
+			return "", err
 		}
 	}
 
 	release, err := lifecycleLock(p)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	defer release()
 	current, err := os.Stat(exe)
 	if err != nil || !os.SameFile(original, current) || InstalledVersion() != installed || !selfupdate.Eligible(version, exe) {
-		return false, err
+		return "", err
 	}
 	if ctx.Err() != nil {
-		return false, ctx.Err()
+		return "", ctx.Err()
 	}
 	var restart *Settings
 	if changeGateway && (gatewayPid(p.binary) != 0 || listening(ctx)) {
 		settings, ok, err := Load()
 		if err != nil || !ok {
-			return false, err
+			return "", err
 		}
 		if err := resumeConnection(&settings, runningFingerprint(), hosted); err != nil {
-			return false, err
+			return "", err
 		}
 		if err := yieldGateway(p, 4*time.Second); err != nil {
-			return false, err
+			return "", err
 		}
 		restart = &settings
 	}
@@ -144,7 +145,10 @@ func autoUpdate(ctx context.Context, exe, version string, hosted Hosted, fetch f
 	if err != nil && restart != nil {
 		err = errors.Join(err, startAndWait(context.Background(), p, *restart, func(string) {}))
 	}
-	return err == nil, err
+	if err != nil {
+		return "", err
+	}
+	return b.Version, nil
 }
 
 // A background check must never open a browser, provision a key or switch

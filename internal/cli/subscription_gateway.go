@@ -112,12 +112,16 @@ func computerSubscriptions(ctx context.Context, stderr io.Writer) ([]subscriptio
 // listSubscriptions is the user's plans on a gateway, in connection order per
 // provider. With refreshUsage, the gateway rechecks usage before replying.
 func listSubscriptions(ctx context.Context, client *api.Client, refreshUsage bool) ([]subscriptionCredential, error) {
-	var listed struct {
-		Credentials []subscriptionCredential `json:"credentials"`
-	}
 	path := "/v1/organizations/current/credentials"
 	if refreshUsage {
 		path += "?refresh_usage=true"
+	}
+	return subscriptionsAt(ctx, client, path)
+}
+
+func subscriptionsAt(ctx context.Context, client *api.Client, path string) ([]subscriptionCredential, error) {
+	var listed struct {
+		Credentials []subscriptionCredential `json:"credentials"`
 	}
 	if err := client.Do(ctx, http.MethodGet, path, nil, &listed); err != nil {
 		return nil, api.HumanError(err)

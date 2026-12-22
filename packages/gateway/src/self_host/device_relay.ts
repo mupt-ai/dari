@@ -18,7 +18,8 @@ import { ATTEMPT_HEADER, DEVICE_PLAN_HEADER, DeviceAttempts } from "../link/devi
 import { readLocalModels } from "./local_models.js";
 import { isDevicePlanKind } from "../models/subscriptions.js";
 import { openBrowser, withLoopbackSignIn } from "./device_sign_in.js";
-import { currentUsage, isChatGPTSignIn, type PlanRecord, type SubscriptionStore } from "./subscriptions/index.js";
+import { usageBody } from "./subscriptions/http.js";
+import { activeModelHolds, isChatGPTSignIn, type PlanRecord, type SubscriptionStore } from "./subscriptions/index.js";
 
 // The calls a relayed request may make: a plan serving a model, and the
 // subscription API's sign-in and removal (`/v1/subscriptions/...`).
@@ -74,7 +75,7 @@ export type DeviceStatus = {
   apps: [];
 };
 
-/** A plan on this computer, with its usage, as the relay and the menu bar app see it. */
+/** Only loopback status includes quotas. The relay gets the plan identity. */
 type DevicePlan = {
   // Only in local status. Binding eligibility is not an app grant.
   sign_in?: "chatgpt" | "codex";
@@ -91,9 +92,10 @@ type DevicePlan = {
   // The provider refused the plan's refresh token: its sign-in is gone until
   // the user signs in to it again, which a hold that ends does not say.
   needs_reconnect: boolean;
-  usage: Array<{ model_family?: string; minutes: number; utilization: number; resets_at: string }>;
+  usage?: NonNullable<ReturnType<typeof usageBody>>["windows"];
+  model_holds?: Array<{ model: string; unavailable_until: string }>;
   // When `usage` was read; null when it is empty.
-  usage_observed_at: string | null;
+  usage_observed_at?: string | null;
   // To the minute, so serving does not change the frame on every request.
   last_used_at: string | null;
 };
@@ -188,6 +190,17 @@ export class DeviceRelay {
       .filter((credential) => credential.owner === null && isDevicePlanKind(credential.provider))
       .map((credential) => {
         const plan = devicePlan(credential);
+        if (!reporting) {
+          const now = new Date();
+          const usage = usageBody(credential, now, true);
+          plan.usage = usage?.windows ?? [];
+          plan.usage_observed_at = usage?.observed_at ?? null;
+          plan.unavailable_until = credential.unavailableUntil && credential.unavailableUntil > now
+            ? credential.unavailableUntil.toISOString() : null;
+          plan.model_holds = activeModelHolds(credential, now).map((hold) => ({
+            model: hold.model, unavailable_until: hold.until.toISOString(),
+          }));
+        }
         // Keep the real id for local management. Give Link a distinct account
         // binding, so old Codex grants never become local ChatGPT grants.
         if (credential.provider === "openai_codex") {
@@ -203,7 +216,7 @@ export class DeviceRelay {
     for (const { id } of readLocalModels(this.options.localModels, true).models) {
       plans.push({
         id, provider: "local", name: id, label: "Dari Inference", account_email: null, account_id: null,
-        unavailable_until: null, needs_reconnect: false, usage: [], usage_observed_at: null, last_used_at: null,
+        unavailable_until: null, needs_reconnect: false, last_used_at: null,
       });
     }
     return plans;
@@ -357,7 +370,9 @@ export class DeviceRelay {
       }
       // The plans a sign-in or a call just changed go first.
       this.reportPlans();
-      this.send(connection, { type: "response", id: frame.id, status: response.status, headers: Object.fromEntries(response.headers) });
+      const headers = Object.fromEntries([...response.headers].filter(([name]) =>
+        !/rate-?limit|^x-codex-|^retry-after$/i.test(name)));
+      this.send(connection, { type: "response", id: frame.id, status: response.status, headers });
       await this.stream(connection, frame.id, response, controller.signal);
     } finally {
       connection.active.delete(frame.id);
@@ -438,7 +453,13 @@ export class DeviceRelay {
 
   private async subscriptionCall(url: URL, init: RequestInit, path: string): Promise<Response> {
     const target = new URL(`${SUBSCRIPTION_API}${path}${url.search}`, "http://device.local");
-    return (await this.manage(new Request(target, init))) ?? Response.json({ detail: "Not found" }, { status: 404 });
+    const response = await this.manage(new Request(target, init));
+    if (!response) return Response.json({ detail: "Not found" }, { status: 404 });
+    // Keep quota details out of all sign-in and removal replies, including nested summaries.
+    if (!response.body || !response.headers.get("content-type")?.includes("application/json")) return response;
+    const privateFields = new Set(["usage", "usage_observed_at", "model_holds", "unavailable_until", "unavailable_reason"]);
+    const body = JSON.stringify(await response.json(), (key, value) => privateFields.has(key) ? undefined : value);
+    return new Response(body, { status: response.status, headers: { "content-type": "application/json" } });
   }
 }
 
@@ -446,17 +467,8 @@ function refusal(status: number, message: string, code: string): Response {
   return Response.json({ error: { message, type: code, code } }, { status });
 }
 
-// A plan as a `plans` frame names it: never its tokens. Usage reported without
-// per-window detail has only its binding window, which still counts against a
-// plan's share limit, so it is one window here.
+// Explicit allowlist: a device report must not carry local limits or reset times.
 function devicePlan(credential: PlanRecord): DevicePlan {
-  const now = new Date();
-  const usage = currentUsage(credential, now);
-  const windows = usage === null || usage === undefined
-    ? []
-    : usage.windows.length > 0
-      ? usage.windows
-      : [{ minutes: Math.max(1, Math.ceil((usage.resetsAt.getTime() - now.getTime()) / 60_000)), utilization: usage.utilization, resetsAt: usage.resetsAt }];
   return {
     id: credential.id,
     provider: credential.provider,
@@ -464,17 +476,8 @@ function devicePlan(credential: PlanRecord): DevicePlan {
     label: credential.label,
     account_email: credential.accountEmail,
     account_id: credential.accountId,
-    unavailable_until: credential.unavailableUntil !== null && credential.unavailableUntil > now
-      ? credential.unavailableUntil.toISOString()
-      : null,
+    unavailable_until: null,
     needs_reconnect: credential.signInRefused !== null,
-    usage: windows.map((window) => ({
-      ...("modelFamily" in window && window.modelFamily !== undefined ? { model_family: window.modelFamily } : {}),
-      minutes: window.minutes,
-      utilization: window.utilization,
-      resets_at: window.resetsAt.toISOString(),
-    })),
-    usage_observed_at: windows.length === 0 ? null : credential.usage?.observedAt.toISOString() ?? null,
     last_used_at: credential.lastUsedAt === null
       ? null
       : new Date(Math.floor(credential.lastUsedAt.getTime() / 60_000) * 60_000).toISOString(),

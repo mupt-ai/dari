@@ -277,15 +277,15 @@ describe("usage", () => {
     const family = { modelFamily: "fable" as const, minutes: 10_080, utilization: 1, resetsAt: later(6000) };
     store.recordUsage(a!.id, { utilization: 0, resetsAt: family.resetsAt, windows: [family] }, later(1));
     expect(currentUsage(store.list()[0]!, later(1))).toEqual({
-      ...used(0.7, 240), windows: [...used(0.7, 240).windows, family],
+      ...used(0.7, 240), windows: [{ ...used(0.7, 240).windows[0]!, observedAt: now.toISOString() }, family],
     });
     store.recordUsage(a!.id, used(0.8, 300), later(2));
     expect(currentUsage(store.list()[0]!, later(2))).toEqual({
-      ...used(0.8, 300), windows: [...used(0.8, 300).windows, family],
+      ...used(0.8, 300), windows: [...used(0.8, 300).windows, { ...family, observedAt: later(1).toISOString() }],
     });
     // An explicit reset retires that meter, not the omitted Fable allowance.
     store.recordUsage(a!.id, used(0, 1), later(3));
-    expect(currentUsage(store.list()[0]!, later(3))?.windows).toEqual([family]);
+    expect(currentUsage(store.list()[0]!, later(3))?.windows).toEqual([{ ...family, observedAt: later(1).toISOString() }]);
   });
 
   test("a short window resetting leaves the longer ones in force", () => {

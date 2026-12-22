@@ -29,7 +29,7 @@ func shouldSkipUpdateNotice(cmd *cobra.Command) bool {
 			}
 		}
 		switch name {
-		case "update", "completion", "help", "__complete", "__completeNoDesc":
+		case "limits", "update", "completion", "help", "__complete", "__completeNoDesc":
 			return true
 		}
 	}

@@ -217,6 +217,12 @@ func TestUpdateEligibility(t *testing.T) {
 	if err := os.Chtimes(p, recent, recent); err != nil || Due() {
 		t.Fatal("check repeated within the hour", err)
 	}
+	if err := RequestCheck(); err != nil || !Due() {
+		t.Fatal("manual update did not request a check", err)
+	}
+	if err := os.WriteFile(p, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
 	before := time.Now().Add(-time.Hour)
 	if err := os.Chtimes(p, before, before); err != nil || !Due() {
 		t.Fatal("stale check", err)

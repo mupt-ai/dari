@@ -55,7 +55,7 @@ export async function handleSubscriptionRequest(
       if (url.searchParams.get("refresh_usage") === "true") {
         await refreshStaleUsage(deps.store, { fetch: deps.fetch, now, onDemand: true, ...(deps.baseUrls ? { baseUrls: deps.baseUrls } : {}) });
       }
-      return json(200, listBody(deps.store, now));
+      return json(200, listBody(deps.store, now, url.searchParams.get("reported_only") === "true"));
     }
     if (path === "/oauth/sessions" && request.method === "POST") {
       return json(201, await startSession(deps, await readBody(request), now));
@@ -141,12 +141,12 @@ export async function handleSubscriptionRequest(
   }
 }
 
-function listBody(store: SubscriptionStore, now: Date) {
+function listBody(store: SubscriptionStore, now: Date, reportedOnly = false) {
   const active = new Set(
     SUBSCRIPTION_PROVIDERS.map((provider) => store.activeCredential(provider, now)?.id),
   );
   return {
-    credentials: store.list().map((credential) => credentialBody(credential, active.has(credential.id), now)),
+    credentials: store.list().map((credential) => credentialBody(credential, active.has(credential.id), now, reportedOnly)),
     // Plan gating is hosted-only; a self-hosted gateway always allows routing.
     autorouting_allowed: true,
   };
@@ -267,17 +267,19 @@ function usageWindowLabel(window: SubscriptionUsageWindow): string {
  * far off their reset is: only a weekly or monthly window resets more than
  * five hours out, and only OpenCode Go's monthly one more than a week.
  */
-function usageBody(credential: PlanRecord, now: Date) {
+export function usageBody(credential: PlanRecord, now: Date, reportedOnly: boolean) {
   const inferred = (resetsAt: Date) => {
     const left = resetsAt.getTime() - now.getTime();
     if (left > ONE_WEEK * 60_000) return ONE_MONTH;
     return left > FIVE_HOURS * 60_000 ? ONE_WEEK : FIVE_HOURS;
   };
   const usage = currentUsage(credential, now);
-  let windows: SubscriptionUsageWindow[] = usage === null ? []
-    : usage.windows.length > 0 ? usage.windows
-    : [{ minutes: inferred(usage.resetsAt), utilization: usage.utilization, resetsAt: usage.resetsAt }];
-  if (isHeld(credential, now)) {
+  // The limits command displays holds separately and needs real durations for pace.
+  let windows = usage?.windows ?? [];
+  if (!reportedOnly && usage !== null && windows.length === 0) {
+    windows = [{ minutes: inferred(usage.resetsAt), utilization: usage.utilization, resetsAt: usage.resetsAt }];
+  }
+  if (!reportedOnly && isHeld(credential, now)) {
     const held = credential.unavailableUntil!;
     const gap = (window: SubscriptionUsageWindow) => Math.abs(window.resetsAt.getTime() - held.getTime());
     // The hold is the plan's; it never fills a model family's window.
@@ -297,6 +299,7 @@ function usageBody(credential: PlanRecord, now: Date) {
     observed_at: usage === null ? null : credential.usage?.observedAt.toISOString() ?? null,
     windows: windows.map((window) => ({
       label: usageWindowLabel(window),
+      ...(reportedOnly ? { observed_at: window.observedAt ?? credential.usage?.observedAt.toISOString() } : {}),
       ...(window.modelFamily === undefined ? {} : { model_family: window.modelFamily }),
       minutes: window.minutes,
       utilization: window.utilization,
@@ -314,7 +317,7 @@ function safeMetadata(credential: PlanRecord): Record<string, string> {
   return metadata;
 }
 
-function credentialBody(credential: PlanRecord, active: boolean, now: Date) {
+function credentialBody(credential: PlanRecord, active: boolean, now: Date, reportedOnly = false) {
   const held = isHeld(credential, now);
   return {
     id: credential.id,
@@ -329,6 +332,7 @@ function credentialBody(credential: PlanRecord, active: boolean, now: Date) {
     oauth_provider: credential.provider,
     created_at: credential.createdAt.toISOString(),
     last_used_at: credential.lastUsedAt?.toISOString() ?? null,
+    ...(reportedOnly ? { needs_reconnect: credential.signInRefused !== null } : {}),
     unavailable_until: held ? credential.unavailableUntil!.toISOString() : null,
     unavailable_reason: held ? credential.unavailableReason : null,
     // Models at their own usage limit; the plan still serves the others.
@@ -341,7 +345,7 @@ function credentialBody(credential: PlanRecord, active: boolean, now: Date) {
     subscription_active: active,
     // The share of its tightest window the plan last reported used, and
     // every window as shown; null when it reports none and is not held.
-    usage: usageBody(credential, now),
+    usage: usageBody(credential, now, reportedOnly),
   };
 }
 

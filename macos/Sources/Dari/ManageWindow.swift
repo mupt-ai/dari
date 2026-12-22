@@ -16,7 +16,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
     var onSignOut: (() -> Void)?
 
     private var status: LinkStatus?
-    private struct LocalModel: Decodable {
+    private struct LocalModel: Decodable, Equatable {
         let name: String
         let limit: Int
         let installed: Bool
@@ -25,12 +25,20 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         var title: String {
             switch name {
             case "inkling-2-mini": "Inkling 2 Mini"
+            case "muse-glimmer-1.5-30b": "Muse Glimmer 1.5 30B"
             case "qwen4-35b-a3b": "Qwen4 35B A3B"
             default: name
             }
         }
     }
     private var localModels: [LocalModel] = []
+    private struct ModelPickerState: Equatable {
+        let models: [LocalModel]
+        let active: String?
+        let ready, stopping, signedIn: Bool
+        let error: String?
+    }
+    private var visibleModelPicker: ModelPickerState?
     private let sharing = LocalSharing()
     private var localProcess: Process?
     private var activeModel: String?
@@ -41,6 +49,9 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
     private var lastMessage: String?
     private var shown = false
     private let listPane = NSStackView()
+    private let scroll = NSScrollView()
+    private var limitRefresh = LimitRefresh()
+    private var limitsError: String?
     private let pickPane = NSStackView()
     private let connectPane = NSStackView()
 
@@ -140,7 +151,16 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         connectPane.isHidden = true
 
         let header = Header()
-        let root = NSStackView(views: [listPane, pickPane, connectPane])
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        listPane.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = listPane
+        let fitList = scroll.heightAnchor.constraint(equalTo: listPane.heightAnchor)
+        // Scroll rather than compressing quota captions and account controls.
+        fitList.priority = .init(249)
+        fitList.isActive = true
+        let root = NSStackView(views: [scroll, pickPane, connectPane])
         root.orientation = .vertical
         root.alignment = .leading
         root.translatesAutoresizingMaskIntoConstraints = false
@@ -155,7 +175,11 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
             root.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
             root.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 28),
             root.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -24),
-            listPane.widthAnchor.constraint(equalTo: root.widthAnchor),
+            scroll.widthAnchor.constraint(equalTo: root.widthAnchor),
+            scroll.heightAnchor.constraint(lessThanOrEqualToConstant: (NSScreen.main?.visibleFrame.height ?? 800) * 0.68),
+            listPane.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            listPane.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            listPane.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
             pickPane.widthAnchor.constraint(equalTo: root.widthAnchor),
             connectPane.widthAnchor.constraint(equalTo: root.widthAnchor),
         ])
@@ -168,7 +192,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
     func present(setup: LinkSetup? = nil) {
         // Untrusted links only present choices. Starting OAuth or a download
         // still takes a click in this window, and never replaces a pending flow.
-        if setup == .chatgpt && !listPane.isHidden {
+        if setup == .chatgpt && !scroll.isHidden {
             showPlanPicker(chatGPTOnly: true)
         }
         loadModels(pickLocal: setup == .local)
@@ -182,6 +206,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
             ))
         }
         window?.makeKeyAndOrderFront(nil)
+        refreshLimitsIfNeeded(status)
         // Plans are read from this Mac's gateway, so it is started to show them.
         if let status, status.gateway != "running" {
             Task { @MainActor in
@@ -193,6 +218,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
 
     /// The status as last read. The list is drawn again only when it differs.
     func update(_ next: LinkStatus?) {
+        refreshLimitsIfNeeded(next)
         guard next != status || !shown else { return }
         let previous = status
         status = next
@@ -213,25 +239,36 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
 
     private func rebuildList() {
         for view in listPane.arrangedSubviews { view.removeFromSuperview() }
-        let plans = status?.plans.filter { $0.provider != "local" } ?? []
+        let groups = status?.planGroups ?? []
+        let chatGPT = groups.first { $0.group == .shareable }?.plans ?? []
+        let otherGroups = groups.filter { $0.group != .shareable }
         let now = Date()
 
         add(Text.heading("Your Plans"), above: 0)
-        for (group, accounts) in status?.planGroups ?? [] {
+        if status?.hasRefreshablePlans == true {
+            add(Text.label("Limits refresh automatically and are never shared via Dari Link.",
+                           size: 12, weight: .regular, color: Theme.muted), above: 5)
+            if let limitsError { add(Text.wrapping(limitsError, size: 12, color: Theme.warning), above: 6) }
+        }
+        for (group, accounts) in otherGroups {
             add(Text.label(group.rawValue, size: 13, weight: .medium, color: Theme.muted), above: 18)
             add(LinkList(rows: accounts.map { planRow($0, now: now) }), above: 8)
         }
         let addPlan = QuietLink("Add A Plan", symbol: "plus") { [weak self] in self?.showPlanPicker() }
-        add(addPlan, above: plans.isEmpty ? 6 : 10, fill: false)
+        add(addPlan, above: otherGroups.isEmpty ? 6 : 10, fill: false)
 
         let modelError = localError ?? modelListError
-        if !localModels.isEmpty || modelError != nil {
-            add(Text.heading("Local Models"), above: 26)
+        let showLocalModels = !localModels.isEmpty || modelError != nil
+        if showLocalModels || !chatGPT.isEmpty {
+            add(Text.heading("Shareable Models"), above: 26)
+        }
+        if showLocalModels {
+            add(Text.label("Local Models", size: 13, weight: .medium, color: Theme.muted), above: 14)
             let installed = localModels.filter { $0.installed || $0.name == activeModel }
             if !installed.isEmpty {
-                add(LinkList(rows: installed.map(modelRow)), above: 14)
+                add(LinkList(rows: installed.map(modelRow)), above: 8)
             }
-            if activeModel == nil, installed.count < localModels.count {
+            if !localModels.isEmpty {
                 let addModel = QuietLink("Add A Model", symbol: "plus") { [weak self] in self?.showModelPicker() }
                 add(addModel, above: installed.isEmpty ? 6 : 10, fill: false)
             }
@@ -246,8 +283,13 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
             }
         }
 
+        if !chatGPT.isEmpty {
+            add(Text.label("Sign in with ChatGPT", size: 13, weight: .medium, color: Theme.muted), above: 14)
+            add(LinkList(rows: chatGPT.map { planRow($0, now: now, underChatGPT: true) }), above: 8)
+        }
+
         add(Text.label("This Mac", size: 12, weight: .regular, color: Theme.faint), above: 24)
-        add(LinkList(rows: [macRow(plans: plans.count, now: now)]), above: 8)
+        add(LinkList(rows: [macRow(plans: groups.reduce(0) { $0 + $1.plans.count }, now: now)]), above: 8)
 
         // As Link's side: who is signed in, and Sign Out. Signed in with the
         // dari CLI, there is no pairing here to end.
@@ -266,18 +308,34 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
             footer.edgeInsets = NSEdgeInsets(top: 0, left: 2, bottom: 0, right: 2)
             add(footer, above: 24)
         }
-        fit()
+        if visibleModelPicker != nil {
+            showModelPicker()
+        } else if !scroll.isHidden {
+            fit()
+        }
     }
 
-    /// A plan as Link lists it: its mark and kind, its account, when it last
-    /// served, and when a stale usage reading was read, its most-used quota
-    /// window now, and Remove.
-    private func planRow(_ plan: LinkStatus.Plan, now: Date) -> NSView {
+    private func refreshLimitsIfNeeded(_ snapshot: LinkStatus?) {
+        let visible = window?.isVisible == true && window?.isMiniaturized == false && !scroll.isHidden
+        guard limitRefresh.begin(visible: visible, status: snapshot) else { return }
+        Task {
+            let previous = limitsError
+            do {
+                _ = try await DariCLI.run(["accounts", "limits"])
+                limitsError = nil
+            } catch {
+                limitsError = "Couldn’t refresh limits. Showing saved readings."
+            }
+            limitRefresh.finish()
+            if previous != limitsError { rebuildList() }
+            onChange?()
+        }
+    }
+
+    private func planRow(_ plan: LinkStatus.Plan, now: Date, underChatGPT: Bool = false) -> NSView {
         let logo = PlanLogo.image(plan.provider, size: 20)
         let held = plan.heldUntil(now: now)
         let used = plan.lastUsed.map { "Used " + Self.since($0, now: now) }
-        let read = plan.staleUsageReadAt(now: now).map { "Usage as of " + Self.time($0, now: now) }
-        var trailing: [NSView] = []
         var badges: [NSView] = []
         if plan.needsReconnect == true {
             badges.append(Badge("Sign In Again", .warning))
@@ -286,33 +344,56 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         } else if held != nil {
             badges.append(Badge("At Limit", .warning))
         }
-        if let window = plan.currentWindow(now: now) {
-            let label = Text.label(window.label, size: 12, weight: .regular, color: Theme.faint)
-            let percent = Text.label("\(min(100, window.percent))%", size: 12, weight: .regular,
-                                     color: window.percent >= 100 ? Theme.full : Theme.muted)
-            percent.alignment = .right
-            percent.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-            percent.widthAnchor.constraint(equalToConstant: 34).isActive = true
-            let usage = NSStackView(views: [label, Meter(percent: window.percent, label: "\(plan.title) \(window.label) Usage"), percent])
-            usage.spacing = 8
-            usage.alignment = .centerY
-            usage.setHuggingPriority(.required, for: .horizontal)
-            // Every window it reported, and when each resets.
-            usage.toolTip = plan.windows(now: now).map { item in
-                "\(item.label) · \(min(100, item.percent))% used · Resets \(Self.time(item.resets ?? now, now: now))"
-            }.joined(separator: "\n")
-            trailing.append(usage)
-        } else if let held, plan.needsReconnect != true {
-            trailing.append(Text.label("Resets \(Self.time(held, now: now))", size: 12, weight: .regular, color: Theme.faint))
-        }
-        trailing.append(IconButton(symbol: "trash", label: "Remove \(plan.title)") { [weak self] in self?.remove(plan) })
-        return linkRow(
+        let remove = IconButton(symbol: "trash", label: "Remove \(plan.title)") { [weak self] in self?.remove(plan) }
+        let row = linkRow(
             icon: rowIcon(logo: logo, label: plan.providerName),
-            title: plan.providerName,
+            title: underChatGPT ? (plan.detail ?? "ChatGPT") : plan.providerName,
             badges: badges,
-            detail: [plan.detail, used, read].compactMap { $0 }.joined(separator: " · "),
-            trailing: trailing
+            detail: underChatGPT ? used : [plan.detail, used].compactMap { $0 }.joined(separator: " · "),
+            trailing: [remove]
         )
+        guard let limits = status?.localLimits?[plan.id], !limits.isEmpty else { return row }
+        let stack = NSStackView(views: [row])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 12
+        stack.setCustomSpacing(0, after: row)
+        stack.edgeInsets.bottom = 14
+        row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        for limit in limits {
+            let view = limitView(limit)
+            stack.addArrangedSubview(view)
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -28).isActive = true
+        }
+        return stack
+    }
+
+    private func limitView(_ limit: LinkStatus.Limit) -> NSView {
+        guard let left = limit.percentLeft, let label = limit.label, let reset = limit.reset else {
+            return Text.wrapping(limit.detail ?? "Usage unavailable", size: 12, color: Theme.muted)
+        }
+        let color = limit.freshness != "fresh" ? Theme.faint : left <= 10 ? Theme.warning : Theme.mint
+        let title = Text.label(label == "5 Hour" ? "5-Hour Session" : label, size: 13, weight: .medium, color: Theme.ink)
+        title.lineBreakMode = .byTruncatingTail
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let value = Text.label("\(left.formatted())% left", size: 13, weight: .semibold,
+                               color: left == 0 ? Theme.error : Theme.ink)
+        let heading = NSStackView(views: [title, NSView(), value])
+        let bar = QuotaBar(label: label, left: left, even: limit.evenLeft, color: color)
+        let resetText = Text.label("Resets in \(reset)", size: 12, weight: .regular, color: Theme.muted)
+        let footer = NSStackView(views: [resetText, NSView()])
+        if let even = limit.evenLeft {
+            footer.addArrangedSubview(Text.label("Even pace: \(Int(even.rounded()))% left", size: 12,
+                                                 weight: .regular, color: Theme.muted))
+        } else if let detail = limit.detail {
+            footer.addArrangedSubview(Text.label(detail, size: 12, weight: .regular,
+                                                 color: limit.freshness == "fresh" ? Theme.muted : Theme.warning))
+        }
+        let stack = NSStackView(views: [heading, bar, footer])
+        stack.orientation = .vertical
+        stack.spacing = 2
+        for view in stack.arrangedSubviews { view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        return stack
     }
 
     /// This Mac: whether apps reach it, and what it is serving.
@@ -348,13 +429,6 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         return formatter.localizedString(for: date, relativeTo: now)
     }
 
-    /// "3:40 PM" today, else "Dec 9, 3:40 PM".
-    private static func time(_ date: Date, now: Date) -> String {
-        Calendar.current.isDate(date, inSameDayAs: now)
-            ? date.formatted(date: .omitted, time: .shortened)
-            : date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
-    }
-
     private func add(_ view: NSView, above: CGFloat, fill: Bool = true, to pane: NSStackView? = nil) {
         let pane = pane ?? listPane
         if let last = pane.arrangedSubviews.last { pane.setCustomSpacing(above, after: last) }
@@ -368,7 +442,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         Task {
             await refreshModels()
             rebuildList()
-            if pickLocal && !listPane.isHidden && !localModels.isEmpty && !localModels.contains(where: { $0.installed }) {
+            if pickLocal && !scroll.isHidden && !localModels.isEmpty && !localModels.contains(where: { $0.installed }) {
                 showModelPicker()
             }
         }
@@ -385,15 +459,28 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
     }
 
     private func showModelPicker() {
-        let rows = localModels.filter { !$0.installed }.map { model in
-            var detail = "\(model.minimumGB) GB RAM minimum · \(model.downloadGB.formatted()) GB download"
+        // A status poll can change usage or serving counts mid-click. Keep
+        // the picker controls in place unless their own inputs changed.
+        let picker = ModelPickerState(models: localModels, active: activeModel, ready: ready,
+                                      stopping: stopping, signedIn: status?.needsSignIn == false, error: modelListError)
+        guard picker != visibleModelPicker else { return }
+        visibleModelPicker = picker
+        let rows = picker.models.map { model in
+            let active = activeModel == model.name
+            var detail = "\(model.minimumGB) GB RAM minimum"
+            if !model.installed && !active { detail += " · \(model.downloadGB.formatted()) GB download" }
+            if model.limit > 0 { detail += " · \(model.limit / 1024)K context" }
             let action: NSView
-            if model.limit == 0 {
+            if active {
+                action = Badge(stopping ? "Stopping…" : ready ? "Running" : "Preparing…", ready && !stopping ? .ok : .neutral)
+            } else if model.installed {
+                action = Badge("Installed", .neutral)
+            } else if model.limit == 0 {
                 action = Badge("Not Enough Memory", .warning)
+            } else if activeModel != nil {
+                action = Badge("Available", .neutral)
             } else {
-                detail += " · \(model.limit / 1024)K context"
-                let signedIn = status?.needsSignIn == false
-                action = RowButton(signedIn ? "Download & Enable" : "Sign In") { [weak self] in
+                action = RowButton(picker.signedIn ? "Download & Enable" : "Sign In") { [weak self] in
                     self?.showList()
                     self?.enableModel(model.name)
                 }
@@ -401,7 +488,17 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
             return linkRow(icon: rowIcon(logo: nil, symbol: "cpu", label: nil), title: model.title,
                            detail: detail, trailing: [action])
         }
-        showPicker("Add A Model") { add(LinkList(rows: rows), above: 20, to: pickPane) }
+        showPicker("Add A Model") {
+            if !rows.isEmpty { add(LinkList(rows: rows), above: 20, to: pickPane) }
+            if let modelListError {
+                add(Text.wrapping(modelListError, size: 12, color: Theme.warning), above: 12, to: pickPane)
+            } else if rows.isEmpty {
+                add(Text.wrapping("No local models are available on this Mac.", size: 12, color: Theme.muted), above: 12, to: pickPane)
+            } else if activeModel != nil && localModels.contains(where: { !$0.installed && $0.limit > 0 && $0.name != activeModel }) {
+                add(Text.wrapping("Turn off the current model in Local Models before enabling another.",
+                                  size: 12, color: Theme.muted), above: 12, to: pickPane)
+            }
+        }
     }
 
     private func modelRow(_ model: LocalModel) -> NSView {
@@ -546,7 +643,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         let line = NSStackView(views: [back])
         line.alignment = .centerY
         add(line, above: 16, to: pickPane)
-        listPane.isHidden = true
+        scroll.isHidden = true
         connectPane.isHidden = true
         pickPane.isHidden = false
         fit()
@@ -554,7 +651,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
 
     /// Esc steps back to the list.
     override func cancelOperation(_: Any?) {
-        guard listPane.isHidden else { return }
+        guard scroll.isHidden else { return }
         cancel()
     }
 
@@ -721,7 +818,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         primary.isEnabled = step != .input
         message.isHidden = true
         if step == .starting || step == .browser || step == .code { spin(true) } else { spin(false) }
-        listPane.isHidden = true
+        scroll.isHidden = true
         pickPane.isHidden = true
         connectPane.isHidden = false
         fit()
@@ -735,10 +832,11 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
     }
 
     private func showList() {
+        visibleModelPicker = nil
         spin(false)
         connectPane.isHidden = true
         pickPane.isHidden = true
-        listPane.isHidden = false
+        scroll.isHidden = false
         fit()
     }
 

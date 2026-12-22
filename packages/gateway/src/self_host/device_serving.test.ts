@@ -210,8 +210,8 @@ test("a relayed call for a plan this computer lacks, or another user's, is refus
   expect(providerCalls).toEqual([]);
 });
 
-test("a plan at its usage limit is held and reported, and no other plan or hosted Dari takes the call", async () => {
-  const { relay, state, plan, providerCalls } = await startDevice();
+test("a plan at its usage limit is held privately, and no other plan or hosted Dari takes the call", async () => {
+  const { relay, state, plan, providerCalls, baseUrl } = await startDevice();
   state.limited = true;
 
   relay.send(relay.inference("limited", "/v1/messages", { ...CLAUDE_CODE, "X-Dari-Device-Plan": plan.id }, message));
@@ -219,7 +219,13 @@ test("a plan at its usage limit is held and reported, and no other plan or hoste
 
   expect(answer.status).toBeGreaterThanOrEqual(400);
   expect(providerCalls.map((call) => call.token)).toEqual(["sk-ant-oat01-ada"]);
-  await relay.until(() => relay.plans()?.[0]?.unavailable_until);
+  const status = await fetch(`${baseUrl}/v1/device/status`, { headers: { authorization: "Bearer gw-key" } });
+  const { plans } = await status.json() as { plans: { unavailable_until: string }[] };
+  expect(plans[0]!.unavailable_until).toEqual(expect.any(String));
+  expect(relay.plans()?.[0]?.unavailable_until).toBeNull();
+  expect(answer.body).not.toContain(plans[0]!.unavailable_until);
+  expect(answer.body).not.toContain("resets_at");
+  expect(answer.headers).not.toHaveProperty("retry-after");
 });
 
 test("the plan header means nothing on the gateway's own port", async () => {

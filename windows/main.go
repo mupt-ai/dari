@@ -120,7 +120,9 @@ func forward(args []string) bool {
 		return false
 	}
 	path, body := "/api/show", []byte("{}")
-	if len(args) == 1 && strings.HasPrefix(args[0], "dari:") {
+	if len(args) == 1 && args[0] == "--sync-update" {
+		path = "/api/update/request"
+	} else if len(args) == 1 && strings.HasPrefix(args[0], "dari:") {
 		path = "/api/pair-link"
 		body, _ = json.Marshal(map[string]string{"url": args[0]})
 	}

@@ -56,6 +56,9 @@ beforeAll(async () => {
     port: 0,
     async fetch(request) {
       const { pathname } = new URL(request.url);
+      if (pathname === "/anthropic/api/oauth/usage") {
+        return Response.json({ five_hour: { utilization: 25, resets_at: new Date(Date.now() + 3600_000).toISOString() } });
+      }
       if (pathname.startsWith("/anthropic/")) {
         providerTokens.push((request.headers.get("authorization") ?? "").replace(/^Bearer /, ""));
         providerBodies.push(await request.text());
@@ -209,6 +212,21 @@ const syncedEntries = () => hosted("/v1/gateway/requests")
 const syncedModels = () => syncedEntries()
   .filter((request) => request.hosted_request_id === undefined)
   .map((request) => request.row.selected_model);
+
+test("a quota refresh uses the local subscription handler, not hosted Dari or Activity", async () => {
+  const path = "/v1/organizations/current/credentials";
+  const response = await fetch(`${baseUrl}${path}?refresh_usage=true&reported_only=true`, {
+    headers: { authorization: "Bearer local-key" },
+  });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    credentials: expect.arrayContaining([expect.objectContaining({
+      usage: expect.objectContaining({ windows: [expect.objectContaining({ label: "5 Hour", utilization: 0.25 })] }),
+    })]),
+  });
+  expect(hosted(path)).toEqual([]);
+  expect(syncedEntries()).toEqual([]);
+});
 
 test("serves a model its plan serves locally and sends the request to hosted Activity", async () => {
   const response = await claudeCode(`dari/model/${SONNET}`);

@@ -23,6 +23,8 @@ export type SubscriptionUsageLimit = {
 export type SubscriptionUsageWindow = {
   // Absent for shared plan quota; a family limit must not exhaust the plan.
   modelFamily?: "fable";
+  // A meter retained across partial reports predates the latest plan reading.
+  observedAt?: string;
   minutes: number;
   utilization: number;
   resetsAt: Date;
@@ -56,13 +58,14 @@ export const CODEX_USAGE_WINDOWS = [["primary", FIVE_HOURS], ["secondary", ONE_W
 
 /** Usage from raw windows, dropping malformed or already-reset ones. */
 export function subscriptionUsageFromWindows(
-  raw: Array<{ minutes: number; used: number; resetsAt: Date | null; modelFamily?: "fable" }>,
+  raw: Array<{ minutes: number; used: number; resetsAt: Date | null; modelFamily?: "fable"; observedAt?: string }>,
   now: Date,
 ): SubscriptionUsage | null {
   const windows = raw
     .filter((window) => Number.isFinite(window.used) && window.resetsAt !== null && window.resetsAt > now)
     .map((window) => ({
       ...(window.modelFamily === undefined ? {} : { modelFamily: window.modelFamily }),
+      ...(window.observedAt === undefined ? {} : { observedAt: window.observedAt }),
       minutes: window.minutes,
       utilization: Math.max(0, Math.min(1, window.used)),
       resetsAt: window.resetsAt as Date,

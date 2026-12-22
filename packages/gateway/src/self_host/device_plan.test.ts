@@ -47,7 +47,7 @@ const messages = (stream: boolean) => new Request("http://device.local/v1/messag
 });
 
 // Hosted Dari bills a relayed call from the usage the computer reports.
-// and the plan keeps each of its usage windows, which the computer reports.
+// Per-request token counts are distinct from the quota windows kept locally.
 test("a relayed call is served on its plan's token and reports its usage to hosted Dari", async () => {
   const device = deps();
   const plan = device.subscriptions.connect(tokens({ accessToken: "sk-ant-oat01-ada", expiresAt: FUTURE }), null)!;
@@ -66,7 +66,7 @@ test("a relayed call is served on its plan's token and reports its usage to host
     .toEqual([[300, 0.25], [10080, 0.5]]);
 });
 
-test("a held plan is refused with when it is back, without calling the provider", async () => {
+test("a held plan is refused without disclosing when it is back, without calling the provider", async () => {
   const device = deps();
   const plan = device.subscriptions.connect(tokens({ expiresAt: FUTURE }), null)!;
   device.subscriptions.markUnavailable(plan.id, FUTURE, "usage_limit");
@@ -78,7 +78,10 @@ test("a held plan is refused with when it is back, without calling the provider"
   }), plan.id, SONNET);
 
   expect(response.status).toBe(424);
-  expect(await response.json()).toMatchObject({ error: { code: "subscription_exhausted" } });
+  expect(response.headers.has("retry-after")).toBe(false);
+  const body = await response.text();
+  expect(JSON.parse(body)).toMatchObject({ error: { code: "subscription_exhausted" } });
+  expect(body).not.toContain(FUTURE.toISOString());
   expect(calls).toEqual([]);
 });
 

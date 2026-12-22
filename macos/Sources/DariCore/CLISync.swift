@@ -10,16 +10,20 @@ public enum CLISync {
     /// Links (a package manager's) and files the user cannot write are left
     /// alone, as is everything when `version` is not a release.
     @discardableResult
-    public static func update(bundled: URL, version: String, paths: [String]) -> [String] {
-        guard release(version) != nil else { return [] }
+    public static func update(bundled: URL, version: String, paths: [String]) -> (updated: [String], appBehind: Bool) {
+        guard release(version) != nil else { return ([], false) }
+        var appBehind = false
         let files = FileManager.default
-        return paths.filter { path in
+        let updated = paths.filter { path in
             guard let attributes = try? files.attributesOfItem(atPath: path),
                   attributes[.type] as? FileAttributeType == .typeRegular,
-                  files.isWritableFile(atPath: path), files.isWritableFile(atPath: (path as NSString).deletingLastPathComponent),
-                  let installed = installedVersion(path), isOlder(installed, than: version) else { return false }
-            return replace(path, with: bundled, version: version)
+                  let installed = installedVersion(path) else { return false }
+            if isOlder(version, than: installed) { appBehind = true }
+            guard isOlder(installed, than: version), files.isWritableFile(atPath: path),
+                  files.isWritableFile(atPath: (path as NSString).deletingLastPathComponent) else { return false }
+            return replace(path, with: bundled, version: version, expected: installed)
         }
+        return (updated, appBehind)
     }
 
     /// Whether release version `a` is older than `b`; false when either is not a release.
@@ -60,13 +64,13 @@ public enum CLISync {
     // A copy beside it, renamed over it only once it runs, so the dari on
     // PATH is never half a file or one Gatekeeper refuses. The copy carries
     // no quarantine flag, which an app downloaded from the web may still have.
-    private static func replace(_ path: String, with bundled: URL, version: String) -> Bool {
+    private static func replace(_ path: String, with bundled: URL, version: String, expected: String) -> Bool {
         let staged = (path as NSString).deletingLastPathComponent + "/.dari-\(UUID().uuidString)"
         do {
             try FileManager.default.copyItem(at: bundled, to: URL(fileURLWithPath: staged))
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: staged)
             removexattr(staged, "com.apple.quarantine", 0)
-            guard installedVersion(staged) == version, rename(staged, path) == 0 else {
+            guard installedVersion(staged) == version, installedVersion(path) == expected, rename(staged, path) == 0 else {
                 throw CocoaError(.fileWriteUnknown)
             }
             return true

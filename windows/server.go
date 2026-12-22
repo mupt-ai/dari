@@ -196,6 +196,10 @@ func (s *server) handler() http.Handler {
 		}
 		return struct{}{}, s.setup(body.Agent)
 	})
+	post("/api/plans/limits", func(r *http.Request) (any, error) {
+		_, err := s.run(r.Context(), "accounts", "limits")
+		return struct{}{}, err
+	})
 	post("/api/plans/connect", s.connect)
 	post("/api/plans/finish", s.finish)
 	post("/api/plans/open", s.openPlanPage)
@@ -213,6 +217,7 @@ func (s *server) handler() http.Handler {
 		s.mu.Unlock()
 		return struct{}{}, nil
 	})
+	post("/api/update/request", func(*http.Request) (any, error) { s.requestUpdate(); return struct{}{}, nil })
 	post("/api/update/open", func(*http.Request) (any, error) { return struct{}{}, s.open(downloadURL) })
 	// From another run of the app: the user opened it again, or a dari://pair link.
 	post("/api/show", func(*http.Request) (any, error) { s.onShow(); return struct{}{}, nil })
@@ -397,6 +402,15 @@ func webURL(page string) string {
 // A manual download stays available when automatic installation is off,
 // unavailable or couldn't finish.
 const downloadURL = "https://dari.dev/download/windows"
+
+// A CLI request uses the same idle checks and signed bundle as a scheduled one.
+func (s *server) requestUpdate() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.updating && !s.pendingRelaunch && !s.quitting {
+		s.pendingUpdate = true
+	}
+}
 
 // lookForNewer asks, once in a while, whether a newer Dari is out. The window
 // and the tray both ask, so the tray knows with the window closed. Call it

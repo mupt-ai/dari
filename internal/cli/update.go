@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -48,11 +50,16 @@ func newUpdateCmd(gf *globalFlags) *cobra.Command {
 			if automatic {
 				ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
 				defer cancel()
-				updated, err := gateway.AutoUpdate(ctx, gf.version, gateway.Hosted{URL: routingBaseURL, Key: userRoutingKey()})
+				version, err := gateway.AutoUpdate(ctx, gf.version, gateway.Hosted{URL: routingBaseURL, Key: userRoutingKey()})
 				if err != nil {
 					return err
 				}
-				return printJSON(map[string]bool{"updated": updated})
+				if version != "" {
+					if err := syncDesktop(ctx, version); err != nil {
+						fmt.Fprintln(cmd.ErrOrStderr(), err)
+					}
+				}
+				return printJSON(map[string]bool{"updated": version != ""})
 			}
 			if checkOnly {
 				ctx, cancel := context.WithTimeout(cmd.Context(), 10*time.Second)
@@ -69,8 +76,33 @@ func newUpdateCmd(gf *globalFlags) *cobra.Command {
 				})
 			}
 
+			if runtime.GOOS == "darwin" {
+				exe, err := os.Executable()
+				if err != nil {
+					return err
+				}
+				if strings.Contains(exe, ".app/Contents/") {
+					return fmt.Errorf("this CLI is part of a signed app; choose Check For Updates in Dari")
+				}
+			}
 			if runtime.GOOS == "windows" {
-				return fmt.Errorf("Dari for Windows updates the tray and CLI together. Open Dari.exe or download the bundle from https://dari.dev/download/windows")
+				exe, err := os.Executable()
+				if err != nil {
+					return err
+				}
+				if force || !selfupdate.Eligible(gf.version, exe) || os.Getenv("DARI_CLI") != "" {
+					return fmt.Errorf("enable automatic updates in Dari for Windows or install the bundle from https://dari.dev/download/windows")
+				}
+				// Only the tray can safely wait for pairing to finish and relaunch itself.
+				if err := selfupdate.RequestCheck(); err != nil {
+					return err
+				}
+				tray := exec.Command(selfupdate.TrayPath(exe), "--sync-update")
+				if err := tray.Start(); err != nil {
+					return err
+				}
+				_ = tray.Process.Release()
+				return printJSON(map[string]bool{"desktop_update_requested": true})
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
 			defer cancel()
@@ -81,6 +113,13 @@ func newUpdateCmd(gf *globalFlags) *cobra.Command {
 			})
 			if err != nil {
 				return err
+			}
+			version := gf.version
+			if result.Updated {
+				version = result.LatestVersion
+			}
+			if err := syncDesktop(ctx, version); err != nil {
+				fmt.Fprintln(cmd.ErrOrStderr(), err)
 			}
 			return printJSON(result)
 		},

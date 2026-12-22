@@ -26,7 +26,7 @@ func init() {
 			Use:   "accounts",
 			Short: "Manage your subscriptions, API keys, and auto-routing",
 			Long: "With no subcommand, opens the Accounts page, which needs a terminal. The subcommands work\n" +
-				"without one, for scripts and agents, and print JSON. `subscription` connects plans on this\n" +
+				"without one, for scripts and agents, and support JSON. `limits` shows local quotas. `subscription` connects plans on this\n" +
 				"computer and `order` sets the order they serve in; `provider` and `list` manage organization credentials on Dari while you are signed in;\n" +
 				"`auto-routing` and `key` set the Dari API key and provider API keys this computer's gateway uses\n" +
 				"while you are signed out.",
@@ -38,6 +38,7 @@ func init() {
 		cmd.AddCommand(
 			newSubscriptionCredentialsCmd(),
 			newAccountsOrderCmd(),
+			newAccountsLimitsCmd(),
 			newProviderCredentialsCmd(gf),
 			newCredentialsListCmd(gf),
 			newAccountsAutoRoutingCmd(),

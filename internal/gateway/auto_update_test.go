@@ -37,7 +37,7 @@ func TestUpdateRechecksInstallAfterDownload(t *testing.T) {
 		return &selfupdate.Bundle{Version: "1.0.1", CLI: []byte("new"), Gateway: []byte("new")}, nil
 	})
 	b, _ := os.ReadFile(exe)
-	if err != nil || updated || string(b) != "original" || InstalledVersion() != "1.0.0" {
+	if err != nil || updated != "" || string(b) != "original" || InstalledVersion() != "1.0.0" {
 		t.Fatal("applied update despite opt-out", err)
 	}
 }
@@ -105,8 +105,8 @@ func TestGatewayUpdateHandoff(t *testing.T) {
 			})
 			after, _ := os.ReadFile(p.pid)
 			cli, _ := os.ReadFile(exe)
-			if updated == broken || (err != nil) != broken || string(before) == string(after) || string(cli) != wantCLI || RunningVersion() != wantVersion || InstalledVersion() != wantVersion || !Healthy(t.Context()) {
-				t.Fatalf("updated=%t, err=%v, pid=%s -> %s, cli=%s, installed=%s running=%s", updated, err, before, after, cli, InstalledVersion(), RunningVersion())
+			if (updated != "") == broken || (err != nil) != broken || string(before) == string(after) || string(cli) != wantCLI || RunningVersion() != wantVersion || InstalledVersion() != wantVersion || !Healthy(t.Context()) {
+				t.Fatalf("updated=%q, err=%v, pid=%s -> %s, cli=%s, installed=%s running=%s", updated, err, before, after, cli, InstalledVersion(), RunningVersion())
 			}
 		})
 	}
@@ -205,5 +205,15 @@ func TestResumeOnlyRunningConnection(t *testing.T) {
 	}
 	if err := resumeConnection(&settings, running, other); err != nil || fingerprint(settings) != running {
 		t.Fatal("did not restore the current connection", err)
+	}
+}
+
+func TestCLIOnlyUpdateReturnsItsOwnVersion(t *testing.T) {
+	exe, _ := testInstall(t)
+	version, err := autoUpdate(t.Context(), exe, "1.0.0", Hosted{}, func(context.Context, string, string) (*selfupdate.Bundle, error) {
+		return &selfupdate.Bundle{Version: "1.0.1", CLI: []byte("new")}, nil
+	})
+	if err != nil || version != "1.0.1" || InstalledVersion() != "1.0.0" {
+		t.Fatalf("version=%q err=%v", version, err)
 	}
 }

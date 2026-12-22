@@ -29,11 +29,16 @@ import Testing
     {"paired":true,"signed_in":false,"paused":false,"gateway":"running","relay":"connected",
      "user_email":"ada@example.com","device":{"id":"gw_1","name":"Ada's MacBook"},
      "add_plan_url":"https://routing.dari.dev/v1/link/connections/add",
+     "local_limits":{"p1":[{"label":"Weekly","percent_left":75,"even_left":50},{"label":"Claude Fable Weekly","percent_left":0},{"detail":"Plan held for 1h"}]},
      "plans":[{"id":"p1","provider":"openai_codex","name":"","label":null}],"serving":{"active":0}}
     """
     let status = try JSONDecoder().decode(LinkStatus.self, from: Data(json.utf8))
     #expect(status.state == .online && status.isSetUp && !status.needsSignIn)
+    let limits = try #require(status.localLimits?["p1"])
+    #expect(limits.map(\.percentLeft) == [75, 0, nil])
+    #expect(limits.map(\.evenLeft) == [50, nil, nil])
     #expect(status.plans.map(\.title) == ["ChatGPT"])
+    #expect(status.hasRefreshablePlans) // Legacy gateway: sign_in is absent, not an explicit ChatGPT sign-in.
 }
 
 // A Mac signed out of Dari stays signed out while the dari CLI is signed in:
@@ -95,34 +100,13 @@ import Testing
     }
 }
 
-// Each plan's usage, as the gateway reports it to the relay: its quota
-// windows, named as Link names them, and a hold at its limit.
-@Test func plansCarryTheirUsage() throws {
-    let json = """
-    {"id":"p1","provider":"anthropic_claude_code","name":"ANTHROPIC_CLAUDE_CODE_OAUTH_TOKEN","label":null,
-     "account_email":"ada@example.com","unavailable_until":"2026-12-07T12:00:00.000Z",
-     "usage":[{"minutes":300,"utilization":0.42,"resets_at":"2026-12-07T10:00:00.000Z"},
-              {"minutes":10080,"utilization":0.81,"resets_at":"2026-12-10T09:00:00.000Z"},
-              {"model_family":"fable","minutes":10080,"utilization":1,"resets_at":"2026-12-06T09:00:00Z"}],
-     "usage_observed_at":"2026-12-07T08:00:00.000Z","last_used_at":"2026-12-07T08:12:00.000Z"}
-    """
+@Test func planHoldsExpireIndependentlyOfUsage() throws {
+    let json = #"{"id":"p1","provider":"anthropic_claude_code","unavailable_until":"2026-12-07T12:00:00.000Z","last_used_at":"2026-12-07T08:12:00.000Z"}"#
     let plan = try JSONDecoder().decode(LinkStatus.Plan.self, from: Data(json.utf8))
     let now = try #require(ISO8601DateFormatter().date(from: "2026-12-07T08:30:00Z"))
-    // The Fable window reset already; the weekly one is the most used now.
-    #expect(plan.currentWindow(now: now)?.label == "Weekly")
-    #expect(plan.windows(now: now).map(\.label) == ["5 Hour", "Weekly"])
-    #expect(plan.windows(now: now).map(\.percent) == [42, 81])
-    #expect(plan.usage?.last?.label == "Claude Fable Weekly")
     #expect(plan.heldUntil(now: now) != nil)
     #expect(plan.heldUntil(now: now.addingTimeInterval(86400)) == nil)
     #expect(plan.lastUsed == ISO8601DateFormatter().date(from: "2026-12-07T08:12:00Z"))
-    // A reading half an hour old says when it was read; one ten minutes old does not.
-    #expect(plan.staleUsageReadAt(now: now) == ISO8601DateFormatter().date(from: "2026-12-07T08:00:00Z"))
-    #expect(plan.staleUsageReadAt(now: now.addingTimeInterval(-20 * 60)) == nil)
-
-    // An older gateway reports none of it.
-    let bare = try JSONDecoder().decode(LinkStatus.Plan.self, from: Data(#"{"id":"p","provider":"xai_grok","name":null,"label":null}"#.utf8))
-    #expect(bare.currentWindow() == nil && bare.heldUntil() == nil && bare.lastUsed == nil && bare.staleUsageReadAt() == nil)
 }
 
 // A `dari` installed outside the app follows the app's version up, never
@@ -144,11 +128,14 @@ import Testing
     try FileManager.default.createSymbolicLink(atPath: linked, withDestinationPath: try dari("cellar", "1.0.400"))
 
     let paths = [older, newer, linked, dir.appendingPathComponent("missing").path]
-    #expect(CLISync.update(bundled: URL(fileURLWithPath: bundled), version: "1.0.420", paths: paths) == [older])
+    let result = CLISync.update(bundled: URL(fileURLWithPath: bundled), version: "1.0.420", paths: paths)
+    #expect(result.updated == [older])
+    #expect(result.appBehind)
+    #expect(!CLISync.update(bundled: URL(fileURLWithPath: bundled), version: "1.0.420", paths: [older, linked]).appBehind)
     #expect(try String(contentsOfFile: older, encoding: .utf8).contains("dari 1.0.420"))
     #expect(try String(contentsOfFile: newer, encoding: .utf8).contains("dari 1.0.421"))
     #expect(try String(contentsOfFile: linked, encoding: .utf8).contains("dari 1.0.400"))
-    #expect(CLISync.update(bundled: URL(fileURLWithPath: bundled), version: "0.0.0-dev", paths: [newer]).isEmpty)
+    #expect(CLISync.update(bundled: URL(fileURLWithPath: bundled), version: "0.0.0-dev", paths: [newer]).updated.isEmpty)
 }
 
 @Test func cliVersionsCompareAsReleases() {
@@ -192,4 +179,30 @@ import Testing
     let codex = try #require(PlanKind.localOnly.first { $0.provider == "openai_codex" })
     #expect(codex.startArguments == start + ["codex"])
     #expect(!PlanKind.localOnly.contains(.chatGPT))
+}
+
+@Test func providerRefreshOnlyWhileVisibleAndNeverOverlaps() throws {
+    let json = """
+    {"paired":false,"signed_in":false,"paused":false,"gateway":"running","relay":"off",
+     "device":{"id":"test","name":"Mac"},"plans":[{"id":"a","provider":"openai_codex","sign_in":"codex"}]}
+    """
+    let status = try JSONDecoder().decode(LinkStatus.self, from: Data(json.utf8))
+    let chatGPT = json.replacingOccurrences(of: "\"codex\"", with: "\"chatgpt\"")
+    let unsupported = try JSONDecoder().decode(LinkStatus.self, from: Data(chatGPT.utf8))
+    let now = Date()
+    var refresh = LimitRefresh()
+    let started = refresh.begin(visible: true, status: unsupported, now: now)
+    #expect(!started)
+    func begin(_ seconds: TimeInterval, visible: Bool = true) -> Bool {
+        refresh.begin(visible: visible, status: status, now: now.addingTimeInterval(seconds))
+    }
+    #expect(!begin(0, visible: false))
+    #expect(begin(0))
+    #expect(!begin(55))
+    #expect(!begin(65))
+    refresh.finish()
+    #expect(begin(66))
+    refresh.finish()
+    #expect(!begin(71))
+    #expect(begin(126))
 }

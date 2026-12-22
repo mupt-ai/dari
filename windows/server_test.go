@@ -235,6 +235,10 @@ func TestPlanCommands(t *testing.T) {
 	cli := &fakeCLI{out: map[string]string{"accounts subscription connect claude-code --start": `{"status":"pending","session_token":"s1","authorization_url":"https://claude.ai/oauth","input":"code"}`}}
 	srv, opened, web := start(t, cli)
 
+	call(t, srv, web, "POST", "/api/plans/limits", `{}`)
+	if !cli.ran("accounts limits") {
+		t.Fatal(cli.calls)
+	}
 	_, body := call(t, srv, web, "POST", "/api/plans/connect", `{"alias":"claude-code","provider":"anthropic_claude_code"}`)
 	if !strings.Contains(body, `"session_token":"s1"`) || len(*opened) != 1 || (*opened)[0] != "https://claude.ai/oauth" {
 		t.Fatalf("connect: %s %v", body, *opened)
@@ -744,5 +748,35 @@ func TestWindowsSetupLaunch(t *testing.T) {
 	}
 	if strings.Join(opened, ",") != "openclaw,pi" {
 		t.Fatal(opened)
+	}
+}
+
+func TestCLIUpdateWaitsForIdleTray(t *testing.T) {
+	for _, name := range []string{"CI", "DARI_CLI_VERSION", "DARI_DISABLE_UPDATE_CHECK", "DARI_NO_UPDATE_CHECK"} {
+		t.Setenv(name, "")
+	}
+	cli := &fakeCLI{out: map[string]string{"update --auto": `{"updated":true}`}}
+	srv, _, web := start(t, cli)
+	idle := false
+	srv.canUpdate = func() bool { return idle }
+	relaunched := make(chan struct{})
+	srv.onUpdated = func() bool { close(relaunched); return true }
+	srv.newerRead = time.Now()
+	if code, _ := call(t, srv, web, "POST", "/api/update/request", "{}"); code != 200 {
+		t.Fatal(code)
+	}
+	srv.mu.Lock()
+	srv.lookForNewer()
+	if !srv.pendingUpdate || cli.ran("update --auto") {
+		srv.mu.Unlock()
+		t.Fatal("did not wait for idle")
+	}
+	idle = true
+	srv.lookForNewer()
+	srv.mu.Unlock()
+	select {
+	case <-relaunched:
+	case <-time.After(2 * time.Second):
+		t.Fatal("tray failed to relaunch")
 	}
 }

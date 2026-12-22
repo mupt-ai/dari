@@ -475,7 +475,10 @@ async function throwProviderFailure(args: {
   }
   if (limit !== null && result.choice.execution.subscriptionLinkGrantId) {
     // A Dari Link app gets the one plan-limit contract, without CLI advice.
-    throw linkUnavailableError(plansExhausted([limit.oauthProvider], limit.resetsAt));
+    // The device gateway stores the full hold locally. A Link caller should
+    // learn that its request failed, not the owner's quota reset time.
+    const device = result.choice.execution.subscriptionLinkGrantId.startsWith("device:");
+    throw linkUnavailableError(plansExhausted([limit.oauthProvider], device ? null : limit.resetsAt));
   }
   if (limit !== null) {
     const codex = codexUsageLimitError(limit);

@@ -18,43 +18,17 @@ public struct LinkStatus: Decodable, Equatable {
         public let needsReconnect: Bool?
         /// Set while the plan is held at its usage limit.
         public let unavailableUntil: String?
-        /// The quota windows the plan last reported; nil from a gateway that
-        /// does not report them.
-        public let usage: [UsageWindow]?
-        /// When `usage` was read; nil from a gateway that does not say.
-        public let usageObservedAt: String?
         /// When it last served a request, to the minute.
         public let lastUsedAt: String?
 
         enum CodingKeys: String, CodingKey {
-            case id, provider, name, label, usage
+            case id, provider, name, label
             case signIn = "sign_in"
             case linkEligible = "link_eligible"
             case needsReconnect = "needs_reconnect"
             case accountEmail = "account_email"
             case unavailableUntil = "unavailable_until"
-            case usageObservedAt = "usage_observed_at"
             case lastUsedAt = "last_used_at"
-        }
-
-        /// How old a usage reading is before it says when it was read, as
-        /// `dari accounts` and Dari Link's pages show it.
-        public static let usageStaleAfter: TimeInterval = 15 * 60
-
-        /// When its usage was read, while that reading is stale at `now`.
-        public func staleUsageReadAt(now: Date = Date()) -> Date? {
-            guard !windows(now: now).isEmpty, let read = parseDate(usageObservedAt) else { return nil }
-            return now.timeIntervalSince(read) > Self.usageStaleAfter ? read : nil
-        }
-
-        /// Its most-used quota window that has not reset by `now`, as Link shows it.
-        public func currentWindow(now: Date = Date()) -> UsageWindow? {
-            (usage ?? []).filter { ($0.resets ?? .distantPast) > now }.max { $0.utilization < $1.utilization }
-        }
-
-        /// Its quota windows that have not reset by `now`, shortest first.
-        public func windows(now: Date = Date()) -> [UsageWindow] {
-            (usage ?? []).filter { ($0.resets ?? .distantPast) > now }.sorted { $0.minutes < $1.minutes }
         }
 
         /// When it comes back, while it is held at its usage limit.
@@ -83,35 +57,6 @@ public struct LinkStatus: Decodable, Equatable {
         public var title: String { detail.map { "\(providerName) · \($0)" } ?? providerName }
     }
 
-    /// A quota window a plan reported: a share of it used, and when it resets.
-    public struct UsageWindow: Decodable, Equatable {
-        public let modelFamily: String?
-        public let minutes: Int
-        /// Share used, 0 to 1.
-        public let utilization: Double
-        public let resetsAt: String
-
-        enum CodingKeys: String, CodingKey {
-            case minutes, utilization
-            case modelFamily = "model_family"
-            case resetsAt = "resets_at"
-        }
-
-        public var resets: Date? { parseDate(resetsAt) }
-
-        public var percent: Int { Int((utilization * 100).rounded()) }
-
-        /// What Link calls it: "5 Hour", "Weekly", "Claude Fable Weekly".
-        public var label: String {
-            let length = minutes == 10080 ? "Weekly"
-                : minutes == 43200 ? "Monthly"
-                : minutes % 1440 == 0 ? "\(minutes / 1440) Day"
-                : minutes % 60 == 0 ? "\(minutes / 60) Hour"
-                : "\(minutes) Minute"
-            return modelFamily == "fable" ? "Claude Fable \(length)" : length
-        }
-    }
-
     /// What this Mac is serving: requests in flight, and when it last served one.
     public struct Serving: Decodable, Equatable {
         public let active: Int
@@ -133,10 +78,27 @@ public struct LinkStatus: Decodable, Equatable {
     public let userEmail: String?
     public let device: Device
     public let plans: [Plan]
+    public struct Limit: Decodable, Equatable {
+        public let label: String?
+        public let percentLeft: Double?
+        public let evenLeft: Double?
+        public let reset: String?
+        public let detail: String?
+        public let freshness: String?
+
+        enum CodingKeys: String, CodingKey {
+            case label, reset, detail, freshness
+            case percentLeft = "percent_left"
+            case evenLeft = "even_left"
+        }
+    }
+
+    public let localLimits: [String: [Limit]]?
     public let serving: Serving?
 
     enum CodingKeys: String, CodingKey {
         case paired, paused, gateway, relay, device, plans, serving
+        case localLimits = "local_limits"
         case signedIn = "signed_in"
         case userEmail = "user_email"
     }
@@ -167,6 +129,15 @@ public struct LinkStatus: Decodable, Equatable {
             return .shareable
         }
         return PlanGroup.allCases.compactMap { group in groups[group].map { (group, $0) } }
+    }
+
+    /// ChatGPT sign-in has no usage endpoint. Holds still arrive through the
+    /// regular local status poll, without triggering an accounts limits read.
+    public var hasRefreshablePlans: Bool {
+        plans.contains { plan in
+            guard plan.provider != "local", plan.needsReconnect != true else { return false }
+            return plan.provider != "openai_codex" || plan.signIn != "chatgpt"
+        }
     }
 
     public enum State { case online, connecting, paused, off }
@@ -290,9 +261,17 @@ public enum DariCLI {
                 process.standardOutput = stdout
                 process.standardError = stderr
                 process.standardInput = FileHandle.nullDevice
-                process.terminationHandler = { process in
+                do {
+                    try process.run()
+                } catch {
+                    continuation.resume(throwing: error)
+                    return
+                }
+                // Status with all windows can fill a pipe before the CLI exits.
+                DispatchQueue.global(qos: .utility).async {
                     let out = stdout.fileHandleForReading.readDataToEndOfFile()
                     let err = stderr.fileHandleForReading.readDataToEndOfFile()
+                    process.waitUntilExit()
                     if process.terminationStatus == 0 {
                         continuation.resume(returning: out)
                     } else if process.terminationReason == .uncaughtSignal {
@@ -302,11 +281,6 @@ public enum DariCLI {
                             .split(separator: "\n").last.map(String.init) ?? "Dari stopped unexpectedly."
                         continuation.resume(throwing: Failure(message: friendly(text)))
                     }
-                }
-                do {
-                    try process.run()
-                } catch {
-                    continuation.resume(throwing: error)
                 }
             }
         } onCancel: {
@@ -395,4 +369,23 @@ public func signInURL(base: String, state: String) -> URL {
     components.path += "/v1/link/devices/connect"
     components.queryItems = [URLQueryItem(name: "state", value: state)]
     return components.url!
+}
+
+/// Status polls read the cache every five seconds. Only a visible plans list
+/// needs provider refreshes, and not on every poll or rapid reopen.
+public struct LimitRefresh {
+    private var next = Date.distantPast
+    private var running = false
+
+    public init() {}
+
+    public mutating func begin(visible: Bool, status: LinkStatus?, now: Date = Date()) -> Bool {
+        guard visible, !running, now >= next, let status, status.gateway == "running",
+              status.hasRefreshablePlans else { return false }
+        running = true
+        next = now.addingTimeInterval(60)
+        return true
+    }
+
+    public mutating func finish() { running = false }
 }

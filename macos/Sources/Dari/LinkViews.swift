@@ -194,35 +194,6 @@ final class Badge: NSView {
     required init?(coder: NSCoder) { fatalError() }
 }
 
-/// A thin usage bar, red once full.
-final class Meter: NSView {
-    private let percent: Int
-
-    init(percent: Int, label: String) {
-        self.percent = percent
-        super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        widthAnchor.constraint(equalToConstant: 80).isActive = true
-        heightAnchor.constraint(equalToConstant: 4).isActive = true
-        setAccessibilityElement(true)
-        setAccessibilityRole(.levelIndicator)
-        setAccessibilityLabel(label)
-        setAccessibilityValue("\(min(100, percent))%")
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func draw(_: NSRect) {
-        Theme.ink.withAlphaComponent(0.08).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 2, yRadius: 2).fill()
-        var fill = bounds
-        fill.size.width = bounds.width * CGFloat(max(1, min(100, percent))) / 100
-        (percent >= 100 ? Theme.full : Theme.mint).setFill()
-        NSBezierPath(roundedRect: fill, xRadius: 2, yRadius: 2).fill()
-    }
-}
-
 /// A control that lights up under the pointer.
 class HoverButton: NSButton {
     private let handler: () -> Void
@@ -408,5 +379,55 @@ enum PlanLogo {
         image.size = NSSize(width: size, height: size)
         image.isTemplate = true
         return image
+    }
+}
+
+/// Solid fill is remaining quota. The tick is the amount that would remain
+/// at an even pace, measured at the same instant as the provider reading.
+final class QuotaBar: NSView {
+    private let left: Double
+    private let even: Double?
+    private let color: NSColor
+
+    init(label: String, left: Double, even: Double?, color: NSColor) {
+        self.left = left
+        self.even = even
+        self.color = color
+        super.init(frame: .zero)
+        heightAnchor.constraint(equalToConstant: 14).isActive = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.levelIndicator)
+        setAccessibilityLabel(label)
+        setAccessibilityValue("\(left.formatted())% left")
+        if let even { toolTip = "Even pace: \(Int(even.rounded()))% left at the last reading" }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_: NSRect) {
+        let track = bounds.insetBy(dx: 0, dy: 3)
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(roundedRect: track, xRadius: 4, yRadius: 4).addClip()
+        Theme.rule.setFill()
+        track.fill()
+        let stripes = NSBezierPath()
+        for x in stride(from: -track.height, to: track.width, by: 5) {
+            stripes.move(to: NSPoint(x: x, y: track.minY))
+            stripes.line(to: NSPoint(x: x + track.height, y: track.maxY))
+        }
+        Theme.ink.withAlphaComponent(0.16).setStroke()
+        stripes.stroke()
+        color.setFill()
+        NSRect(x: 0, y: track.minY, width: track.width * left / 100, height: track.height).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        if let even {
+            let x = min(bounds.width - 1, max(1, (bounds.width * even / 100).rounded()))
+            let tick = NSRect(x: x - 1, y: 0, width: 2, height: bounds.height)
+            Theme.card.setFill()
+            tick.insetBy(dx: -1, dy: 0).fill()
+            Theme.ink.setFill()
+            tick.fill()
+        }
     }
 }

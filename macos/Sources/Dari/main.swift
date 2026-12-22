@@ -53,11 +53,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         manageWindow.onSignOut = { [weak self] in self?.unpair() }
         rebuildMenu()
         updates.start()
-        syncInstalledCLI()
         Task { @MainActor in
             await load()
-            await keepGatewayHere()
             showSomething()
+            if !(await syncInstalledCLI()) { await keepGatewayHere() }
         }
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
@@ -115,7 +114,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func handleURL(_ event: NSAppleEventDescriptor, reply _: NSAppleEventDescriptor) {
         guard let text = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
               let url = URL(string: text) else { return }
-        if let setup = LinkSetup(rawValue: text) {
+        if text == "dari://sync-update" {
+            // An external URL can only request a check of our signed feed.
+            updates.followCLI()
+        } else if let setup = LinkSetup(rawValue: text) {
             manageWindow.present(setup: setup)
         } else if let link = PairLink(url) {
             pairWindow.present(link: link)
@@ -175,17 +177,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Brings a `dari` installed outside the app up to the app's version, so
     /// the two never install their own gateways over each other's. Only an
     /// installed release copy: a translocated or downloaded one is temporary.
-    private func syncInstalledCLI() {
-        guard Updates.supported, let cli = Bundle.main.url(forResource: "dari", withExtension: nil) else { return }
+    @discardableResult
+    private func syncInstalledCLI() async -> Bool {
+        guard Updates.supported, let cli = Bundle.main.url(forResource: "dari", withExtension: nil) else { return false }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-        Task.detached(priority: .utility) {
+        let result = await Task.detached(priority: .utility) {
             CLISync.update(bundled: cli, version: version, paths: DariCLI.installedPaths)
-        }
+        }.value
+        if result.appBehind { updates.followCLI() }
+        return result.appBehind
     }
 
     func menuWillOpen(_: NSMenu) { refresh() }
 
     private func refresh() {
+        updates.checkIfPending()
         Task { @MainActor in await load() }
     }
 

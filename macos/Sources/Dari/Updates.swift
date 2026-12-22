@@ -27,6 +27,21 @@ final class Updates: NSObject, SPUUpdaterDelegate {
 
     var canCheck: Bool { controller?.updater.canCheckForUpdates ?? false }
 
+    // Launch Services can deliver the URL before Sparkle starts, or while
+    // another check is finishing. Coalesce requests until it can accept one.
+    private var pendingCLIUpdate = false
+
+    func followCLI() {
+        pendingCLIUpdate = true
+        checkIfPending()
+    }
+
+    func checkIfPending() {
+        guard pendingCLIUpdate, canCheck else { return }
+        pendingCLIUpdate = false
+        controller?.updater.checkForUpdatesInBackground()
+    }
+
     /// The menu's Check For Updates…: says so when there is none.
     func check() {
         NSApp.activate(ignoringOtherApps: true)

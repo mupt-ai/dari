@@ -72,20 +72,15 @@ async function call(path, body, signal) {
 
 // MARK: Plans
 
-/** What to call a quota window: "5 Hour", "Weekly", "Claude Fable Weekly". */
-function windowLabel(window) {
-  const minutes = window.minutes;
-  const length =
-    minutes === 10080 ? "Weekly"
-    : minutes === 43200 ? "Monthly"
-    : minutes % 1440 === 0 ? `${minutes / 1440} Day`
-    : minutes % 60 === 0 ? `${minutes / 60} Hour`
-    : `${minutes} Minute`;
-  return window.model_family === "fable" ? `Claude Fable ${length}` : length;
+let refreshingLimits = false;
+async function refreshLimits() {
+  if (refreshingLimits) return;
+  refreshingLimits = true;
+  render();
+  await act(() => call("/api/plans/limits", {}));
+  refreshingLimits = false;
+  if (!connect && !dialog) render();
 }
-
-const dateTime = (iso) =>
-  new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 /** "Used 3 minutes ago". */
 function since(iso) {
@@ -99,46 +94,21 @@ function since(iso) {
   return "just now";
 }
 
-const clock = (iso) => {
-  const date = new Date(iso);
-  const today = date.toDateString() === new Date().toDateString();
-  return today
-    ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
-    : date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-};
-
-/** A plan as Link lists it: its kind, its account and when it last served, its most-used quota window now, and Remove. */
 function planRow(plan) {
-  const now = Date.now();
-  const windows = (plan.usage ?? [])
-    .filter((item) => Date.parse(item.resets_at) > now)
-    .sort((a, b) => b.utilization - a.utilization);
-  const window = windows[0];
-  const held = plan.unavailable_until && Date.parse(plan.unavailable_until) > now;
-  const percent = window ? Math.round(window.utilization * 100) : null;
+  const held = plan.unavailable_until && Date.parse(plan.unavailable_until) > Date.now();
   const which = plan.account_email || plan.label;
   const used = plan.last_used_at ? `Used ${since(plan.last_used_at)}` : null;
   const title = providerName(plan.provider);
-  let end = null;
-  if (window) {
-    const full = percent >= 100;
-    // Every window it reported, and when each resets.
-    const tip = windows.map((item) => `${windowLabel(item)} · ${Math.min(100, Math.round(item.utilization * 100))}% used · Resets ${clock(item.resets_at)}`).join("\n");
-    end = h("span", { class: "usage", title: tip },
-      windowLabel(window),
-      h("span", { class: `meter${full ? " full" : ""}`, role: "meter", "aria-label": `${title} ${windowLabel(window)} Usage`, "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.min(100, percent) },
-        h("i", { style: `width:${Math.max(1, Math.min(100, percent))}%` })),
-      h("span", { class: `percent${full ? " full" : ""}` }, `${Math.min(100, percent)}%`));
-  } else if (held) {
-    end = h("small", { class: "resets" }, `Resets ${clock(plan.unavailable_until)}`);
-  }
+  const lines = status.local_limits?.[plan.id] ?? [];
   const detail = [which, used].filter(Boolean).join(" · ");
   return h("div", { class: "row" },
     mark(plan.provider),
     h("span", { class: "text" },
-      h("strong", {}, title, held ? h("span", { class: "badge" }, "At Limit") : null),
-      detail ? h("small", { title: detail }, detail) : null),
-    end,
+      h("strong", {}, title, plan.needs_reconnect || held ? h("span", { class: "badge" }, plan.needs_reconnect ? "Sign In Again" : "At Limit") : null),
+      detail ? h("small", { title: detail }, detail) : null,
+      lines.map((line) => h("small", { class: "quota" }, line.percent_left == null
+        ? line.detail
+        : [line.label, `${line.percent_left}% left`, `resets in ${line.reset}`, line.detail].filter(Boolean).join(" · ")))),
     h("button", { class: "icon", type: "button", "aria-label": `Remove ${title}${which ? ` ${which}` : ""}`, title: "Remove", on: { click: () => askRemove(plan) } }, ...svg(TRASH)));
 }
 
@@ -260,6 +230,9 @@ function listPane() {
   return [
     ...alertBox(),
     h("h1", {}, "Your Plans"),
+    plans.some((plan) => plan.provider !== "local") ? h("div", { class: "limits" }, "Limits · This Computer Only",
+      h("button", { type: "button", class: "quiet", disabled: refreshingLimits, on: { click: refreshLimits } },
+        refreshingLimits ? "Refreshing…" : "Refresh Limits")) : null,
     plans.length ? h("div", { class: "list" }, plans.map(planRow)) : null,
     h("button", { class: "quiet", type: "button", on: { click: () => { picking = true; render(); } } }, ...svg(PLUS), "Add A Plan"),
     agentNames.length ? h("div", { class: "row" },

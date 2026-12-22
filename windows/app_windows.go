@@ -158,7 +158,9 @@ func ready(srv *server, args []string, changed <-chan struct{}) {
 	go func() {
 		// A dari://pair link that started this run, or a first launch with nothing set up.
 		if len(args) == 1 {
-			if link, ok := parsePairLink(args[0]); ok {
+			if args[0] == "--sync-update" {
+				srv.requestUpdate()
+			} else if link, ok := parsePairLink(args[0]); ok {
 				srv.receive(link)
 				show()
 			}

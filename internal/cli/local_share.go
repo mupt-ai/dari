@@ -45,7 +45,7 @@ func localOptionsCommand() *cobra.Command {
 // the registration and releases this session's hold on the engine.
 func localShareCommand() *cobra.Command {
 	var window int
-	var pull bool
+	var pull, pullRuntime bool
 	cmd := &cobra.Command{Use: "share <model>", Hidden: true, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		model, err := localModel(args[0])
 		if err != nil {
@@ -61,7 +61,16 @@ func localShareCommand() *cobra.Command {
 		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt)
 		defer cancel()
 		go func() { _, _ = io.Copy(io.Discard, cmd.InOrStdin()); cancel() }()
-		if pull {
+		if pullRuntime {
+			// Restoring the Mac switch after an update needs the new CLI's
+			// runtime, not another download of weights the user removed.
+			if !localInstalled(model) {
+				return fmt.Errorf("%s is no longer installed; download it again to share it", model.Name)
+			}
+			if _, err := inferenceRuntime(ctx, cmd.Root().Version, cmd.ErrOrStderr(), true); err != nil {
+				return err
+			}
+		} else if pull {
 			if err := runInference(ctx, cmd.Root().Version, nil, cmd.ErrOrStderr(), cmd.ErrOrStderr(), "pull", model.Name); err != nil {
 				return err
 			}
@@ -81,7 +90,9 @@ func localShareCommand() *cobra.Command {
 		<-ctx.Done()
 		return nil
 	}}
+	cmd.Flags().BoolVar(&pullRuntime, "pull-runtime", false, "Download only the runtime for an installed model")
 	cmd.Flags().BoolVar(&pull, "pull", false, "Download missing files before sharing")
+	cmd.MarkFlagsMutuallyExclusive("pull", "pull-runtime")
 	cmd.Flags().IntVar(&window, "context-window", 0, "Combined input and output token budget")
 	return cmd
 }

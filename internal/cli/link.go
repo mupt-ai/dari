@@ -227,13 +227,17 @@ func readLinkStatus(ctx context.Context) (linkStatus, error) {
 	if base == "" {
 		base = routingBaseURL
 	}
+	signedIn, email := cliSignIn()
+	if settings.LinkDeviceToken != "" {
+		email = settings.LinkUserEmail
+	}
 	status := linkStatus{
 		Paired:     settings.LinkDeviceToken != "",
-		SignedIn:   signedIn(),
+		SignedIn:   signedIn,
 		Paused:     settings.LinkPaused,
 		Gateway:    "stopped",
 		Relay:      "off",
-		UserEmail:  settings.LinkUserEmail,
+		UserEmail:  email,
 		Device:     linkStatusOwner{ID: settings.GatewayID, Name: gateway.ComputerName()},
 		AddPlanURL: base + "/v1/link/connections/add",
 		Plans:      json.RawMessage("[]"),

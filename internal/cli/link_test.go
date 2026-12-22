@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/mupt-ai/dari/internal/gateway"
+	"github.com/mupt-ai/dari/internal/state"
 )
 
 // fakeComputer stands in for this computer's gateway start and launchd,
@@ -155,5 +156,21 @@ func TestLinkPauseAndResumeLeaveTheLoginItemAlone(t *testing.T) {
 	saved, _, _ := gateway.Load()
 	if saved.LinkPaused || *starts != 2 || *loginItems != 0 {
 		t.Fatalf("saved %+v, %d starts, %d login items", saved, *starts, *loginItems)
+	}
+}
+
+func TestLinkStatusIdentifiesCLISessionButNotKeyOverride(t *testing.T) {
+	setGatewayEnv(t, "")
+	if err := state.Save(&state.CliState{SupabaseSession: &state.SupabaseSession{Email: "demo@example.com"}}); err != nil {
+		t.Fatal(err)
+	}
+	status, err := readLinkStatus(context.Background())
+	if err != nil || !status.SignedIn || status.Paired || status.UserEmail != "demo@example.com" {
+		t.Fatalf("CLI sign-in not identified: %v", err)
+	}
+	t.Setenv("DARI_API_KEY", "fixture")
+	status, err = readLinkStatus(context.Background())
+	if err != nil || !status.SignedIn || status.UserEmail != "" {
+		t.Fatalf("key attributed to browser account: %v", err)
 	}
 }

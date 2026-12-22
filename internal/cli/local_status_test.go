@@ -79,3 +79,18 @@ func TestStatusPageOffersTheOtherModelsAndSettingsOnlyOfferServedFormats(t *test
 		t.Fatalf("Inkling serves two:\n%s", p)
 	}
 }
+
+func TestRestoreSharingDoesNotPullRemovedWeights(t *testing.T) {
+	model, _ := testLocalModel(t)
+	if _, err := planLocal(model); err != nil {
+		t.Skip(err)
+	}
+	t.Setenv("HF_HUB_CACHE", t.TempDir())
+	t.Setenv("DARI_INFERENCE_SOURCE", t.TempDir())
+	cmd := localShareCommand()
+	cmd.SetIn(strings.NewReader(""))
+	cmd.SetArgs([]string{model.Name, "--pull-runtime"})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "no longer installed") {
+		t.Fatalf("expected a missing download, got %v", err)
+	}
+}

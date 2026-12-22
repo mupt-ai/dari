@@ -71,11 +71,23 @@ func normalizeGatewayURL(raw string) (string, error) {
 // sign-in, or a Dari key in the environment. The routing key a parent launch
 // exported for its agent is its gateway's, so it is not one.
 func signedIn() bool {
+	ok, _ := cliSignIn()
+	return ok
+}
+
+// A key can route through Dari without identifying a browser account.
+func cliSignIn() (bool, string) {
 	if auth.EnvAPIKeyValue() != "" || userRoutingKey() != "" {
-		return true
+		return true, ""
 	}
 	s, err := state.Load()
-	return err == nil && (s.SupabaseSession != nil || s.CurrentOrg() != nil)
+	if err != nil {
+		return false, ""
+	}
+	if s.SupabaseSession != nil {
+		return true, s.SupabaseSession.Email
+	}
+	return s.CurrentOrg() != nil, ""
 }
 
 // standaloneGateway is the gateway a launch routes through when it is not

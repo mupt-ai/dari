@@ -31,6 +31,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         }
     }
     private var localModels: [LocalModel] = []
+    private let sharing = LocalSharing()
     private var localProcess: Process?
     private var activeModel: String?
     private var ready = false
@@ -193,7 +194,17 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
     /// The status as last read. The list is drawn again only when it differs.
     func update(_ next: LinkStatus?) {
         guard next != status || !shown else { return }
+        let previous = status
         status = next
+        if let next {
+            if let previous, next.needsSignIn || (previous.paired && !next.paired)
+                || next.device.id != previous.device.id || next.userEmail != previous.userEmail {
+                stopSharing()
+            } else if let name = sharing.resume(for: next) {
+                do { try share(name, restoring: true) }
+                catch { localError = error.localizedDescription }
+            }
+        }
         shown = true
         rebuildList()
     }
@@ -209,9 +220,6 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
         for (group, accounts) in status?.planGroups ?? [] {
             add(Text.label(group.rawValue, size: 13, weight: .medium, color: Theme.muted), above: 18)
             add(LinkList(rows: accounts.map { planRow($0, now: now) }), above: 8)
-            if group == .shareable {
-                add(Text.wrapping("Open Dari Link in a supported app on this Mac to approve access.", size: 12, color: Theme.muted), above: 8)
-            }
         }
         let addPlan = QuietLink("Add A Plan", symbol: "plus") { [weak self] in self?.showPlanPicker() }
         add(addPlan, above: plans.isEmpty ? 6 : 10, fill: false)
@@ -229,6 +237,12 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
             }
             if let modelError {
                 add(Text.wrapping(modelError, size: 12, color: Theme.warning), above: 10)
+                if localProcess == nil, sharing.enabled {
+                    add(QuietLink("Disable Automatic Start", symbol: nil) { [weak self] in
+                        self?.sharing.disable()
+                        self?.rebuildList()
+                    }, above: 8, fill: false)
+                }
             }
         }
 
@@ -421,15 +435,16 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
     private func enableModel(_ name: String) {
         guard localProcess == nil else { return }
         guard status?.needsSignIn == false else { onSignIn?(); return }
+        sharing.disable()
         do { try share(name) }
         catch { localError = error.localizedDescription; rebuildList() }
     }
 
-    private func share(_ name: String) throws {
+    private func share(_ name: String, restoring: Bool = false) throws {
         let child = Process()
         child.executableURL = DariCLI.executable
         child.environment = ProcessInfo.processInfo.environment.merging(["PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"]) { _, path in path }
-        child.arguments = ["local", "share", name, "--pull"]
+        child.arguments = ["local", "share", name, restoring ? "--pull-runtime" : "--pull"]
         child.standardInput = Pipe()
         let output = Pipe()
         child.standardOutput = output
@@ -445,6 +460,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
             guard output.fileHandleForReading.readData(ofLength: signal.count) == signal else { return }
             DispatchQueue.main.async {
                 guard self.localProcess === child, !self.stopping else { return }
+                if let status = self.status { self.sharing.enable(name, for: status) }
                 self.ready = true
                 self.loadModels()
                 self.rebuildList()
@@ -465,7 +481,7 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
             process.waitUntilExit()
             Task { @MainActor in
                 guard self.localProcess === process else { return }
-                if process.terminationStatus != 0 && !self.stopping {
+                if !self.stopping {
                     self.localError = self.lastMessage ?? "Could not share this model."
                 }
                 // Keep the current row until the download state is known, even
@@ -484,7 +500,8 @@ final class ManageWindowController: NSWindowController, NSTextFieldDelegate, NSW
     }
 
     private func stopSharing() {
-        guard !stopping else { return }
+        sharing.disable()
+        guard localProcess != nil, !stopping else { return }
         (localProcess?.standardInput as? Pipe)?.fileHandleForWriting.closeFile()
         stopping = true
         rebuildList()

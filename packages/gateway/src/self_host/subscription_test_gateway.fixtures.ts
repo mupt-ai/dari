@@ -34,6 +34,8 @@ export async function startSubscriptionGateway(
       // Closed after each read: Windows cannot remove a database still open.
       const db = new Database(gateway.dbPath);
       try {
+        // Opening the store takes the write lock, which the gateway may hold.
+        db.exec("PRAGMA busy_timeout = 5000");
         return new SubscriptionStore(db, secretBoxFromEnv(gateway.encryptionKey)).get(id);
       } finally {
         db.close();

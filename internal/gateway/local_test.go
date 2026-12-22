@@ -105,12 +105,29 @@ func TestCommandMovesConfigRoutersIntoSpecs(t *testing.T) {
 	}
 }
 
+// fakeGatewayArg makes this test binary, run as the gateway, stay up.
+const fakeGatewayArg = "stay-up"
+
+// Under the gateway's name this test binary is the fake gateway, never the
+// tests again: one the code under test starts itself exits at once.
+func TestMain(m *testing.M) {
+	if filepath.Base(os.Args[0]) == releaseProject {
+		if slices.Contains(os.Args[1:], fakeGatewayArg) {
+			time.Sleep(time.Minute)
+		}
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
+
 // fakeGateway installs a program as the gateway binary that never answers
-// HTTP, like a gateway still starting, and starts it as Start would.
+// HTTP, like a gateway still starting, and starts it as Start would. The
+// program is this test binary: a system command such as sleep may refuse to
+// run under another name, as Ubuntu 26.04's do.
 func fakeGateway(t *testing.T) *os.Process {
 	t.Helper()
 	if runtime.GOOS == "windows" {
-		t.Skip("fake gateway is sleep")
+		t.Skip("the fake gateway is a symlink")
 	}
 	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
 	p, err := paths()
@@ -120,14 +137,14 @@ func fakeGateway(t *testing.T) *os.Process {
 	if err := os.MkdirAll(filepath.Dir(p.binary), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	sleep, err := exec.LookPath("sleep")
+	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(sleep, p.binary); err != nil {
+	if err := os.Symlink(self, p.binary); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(p.binary, "60")
+	cmd := exec.Command(p.binary, fakeGatewayArg)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

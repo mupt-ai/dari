@@ -1,3 +1,4 @@
+import { CLAUDE_ORG_OAUTH_REFUSAL } from "../../providers/subscription_limits.js";
 import {
   claimClaudeReset,
   claudeOrganizationUuid,
@@ -158,6 +159,7 @@ async function recoverClaude(deps: ResetDeps, policy: ResetPolicy, now: Date): P
 }
 
 async function claimOnHold(deps: ResetDeps, plan: PlanRecord, policy: ResetPolicy, now: Date): Promise<"skipped" | "spent" | "restored"> {
+  if (plan.unavailableReason === CLAUDE_ORG_OAUTH_REFUSAL) return "skipped";
   let token: string;
   let grant: { grantId: string; organizationUuid: string } | null = null;
   try {

@@ -202,6 +202,36 @@ test("a supplied Claude Code plan serves Claude Code clients", async () => {
   expect(calls[0]).toMatchObject({ authorization: "Bearer sk-ant-oat01-plan", apiKey: null });
 });
 
+for (const code of ["oauth_not_allowed_for_organization", "model_access_denied"]) {
+  test(`Claude Code plan rotation on 403: ${code}`, async () => {
+    supplied = { [CLAUDE]: { apiKey: "sk-ant-oat01-plan", subscription: "anthropic_claude_code", credentialId: "first" } };
+    router = strictRouter({ attributed_user_id: "user_1" });
+    retryPlan = { credentialId: "second", apiKey: "sk-ant-oat01-next" };
+    const serving = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.headers.get("authorization") === "Bearer sk-ant-oat01-next") return serving(request);
+      return Response.json({ error: { type: "permission_error", message: "Denied", details: { error_code: code } } }, { status: 403 });
+    }) as typeof fetch;
+    try {
+      const response = await messages(CLAUDE, { claudeCode: true });
+      await response.text();
+      if (code === "model_access_denied") {
+        expect(holds).toEqual([]);
+        expect(nextRequests).toEqual([]);
+      } else {
+        expect(response.status).toBe(200);
+        expect(holds).toMatchObject([{ credentialId: "first", signInRefused: true, limit: { oauthProvider: "anthropic_claude_code" } }]);
+        expect(nextRequests).toHaveLength(1);
+        expect(nextRequests[0]!.refreshedCredentialId).toBeUndefined();
+        expect(calls[0]!.authorization).toBe("Bearer sk-ant-oat01-next");
+      }
+    } finally {
+      globalThis.fetch = serving;
+    }
+  });
+}
+
 test("a Claude Code plan sends Claude Code's own identity, betas, and system prompt upstream", async () => {
   supplied = { [CLAUDE]: { apiKey: "sk-ant-oat01-plan", subscription: "anthropic_claude_code" } };
   const response = await messages(CLAUDE, { claudeCode: true });

@@ -297,7 +297,7 @@ function codexUsageLimit(
   now: Date,
 ): SubscriptionUsageLimit | null {
   if (captured !== undefined && (captured.status === 429 || captured.status === 503)) {
-    const error = codexErrorBody(captured.bodyText);
+    const error = providerErrorBody(captured.bodyText);
     const code = typeof error?.code === "string" ? error.code : "";
     if (error !== null && (CODEX_LIMIT_CODES.has(code) || failureMessage.match(CODEX_LIMIT_MESSAGE))) {
       const plan = typeof error.plan_type === "string" ? ` (${error.plan_type.toLowerCase()} plan)` : "";
@@ -342,7 +342,7 @@ function planRateLimit(
   if (captured === undefined || captured.status !== 429) return null;
   return {
     oauthProvider,
-    resetsAt: laterReset(codexErrorBody(captured.bodyText)?.resets_at, captured.headers, now),
+    resetsAt: laterReset(providerErrorBody(captured.bodyText)?.resets_at, captured.headers, now),
     reason: `${SUBSCRIPTION_LABEL[oauthProvider]} usage limit reached.`,
   };
 }
@@ -366,7 +366,15 @@ function openCodeGoUsageLimit(
   };
 }
 
-function codexErrorBody(bodyText: string): Record<string, unknown> | null {
+export const CLAUDE_ORG_OAUTH_REFUSAL = "Anthropic does not allow OAuth for this organization.";
+
+export function claudeOrganizationRefusesOAuth(captured: CapturedProviderResponse | undefined): boolean {
+  if (captured?.status !== 403) return false;
+  const details = providerErrorBody(captured.bodyText)?.details;
+  return isRecord(details) && details.error_code === "oauth_not_allowed_for_organization";
+}
+
+function providerErrorBody(bodyText: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(bodyText);
     return isRecord(parsed) && isRecord(parsed.error) ? parsed.error : null;

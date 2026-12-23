@@ -68,6 +68,8 @@ import {
   subscriptionOAuthProviderFor,
   subscriptionUsageFromHeaders,
   museSubscriptionUsage,
+  CLAUDE_ORG_OAUTH_REFUSAL,
+  claudeOrganizationRefusesOAuth,
   failureWithSubscriptionUsageLimit,
   retryAfterSeconds,
   subscriptionUsageLimitFromFailure,
@@ -795,6 +797,10 @@ async function providerFailedAttempt(
   if (offline !== undefined) {
     return { kind: "provider_failed", message: offline, latencyMs, retryable: false, failover: true };
   }
+  if (execution.provider === "anthropic" && execution.providerKeySource === "subscription"
+    && claudeOrganizationRefusesOAuth(responseCapture?.last)) {
+    return await recoverSubscription(message, latencyMs, execution, 403);
+  }
   const detected = detectSubscriptionUsageLimit({
     provider: execution.provider,
     keySource: execution.providerKeySource,
@@ -951,7 +957,7 @@ function logUnclassifiedFailure(
   }));
 }
 
-// How long a plan whose sign-in ChatGPT refused sits out before it is tried
+// How long a plan whose sign-in the provider refused sits out before it is tried
 // again; signing in again lets it serve at its next try.
 const SIGN_IN_REFUSED_HOLD_MS = 10 * 60_000;
 
@@ -975,6 +981,7 @@ async function recoverSubscription(
   failure: SubscriptionUsageLimit | number,
 ): Promise<ProviderAttemptFailure> {
   const refused = typeof failure === "number";
+  const orgBlocked = refused && execution.provider === "anthropic";
   if (refused) {
     console.warn("subscription sign-in refused", JSON.stringify({
       provider: execution.provider,
@@ -989,9 +996,11 @@ async function recoverSubscription(
       userId: execution.subscriptionUserId,
       credentialId: execution.subscriptionCredentialId,
       limit: refused ? {
-        oauthProvider: "openai_codex",
+        oauthProvider: orgBlocked ? "anthropic_claude_code" : "openai_codex",
         resetsAt: new Date(Date.now() + SIGN_IN_REFUSED_HOLD_MS),
-        reason: "ChatGPT refused this plan's sign-in. Sign in to it again.",
+        reason: orgBlocked
+          ? CLAUDE_ORG_OAUTH_REFUSAL
+          : "ChatGPT refused this plan's sign-in. Sign in to it again.",
       } : failure,
       sources: execution.sources?.slice() ?? [],
       resetMinHours: execution.subscriptionResetMinHours ?? DEFAULT_RESET_MIN_HOURS,
@@ -1005,7 +1014,7 @@ async function recoverSubscription(
     });
   // A plan already retried on a refreshed sign-in is not retried on another.
   const nextSubscription = switched && !execution.checkLinkPlan
-    ? await nextSubscriptionFor(execution, { refreshed: refused && execution.subscriptionRefreshed !== true })
+    ? await nextSubscriptionFor(execution, { refreshed: refused && !orgBlocked && execution.subscriptionRefreshed !== true })
     : undefined;
   return {
     kind: "provider_failed",

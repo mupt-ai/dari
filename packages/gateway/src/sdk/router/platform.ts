@@ -76,6 +76,11 @@ export function createRouterPlatform(deps: RouterPlatformDeps): Omit<GatewayPlat
       if (limit.model !== undefined) {
         return deps.subscriptions.holdModel(credentialId, limit.model, limit.resetsAt, limit.reason);
       }
+      // Claude's organization policy cannot be fixed by refreshing a token or spending a reset.
+      if (signInRefused && limit.oauthProvider === "anthropic_claude_code") {
+        // The sign-in itself is still valid; only the current hold should block resets.
+        return deps.subscriptions.markUnavailable(credentialId, limit.resetsAt, limit.reason);
+      }
       // A refused access token may only need a refresh: the plan then serves
       // the retry on its new token, unheld.
       if (signInRefused && await refreshRefusedToken(deps.subscriptions, credentialId, { fetch: deps.fetch })) return true;

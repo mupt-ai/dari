@@ -209,7 +209,7 @@ export type SubscriptionHold = {
   sources: Source[];
   resetMinHours: number;
   // The provider refused the plan's access token on a call, not its usage. A
-  // platform that keeps the plan's sign-in refreshes it before holding the plan.
+  // platform may refresh a refused token, but not an organization policy refusal.
   signInRefused?: true;
   // With `signInRefused`: the SHA-256 (hex) of the access token the provider
   // refused, so a platform can tell whether the plan's stored token is still

@@ -1,3 +1,4 @@
+import { CLAUDE_ORG_OAUTH_REFUSAL } from "../../providers/subscription_limits.js";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 
@@ -38,10 +39,11 @@ function gatewayWithTwoHeldPlans(policy: { sources: Source[]; resetMinHours: num
   const a = subscriptions.connect(tokens({ accountEmail: "a@example.com", expiresAt }), null)!;
   const b = subscriptions.connect(tokens({ accountEmail: "b@example.com", expiresAt }), null)!;
   subscriptions.markUnavailable(b.id, new Date(Date.now() + 3_600_000), "usage_limit");
-  const hold = () => platform.markSubscriptionUnavailable!({
+  const hold = (signInRefused?: true) => platform.markSubscriptionUnavailable!({
+    signInRefused,
     userId: "owner",
     credentialId: a.id,
-    limit: { oauthProvider: "anthropic_claude_code", resetsAt: new Date(Date.now() + 1_800_000), reason: "usage_limit" },
+    limit: { oauthProvider: "anthropic_claude_code", resetsAt: new Date(Date.now() + 1_800_000), reason: signInRefused ? CLAUDE_ORG_OAUTH_REFUSAL : "usage_limit" },
     ...policy,
   });
   return { subscriptions, calls, hold, a, b };
@@ -49,6 +51,14 @@ function gatewayWithTwoHeldPlans(policy: { sources: Source[]; resetMinHours: num
 
 const SPEND = ["POST https://api.anthropic.com/api/organizations/org_1/reset_rate_limits"];
 const posts = (calls: string[]) => calls.filter((call) => call.startsWith("POST"));
+
+test("an organization OAuth refusal holds the Claude plan without refreshing it or spending a reset", async () => {
+  const g = gatewayWithTwoHeldPlans({ sources: ["plan", "reset"], resetMinHours: 0 });
+  expect(await g.hold(true)).toBe(false);
+  expect(g.subscriptions.get(g.a.id)!.unavailableReason).toBe(CLAUDE_ORG_OAUTH_REFUSAL);
+  expect(g.subscriptions.get(g.a.id)!.signInRefused).toBeNull();
+  expect(g.calls).toEqual([]);
+});
 
 test("a plan out longer than the threshold spends a banked reset", async () => {
   const g = gatewayWithTwoHeldPlans({ sources: ["plan", "reset"], resetMinHours: 0.5 });

@@ -7,7 +7,13 @@
     "base_url": "https://api.fireworks.ai/inference",
     "max_output_tokens": 131072,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 1.25,
+      "output": 4.25,
+      "cached_input": 0.15,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "moonshotai/Kimi-K3",
@@ -17,7 +23,13 @@
     "base_url": "https://api.fireworks.ai/inference/v1",
     "max_output_tokens": 131072,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 3,
+      "output": 15,
+      "cached_input": 0.3,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "zai-org/GLM-5.3",
@@ -27,7 +39,13 @@
     "base_url": "https://api.fireworks.ai/inference/v1",
     "max_output_tokens": 131072,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 1.4,
+      "output": 4.4,
+      "cached_input": 0.26,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "zai-org/GLM-5.3-Flash",
@@ -37,7 +55,13 @@
     "base_url": "https://api.fireworks.ai/inference/v1",
     "max_output_tokens": null,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.15,
+      "output": 0.5,
+      "cached_input": 0.03,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "deepseek-ai/DeepSeek-V4-Pro-0813",
@@ -47,7 +71,13 @@
     "base_url": "https://api.fireworks.ai/inference/v1",
     "max_output_tokens": 384000,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 1.74,
+      "output": 3.48,
+      "cached_input": 0.145,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "zai-org/GLM-5.2",
@@ -57,7 +87,13 @@
     "base_url": "https://api.fireworks.ai/inference/v1",
     "max_output_tokens": 131072,
     "context_window": 1048575,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 1.4,
+      "output": 4.4,
+      "cached_input": 0.14,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "deepseek-ai/DeepSeek-V4-Flash-0731",
@@ -67,7 +103,13 @@
     "base_url": "https://api.fireworks.ai/inference/v1",
     "max_output_tokens": 384000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.14,
+      "output": 0.28,
+      "cached_input": 0.028,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "deepseek-ai/DeepSeek-V4.1-Flash",
@@ -77,7 +119,13 @@
     "base_url": "https://api.fireworks.ai/inference/v1",
     "max_output_tokens": null,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.3,
+      "output": 1.2,
+      "cached_input": 0.006,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "deepseek-ai/DeepSeek-V4.1-Flash",
@@ -87,7 +135,13 @@
     "base_url": "https://ai-gateway.vercel.sh",
     "max_output_tokens": 32768,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.3,
+      "output": 1.2,
+      "cached_input": 0.007,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
@@ -97,7 +151,13 @@
     "base_url": "https://api.fireworks.ai/inference/v1",
     "max_output_tokens": 393216,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.3,
+      "output": 1.2,
+      "cached_input": 0.006,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "moonshotai/Kimi-K3",
@@ -107,7 +167,13 @@
     "base_url": "https://opencode.ai/inference/go/openai/v1",
     "max_output_tokens": 131072,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 3,
+      "output": 15,
+      "cached_input": 0.3,
+      "cache_write": 3
+    }
   },
   {
     "model_id": "moonshotai/Kimi-K3",
@@ -117,7 +183,13 @@
     "base_url": "https://ai-gateway.vercel.sh",
     "max_output_tokens": 131072,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 3,
+      "output": 15,
+      "cached_input": 0.3,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "moonshotai/Kimi-K3.1-Pro",
@@ -127,7 +199,13 @@
     "base_url": "https://api.fireworks.ai/inference/v1",
     "max_output_tokens": 131072,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 2,
+      "output": 10,
+      "cached_input": 0.2,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "moonshotai/Kimi-K3.1-Pro",
@@ -137,7 +215,13 @@
     "base_url": "https://opencode.ai/inference/go/openai/v1",
     "max_output_tokens": 131072,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 2,
+      "output": 10,
+      "cached_input": 0.2,
+      "cache_write": 2
+    }
   },
   {
     "model_id": "moonshotai/Kimi-K3.1-Pro",
@@ -147,7 +231,13 @@
     "base_url": "https://ai-gateway.vercel.sh",
     "max_output_tokens": 131072,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 2,
+      "output": 10,
+      "cached_input": 0.2,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "zai-org/GLM-5.3",
@@ -157,7 +247,13 @@
     "base_url": "https://opencode.ai/inference/go/openai/v1",
     "max_output_tokens": 131072,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 1.4,
+      "output": 4.4,
+      "cached_input": 0.26,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "zai-org/GLM-5.3",
@@ -167,7 +263,13 @@
     "base_url": "https://ai-gateway.vercel.sh",
     "max_output_tokens": 131072,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 1.4,
+      "output": 4.4,
+      "cached_input": 0.14,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "zai-org/GLM-5.3-Flash",
@@ -177,7 +279,13 @@
     "base_url": "https://opencode.ai/inference/go/openai/v1",
     "max_output_tokens": 131072,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.15,
+      "output": 0.5,
+      "cached_input": 0.03,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "zai-org/GLM-5.3-Flash",
@@ -187,7 +295,13 @@
     "base_url": "https://ai-gateway.vercel.sh",
     "max_output_tokens": 131000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.15,
+      "output": 0.5,
+      "cached_input": 0.03,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "zai-org/GLM-5.2",
@@ -197,7 +311,13 @@
     "base_url": "https://opencode.ai/inference/go/openai/v1",
     "max_output_tokens": 131072,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 1.4,
+      "output": 4.4,
+      "cached_input": 0.26,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
@@ -207,7 +327,13 @@
     "base_url": "https://opencode.ai/inference/go/openai/v1",
     "max_output_tokens": 384000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.15,
+      "output": 0.6,
+      "cached_input": 0.003,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "openai/gpt-6.3-astra",
@@ -217,7 +343,22 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 128000,
     "context_window": 1050000,
-    "standard_context_limit": 272000
+    "standard_context_limit": 272000,
+    "price": {
+      "input": 8,
+      "output": 40,
+      "cached_input": 0.4,
+      "cache_write": 10,
+      "tiers": [
+        {
+          "input_tokens_above": 272000,
+          "input": 16,
+          "output": 60,
+          "cached_input": 0.8,
+          "cache_write": 20
+        }
+      ]
+    }
   },
   {
     "model_id": "openai/gpt-6.2-astra",
@@ -227,7 +368,22 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 128000,
     "context_window": 1050000,
-    "standard_context_limit": 272000
+    "standard_context_limit": 272000,
+    "price": {
+      "input": 8,
+      "output": 40,
+      "cached_input": 0.4,
+      "cache_write": 10,
+      "tiers": [
+        {
+          "input_tokens_above": 272000,
+          "input": 16,
+          "output": 60,
+          "cached_input": 0.8,
+          "cache_write": 20
+        }
+      ]
+    }
   },
   {
     "model_id": "openai/gpt-6-astra",
@@ -237,7 +393,22 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 128000,
     "context_window": 1050000,
-    "standard_context_limit": 272000
+    "standard_context_limit": 272000,
+    "price": {
+      "input": 10,
+      "output": 50,
+      "cached_input": 1,
+      "cache_write": 12.5,
+      "tiers": [
+        {
+          "input_tokens_above": 272000,
+          "input": 20,
+          "output": 75,
+          "cached_input": 2,
+          "cache_write": 25
+        }
+      ]
+    }
   },
   {
     "model_id": "openai/gpt-5.6-sol",
@@ -247,7 +418,22 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 128000,
     "context_window": 1050000,
-    "standard_context_limit": 272000
+    "standard_context_limit": 272000,
+    "price": {
+      "input": 4,
+      "output": 20,
+      "cached_input": 0.4,
+      "cache_write": 5,
+      "tiers": [
+        {
+          "input_tokens_above": 272000,
+          "input": 8,
+          "output": 30,
+          "cached_input": 0.8,
+          "cache_write": 10
+        }
+      ]
+    }
   },
   {
     "model_id": "openai/gpt-5.6-terra",
@@ -257,7 +443,22 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 128000,
     "context_window": 1050000,
-    "standard_context_limit": 272000
+    "standard_context_limit": 272000,
+    "price": {
+      "input": 2,
+      "output": 12,
+      "cached_input": 0.2,
+      "cache_write": 2.5,
+      "tiers": [
+        {
+          "input_tokens_above": 272000,
+          "input": 4,
+          "output": 18,
+          "cached_input": 0.4,
+          "cache_write": 5
+        }
+      ]
+    }
   },
   {
     "model_id": "openai/gpt-5.6-luna",
@@ -267,7 +468,22 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 128000,
     "context_window": 1050000,
-    "standard_context_limit": 272000
+    "standard_context_limit": 272000,
+    "price": {
+      "input": 0.2,
+      "output": 1.2,
+      "cached_input": 0.02,
+      "cache_write": 0.25,
+      "tiers": [
+        {
+          "input_tokens_above": 272000,
+          "input": 0.4,
+          "output": 1.8,
+          "cached_input": 0.04,
+          "cache_write": 0.5
+        }
+      ]
+    }
   },
   {
     "model_id": "anthropic/claude-opus-5-6",
@@ -277,7 +493,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 128000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 4,
+      "output": 20,
+      "cached_input": 0.2,
+      "cache_write": 5
+    }
   },
   {
     "model_id": "anthropic/claude-opus-5-5",
@@ -287,7 +509,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 128000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 4,
+      "output": 20,
+      "cached_input": 0.2,
+      "cache_write": 5
+    }
   },
   {
     "model_id": "anthropic/claude-opus-5",
@@ -297,7 +525,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 128000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 5,
+      "output": 25,
+      "cached_input": 0.5,
+      "cache_write": 6.25
+    }
   },
   {
     "model_id": "anthropic/claude-sonnet-5-6",
@@ -307,7 +541,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 128000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 2,
+      "output": 10,
+      "cached_input": 0.1,
+      "cache_write": 2.5
+    }
   },
   {
     "model_id": "anthropic/claude-sonnet-5-5",
@@ -317,7 +557,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 128000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 2,
+      "output": 10,
+      "cached_input": 0.1,
+      "cache_write": 2.5
+    }
   },
   {
     "model_id": "anthropic/claude-sonnet-5",
@@ -327,7 +573,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 128000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 2,
+      "output": 10,
+      "cached_input": 0.2,
+      "cache_write": 2.5
+    }
   },
   {
     "model_id": "anthropic/claude-fable-5",
@@ -337,7 +589,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 128000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 10,
+      "output": 50,
+      "cached_input": 1,
+      "cache_write": 12.5
+    }
   },
   {
     "model_id": "anthropic/claude-haiku-5-5",
@@ -347,7 +605,22 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 128000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.1,
+      "output": 0.5,
+      "cached_input": 0.01,
+      "cache_write": 0.125,
+      "tiers": [
+        {
+          "input_tokens_above": 100000,
+          "input": 0.5,
+          "output": 2.5,
+          "cached_input": 0.05,
+          "cache_write": 0.625
+        }
+      ]
+    }
   },
   {
     "model_id": "anthropic/claude-haiku-5-5",
@@ -357,7 +630,22 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 128000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.1,
+      "output": 0.5,
+      "cached_input": 0.01,
+      "cache_write": 0.125,
+      "tiers": [
+        {
+          "input_tokens_above": 100000,
+          "input": 0.5,
+          "output": 2.5,
+          "cached_input": 0.05,
+          "cache_write": 0.625
+        }
+      ]
+    }
   },
   {
     "model_id": "anthropic/claude-haiku-4-5",
@@ -367,7 +655,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 64000,
     "context_window": 200000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 1,
+      "output": 5,
+      "cached_input": 0.1,
+      "cache_write": 1.25
+    }
   },
   {
     "model_id": "moonshotai/Kimi-K3",
@@ -377,7 +671,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 131072,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 3,
+      "output": 15,
+      "cached_input": 0.3,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "moonshotai/Kimi-K3.1-Pro",
@@ -387,7 +687,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 131072,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 2,
+      "output": 10,
+      "cached_input": 0.2,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "zai-org/GLM-5.4",
@@ -397,7 +703,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 131072,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 1.4,
+      "output": 4.4,
+      "cached_input": 0.26,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "zai-org/GLM-5.3",
@@ -407,7 +719,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 131072,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 1.4,
+      "output": 4.4,
+      "cached_input": 0.26,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "zai-org/GLM-5.3-Flash",
@@ -417,7 +735,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 131072,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.15,
+      "output": 0.5,
+      "cached_input": 0.03,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "deepseek-ai/DeepSeek-V4-Pro-0813",
@@ -427,7 +751,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 384000,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.66,
+      "output": 1.98,
+      "cached_input": 0.022,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "zai-org/GLM-5.2",
@@ -437,7 +767,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 131072,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 1.4,
+      "output": 4.4,
+      "cached_input": 0.26,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "deepseek-ai/DeepSeek-V4-Flash-0731",
@@ -447,7 +783,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 65536,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.09,
+      "output": 0.18,
+      "cached_input": 0.018,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
@@ -457,7 +799,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 393216,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.15,
+      "output": 0.6,
+      "cached_input": 0.003,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
@@ -467,7 +815,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 393216,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.15,
+      "output": 0.6,
+      "cached_input": 0.003,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "deepseek-ai/DeepSeek-V4.1-Flash",
@@ -477,7 +831,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 384000,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.15,
+      "output": 0.6,
+      "cached_input": 0.003,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "xai/grok-4.6",
@@ -487,7 +847,22 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 500000,
     "context_window": 500000,
-    "standard_context_limit": 200000
+    "standard_context_limit": 200000,
+    "price": {
+      "input": 2,
+      "output": 6,
+      "cached_input": 0.5,
+      "cache_write": 0,
+      "tiers": [
+        {
+          "input_tokens_above": 200000,
+          "input": 4,
+          "output": 12,
+          "cached_input": 1,
+          "cache_write": 0
+        }
+      ]
+    }
   },
   {
     "model_id": "xai/grok-4.7",
@@ -497,7 +872,22 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 500000,
     "context_window": 500000,
-    "standard_context_limit": 200000
+    "standard_context_limit": 200000,
+    "price": {
+      "input": 2,
+      "output": 6,
+      "cached_input": 0.5,
+      "cache_write": 0,
+      "tiers": [
+        {
+          "input_tokens_above": 200000,
+          "input": 4,
+          "output": 12,
+          "cached_input": 1,
+          "cache_write": 0
+        }
+      ]
+    }
   },
   {
     "model_id": "meta/muse-ember",
@@ -507,7 +897,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": null,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.1,
+      "output": 0.5,
+      "cached_input": 0.004,
+      "cache_write": 0.125
+    }
   },
   {
     "model_id": "meta/muse-spark-1.2",
@@ -517,7 +913,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": null,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 1.25,
+      "output": 4.25,
+      "cached_input": 0.15,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "meta/muse-spark-1.3",
@@ -527,7 +929,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 943718,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 1.25,
+      "output": 4.25,
+      "cached_input": 0.15,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "meta/muse-wonder-1.0",
@@ -537,7 +945,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 943718,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 4,
+      "output": 20,
+      "cached_input": 0.2,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "meta/muse-glimmer-1.5",
@@ -547,7 +961,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 943718,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.3,
+      "output": 1.2,
+      "cached_input": 0.04,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "meta/muse-spark-open",
@@ -557,7 +977,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 131072,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 1.25,
+      "output": 4.25,
+      "cached_input": 0.15,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "openai/gpt-6.3-astra",
@@ -567,7 +993,22 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 128000,
     "context_window": 1050000,
-    "standard_context_limit": 272000
+    "standard_context_limit": 272000,
+    "price": {
+      "input": 8,
+      "output": 40,
+      "cached_input": 0.4,
+      "cache_write": 10,
+      "tiers": [
+        {
+          "input_tokens_above": 272000,
+          "input": 16,
+          "output": 60,
+          "cached_input": 0.8,
+          "cache_write": 20
+        }
+      ]
+    }
   },
   {
     "model_id": "openai/gpt-6.2-astra",
@@ -577,7 +1018,22 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 128000,
     "context_window": 1050000,
-    "standard_context_limit": 272000
+    "standard_context_limit": 272000,
+    "price": {
+      "input": 8,
+      "output": 40,
+      "cached_input": 0.4,
+      "cache_write": 10,
+      "tiers": [
+        {
+          "input_tokens_above": 272000,
+          "input": 16,
+          "output": 60,
+          "cached_input": 0.8,
+          "cache_write": 20
+        }
+      ]
+    }
   },
   {
     "model_id": "openai/gpt-6-astra",
@@ -587,7 +1043,22 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 128000,
     "context_window": 1050000,
-    "standard_context_limit": 272000
+    "standard_context_limit": 272000,
+    "price": {
+      "input": 10,
+      "output": 50,
+      "cached_input": 1,
+      "cache_write": 12.5,
+      "tiers": [
+        {
+          "input_tokens_above": 272000,
+          "input": 20,
+          "output": 75,
+          "cached_input": 2,
+          "cache_write": 25
+        }
+      ]
+    }
   },
   {
     "model_id": "openai/gpt-6.1-terra",
@@ -597,7 +1068,22 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 128000,
     "context_window": 1050000,
-    "standard_context_limit": 272000
+    "standard_context_limit": 272000,
+    "price": {
+      "input": 1,
+      "output": 5,
+      "cached_input": 0.05,
+      "cache_write": 1.25,
+      "tiers": [
+        {
+          "input_tokens_above": 272000,
+          "input": 2,
+          "output": 7.5,
+          "cached_input": 0.1,
+          "cache_write": 2.5
+        }
+      ]
+    }
   },
   {
     "model_id": "openai/gpt-6.1-terra",
@@ -607,7 +1093,22 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 128000,
     "context_window": 1050000,
-    "standard_context_limit": 272000
+    "standard_context_limit": 272000,
+    "price": {
+      "input": 1,
+      "output": 5,
+      "cached_input": 0.05,
+      "cache_write": 1.25,
+      "tiers": [
+        {
+          "input_tokens_above": 272000,
+          "input": 2,
+          "output": 7.5,
+          "cached_input": 0.1,
+          "cache_write": 2.5
+        }
+      ]
+    }
   },
   {
     "model_id": "openai/gpt-6.2-sol",
@@ -617,7 +1118,22 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 128000,
     "context_window": 1050000,
-    "standard_context_limit": 272000
+    "standard_context_limit": 272000,
+    "price": {
+      "input": 2,
+      "output": 10,
+      "cached_input": 0.1,
+      "cache_write": 2.5,
+      "tiers": [
+        {
+          "input_tokens_above": 272000,
+          "input": 4,
+          "output": 15,
+          "cached_input": 0.2,
+          "cache_write": 5
+        }
+      ]
+    }
   },
   {
     "model_id": "openai/gpt-6.1-sol",
@@ -627,7 +1143,22 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 128000,
     "context_window": 1050000,
-    "standard_context_limit": 272000
+    "standard_context_limit": 272000,
+    "price": {
+      "input": 2,
+      "output": 10,
+      "cached_input": 0.1,
+      "cache_write": 2.5,
+      "tiers": [
+        {
+          "input_tokens_above": 272000,
+          "input": 4,
+          "output": 15,
+          "cached_input": 0.2,
+          "cache_write": 5
+        }
+      ]
+    }
   },
   {
     "model_id": "openai/gpt-6.2-sol",
@@ -637,7 +1168,22 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 128000,
     "context_window": 1050000,
-    "standard_context_limit": 272000
+    "standard_context_limit": 272000,
+    "price": {
+      "input": 2,
+      "output": 10,
+      "cached_input": 0.1,
+      "cache_write": 2.5,
+      "tiers": [
+        {
+          "input_tokens_above": 272000,
+          "input": 4,
+          "output": 15,
+          "cached_input": 0.2,
+          "cache_write": 5
+        }
+      ]
+    }
   },
   {
     "model_id": "openai/gpt-6.1-sol",
@@ -647,7 +1193,22 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 128000,
     "context_window": 1050000,
-    "standard_context_limit": 272000
+    "standard_context_limit": 272000,
+    "price": {
+      "input": 2,
+      "output": 10,
+      "cached_input": 0.1,
+      "cache_write": 2.5,
+      "tiers": [
+        {
+          "input_tokens_above": 272000,
+          "input": 4,
+          "output": 15,
+          "cached_input": 0.2,
+          "cache_write": 5
+        }
+      ]
+    }
   },
   {
     "model_id": "openai/gpt-6-sol",
@@ -657,7 +1218,22 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 128000,
     "context_window": 1050000,
-    "standard_context_limit": 272000
+    "standard_context_limit": 272000,
+    "price": {
+      "input": 2,
+      "output": 10,
+      "cached_input": 0.2,
+      "cache_write": 2.5,
+      "tiers": [
+        {
+          "input_tokens_above": 272000,
+          "input": 4,
+          "output": 15,
+          "cached_input": 0.4,
+          "cache_write": 5
+        }
+      ]
+    }
   },
   {
     "model_id": "openai/gpt-6-luna",
@@ -667,7 +1243,22 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 128000,
     "context_window": 1050000,
-    "standard_context_limit": 272000
+    "standard_context_limit": 272000,
+    "price": {
+      "input": 0.1,
+      "output": 0.5,
+      "cached_input": 0.01,
+      "cache_write": 0.125,
+      "tiers": [
+        {
+          "input_tokens_above": 272000,
+          "input": 0.2,
+          "output": 0.75,
+          "cached_input": 0.02,
+          "cache_write": 0.25
+        }
+      ]
+    }
   },
   {
     "model_id": "openai/gpt-5.6-sol",
@@ -677,7 +1268,22 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 128000,
     "context_window": 1050000,
-    "standard_context_limit": 272000
+    "standard_context_limit": 272000,
+    "price": {
+      "input": 4,
+      "output": 20,
+      "cached_input": 0.4,
+      "cache_write": 5,
+      "tiers": [
+        {
+          "input_tokens_above": 272000,
+          "input": 8,
+          "output": 30,
+          "cached_input": 0.8,
+          "cache_write": 10
+        }
+      ]
+    }
   },
   {
     "model_id": "openai/gpt-5.6-terra",
@@ -687,7 +1293,22 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 128000,
     "context_window": 1050000,
-    "standard_context_limit": 272000
+    "standard_context_limit": 272000,
+    "price": {
+      "input": 2,
+      "output": 12,
+      "cached_input": 0.2,
+      "cache_write": 2.5,
+      "tiers": [
+        {
+          "input_tokens_above": 272000,
+          "input": 4,
+          "output": 18,
+          "cached_input": 0.4,
+          "cache_write": 5
+        }
+      ]
+    }
   },
   {
     "model_id": "openai/gpt-5.6-luna",
@@ -697,7 +1318,22 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 128000,
     "context_window": 1050000,
-    "standard_context_limit": 272000
+    "standard_context_limit": 272000,
+    "price": {
+      "input": 0.2,
+      "output": 1.2,
+      "cached_input": 0.02,
+      "cache_write": 0.25,
+      "tiers": [
+        {
+          "input_tokens_above": 272000,
+          "input": 0.4,
+          "output": 1.8,
+          "cached_input": 0.04,
+          "cache_write": 0.5
+        }
+      ]
+    }
   },
   {
     "model_id": "anthropic/claude-opus-5-6",
@@ -707,7 +1343,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 128000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 4,
+      "output": 20,
+      "cached_input": 0.2,
+      "cache_write": 5
+    }
   },
   {
     "model_id": "anthropic/claude-opus-5-5",
@@ -717,7 +1359,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 128000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 4,
+      "output": 20,
+      "cached_input": 0.2,
+      "cache_write": 5
+    }
   },
   {
     "model_id": "anthropic/claude-opus-5",
@@ -727,7 +1375,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 128000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 5,
+      "output": 25,
+      "cached_input": 0.5,
+      "cache_write": 6.25
+    }
   },
   {
     "model_id": "anthropic/claude-sonnet-5-6",
@@ -737,7 +1391,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 128000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 2,
+      "output": 10,
+      "cached_input": 0.1,
+      "cache_write": 2.5
+    }
   },
   {
     "model_id": "anthropic/claude-sonnet-5-5",
@@ -747,7 +1407,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 128000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 2,
+      "output": 10,
+      "cached_input": 0.1,
+      "cache_write": 2.5
+    }
   },
   {
     "model_id": "anthropic/claude-sonnet-5",
@@ -757,7 +1423,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 128000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 2,
+      "output": 10,
+      "cached_input": 0.2,
+      "cache_write": 2.5
+    }
   },
   {
     "model_id": "anthropic/claude-fable-5-2",
@@ -767,7 +1439,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 128000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 8,
+      "output": 40,
+      "cached_input": 0.2,
+      "cache_write": 10
+    }
   },
   {
     "model_id": "anthropic/claude-fable-5-2",
@@ -777,7 +1455,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 128000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 8,
+      "output": 40,
+      "cached_input": 0.2,
+      "cache_write": 10
+    }
   },
   {
     "model_id": "anthropic/claude-fable-5-1",
@@ -787,7 +1471,13 @@
     "base_url": "https://openrouter.ai/api/v1",
     "max_output_tokens": 128000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 10,
+      "output": 50,
+      "cached_input": 0.25,
+      "cache_write": 12.5
+    }
   },
   {
     "model_id": "anthropic/claude-fable-5-1",
@@ -797,7 +1487,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 128000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 10,
+      "output": 50,
+      "cached_input": 0.25,
+      "cache_write": 12.5
+    }
   },
   {
     "model_id": "anthropic/claude-fable-5",
@@ -807,7 +1503,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 128000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 10,
+      "output": 50,
+      "cached_input": 1,
+      "cache_write": 12.5
+    }
   },
   {
     "model_id": "anthropic/claude-haiku-4-5",
@@ -817,7 +1519,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 64000,
     "context_window": 200000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 1,
+      "output": 5,
+      "cached_input": 0.1,
+      "cache_write": 1.25
+    }
   },
   {
     "model_id": "moonshotai/Kimi-K3",
@@ -827,7 +1535,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 131072,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 3,
+      "output": 15,
+      "cached_input": 0.3,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "moonshotai/Kimi-K3.1-Pro",
@@ -837,7 +1551,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 131072,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 2,
+      "output": 10,
+      "cached_input": 0.2,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "zai-org/GLM-5.3",
@@ -847,7 +1567,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 131072,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 1.4,
+      "output": 4.4,
+      "cached_input": 0.14,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "zai-org/GLM-5.3-Flash",
@@ -857,7 +1583,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 131000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.15,
+      "output": 0.5,
+      "cached_input": 0.03,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "deepseek-ai/DeepSeek-V4-Pro-0813",
@@ -867,7 +1599,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 384000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.66,
+      "output": 1.98,
+      "cached_input": 0.066,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "zai-org/GLM-5.2",
@@ -877,7 +1615,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 128000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 1.4,
+      "output": 4.4,
+      "cached_input": 0.14,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "deepseek-ai/DeepSeek-V4-Flash-0731",
@@ -887,7 +1631,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 384000,
     "context_window": 1000000,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.13,
+      "output": 0.26,
+      "cached_input": 0.028,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
@@ -897,7 +1647,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 393216,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.3,
+      "output": 1.2,
+      "cached_input": 0.007,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "deepseek-ai/DeepSeek-V4.1-Flash",
@@ -907,7 +1663,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 32768,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.3,
+      "output": 1.2,
+      "cached_input": 0.007,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "xai/grok-4.6",
@@ -917,7 +1679,22 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 500000,
     "context_window": 500000,
-    "standard_context_limit": 200000
+    "standard_context_limit": 200000,
+    "price": {
+      "input": 2,
+      "output": 6,
+      "cached_input": 0.5,
+      "cache_write": 0,
+      "tiers": [
+        {
+          "input_tokens_above": 200000,
+          "input": 4,
+          "output": 12,
+          "cached_input": 1,
+          "cache_write": 0
+        }
+      ]
+    }
   },
   {
     "model_id": "xai/grok-4.7",
@@ -927,7 +1704,22 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 500000,
     "context_window": 500000,
-    "standard_context_limit": 200000
+    "standard_context_limit": 200000,
+    "price": {
+      "input": 2,
+      "output": 6,
+      "cached_input": 0.5,
+      "cache_write": 0,
+      "tiers": [
+        {
+          "input_tokens_above": 200000,
+          "input": 4,
+          "output": 12,
+          "cached_input": 1,
+          "cache_write": 0
+        }
+      ]
+    }
   },
   {
     "model_id": "meta/muse-ember",
@@ -937,7 +1729,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 524288,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.1,
+      "output": 0.5,
+      "cached_input": 0.004,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "meta/muse-spark-1.2",
@@ -947,7 +1745,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 131072,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 1.25,
+      "output": 4.25,
+      "cached_input": 0.15,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "meta/muse-spark-1.3",
@@ -957,7 +1761,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 131072,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 1.25,
+      "output": 4.25,
+      "cached_input": 0.15,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "meta/muse-wonder-1.0",
@@ -967,7 +1777,13 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 131072,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 4,
+      "output": 20,
+      "cached_input": 0.2,
+      "cache_write": 0
+    }
   },
   {
     "model_id": "meta/muse-spark-open",
@@ -977,6 +1793,12 @@
     "base_url": "https://ai-gateway.vercel.sh/v1",
     "max_output_tokens": 131072,
     "context_window": 1048576,
-    "standard_context_limit": null
+    "standard_context_limit": null,
+    "price": {
+      "input": 1.25,
+      "output": 4.25,
+      "cached_input": 0.15,
+      "cache_write": 0
+    }
   }
 ]

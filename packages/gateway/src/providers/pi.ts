@@ -333,8 +333,9 @@ export function modelContextWindow(modelId: string): number | null {
 }
 
 /**
- * Pi's catalog price for a canonical model served by `provider`, in USD per
- * million tokens. Null when Pi does not list the model.
+ * The list price of a canonical model served by `provider`, in USD per
+ * million tokens: Pi's, or Dari's catalog's for a model newer than the pinned
+ * Pi. Null when neither lists it.
  */
 export function registeredModelPrice(
   modelId: string,
@@ -343,7 +344,9 @@ export function registeredModelPrice(
   const registered = resolveModelMetadata(pi, provider, modelId, nativeModelId(modelId));
   const cost = registered?.cost;
   if (!isRecord(cost) || typeof cost.input !== "number" || typeof cost.output !== "number") {
-    return null;
+    return provider === providerForModel(modelId)
+      ? CANONICAL_MODELS.find((entry) => entry.id === modelId)?.price ?? null
+      : null;
   }
   return {
     input: cost.input,

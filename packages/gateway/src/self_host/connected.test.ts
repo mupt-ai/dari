@@ -103,6 +103,9 @@ beforeAll(async () => {
           },
         });
       }
+      if (pathname === "/v1/gateway/routers/rtr_opus") {
+        return Response.json({ spec: { name: "Opus", main: [{ models: ["anthropic/claude-opus-5-6"] }] } });
+      }
       if (pathname === "/v1/gateway/routers/rtr_rules") {
         return Response.json({
           spec: { name: "Rules", main: [{ route: "rules", models: [SONNET], rules: [{ when: "always", use: SONNET }] }] },
@@ -705,4 +708,22 @@ test("a plan uses hosted limits for a new Claude model on a long turn without ch
   expect(await response.text()).toContain("hi");
   expect(JSON.parse(providerBodies.at(-1)!)).toMatchObject({ model: "claude-opus-future", max_tokens: 32_000 });
   expect(providerTokens.at(-1)).toBe("sk-ant-oat01-local");
+});
+
+// Opus 5.6 is newer than the pinned Pi: only Dari's catalog has its price.
+test("Activity gets the spend of a model Pi does not list yet", async () => {
+  const model = "anthropic/claude-opus-5-6";
+  const response = await claudeCode(`dari/model/${model}`, "local-key", {}, {}, "rtr_opus");
+  expect(response.status).toBe(200);
+  await response.text();
+  const requestId = response.headers.get("x-request-id");
+  const row = () => syncedEntries().find((entry) => entry.row.request_id === requestId)?.row;
+  await waitFor(() => row() !== undefined);
+  expect(row()!.selected_model).toBe(model);
+  const { usage } = row()!.provider_call as { usage: Record<string, unknown> };
+  expect(usage.pricing_known).toBe(true);
+  expect(Number(usage.total_cost_usd)).toBeGreaterThan(0);
+  const { input_tokens, output_tokens, cache_read_tokens, cache_write_tokens } = usage as Record<string, number>;
+  const spend = (input_tokens! * 4 + output_tokens! * 20 + cache_read_tokens! * 0.2 + cache_write_tokens! * 5) / 1e6;
+  expect(Number(usage.total_cost_usd)).toBeCloseTo(spend, 9);
 });

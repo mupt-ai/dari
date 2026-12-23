@@ -1,4 +1,4 @@
-import { providerForModel } from "@mupt-ai/dari-router/policy-engine";
+import { providerForModel, type RouterModelPrice } from "@mupt-ai/dari-router/policy-engine";
 
 import type { ResolvedRouterModelConfig } from "../types.js";
 import canonicalModels from "./canonical_models.json" with { type: "json" };
@@ -18,6 +18,8 @@ export type CanonicalModel = {
   max_output_tokens: number | null;
   context_window: number | null;
   standard_context_limit: number | null;
+  // The default provider's list price, null when the catalog has none.
+  price: RouterModelPrice | null;
   // The providers whose API keys serve it when a router spec names none, in
   // order: the provider its id names, alone, when that one serves it; else
   // every provider and gateway that runs it.
@@ -63,6 +65,7 @@ export type ProviderModel = {
   max_output_tokens: number | null;
   context_window: number | null;
   standard_context_limit: number | null;
+  price: RouterModelPrice | null;
 };
 
 const PROVIDER_MODELS: readonly ProviderModel[] = providerModels;

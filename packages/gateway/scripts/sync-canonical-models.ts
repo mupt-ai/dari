@@ -2,13 +2,15 @@
 // Copies the canonical models from the monorepo's router model catalog into
 // src/models/canonical_models.json, the list the local model picker shows:
 // each model's id, display name, maker, whether it is deprecated, its default
-// provider's thinking levels and context limits, and the providers whose API keys serve it when a
-// router spec names none.
+// provider's thinking levels, context limits and price, and the providers
+// whose API keys serve it when a router spec names none.
 // Also writes src/models/provider_models.json: each other provider or gateway
 // a self-hosted gateway can serve a model through (a router spec's
-// `provider`), with the model's id, API, endpoint, and context limits there.
+// `provider`), with the model's id, API, endpoint, context limits, and price there.
 // Run from the monorepo, where dari-backend/config is present.
 import { join, resolve } from "node:path";
+
+import type { RouterModelPrice } from "@mupt-ai/dari-router/policy-engine";
 
 import { gatewayFor } from "../src/models/gateways.ts";
 
@@ -19,6 +21,7 @@ type ContextLimits = {
   standard_context_limit?: number | null;
 };
 type ProviderMapping = ContextLimits & {
+  cost?: RouterModelPrice | null;
   model_id: string;
   provider: string;
   native_model_id: string;
@@ -27,6 +30,7 @@ type ProviderMapping = ContextLimits & {
   supported_thinking_levels?: string[];
 };
 type GatewayMapping = ContextLimits & {
+  cost?: RouterModelPrice | null;
   model_id: string;
   gateway: string;
   native_model_id: string;
@@ -70,6 +74,7 @@ const providerModels = [
       api: row.api,
       base_url: row.base_url ?? null,
       ...contextLimits(row),
+      price: row.cost ?? null,
     })),
   ...gatewayMappings.gateway_model_mappings.map((row) => {
     const gateway = gatewayFor(row.gateway);
@@ -81,6 +86,7 @@ const providerModels = [
       api: "openai-completions",
       base_url: gateway.baseUrl,
       ...contextLimits(row),
+      price: row.cost ?? null,
     };
   }),
 ].filter((row) => catalogIds.has(row.model_id));
@@ -108,6 +114,7 @@ const models = catalog.models.map((model) => {
     deprecated: model.deprecated ?? false,
     thinking_levels: mapping.supported_thinking_levels ?? [],
     ...contextLimits(mapping),
+    price: mapping.cost ?? null,
     providers: model.default_provider === own ? [own] : [model.default_provider, ...others],
     cloud_providers: [...new Set(mappings.provider_model_mappings
       .filter((row) => row.model_id === model.id && CLOUD_ACCOUNT_PROVIDERS.has(row.provider))

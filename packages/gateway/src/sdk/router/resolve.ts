@@ -526,7 +526,7 @@ function priceFor(modelId: string, provider: string): RouterModelPrice | null {
   const served = providerModel(modelId, provider);
   return served === undefined
     ? registeredModelPrice(modelId)
-    : registeredModelPrice(`${provider}/${served.native_model_id}`);
+    : registeredModelPrice(`${provider}/${served.native_model_id}`) ?? served.price;
 }
 
 function thinkingLevels(models: readonly RouterModelConfig[]): Record<string, ReasoningEffort[]> {

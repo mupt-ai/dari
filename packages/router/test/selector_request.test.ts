@@ -268,3 +268,34 @@ test("escaped user text keeps both ends within the wire budget", () => {
   expect(text).toEndWith(" for errors");
   expect(JSON.stringify(selectorRequest.messages).length).toBeLessThanOrEqual(32_000);
 });
+
+test("large lease observations are shortened instead of failing the request", () => {
+  // Three leases that each ended on a large file read, as a coding agent's do.
+  const output = "const line = \"value\";\n".repeat(150);
+  const leaseHistory = [1, 2, 3].map((lease) => ({
+    candidate: { model: "openai/gpt-4.1-mini", thinking_level: "medium" as const },
+    requested_turns: lease,
+    completed_turns: lease,
+    rationale: `lease ${lease}`,
+    last_agent_thought: output,
+    last_tool_call: { name: "write", arguments: { content: output } },
+    last_tool_result: output,
+    tool_errors: null,
+    files_changed: null,
+    tests: { command: "bun test", status: "unknown" as const, result: output },
+  }));
+
+  // The Auto Router's window.
+  const { selectorInput, selectorRequest } = buildSizedSelectorRequest({
+    candidates: CANDIDATES,
+    selectorModel: "selector/model",
+    contextWindowChars: 32_000,
+    messages: [{ role: "user", content: "fix the failing test" }],
+    leaseHistory,
+  });
+
+  expect(JSON.stringify(selectorRequest.messages).length).toBeLessThanOrEqual(32_000);
+  expect(selectorInput.messages).toEqual([{ role: "user", content: "fix the failing test" }]);
+  expect(selectorInput.lease_history?.map((entry) => entry.rationale)).toEqual(["lease 1", "lease 2", "lease 3"]);
+  expect(String(selectorInput.lease_history?.[2]?.last_tool_result)).toContain("const line");
+});

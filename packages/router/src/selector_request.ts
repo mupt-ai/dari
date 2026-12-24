@@ -1,5 +1,7 @@
 import { RouterCoreError } from "./errors.js";
+import type { JsonValue } from "./json.js";
 import { CUSTOM_RULES_PROMPT, SELECTOR_SYSTEM_PROMPT } from "./prompts.js";
+import { elideMiddle } from "./routing_history.js";
 import {
   buildSelectorInput,
   type CustomSelectorInput,
@@ -46,6 +48,9 @@ export type SelectorRequestArgs = {
 // The share of the window the candidates and eval evidence may take. The rest
 // is left for the conversation, so a large roster cannot crowd the request out.
 const EVIDENCE_WINDOW_SHARE = 0.75;
+// Lease history quotes tool calls and their output, which trimming the
+// conversation cannot reach, so it gets its own share of the window.
+const LEASE_HISTORY_WINDOW_SHARE = 0.25;
 
 // Builds the selector request, trimming old conversation history first and the
 // latest turn only when necessary. The window size is an explicit input (in
@@ -53,7 +58,7 @@ const EVIDENCE_WINDOW_SHARE = 0.75;
 export function buildSizedSelectorRequest(
   sized: SelectorRequestArgs & { contextWindowChars: number },
 ): BuiltSelectorRequest {
-  const args = fitEvals(sized);
+  const args = fitEvals(fitLeaseHistory(sized));
   let messages = args.messages;
   let built = buildSelectorRequest({ ...args, messages });
 
@@ -90,6 +95,43 @@ export function buildSizedSelectorRequest(
       "configuration_error"
     );
   }
+}
+
+// Shortens every observation before forgetting the oldest lease.
+function fitLeaseHistory<T extends SelectorRequestArgs & { contextWindowChars: number }>(args: T): T {
+  const { leaseHistory } = args;
+  if (leaseHistory === undefined) return args;
+  const budget = Math.floor(args.contextWindowChars * LEASE_HISTORY_WINDOW_SHARE);
+  // Two layers of escaping, as on the wire.
+  const tooLarge = (entries: SelectorLeaseHistoryEntry[]) =>
+    JSON.stringify(JSON.stringify(entries)).length > budget;
+  let fitted = leaseHistory;
+  for (let maxChars = 2_048; maxChars >= 128 && tooLarge(fitted); maxChars /= 2) {
+    fitted = leaseHistory.map((entry) => shortenLease(entry, maxChars));
+  }
+  while (fitted.length > 0 && tooLarge(fitted)) fitted = fitted.slice(1);
+  return { ...args, leaseHistory: fitted };
+}
+
+function shortenLease(entry: SelectorLeaseHistoryEntry, maxChars: number): SelectorLeaseHistoryEntry {
+  const text = (value: string) => elideMiddle(value, maxChars);
+  const json = (value: JsonValue): JsonValue => {
+    const serialized = typeof value === "string" ? value : JSON.stringify(value);
+    return serialized.length <= maxChars ? value : text(serialized);
+  };
+  const { last_agent_thought, last_tool_call, tests } = entry;
+  return {
+    ...entry,
+    rationale: text(entry.rationale),
+    last_agent_thought: last_agent_thought === null ? null : text(last_agent_thought),
+    last_tool_call: last_tool_call === null
+      ? null
+      : { ...last_tool_call, arguments: json(last_tool_call.arguments) },
+    last_tool_result: json(entry.last_tool_result),
+    tests: tests === null
+      ? null
+      : { ...tests, command: text(tests.command), result: json(tests.result) },
+  };
 }
 
 // Eval cards are evidence, not requirements, and every card carries one score

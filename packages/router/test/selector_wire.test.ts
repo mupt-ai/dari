@@ -144,6 +144,19 @@ test("decoded round-trip input passes the anonymization dry run", () => {
   ).not.toThrow();
 });
 
+test("decode reads the session and the roster candidates were pruned from", () => {
+  const body = selectorInputBody(rawSelectorInput());
+  const pairs = rawSelectorInput().candidate_pairs as unknown[];
+  const roster = [...pairs, { model: "zai-org/GLM-5.2", thinking_level: "high" }];
+  const decoded = decodeUntrustedSelectorRequest({ ...body, session_id: "conversation-1", all_candidate_pairs: roster });
+  expect(decoded.sessionId).toBe("conversation-1");
+  expect(decoded.candidates).toEqual(TWO_CANDIDATES);
+  expect(decoded.allCandidates).toEqual([...TWO_CANDIDATES, { model: "zai-org/GLM-5.2", reasoningEffort: "high" }]);
+
+  expect(decodeError({ ...body, session_id: 7 }).param).toBe("session_id");
+  expect(decodeError({ ...body, all_candidate_pairs: pairs.slice(1) }).param).toBe("all_candidate_pairs");
+});
+
 test("decode rejects a non-object payload", () => {
   const error = decodeError("not an object");
   expect(error.kind).toBe("invalid_request");

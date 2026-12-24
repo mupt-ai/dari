@@ -21,6 +21,7 @@ import {
 import { randomUUID } from "node:crypto";
 
 import { HttpError } from "../http/errors.js";
+import { catalogAverageOutputTokens } from "../models/canonical.js";
 import { effectiveContextWindow } from "../models/context_limits.js";
 import { keySourceForModel } from "../models/execution_provider.js";
 import { requestHasDocument, requiredCapabilitiesFor } from "../interaction/capabilities.js";
@@ -215,10 +216,12 @@ export async function buildRoutingContext(args: {
       ),
       requiresPromptEstimateFor: (model) => args.credentials.allow_long_context !== true
         && args.credentials.model_configs?.[model]?.standard_context_limit != null,
+      // A self-hosted gateway's configs state no averages, and a model its own
+      // provider serves there has no config: the catalog's averages apply.
       averageOutputTokensByModel: Object.fromEntries(
-        Object.entries(args.credentials.model_configs ?? {}).map(([model, config]) => [
+        candidateModels.map((model) => [
           model,
-          config.average_output_tokens ?? null,
+          args.credentials.model_configs?.[model]?.average_output_tokens ?? catalogAverageOutputTokens(model),
         ]),
       ),
       promptAccounting,

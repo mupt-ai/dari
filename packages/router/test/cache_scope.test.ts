@@ -12,8 +12,11 @@ const GLM_5_3 = "zai-org/GLM-5.3";
 test("reasoning cache scope follows the provider's cache contract", () => {
   // GPT-6 Sol variants share first-party OpenAI cache identity across efforts.
   expect(reasoningCacheScope(GPT_6_1_SOL, "openai")).toBe("shared");
-  expect(reasoningCacheScope("anthropic/claude-opus-5-6", "anthropic")).toBe("shared");
-  expect(reasoningCacheScope("anthropic/claude-opus-5-5", "anthropic")).toBe("shared");
+  // Claude models that change effort mid-conversation keep one cache; older ones do not.
+  for (const model of ["opus-5-6", "opus-5-5", "sonnet-5-6", "sonnet-5-5", "fable-5-2", "fable-5-1", "haiku-5-5"]) {
+    expect(reasoningCacheScope(`anthropic/claude-${model}`, "anthropic")).toBe("shared");
+  }
+  expect(reasoningCacheScope("anthropic/claude-haiku-4-5", "anthropic")).toBe("effort_keyed");
   expect(reasoningCacheScope(GPT_6_SOL, "openai")).toBe("shared");
   expect(reasoningCacheScope(GPT_6_LUNA, "openai")).toBe("shared");
   // Do not assume an intermediary provider offers the same cache contract.

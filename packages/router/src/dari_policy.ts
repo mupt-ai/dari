@@ -25,6 +25,7 @@ import type {
   RouterEval,
   RouterModelPrice,
   RouterPrefixHit,
+  RoutingCandidate,
 } from "./types.js";
 
 export type DariPolicyState = {
@@ -36,8 +37,19 @@ export type DariPolicyState = {
   responseFormatFingerprint?: string;
 };
 
+export type SelectorContext = {
+  // The request's cache key, which names its conversation.
+  sessionId?: string;
+  // Every candidate, before any were pruned for this decision.
+  allCandidates: RoutingCandidate[];
+};
+
 export type DariRoutingPolicyOptions<Metadata = unknown> = {
-  selector?: Selector | ((request: ChatCompletionRequest, signal: AbortSignal) => Promise<string>);
+  selector?: Selector | ((
+    request: ChatCompletionRequest,
+    signal: AbortSignal,
+    context: SelectorContext,
+  ) => Promise<string>);
   selectorModel: string;
   selectorContextWindowChars: number;
   metadata?: (model: RouterCandidate<Metadata>) => CandidateModelMetadata;
@@ -170,10 +182,14 @@ export function createDariRoutingPolicyInternal<Metadata = unknown>(
     }
 
     const selectorRequest = prepared.selectorPreparation.selectorRequest;
+    const context: SelectorContext = {
+      ...(input.request.cacheKey === undefined ? {} : { sessionId: input.request.cacheKey }),
+      allCandidates: prepared.candidateResolution.allCandidates,
+    };
     let selectorOutput: string;
     try {
       selectorOutput = typeof selector === "function"
-        ? await selector(selectorRequest, input.signal)
+        ? await selector(selectorRequest, input.signal, context)
         : await selector.select(selectorRequest, input.signal);
     } catch (error) {
       throw mapSelectorError(error);

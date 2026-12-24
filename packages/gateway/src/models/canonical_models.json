@@ -29,6 +29,13 @@
         }
       ]
     },
+    "average_output_tokens": {
+      "low": 465,
+      "medium": 465,
+      "high": 465,
+      "xhigh": 465,
+      "max": 465
+    },
     "providers": [
       "openai"
     ],
@@ -64,6 +71,13 @@
         }
       ]
     },
+    "average_output_tokens": {
+      "low": 465,
+      "medium": 465,
+      "high": 465,
+      "xhigh": 465,
+      "max": 465
+    },
     "providers": [
       "openai"
     ],
@@ -98,6 +112,13 @@
           "cache_write": 25
         }
       ]
+    },
+    "average_output_tokens": {
+      "low": 465,
+      "medium": 465,
+      "high": 465,
+      "xhigh": 465,
+      "max": 465
     },
     "providers": [
       "openai"
@@ -137,6 +158,14 @@
         }
       ]
     },
+    "average_output_tokens": {
+      "off": 99,
+      "low": 240,
+      "medium": 380,
+      "high": 560,
+      "xhigh": 800,
+      "max": 950
+    },
     "providers": [
       "openai"
     ],
@@ -171,6 +200,13 @@
           "cache_write": 5
         }
       ]
+    },
+    "average_output_tokens": {
+      "low": 230,
+      "medium": 340,
+      "high": 480,
+      "xhigh": 700,
+      "max": 840
     },
     "providers": [
       "openai"
@@ -208,6 +244,14 @@
         }
       ]
     },
+    "average_output_tokens": {
+      "off": 99,
+      "low": 230,
+      "medium": 340,
+      "high": 480,
+      "xhigh": 700,
+      "max": 840
+    },
     "providers": [
       "openai"
     ],
@@ -243,6 +287,14 @@
           "cache_write": 5
         }
       ]
+    },
+    "average_output_tokens": {
+      "off": 99,
+      "low": 230,
+      "medium": 340,
+      "high": 480,
+      "xhigh": 700,
+      "max": 840
     },
     "providers": [
       "openai"
@@ -280,6 +332,14 @@
         }
       ]
     },
+    "average_output_tokens": {
+      "off": 99,
+      "low": 190,
+      "medium": 280,
+      "high": 390,
+      "xhigh": 530,
+      "max": 640
+    },
     "providers": [
       "openai"
     ],
@@ -315,6 +375,14 @@
           "cache_write": 10
         }
       ]
+    },
+    "average_output_tokens": {
+      "off": 99,
+      "low": 230,
+      "medium": 340,
+      "high": 480,
+      "xhigh": 700,
+      "max": 840
     },
     "providers": [
       "openai"
@@ -355,6 +423,14 @@
         }
       ]
     },
+    "average_output_tokens": {
+      "off": 99,
+      "low": 240,
+      "medium": 380,
+      "high": 560,
+      "xhigh": 800,
+      "max": 950
+    },
     "providers": [
       "openai"
     ],
@@ -394,6 +470,14 @@
         }
       ]
     },
+    "average_output_tokens": {
+      "off": 99,
+      "low": 190,
+      "medium": 280,
+      "high": 390,
+      "xhigh": 530,
+      "max": 640
+    },
     "providers": [
       "openai"
     ],
@@ -422,6 +506,13 @@
       "output": 20,
       "cached_input": 0.2,
       "cache_write": 5
+    },
+    "average_output_tokens": {
+      "low": 450,
+      "medium": 700,
+      "high": 1400,
+      "xhigh": 2800,
+      "max": 3400
     },
     "providers": [
       "anthropic"
@@ -453,6 +544,14 @@
       "cached_input": 0.2,
       "cache_write": 5
     },
+    "average_output_tokens": {
+      "off": 250,
+      "low": 450,
+      "medium": 700,
+      "high": 1400,
+      "xhigh": 2800,
+      "max": 3400
+    },
     "providers": [
       "anthropic"
     ],
@@ -483,6 +582,14 @@
       "cached_input": 0.5,
       "cache_write": 6.25
     },
+    "average_output_tokens": {
+      "off": 250,
+      "low": 450,
+      "medium": 700,
+      "high": 1400,
+      "xhigh": 2800,
+      "max": 3400
+    },
     "providers": [
       "anthropic"
     ],
@@ -512,6 +619,13 @@
       "cached_input": 0.1,
       "cache_write": 2.5
     },
+    "average_output_tokens": {
+      "low": 465,
+      "medium": 465,
+      "high": 465,
+      "xhigh": 465,
+      "max": 465
+    },
     "providers": [
       "anthropic"
     ],
@@ -540,6 +654,13 @@
       "output": 10,
       "cached_input": 0.1,
       "cache_write": 2.5
+    },
+    "average_output_tokens": {
+      "low": 465,
+      "medium": 465,
+      "high": 465,
+      "xhigh": 465,
+      "max": 465
     },
     "providers": [
       "anthropic"
@@ -571,6 +692,14 @@
       "cached_input": 0.2,
       "cache_write": 2.5
     },
+    "average_output_tokens": {
+      "off": 465,
+      "low": 465,
+      "medium": 465,
+      "high": 465,
+      "xhigh": 465,
+      "max": 465
+    },
     "providers": [
       "anthropic"
     ],
@@ -600,6 +729,13 @@
       "cached_input": 0.2,
       "cache_write": 10
     },
+    "average_output_tokens": {
+      "low": 465,
+      "medium": 465,
+      "high": 465,
+      "xhigh": 465,
+      "max": 465
+    },
     "providers": [
       "anthropic"
     ],
@@ -627,6 +763,13 @@
       "output": 50,
       "cached_input": 0.25,
       "cache_write": 12.5
+    },
+    "average_output_tokens": {
+      "low": 465,
+      "medium": 465,
+      "high": 465,
+      "xhigh": 465,
+      "max": 465
     },
     "providers": [
       "anthropic"
@@ -656,6 +799,13 @@
       "output": 50,
       "cached_input": 1,
       "cache_write": 12.5
+    },
+    "average_output_tokens": {
+      "low": 465,
+      "medium": 465,
+      "high": 465,
+      "xhigh": 465,
+      "max": 465
     },
     "providers": [
       "anthropic"
@@ -694,6 +844,13 @@
         }
       ]
     },
+    "average_output_tokens": {
+      "low": 465,
+      "medium": 465,
+      "high": 465,
+      "xhigh": 465,
+      "max": 465
+    },
     "providers": [
       "anthropic"
     ],
@@ -720,6 +877,12 @@
       "output": 5,
       "cached_input": 0.1,
       "cache_write": 1.25
+    },
+    "average_output_tokens": {
+      "off": 465,
+      "low": 465,
+      "medium": 465,
+      "high": 465
     },
     "providers": [
       "anthropic"
@@ -750,6 +913,14 @@
       "cached_input": 0.2,
       "cache_write": 0
     },
+    "average_output_tokens": {
+      "minimal": 193,
+      "low": 300,
+      "medium": 400,
+      "high": 578,
+      "xhigh": 771,
+      "max": 1028
+    },
     "providers": [
       "meta"
     ],
@@ -777,6 +948,14 @@
       "cached_input": 0.15,
       "cache_write": 0
     },
+    "average_output_tokens": {
+      "minimal": 193,
+      "low": 300,
+      "medium": 400,
+      "high": 578,
+      "xhigh": 771,
+      "max": 1028
+    },
     "providers": [
       "meta"
     ],
@@ -803,6 +982,14 @@
       "output": 0.35,
       "cached_input": 0.002,
       "cache_write": 0
+    },
+    "average_output_tokens": {
+      "minimal": 193,
+      "low": 300,
+      "medium": 400,
+      "high": 578,
+      "xhigh": 771,
+      "max": 1028
     },
     "providers": [
       "meta"
@@ -840,6 +1027,14 @@
         }
       ]
     },
+    "average_output_tokens": {
+      "minimal": 193,
+      "low": 300,
+      "medium": 400,
+      "high": 578,
+      "xhigh": 771,
+      "max": 1028
+    },
     "providers": [
       "meta"
     ],
@@ -865,6 +1060,12 @@
       "cached_input": 0.04,
       "cache_write": 0
     },
+    "average_output_tokens": {
+      "low": 300,
+      "medium": 400,
+      "high": 578,
+      "xhigh": 771
+    },
     "providers": [
       "openrouter"
     ],
@@ -889,6 +1090,12 @@
       "output": 4.25,
       "cached_input": 0.15,
       "cache_write": 0
+    },
+    "average_output_tokens": {
+      "low": 300,
+      "medium": 400,
+      "high": 578,
+      "xhigh": 771
     },
     "providers": [
       "fireworks",
@@ -918,6 +1125,13 @@
       "cached_input": 0.15,
       "cache_write": 0
     },
+    "average_output_tokens": {
+      "minimal": 193,
+      "low": 300,
+      "medium": 400,
+      "high": 578,
+      "xhigh": 771
+    },
     "providers": [
       "meta"
     ],
@@ -941,6 +1155,11 @@
       "output": 15,
       "cached_input": 0.3,
       "cache_write": 0
+    },
+    "average_output_tokens": {
+      "low": 117,
+      "high": 186,
+      "max": 248
     },
     "providers": [
       "fireworks",
@@ -970,6 +1189,11 @@
       "cached_input": 0.2,
       "cache_write": 0
     },
+    "average_output_tokens": {
+      "low": 117,
+      "high": 186,
+      "max": 248
+    },
     "providers": [
       "fireworks",
       "opencode-go",
@@ -998,6 +1222,11 @@
       "cached_input": 0.26,
       "cache_write": 0
     },
+    "average_output_tokens": {
+      "low": 59,
+      "high": 419,
+      "max": 441
+    },
     "providers": [
       "openrouter"
     ],
@@ -1021,6 +1250,11 @@
       "output": 4.4,
       "cached_input": 0.26,
       "cache_write": 0
+    },
+    "average_output_tokens": {
+      "low": 59,
+      "high": 419,
+      "max": 441
     },
     "providers": [
       "fireworks",
@@ -1050,6 +1284,11 @@
       "cached_input": 0.03,
       "cache_write": 0
     },
+    "average_output_tokens": {
+      "low": 64,
+      "high": 85,
+      "max": 270
+    },
     "providers": [
       "fireworks",
       "opencode-go",
@@ -1078,6 +1317,11 @@
       "cached_input": 0.145,
       "cache_write": 0
     },
+    "average_output_tokens": {
+      "off": 193,
+      "high": 578,
+      "max": 771
+    },
     "providers": [
       "fireworks",
       "openrouter",
@@ -1103,6 +1347,11 @@
       "output": 4.4,
       "cached_input": 0.14,
       "cache_write": 0
+    },
+    "average_output_tokens": {
+      "off": 74,
+      "high": 221,
+      "max": 295
     },
     "providers": [
       "fireworks",
@@ -1130,6 +1379,11 @@
       "output": 0.28,
       "cached_input": 0.028,
       "cache_write": 0
+    },
+    "average_output_tokens": {
+      "off": 199,
+      "high": 598,
+      "max": 797
     },
     "providers": [
       "fireworks",
@@ -1159,6 +1413,11 @@
       "cached_input": 0.003,
       "cache_write": 0
     },
+    "average_output_tokens": {
+      "off": 199,
+      "high": 598,
+      "max": 797
+    },
     "providers": [
       "openrouter"
     ],
@@ -1182,6 +1441,11 @@
       "output": 1.2,
       "cached_input": 0.006,
       "cache_write": 0
+    },
+    "average_output_tokens": {
+      "off": 199,
+      "high": 598,
+      "max": 797
     },
     "providers": [
       "fireworks",
@@ -1209,6 +1473,11 @@
       "output": 1.2,
       "cached_input": 0.006,
       "cache_write": 0
+    },
+    "average_output_tokens": {
+      "off": 199,
+      "high": 598,
+      "max": 797
     },
     "providers": [
       "fireworks",
@@ -1247,6 +1516,12 @@
         }
       ]
     },
+    "average_output_tokens": {
+      "low": 465,
+      "medium": 465,
+      "high": 465,
+      "xhigh": 465
+    },
     "providers": [
       "xai"
     ],
@@ -1283,6 +1558,12 @@
         }
       ]
     },
+    "average_output_tokens": {
+      "low": 465,
+      "medium": 465,
+      "high": 465,
+      "xhigh": 465
+    },
     "providers": [
       "xai"
     ],
@@ -1309,6 +1590,11 @@
       "cached_input": 0.1,
       "cache_write": 0
     },
+    "average_output_tokens": {
+      "low": 300,
+      "medium": 500,
+      "high": 800
+    },
     "providers": [
       "google"
     ],
@@ -1332,6 +1618,11 @@
       "output": 10,
       "cached_input": 0.1,
       "cache_write": 0
+    },
+    "average_output_tokens": {
+      "low": 300,
+      "medium": 500,
+      "high": 800
     },
     "providers": [
       "google"
@@ -1357,6 +1648,12 @@
       "output": 15,
       "cached_input": 0.15,
       "cache_write": 0
+    },
+    "average_output_tokens": {
+      "low": 350,
+      "medium": 600,
+      "high": 900,
+      "xhigh": 1400
     },
     "providers": [
       "google"
@@ -1384,6 +1681,13 @@
       "cached_input": 0.075,
       "cache_write": 0
     },
+    "average_output_tokens": {
+      "minimal": 200,
+      "low": 350,
+      "medium": 600,
+      "high": 900,
+      "xhigh": 1400
+    },
     "providers": [
       "google"
     ],
@@ -1409,6 +1713,12 @@
       "cached_input": 0.075,
       "cache_write": 0
     },
+    "average_output_tokens": {
+      "low": 350,
+      "medium": 600,
+      "high": 900,
+      "xhigh": 1400
+    },
     "providers": [
       "google"
     ],
@@ -1432,6 +1742,11 @@
       "output": 3.75,
       "cached_input": 0.075,
       "cache_write": 0
+    },
+    "average_output_tokens": {
+      "low": 250,
+      "medium": 400,
+      "high": 600
     },
     "providers": [
       "google"

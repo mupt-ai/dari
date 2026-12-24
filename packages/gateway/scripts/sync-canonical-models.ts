@@ -2,7 +2,8 @@
 // Copies the canonical models from the monorepo's router model catalog into
 // src/models/canonical_models.json, the list the local model picker shows:
 // each model's id, display name, maker, whether it is deprecated, its default
-// provider's thinking levels, context limits and price, and the providers
+// provider's thinking levels, context limits and price, its average output
+// tokens per turn at each thinking level, and the providers
 // whose API keys serve it when a router spec names none.
 // Also writes src/models/provider_models.json: each other provider or gateway
 // a self-hosted gateway can serve a model through (a router spec's
@@ -14,7 +15,7 @@ import type { RouterModelPrice } from "@mupt-ai/dari-router/policy-engine";
 
 import { gatewayFor } from "../src/models/gateways.ts";
 
-type CatalogModel = { id: string; display_name: string; default_provider: string; deprecated?: boolean };
+type CatalogModel = { id: string; display_name: string; default_provider: string; deprecated?: boolean; average_output_tokens?: Record<string, number> };
 type ContextLimits = {
   max_output_tokens?: number | null;
   context_window?: number | null;
@@ -115,6 +116,7 @@ const models = catalog.models.map((model) => {
     thinking_levels: mapping.supported_thinking_levels ?? [],
     ...contextLimits(mapping),
     price: mapping.cost ?? null,
+    average_output_tokens: model.average_output_tokens ?? null,
     providers: model.default_provider === own ? [own] : [model.default_provider, ...others],
     cloud_providers: [...new Set(mappings.provider_model_mappings
       .filter((row) => row.model_id === model.id && CLOUD_ACCOUNT_PROVIDERS.has(row.provider))

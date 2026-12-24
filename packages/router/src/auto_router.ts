@@ -1,12 +1,15 @@
 // Dari Auto Router — a hosted routing policy for self-hosted createRouter
 // users. Dari bills the calling org per selection call.
 
+import { createHash } from "node:crypto";
+
 import { RouterFrameworkError } from "./framework_error.js";
 import {
   createDariRoutingPolicyInternal,
   type DariRoutingPolicyOptions,
 } from "./dari_policy.js";
 import type { RoutingPolicy } from "./framework_types.js";
+import type { ChatCompletionRequest, RoutingCandidate } from "./types.js";
 
 export const DEFAULT_AUTO_ROUTER_ENDPOINT = "https://routing.dari.dev/v1/auto-router";
 export const DEFAULT_AUTO_ROUTER_MODEL = "dari/auto-router";
@@ -64,7 +67,15 @@ export function createAutoRouter<Metadata = unknown>(
     ...policyOptions,
     selectorModel: DEFAULT_AUTO_ROUTER_MODEL,
     selectorContextWindowChars: DEFAULT_AUTO_ROUTER_CONTEXT_WINDOW_CHARS,
-    selector: (request, signal) => requestAutoRouterSelection({ endpoint, apiKey, request, signal }),
+    selector: (request, signal, { sessionId, allCandidates }) => requestAutoRouterSelection({
+      endpoint,
+      apiKey,
+      request,
+      allCandidates,
+      // The caller's own key stays with the caller; its hash is as stable.
+      ...(sessionId === undefined ? {} : { sessionId: createHash("sha256").update(sessionId).digest("hex") }),
+      signal,
+    }),
   }, false);
 }
 
@@ -81,7 +92,11 @@ export const AUTO_ROUTER_TIMEOUT_MS = 60_000;
 export async function requestAutoRouterSelection(args: {
   apiKey: string;
   endpoint?: string;
-  request: unknown;
+  request: ChatCompletionRequest;
+  // Hosted Dari hides model names behind letters. The conversation and its
+  // full roster keep each model's letter fixed between decisions.
+  sessionId?: string;
+  allCandidates?: readonly RoutingCandidate[];
   signal?: AbortSignal;
   fetch?: typeof fetch;
 }): Promise<string> {
@@ -97,7 +112,16 @@ export async function requestAutoRouterSelection(args: {
         Authorization: `Bearer ${args.apiKey}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify(args.request),
+      body: JSON.stringify({
+        ...args.request,
+        ...(args.sessionId === undefined ? {} : { session_id: args.sessionId }),
+        ...(args.allCandidates === undefined ? {} : {
+          all_candidate_pairs: args.allCandidates.map(({ model, reasoningEffort }) => ({
+            model,
+            thinking_level: reasoningEffort,
+          })),
+        }),
+      }),
       signal: args.signal ? AbortSignal.any([args.signal, timeout]) : timeout,
     });
   } catch (error) {

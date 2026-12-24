@@ -159,7 +159,8 @@ const router = createRouter({
 ```
 
 - It requires a Dari API key with billing enabled. Each selection call costs $0.01, billed to your organization.
-- The selection request sends the conversation and eligible candidates to Dari. Provider credentials, request metadata, and user identity are not sent. Readable message content, tool arguments and results, and readable reasoning may be. Review this before enabling it for sensitive traffic.
+- Send the same `prompt_cache_key` on every request in one conversation, so the routing model sees the same candidates consistently between decisions.
+- The selection request sends the conversation, eligible candidates, and a hash of the `prompt_cache_key` to Dari. Provider credentials, request metadata, and user identity are not sent. Readable message content, tool arguments and results, and readable reasoning may be. Review this before enabling it for sensitive traffic.
 - Provider calls still happen in your process, with your credentials.
 
 For a fully hosted endpoint, with Dari handling credentials and execution too, see the [Managed Router](https://docs.dari.dev/router/overview). Runnable managed manifests are in [`examples/managed/`](examples/managed/).

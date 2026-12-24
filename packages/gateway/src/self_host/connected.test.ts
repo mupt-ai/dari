@@ -106,6 +106,9 @@ beforeAll(async () => {
       if (pathname === "/v1/gateway/routers/rtr_opus") {
         return Response.json({ spec: { name: "Opus", main: [{ models: ["anthropic/claude-opus-5-6"] }] } });
       }
+      if (pathname === "/v1/gateway/routers/rtr_opus/select") {
+        return Response.json({ selected_model: "anthropic/claude-opus-5-6", reasoning_effort: "low", reason: "Quick question." });
+      }
       if (pathname === "/v1/gateway/routers/rtr_rules") {
         return Response.json({
           spec: { name: "Rules", main: [{ route: "rules", models: [SONNET], rules: [{ when: "always", use: SONNET }] }] },
@@ -711,6 +714,21 @@ test("a plan uses hosted limits for a new Claude model on a long turn without ch
 });
 
 // Opus 5.6 is newer than the pinned Pi: only Dari's catalog has its price.
+test("hosted Dari's policy gets each choice's cost, and the conversation and roster that keep its letters fixed", async () => {
+  const response = await claudeCode("dari/routing", "local-key", {}, {}, "rtr_opus");
+  expect(response.status).toBe(200);
+  await response.text();
+  const request = JSON.parse(hosted("/v1/gateway/routers/rtr_opus/select").at(-1)!.body);
+  const input = JSON.parse(request.messages.find((message: { role: string }) => message.role === "user").content);
+  expect(input.candidate_pairs.length).toBeGreaterThan(1);
+  expect(request.all_candidate_pairs).toEqual(input.candidate_pairs);
+  expect(request.session_id).toEqual(expect.any(String));
+  expect(input.cost_estimates).toHaveLength(input.candidate_pairs.length);
+  for (const { fixed_turn_cost_estimate } of input.cost_estimates) {
+    expect(fixed_turn_cost_estimate.cold_start_usd).toBeGreaterThan(0);
+  }
+});
+
 test("Activity gets the spend of a model Pi does not list yet", async () => {
   const model = "anthropic/claude-opus-5-6";
   const response = await claudeCode(`dari/model/${model}`, "local-key", {}, {}, "rtr_opus");

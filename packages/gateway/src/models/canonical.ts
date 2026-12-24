@@ -1,4 +1,4 @@
-import { providerForModel, type RouterModelPrice } from "@mupt-ai/dari-router/policy-engine";
+import { providerForModel, type ReasoningEffort, type RouterModelPrice } from "@mupt-ai/dari-router/policy-engine";
 
 import type { ResolvedRouterModelConfig } from "../types.js";
 import canonicalModels from "./canonical_models.json" with { type: "json" };
@@ -20,6 +20,9 @@ export type CanonicalModel = {
   standard_context_limit: number | null;
   // The default provider's list price, null when the catalog has none.
   price: RouterModelPrice | null;
+  // Output tokens a turn averages at each thinking level, which routing's
+  // cost estimates need; null when the catalog has none.
+  average_output_tokens: Partial<Record<ReasoningEffort, number>> | null;
   // The providers whose API keys serve it when a router spec names none, in
   // order: the provider its id names, alone, when that one serves it; else
   // every provider and gateway that runs it.
@@ -35,6 +38,11 @@ export const CANONICAL_MODELS: readonly CanonicalModel[] = canonicalModels;
 /** A model's catalog name; a model the catalog does not list keeps its id. */
 export function canonicalModelName(id: string): string {
   return CANONICAL_MODELS.find((model) => model.id === id)?.name ?? id;
+}
+
+/** A model's average output tokens per turn; null for a model the catalog does not list. */
+export function catalogAverageOutputTokens(id: string): CanonicalModel["average_output_tokens"] {
+  return CANONICAL_MODELS.find((model) => model.id === id)?.average_output_tokens ?? null;
 }
 
 /** Whether the catalog deprecates a model; one it does not list is not. */

@@ -109,6 +109,43 @@ test("createAutoRouter sends the selector request to the endpoint and routes the
   }
 });
 
+test("createAutoRouter names the conversation by a hash of its cache key, with the full roster", async () => {
+  const sent: Array<Record<string, unknown>> = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    sent.push(JSON.parse(String(init?.body)));
+    return Response.json({ selected_model: MINI, reasoning_effort: "high", reason: "Cheap." });
+  }) as unknown as typeof fetch;
+  try {
+    const router = createRouter({
+      models: MODELS,
+      policy: createAutoRouter({ apiKey: "dari-test-key" }),
+      executors: { mock: mockExecutor() },
+    });
+    for (const key of ["conversation-1", "conversation-1", "conversation-2", undefined]) {
+      const response = await router.fetch(new Request("https://test.test/v1/chat/completions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: "dari/routing",
+          messages: [{ role: "user", content: "hello" }],
+          ...(key === undefined ? {} : { prompt_cache_key: key }),
+        }),
+      }));
+      expect(response.status).toBe(200);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  const [first, second, other, unkeyed] = sent.map((body) => body.session_id);
+  expect(first).toEqual(expect.any(String));
+  expect(second).toBe(first!);
+  expect(other).not.toBe(first!);
+  expect(unkeyed).toBeUndefined();
+  expect(JSON.stringify(sent)).not.toContain("conversation-1");
+  expect(sent[0]!.all_candidate_pairs).toEqual(MODELS.map(({ id }) => ({ model: id, thinking_level: "high" })));
+});
+
 test("createAutoRouter normalizes endpoints already ending in /select", async () => {
   for (const endpoint of [
     "https://routing.example/v1/auto-router/select",

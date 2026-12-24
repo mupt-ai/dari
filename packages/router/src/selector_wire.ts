@@ -20,6 +20,10 @@ import {
 
 export type DecodedSelectorRequest = {
   candidates: RoutingCandidate[];
+  // The conversation's candidates before any were pruned for this decision,
+  // and its id: together they keep each model's anonymous letter fixed.
+  allCandidates?: RoutingCandidate[];
+  sessionId?: string;
   previousDecision?: PreviousDecision;
   selectorInput: SelectorInput;
 };
@@ -28,10 +32,37 @@ export type DecodedSelectorRequest = {
 // "invalid_request" on malformed input.
 export function decodeUntrustedSelectorRequest(payload: unknown): DecodedSelectorRequest {
   const selectorInput = parseSelectorInput(payload);
+  const candidates = parseCandidatePairs(selectorInput.candidate_pairs, "candidate_pairs");
+  const previousDecision = parsePreviousDecision(selectorInput.previous_decision);
+  if (candidates.length === 0) {
+    throw invalidSelectorRequest("Selector request contains no candidates.");
+  }
+  const { session_id: sessionId, all_candidate_pairs: allPairs } = payload as Record<string, unknown>;
+  if (sessionId !== undefined && (typeof sessionId !== "string" || sessionId === "")) {
+    throw invalidSelectorRequest("Selector request session_id must be a non-empty string.", "session_id");
+  }
+  const allCandidates = allPairs === undefined ? undefined : parseCandidatePairs(allPairs, "all_candidate_pairs");
+  if (allCandidates !== undefined) {
+    const roster = new Set(allCandidates.map(routingCandidateKey));
+    if (!candidates.every((candidate) => roster.has(routingCandidateKey(candidate)))) {
+      throw invalidSelectorRequest("all_candidate_pairs must include every candidate pair.", "all_candidate_pairs");
+    }
+  }
+  return {
+    candidates,
+    ...(allCandidates !== undefined ? { allCandidates } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(previousDecision !== undefined ? { previousDecision } : {}),
+    selectorInput,
+  };
+}
+
+function parseCandidatePairs(pairs: unknown, field: string): RoutingCandidate[] {
+  if (!Array.isArray(pairs)) throw invalidSelectorRequest(`Selector ${field} must be an array.`, field);
   const candidates: RoutingCandidate[] = [];
   const seenPairs = new Set<string>();
-  for (const [index, pair] of (selectorInput.candidate_pairs as unknown[]).entries()) {
-    const param = `candidate_pairs[${index}]`;
+  for (const [index, pair] of pairs.entries()) {
+    const param = `${field}[${index}]`;
     if (!isRecord(pair)) {
       throw invalidSelectorRequest("Selector candidate must be an object.", param);
     }
@@ -46,11 +77,7 @@ export function decodeUntrustedSelectorRequest(payload: unknown): DecodedSelecto
     seenPairs.add(key);
     candidates.push(candidate);
   }
-  const previousDecision = parsePreviousDecision(selectorInput.previous_decision);
-  if (candidates.length === 0) {
-    throw invalidSelectorRequest("Selector request contains no candidates.");
-  }
-  return { candidates, ...(previousDecision !== undefined ? { previousDecision } : {}), selectorInput };
+  return candidates;
 }
 
 // anonymizeSelectorInput's validators throw plain Errors; dry-run it here so

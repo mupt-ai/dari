@@ -40,6 +40,8 @@ export function createAutoRoutingSelectorBackend(config: {
             ? `${config.connectedGatewayUrl}/v1/gateway/routers/${encodeURIComponent(args.routerId)}`
             : config.endpoint ?? DARI_AUTO_ROUTING_ENDPOINT,
           request: args.selectorRequest,
+          sessionId: args.sessionId,
+          allCandidates: args.allCandidates,
           fetch: config.fetch,
         });
       } catch (error) {

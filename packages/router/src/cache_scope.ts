@@ -14,8 +14,8 @@ export type ReasoningCacheScope = "effort_keyed" | "shared";
 // Luna explicitly preserve prompt-cache identity across effort changes, so
 // their first-party OpenAI partitions are shared. Anthropic models are effort_keyed
 // because the executor places cache_control on message blocks, which Anthropic
-// invalidates on thinking changes; Opus 5.5 is the exception, since it supports
-// mid-conversation effort changes without invalidating the prefix cache.
+// invalidates on thinking changes; the exceptions are the models that take
+// mid-conversation effort changes, which leave the prefix cache intact.
 // Budget-thinking Haiku would share under a system-block breakpoint, so
 // revalidate its entry if an executor's Anthropic cache placement changes.
 // Fireworks caching ignored reasoning entirely.
@@ -31,6 +31,11 @@ export const DEFAULT_REASONING_CACHE_SCOPES: Readonly<Record<string, ReasoningCa
   "anthropic:anthropic/claude-opus-4-8": "effort_keyed",
   "anthropic:anthropic/claude-opus-5-6": "shared",
   "anthropic:anthropic/claude-opus-5-5": "shared",
+  "anthropic:anthropic/claude-sonnet-5-6": "shared",
+  "anthropic:anthropic/claude-sonnet-5-5": "shared",
+  "anthropic:anthropic/claude-fable-5-2": "shared",
+  "anthropic:anthropic/claude-fable-5-1": "shared",
+  "anthropic:anthropic/claude-haiku-5-5": "shared",
   "anthropic:anthropic/claude-haiku-4-5": "effort_keyed", // via executor message-block cache_control; see note above
   "fireworks:deepseek-ai/DeepSeek-V4-Pro-0813": "shared",
   "fireworks:deepseek-ai/DeepSeek-V4-Flash-0731": "shared",

@@ -529,7 +529,7 @@ test("forwards nothing for a caller without the gateway key", async () => {
   expect(hostedCalls.length).toBe(before);
 });
 
-test("a long conversation's request is sent whole, and one past the cap still keeps its response", () => {
+test("a request past the row cap loses its images first, then itself, and keeps its response", () => {
   const db = new Database(":memory:");
   const sync = new HostedSync(db, {
     url: "http://hosted.test",
@@ -537,17 +537,34 @@ test("a long conversation's request is sent whole, and one past the cap still ke
     gatewayId: "gw",
     gatewayName: "mac",
   }, (async () => Response.json({ stored: [], rejected: [] })) as unknown as typeof fetch);
-  const queued = (requestMb: number) => {
+  const queued = (textMb: number, imageMb: number) => {
+    const request = {
+      items: [{
+        type: "tool_result",
+        output: [
+          { type: "text", text: "t".repeat(textMb * 1024 * 1024) },
+          { type: "image", url: `data:image/png;base64,${"A".repeat(imageMb * 1024 * 1024)}` },
+        ],
+      }],
+    };
     sync.enqueue({
-      client_request_json: "x".repeat(requestMb * 1024 * 1024),
+      client_request_json: JSON.stringify(request),
       client_request_format: "interaction_request_v1",
       client_response_json: "{}",
     });
     const { row_json } = db.query("SELECT row_json FROM hosted_request_outbox ORDER BY id DESC LIMIT 1").get() as { row_json: string };
-    return JSON.parse(row_json);
+    const row = JSON.parse(row_json);
+    expect(row.client_response_json).toBe("{}");
+    return { request, stored: JSON.parse(row.client_request_json) };
   };
-  expect(queued(10).client_request_json).toHaveLength(10 * 1024 * 1024);
-  expect(queued(17)).toEqual({ client_request_json: null, client_request_format: null, client_response_json: "{}" });
+  const whole = queued(5, 5);
+  expect(whole.stored).toEqual(whole.request);
+  const trimmed = queued(5, 12);
+  expect(trimmed.stored.items[0].output).toEqual([
+    trimmed.request.items[0]!.output[0],
+    { type: "image", url: "" },
+  ]);
+  expect(queued(17, 0).stored).toBeNull();
 });
 
 test("queued requests wait out a hosted failure and go in batches of 16", async () => {

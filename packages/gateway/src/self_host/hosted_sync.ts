@@ -5,8 +5,8 @@ import type { HostedConnection } from "./connected.js";
 // Hosted Dari's per-call limit, and a size that stays well under its body cap.
 const MAX_BATCH_ROWS = 16;
 const MAX_BATCH_BYTES = 8 * 1024 * 1024;
-// A row past this sheds its request body, then its response, as hosted ingest
-// does. A million-token conversation's request still fits.
+// A row past this sheds the images and PDFs in its request, then the request,
+// then its response. A million-token conversation's text still fits.
 const MAX_ROW_BYTES = 16 * 1024 * 1024;
 const RETRY_BASE_MS = 5_000;
 const RETRY_MAX_MS = 15 * 60_000;
@@ -62,6 +62,9 @@ export class HostedSync {
    */
   enqueue(row: Record<string, unknown>, hostedRequestId?: string): void {
     let json = JSON.stringify(row);
+    if (json.length > MAX_ROW_BYTES && typeof row.client_request_json === "string") {
+      json = JSON.stringify({ ...row, client_request_json: withoutFileData(row.client_request_json) });
+    }
     if (json.length > MAX_ROW_BYTES) {
       const withoutRequest = { ...row, client_request_json: null, client_request_format: null };
       json = JSON.stringify(withoutRequest);
@@ -149,6 +152,16 @@ export class HostedSync {
       signal: AbortSignal.timeout(60_000),
     });
   }
+}
+
+// Every step resends the conversation's screenshots, which soon outweigh its
+// text. The items stay, so Activity still shows where each one was.
+function withoutFileData(requestJson: string): string {
+  return JSON.stringify(JSON.parse(requestJson, (_key, value) => {
+    if (value?.type === "image" && typeof value.url === "string" && value.url.startsWith("data:")) return { ...value, url: "" };
+    if (value?.type === "document" && typeof value.data === "string") return { ...value, data: "" };
+    return value;
+  }));
 }
 
 function backoff(failures: number): number {

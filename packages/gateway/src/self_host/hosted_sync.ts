@@ -5,8 +5,9 @@ import type { HostedConnection } from "./connected.js";
 // Hosted Dari's per-call limit, and a size that stays well under its body cap.
 const MAX_BATCH_ROWS = 16;
 const MAX_BATCH_BYTES = 8 * 1024 * 1024;
-// A row past this sheds its request and response bodies, as hosted ingest does.
-const MAX_ROW_BYTES = 4 * 1024 * 1024;
+// A row past this sheds its request body, then its response, as hosted ingest
+// does. A million-token conversation's request still fits.
+const MAX_ROW_BYTES = 16 * 1024 * 1024;
 const RETRY_BASE_MS = 5_000;
 const RETRY_MAX_MS = 15 * 60_000;
 const DRAIN_INTERVAL_MS = 2_000;
@@ -62,12 +63,9 @@ export class HostedSync {
   enqueue(row: Record<string, unknown>, hostedRequestId?: string): void {
     let json = JSON.stringify(row);
     if (json.length > MAX_ROW_BYTES) {
-      json = JSON.stringify({
-        ...row,
-        client_request_json: null,
-        client_request_format: null,
-        client_response_json: null,
-      });
+      const withoutRequest = { ...row, client_request_json: null, client_request_format: null };
+      json = JSON.stringify(withoutRequest);
+      if (json.length > MAX_ROW_BYTES) json = JSON.stringify({ ...withoutRequest, client_response_json: null });
     }
     this.db.run(
       "INSERT INTO hosted_request_outbox (row_json, queued_at, hosted_request_id) VALUES (?, ?, ?)",

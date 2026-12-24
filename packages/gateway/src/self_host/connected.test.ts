@@ -529,6 +529,27 @@ test("forwards nothing for a caller without the gateway key", async () => {
   expect(hostedCalls.length).toBe(before);
 });
 
+test("a long conversation's request is sent whole, and one past the cap still keeps its response", () => {
+  const db = new Database(":memory:");
+  const sync = new HostedSync(db, {
+    url: "http://hosted.test",
+    apiKey: "k",
+    gatewayId: "gw",
+    gatewayName: "mac",
+  }, (async () => Response.json({ stored: [], rejected: [] })) as unknown as typeof fetch);
+  const queued = (requestMb: number) => {
+    sync.enqueue({
+      client_request_json: "x".repeat(requestMb * 1024 * 1024),
+      client_request_format: "interaction_request_v1",
+      client_response_json: "{}",
+    });
+    const { row_json } = db.query("SELECT row_json FROM hosted_request_outbox ORDER BY id DESC LIMIT 1").get() as { row_json: string };
+    return JSON.parse(row_json);
+  };
+  expect(queued(10).client_request_json).toHaveLength(10 * 1024 * 1024);
+  expect(queued(17)).toEqual({ client_request_json: null, client_request_format: null, client_response_json: "{}" });
+});
+
 test("queued requests wait out a hosted failure and go in batches of 16", async () => {
   let clock = 1_000_000;
   const posts: number[] = [];

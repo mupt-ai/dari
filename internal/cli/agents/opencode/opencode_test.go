@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"github.com/mupt-ai/dari/internal/cli/agents"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -303,25 +302,6 @@ func TestBuildOpenCodeCommandRejectsSharedServer(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "remove --server") {
 		t.Fatalf("error = %v", err)
 	}
-}
-
-// statusPluginCommand runs a bun harness in dir with the environment an agent
-// launch sets, using renderScript as the status renderer.
-func statusPluginCommand(t *testing.T, bun, dir, renderScript string) *exec.Cmd {
-	t.Helper()
-	script := filepath.Join(dir, "render.ts")
-	renderer := filepath.Join(dir, "render.sh")
-	if err := os.WriteFile(script, []byte(renderScript), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	wrapper := "#!/bin/sh\nexec " + agents.ShellQuote(bun) + " " + agents.ShellQuote(script) + " \"$@\"\n"
-	if err := os.WriteFile(renderer, []byte(wrapper), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(bun, "run.ts")
-	cmd.Dir = dir
-	cmd.Env = agents.WithEnvironment(os.Environ(), map[string]string{"DARI_STATUS_EXECUTABLE": renderer})
-	return cmd
 }
 
 // launch builds the command the launcher passes to Configure: OpenCode's

@@ -37,17 +37,6 @@ func signInToTwoOrgs(t *testing.T, apiURL string) {
 	}
 }
 
-// savedCurrentOrg is the current organization on disk, which every other
-// process sees.
-func savedCurrentOrg(t *testing.T) string {
-	t.Helper()
-	s, err := state.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s.CurrentOrgID
-}
-
 func routingServedBy(t *testing.T, server *httptest.Server) {
 	t.Helper()
 	target, err := url.Parse(server.URL)

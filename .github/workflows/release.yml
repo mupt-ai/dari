@@ -18,12 +18,19 @@ concurrency:
 
 env:
   BUN_VERSION: "1.3.14"
+  # Azure trusts the windows-signing environment, restricted to v* tags on the mirror.
+  WINDOWS_SIGNING: ${{ vars.WINDOWS_SIGNING == 'true' }}
+  WINDOWS_SIGNING_ACCOUNT: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
+  WINDOWS_SIGNING_PROFILE: ${{ vars.WINDOWS_SIGNING_PROFILE }}
+  WINDOWS_SIGNING_ENDPOINT: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
 
 jobs:
   binaries:
     runs-on: ubuntu-latest
+    environment: windows-signing
     permissions:
       contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,6 +47,14 @@ jobs:
 
       - name: Set the release version
         run: bun install --frozen-lockfile && bun scripts/set-version.ts "$GITHUB_REF_NAME"
+
+      - name: Sign in to Azure for Windows signing
+        if: env.WINDOWS_SIGNING == 'true'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
       - name: Compile gateway binaries
         run: |
@@ -168,12 +183,14 @@ jobs:
           fi
 
   # Dari for Windows: the tray app with the CLI beside it, attached to the
-  # release GoReleaser created. Cross-compiled; not signed.
+  # release GoReleaser created. Cross-compiled on Linux.
   windows-app:
     needs: binaries
     runs-on: ubuntu-latest
+    environment: windows-signing
     permissions:
       contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@v4
 
@@ -184,6 +201,14 @@ jobs:
 
       - name: Test
         run: go test ./windows
+
+      - name: Sign in to Azure for Windows signing
+        if: env.WINDOWS_SIGNING == 'true'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
       - name: Build Dari for Windows
         run: windows/build.sh "$GITHUB_REF_NAME"

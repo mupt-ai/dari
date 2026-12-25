@@ -34,6 +34,9 @@ for arch in amd64 arm64; do
     -ldflags "-s -w -H=windowsgui" -o "$stage/Dari.exe" ./windows)
   (cd "$root" && CGO_ENABLED=0 GOOS=windows GOARCH="$arch" go build -trimpath \
     -ldflags "-s -w -X main.version=$version" -o "$stage/bin/dari.exe" ./cmd/dari)
+  if [[ "${WINDOWS_SIGNING:-}" == true ]]; then
+    "$root/scripts/sign-windows.sh" "$stage/Dari.exe" "$stage/bin/dari.exe"
+  fi
   (cd "$stage" && zip -q -r "$dist/Dari-$version-windows-$arch.zip" Dari.exe bin)
   cp "$dist/Dari-$version-windows-$arch.zip" "$dist/Dari-windows-$arch.zip"
   rm -rf "$stage"

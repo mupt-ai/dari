@@ -58,6 +58,13 @@ for (const target of selected) {
     for (const log of result.logs) console.error(log);
     process.exit(1);
   }
+  if (target.os === "windows" && process.env.WINDOWS_SIGNING === "true") {
+    const sign = Bun.spawnSync([resolve(root, "../../scripts/sign-windows.sh"), join(dir, binary)], {
+      stdout: "inherit",
+      stderr: "inherit",
+    });
+    if (sign.exitCode !== 0) throw new Error(`Signing ${target.bun} failed`);
+  }
   const archive = `dari-gateway_${version}_${target.os}_${target.arch}.tar.gz`;
   const tar = Bun.spawnSync(["tar", "-czf", join(out, archive), "-C", dir, binary]);
   if (tar.exitCode !== 0) throw new Error(`tar ${archive}: ${tar.stderr.toString()}`);

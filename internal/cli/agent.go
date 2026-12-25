@@ -19,6 +19,7 @@ import (
 	"github.com/mupt-ai/dari/internal/api"
 	"github.com/mupt-ai/dari/internal/auth"
 	"github.com/mupt-ai/dari/internal/cli/agents"
+	"github.com/mupt-ai/dari/internal/gateway"
 	"github.com/mupt-ai/dari/internal/state"
 )
 
@@ -545,16 +546,27 @@ func createAgentRoutingKey(ctx context.Context, apiURL string) (string, error) {
 	return key, nil
 }
 
+func agentRoutingKeyLabel(computerName, hostname string) string {
+	name := strings.Join(strings.Fields(computerName), " ")
+	if name == "" {
+		// Keep the device, not its network domain (including .local).
+		host, _, _ := strings.Cut(hostname, ".")
+		host = strings.NewReplacer("-", " ", "_", " ").Replace(host)
+		name = strings.Join(strings.Fields(host), " ")
+	}
+	if name == "" {
+		return "Dari CLI"
+	}
+	return "Dari CLI · " + name
+}
+
 func issueAgentRoutingKey(ctx context.Context, apiURL string) (string, error) {
 	client, err := auth.OrgKeyClient(apiURL)
 	if err != nil {
 		return "", err
 	}
 	hostname, _ := os.Hostname()
-	label := "Dari coding agents"
-	if hostname != "" {
-		label += " (" + hostname + ")"
-	}
+	label := agentRoutingKeyLabel(gateway.MacComputerName(), hostname)
 	var issued struct {
 		APIKey string `json:"api_key"`
 	}

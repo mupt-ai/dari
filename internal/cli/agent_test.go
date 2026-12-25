@@ -236,6 +236,9 @@ func TestResolveAgentRoutingKeyCreatesAndReusesKey(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
+		if label := body["label"]; label != "Dari CLI" && !strings.HasPrefix(label, "Dari CLI · ") {
+			t.Error("unexpected generated routing key label")
+		}
 		if body["key_type"] != "routing" {
 			t.Errorf("key_type = %q", body["key_type"])
 		}
@@ -409,4 +412,20 @@ func TestPiCommandUsesSelectedRouter(t *testing.T) {
 func resolveAgentRoutingKeyFromAccess(ctx context.Context) (string, error) {
 	access, err := resolveAgentRoutingAccess(ctx, strings.NewReader(""), io.Discard)
 	return access.key, err
+}
+
+func TestAgentRoutingKeyLabel(t *testing.T) {
+	for _, tc := range []struct{ computerName, hostname, want string }{
+		{"  Ada’s Mac mini\n", "Adas-Mac-mini.local", "Dari CLI · Ada’s Mac mini"},
+		{"Zoë’s Studio 2.0", "", "Dari CLI · Zoë’s Studio 2.0"},
+		{"\t", "Adas-Mac-mini.LOCAL.", "Dari CLI · Adas Mac mini"},
+		{"", "build--node_07.corp.example", "Dari CLI · build node 07"},
+		{"", "ThinkPad", "Dari CLI · ThinkPad"},
+		{"", " --_.local", "Dari CLI"},
+		{"", "", "Dari CLI"},
+	} {
+		if got := agentRoutingKeyLabel(tc.computerName, tc.hostname); got != tc.want {
+			t.Errorf("agentRoutingKeyLabel(%q, %q) = %q, want %q", tc.computerName, tc.hostname, got, tc.want)
+		}
+	}
 }

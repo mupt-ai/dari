@@ -631,13 +631,23 @@ func command(settings Settings, out io.Writer) (*exec.Cmd, error) {
 // ComputerName is what this computer is called to its user, such as
 // "Ada's MacBook Air" on macOS, else its hostname.
 func ComputerName() string {
-	if out, err := exec.Command("scutil", "--get", "ComputerName").Output(); err == nil {
-		if name := strings.TrimSpace(string(out)); name != "" {
-			return name
-		}
+	if name := MacComputerName(); name != "" {
+		return name
 	}
 	hostname, _ := os.Hostname()
 	return hostname
+}
+
+// MacComputerName returns the macOS display name, or "" if unavailable.
+func MacComputerName() string {
+	if runtime.GOOS != "darwin" {
+		return ""
+	}
+	out, err := exec.Command("/usr/sbin/scutil", "--get", "ComputerName").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // Start runs the local gateway in the background, detached from this process.

@@ -1,0 +1,6 @@
+thread thread_1 class=main session=thread_1 dir=work
+  status class=main status=working
+  message class=main from=harness role=user text=…E2E_PROJECT_INSTRUCTIONS_MARKER…
+  message class=main from=user role=user text="e2e:error"
+  error class=main text=…E2E_ERROR_MARKER…
+  status class=main status=idle

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mupt-ai/dari/internal/cli/agents"
+	"github.com/mupt-ai/dari/transcripts"
 	"github.com/spf13/cobra"
 )
 
@@ -83,7 +84,7 @@ func newTracesImportCmd(gf *globalFlags) *cobra.Command {
 				sessions := map[string]bool{}
 				var turns, imported int
 				var uploadErr error
-				err := source.Traces.Sessions(source.root, cutoff, func(session agents.Session) error {
+				err := agents.Sessions(source.Traces, source.root, cutoff, func(session agents.Session) error {
 					sessions[session.SessionID] = true
 					turns += len(session.Turns)
 					if dryRun {
@@ -140,14 +141,14 @@ func selectedTraceSources(agent string) ([]selectedTraceSource, error) {
 	var selected []selectedTraceSource
 	var known []string
 	for _, source := range agentList {
-		if source.Traces == nil {
+		if source.Traces == "" {
 			continue
 		}
 		known = append(known, source.Name)
 		if agent != "" && agent != source.Name {
 			continue
 		}
-		root, err := source.Traces.Path()
+		root, err := transcripts.Root(source.Traces)
 		if err != nil {
 			return nil, err
 		}

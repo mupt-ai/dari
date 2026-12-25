@@ -1,0 +1,19 @@
+thread thread_1 class=main session=thread_1 dir=work
+  message class=main from=user role=user text="e2e:conversation e2e:cache"
+  status class=main status=working
+  reasoning class=main response_1 text="Run it first.\n\n"
+  tool_call class=main tool=bash tool_kind=function response_1 call_1 input={"command":"echo E2E_TOOL_RAN"}
+  usage class=main response_1 model=dari/routing provider=dari routed stop=tool_use input_tokens=10 output_tokens=5 cache_read_tokens=40
+  tool_result class=main tool_kind=function call_1 text="E2E_TOOL_RAN\n"
+  reasoning class=main response_2 text="Now the one that fails.\n\n"
+  tool_call class=main tool=bash tool_kind=function response_2 call_2 input={"command":"echo E2E_TOOL_FAILED; exit 3"}
+  usage class=main response_2 model=dari/routing provider=dari routed stop=tool_use input_tokens=10 output_tokens=5 cache_read_tokens=40
+  tool_result class=main tool_kind=function failed call_2 text="E2E_TOOL_FAILED\n\n\nCommand exited with code 3"
+  message class=main from=self role=assistant response_3 text="E2E_DONE"
+  usage class=main response_3 model=dari/routing provider=dari routed stop=stop input_tokens=10 output_tokens=5 cache_read_tokens=40
+  status class=main status=idle
+  message class=main from=user role=user text="e2e:again"
+  status class=main status=working
+  message class=main from=self role=assistant response_4 text="E2E_AGAIN"
+  usage class=main response_4 model=dari/routing provider=dari routed stop=stop input_tokens=10 output_tokens=5 cache_read_tokens=40
+  status class=main status=idle

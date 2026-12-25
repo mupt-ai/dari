@@ -154,7 +154,8 @@ func TestBuildClaudeAgentCommandSkipsStatusLineWhenSettingsFlagPresent(t *testin
 func TestClaudeStatusLineReadsDariRouting(t *testing.T) {
 	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
 	assistant := func(model, requestID string) map[string]any {
-		return map[string]any{"type": "assistant", "message": map[string]any{
+		return map[string]any{"type": "assistant", "sessionId": "s", "message": map[string]any{
+			"id":    "msg_" + requestID,
 			"model": model,
 			"dari_routing": map[string]any{
 				"selected_model":        model,
@@ -167,7 +168,7 @@ func TestClaudeStatusLineReadsDariRouting(t *testing.T) {
 	writeTranscript := func(lines ...map[string]any) {
 		t.Helper()
 		var body strings.Builder
-		for _, line := range append([]map[string]any{{"type": "user", "message": map[string]any{"role": "user"}}}, lines...) {
+		for _, line := range append([]map[string]any{{"type": "user", "sessionId": "s", "message": map[string]any{"role": "user"}}}, lines...) {
 			encoded, err := json.Marshal(line)
 			if err != nil {
 				t.Fatal(err)
@@ -199,7 +200,8 @@ func TestClaudeStatusLineReadsDariRouting(t *testing.T) {
 		{[]map[string]any{assistant("xai/grok-4.6", "req_1")}, "xai/grok-4.6 · high · lease 2 turns left · https://app.dari.dev/activity/conversations/req_1"},
 		// The last assistant entry wins, so a model switch shows the new turn's link.
 		{[]map[string]any{assistant("xai/grok-4.6", "req_1"), assistant("openai/gpt-5.5", "req_2")}, "openai/gpt-5.5 · high · lease 2 turns left · https://app.dari.dev/activity/conversations/req_2"},
-		{[]map[string]any{{"type": "assistant", "message": map[string]any{
+		{[]map[string]any{{"type": "assistant", "sessionId": "s", "message": map[string]any{
+			"id":    "msg_req_3",
 			"model": "openai/gpt-5.5",
 			"dari_routing": map[string]any{
 				"selected_model":   "openai/gpt-5.5",
@@ -224,7 +226,9 @@ func TestClaudeStatusLineReadsDariRouting(t *testing.T) {
 	writeSubagent := func(id, agentType string, finished bool, model string, age time.Duration) {
 		t.Helper()
 		meta, _ := json.Marshal(map[string]any{"agentType": agentType, "finished": finished})
-		entry, _ := json.Marshal(assistant(model, "req_sub"))
+		line := assistant(model, "req_sub")
+		line["agentId"], line["isSidechain"] = id, true
+		entry, _ := json.Marshal(line)
 		path := filepath.Join(subagents, "agent-"+id+".jsonl")
 		for name, data := range map[string][]byte{path: append(entry, '\n'), filepath.Join(subagents, "agent-"+id+".meta.json"): meta} {
 			if err := os.WriteFile(name, data, 0o600); err != nil {

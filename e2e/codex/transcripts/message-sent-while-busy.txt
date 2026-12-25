@@ -1,0 +1,11 @@
+thread thread_1 class=main session=thread_1 dir=work
+  status class=main status=working
+  message class=main from=harness role=user text=…E2E_PROJECT_INSTRUCTIONS_MARKER…
+  message class=main from=user role=user text="e2e:busy"
+  tool_call class=main tool=exec_command tool_kind=function response_1 call_1 input={"cmd":"sleep 4; echo E2E_TOOL_RAN"}
+  usage class=main response_1 model=dari/routing provider=dari routed stop=tool_use input_tokens=10 output_tokens=5
+  tool_result class=main tool_kind=function call_1 text=…E2E_TOOL_RAN…
+  message class=main from=user role=user text="e2e:queued"
+  message class=main from=self role=assistant response_2 text="E2E_AGAIN"
+  usage class=main response_2 model=dari/routing provider=dari routed stop=stop input_tokens=10 output_tokens=5
+  status class=main status=idle

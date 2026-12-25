@@ -3,6 +3,7 @@ import inkling from "../../internal/inference/manifests/inkling.json";
 import qwen from "../../internal/inference/manifests/qwen4.json";
 import { DONE, TOOL_OUTPUT } from "../lib/model.ts";
 import { agentSuite, expectAnswer } from "../lib/suite.ts";
+import { typedWhileBusy } from "../lib/transcripts.ts";
 import { launch, CHATGPT_PLAN_TOKEN, ON_DARI_GPT, ON_PLAN_GPT } from "../lib/stack.ts";
 
 // Pi has no subagents.
@@ -29,6 +30,13 @@ agentSuite({
     ],
   },
   private: { model: ON_DARI_GPT, reachesTool: true },
+  transcripts: {
+    again: (prompt) => ["--continue", "-p", prompt],
+    also: [
+      { name: "compaction", args: ["-p", "e2e:tool"], followUp: ["--mode", "rpc", "--continue"], rpcCommand: "compact" },
+      typedWhileBusy({ args: [], ready: "Model scope", leave: "\x04", seed: () => ({ ".pi/agent/bin/fd": "", ".pi/agent/bin/rg": "" }) }),
+    ],
+  },
 });
 
 test("pi records its web search separately from the turn that called it", async () => {

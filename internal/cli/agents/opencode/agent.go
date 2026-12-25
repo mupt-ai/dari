@@ -2,11 +2,9 @@ package opencode
 
 import (
 	"context"
-	"fmt"
-	"os"
-	"path/filepath"
 
 	"github.com/mupt-ai/dari/internal/cli/agents"
+	"github.com/mupt-ai/dari/transcripts"
 )
 
 // Agent is OpenCode.
@@ -49,19 +47,6 @@ var Agent = agents.Agent{
 			return RemoveSetup(dir)
 		},
 	},
-	Traces: &agents.Traces{
-		Path: func() (string, error) {
-			data := os.Getenv("XDG_DATA_HOME")
-			if data == "" {
-				home, err := os.UserHomeDir()
-				if err != nil {
-					return "", fmt.Errorf("find home directory: %w", err)
-				}
-				data = filepath.Join(home, ".local", "share")
-			}
-			return filepath.Join(data, "opencode", "opencode.db"), nil
-		},
-		Sessions: openCodeSessions,
-	},
+	Traces:       transcripts.OpenCode,
 	LeavePrivate: LeavePrivate,
 }

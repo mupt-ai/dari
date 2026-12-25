@@ -8,6 +8,7 @@ import (
 
 	"github.com/mupt-ai/dari/internal/cli/agents"
 	"github.com/mupt-ai/dari/internal/cli/agents/tracetest"
+	"github.com/mupt-ai/dari/transcripts"
 )
 
 // testdata holds synthetic transcripts: each has the shape of the lines
@@ -15,7 +16,7 @@ import (
 
 func TestParseClaudeTranscript(t *testing.T) {
 	path := filepath.Join("testdata", "transcript.jsonl")
-	sessions, err := parseClaudeTranscript(path, time.Time{})
+	sessions, err := agents.ReadTranscript(transcripts.File{Harness: transcripts.Claude, Path: path}, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +65,7 @@ func TestParseClaudeTranscript(t *testing.T) {
 		t.Errorf("turns after compaction = %+v", second.Turns)
 	}
 
-	since, err := parseClaudeTranscript(path, tracetest.Time(t, "2026-03-03T00:00:00Z"))
+	since, err := agents.ReadTranscript(transcripts.File{Harness: transcripts.Claude, Path: path}, tracetest.Time(t, "2026-03-03T00:00:00Z"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +76,7 @@ func TestParseClaudeTranscript(t *testing.T) {
 
 func TestParseClaudeSubagentTranscript(t *testing.T) {
 	path := filepath.Join("testdata", "subagent.jsonl")
-	sessions, err := parseClaudeTranscript(path, time.Time{})
+	sessions, err := agents.ReadTranscript(transcripts.File{Harness: transcripts.Claude, Path: path}, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -31,7 +31,7 @@ import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import { secretBoxFromEnv } from "../../packages/gateway/src/self_host/secret_box.ts";
 import { SubscriptionStore } from "../../packages/gateway/src/self_host/subscriptions/index.ts";
@@ -126,25 +126,42 @@ export type Session = {
   statusLine: { text: string; linkOpens: ActivityStep["servedBy"] | "nothing" | "no link" } | null;
   /** Each file asked for with `read`, or null where there is none. */
   files: Record<string, string | null>;
+  /** What the transcripts package read of the agent's sessions as it ran, asked for with `transcripts`. */
+  transcripts: Transcript[];
+};
+
+/** One of the agent's saved threads, as the transcripts package reads it. */
+export type Transcript = {
+  path: string;
+  thread: { id: string; session: string; parent?: string; class: string; agent_type?: string; title?: string; dir?: string; finished?: boolean };
+  events: Array<Record<string, unknown> & { seq: number; kind: string; time: string }>;
+  // How many of the events were read before the agent exited.
+  live: number;
+  // The agent was seen waiting for a person, which it does not say afterward.
+  waited: boolean;
 };
 
 /**
- * One thing a person does in an agent's screen: once it shows `after`, they
- * type `type`, which may depend on what the screen shows. Several entries are
+ * One thing a person does in an agent's screen: once it shows `after`, or the
+ * model has answered the call `after` names, they type `type`, which may depend on what the screen shows. Several entries are
  * typed a moment apart, as a person presses one key after another.
  */
-export type Step = { after: string; type: string | string[] | ((screen: string) => string | string[]) };
+export type Step = { after: string | { call: ModelCall["step"] }; type: string | string[] | ((screen: string) => string | string[]) };
 
-// The CLI under test: this checkout's, built once per run.
-let dariBinary: Promise<string> | undefined;
-function buildDari(): Promise<string> {
-  dariBinary ??= (async () => {
-    const out = join(mkdtempSync(join(tmpdir(), "dari-e2e-bin-")), "dari");
-    const build = Bun.spawn(["go", "build", "-o", out, "./cmd/dari"], { cwd: ROOT, stdout: "inherit", stderr: "inherit" });
-    if (await build.exited !== 0) throw new Error("go build ./cmd/dari failed");
-    return out;
-  })();
-  return dariBinary;
+// This checkout's Go programs, each built once per run.
+const binaries = new Map<string, Promise<string>>();
+function goBuild(source: string): Promise<string> {
+  let binary = binaries.get(source);
+  if (binary === undefined) {
+    binary = (async () => {
+      const out = join(mkdtempSync(join(tmpdir(), "dari-e2e-bin-")), basename(source));
+      const build = Bun.spawn(["go", "build", "-o", out, source], { cwd: ROOT, stdout: "inherit", stderr: "inherit" });
+      if (await build.exited !== 0) throw new Error(`go build ${source} failed`);
+      return out;
+    })();
+    binaries.set(source, binary);
+  }
+  return binary;
 }
 
 // A tier of a router spec, as the spec writes it.
@@ -191,8 +208,10 @@ export async function launch(agent: Agent, args: string[], options: {
   // still be writing a moment after it exits.
   read?: string[];
   left?: (files: Session["files"]) => boolean;
+  // Read the agent's transcripts with the transcripts package while it runs.
+  transcripts?: true;
 }): Promise<Session> {
-  const dari = await buildDari();
+  const dari = await goBuild("./cmd/dari");
   const dir = mkdtempSync(join(tmpdir(), "dari-e2e-"));
   const model = startModel(options.plansAtLimit ? [CLAUDE_PLAN_TOKEN, CHATGPT_PLAN_TOKEN] : [], options.localModel);
 
@@ -474,8 +493,11 @@ export async function launch(agent: Agent, args: string[], options: {
     let exited = false;
     void child.exited.then(() => { exited = true; });
     const timer = setTimeout(() => child.kill("SIGKILL"), Number(process.env.E2E_DRIVE_MS ?? 120_000));
-    for (const step of steps) {
-      while (!exited && !shown(screen).includes(step.after.replaceAll(" ", ""))) await Bun.sleep(50);
+    for (const { after, ...step } of steps) {
+      const reached = () => typeof after === "string"
+        ? shown(screen).includes(after.replaceAll(" ", ""))
+        : model.calls.some((call) => call.step === after.call);
+      while (!exited && !reached()) await Bun.sleep(50);
       if (exited) break;
       // Until the screen has finished drawing what the step waited for.
       await Bun.sleep(500);
@@ -495,6 +517,7 @@ export async function launch(agent: Agent, args: string[], options: {
     }
   };
 
+  let reading: Awaited<ReturnType<typeof readTranscripts>> | undefined;
   try {
     const setupOnly = agent === "hermes" || agent === "openclaw";
     if (options.setUp || setupOnly) {
@@ -503,10 +526,11 @@ export async function launch(agent: Agent, args: string[], options: {
       // the shell it is told.
       const setup = await run([dari, "setup", agent, "--cli"], { SHELL: "/bin/bash" });
       if (setup.exitCode !== 0 && options.unpaid) {
-        return { ...setup, calls: model.calls, activity: [], dariRequests, hostedModelLists, selectorConversations, statusLine: null, files: {} };
+        return { ...setup, calls: model.calls, activity: [], dariRequests, hostedModelLists, selectorConversations, statusLine: null, files: {}, transcripts: [] };
       }
       if (setup.exitCode !== 0) throw new Error(`dari setup ${agent} --cli failed:\n${setup.stderr}${gatewayLog(gatewayDir)}`);
     }
+    if (options.transcripts) reading = await readTranscripts(agent, env);
     if (options.drive) await drive([dari, agent, ...options.drive.args], options.drive.steps);
     const read = (): Session["files"] => Object.fromEntries((options.read ?? []).map((path) => {
       try {
@@ -526,6 +550,7 @@ export async function launch(agent: Agent, args: string[], options: {
     let result = await run(direct ? [agent, ...args] : [dari, agent, ...args]);
     if (options.followUp && result.exitCode === 0) result = await run([...(direct ? [agent] : [dari, agent]), ...options.followUp], {}, options.rpcCommand);
     const { exitCode, stdout } = result;
+    const transcripts = await reading?.finish() ?? [];
     const stderr = exitCode === 0 ? result.stderr : result.stderr + gatewayLog(gatewayDir);
 
     // The gateway uploads what it served in the background, a moment after
@@ -541,8 +566,9 @@ export async function launch(agent: Agent, args: string[], options: {
       ...await dariActivity(dariGateway.url),
     ];
     const statusLine = agent === "claude" ? await claudeStatusLine(dari, home, uploads, dariGateway.url) : null;
-    return { exitCode, stdout, stderr, calls: model.calls, activity, dariRequests, hostedModelLists, selectorConversations, statusLine, files };
+    return { exitCode, stdout, stderr, calls: model.calls, activity, dariRequests, hostedModelLists, selectorConversations, statusLine, files, transcripts };
   } finally {
+    reading?.stop();
     stopGateway(gatewayDir);
     await dariGateway.stop();
     hostedActivity.close();
@@ -550,6 +576,22 @@ export async function launch(agent: Agent, args: string[], options: {
     await model.stop();
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+// Follows the agent's transcripts from now on. `finish`, once the agent has
+// exited, gives what was read.
+async function readTranscripts(agent: Agent, env: Record<string, string>) {
+  const reader = Bun.spawn([await goBuild("./e2e/lib/transcripts"), agent], { env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  const output = Promise.all([new Response(reader.stdout).text(), new Response(reader.stderr).text(), reader.exited]);
+  return {
+    stop: () => reader.kill(),
+    async finish(): Promise<Transcript[]> {
+      reader.stdin.end();
+      const [stdout, stderr, exitCode] = await output;
+      if (exitCode !== 0) throw new Error(`Reading ${agent}'s transcripts failed:\n${stderr}`);
+      return JSON.parse(stdout) as Transcript[];
+    },
+  };
 }
 
 // What a terminal shows of what was written to it: the text, without the

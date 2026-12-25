@@ -8,13 +8,14 @@ import (
 
 	"github.com/mupt-ai/dari/internal/cli/agents"
 	"github.com/mupt-ai/dari/internal/cli/agents/tracetest"
+	"github.com/mupt-ai/dari/transcripts"
 )
 
 // testdata holds synthetic transcripts: each has the shape of the lines
 // Pi writes, with made-up content.
 
 func TestParsePiSession(t *testing.T) {
-	sessions, err := parsePiSession(filepath.Join("testdata", "session.jsonl"), time.Time{})
+	sessions, err := agents.ReadTranscript(transcripts.File{Harness: transcripts.Pi, Path: filepath.Join("testdata", "session.jsonl")}, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}

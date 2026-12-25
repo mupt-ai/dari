@@ -1,27 +1,42 @@
 package agents
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"os"
-	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mupt-ai/dari/transcripts"
 )
 
-// Traces reads the sessions a coding agent keeps on this computer, for
-// `dari traces import`.
-type Traces struct {
-	// Path is where the agent keeps its sessions.
-	Path func() (string, error)
-	// Sessions reads the sessions with model calls at or after since.
-	Sessions func(path string, since time.Time, visit func(Session) error) error
+// Sessions reads a harness's sessions under root with model calls at or after
+// since, for `dari traces import`.
+func Sessions(harness transcripts.Harness, root string, since time.Time, visit func(Session) error) error {
+	files, err := transcripts.List(harness, root, transcripts.Options{})
+	if err != nil {
+		return err
+	}
+	for _, file := range files {
+		if file.Modified.Before(since) {
+			continue
+		}
+		sessions, err := ReadTranscript(file, since)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", file.Path, err)
+		}
+		for _, session := range sessions {
+			if err := visit(session); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // A Session is one context window of a local agent session: the
@@ -88,11 +103,6 @@ func RequestID(agent, sessionID, entryID string) string {
 	return "imp_" + hex.EncodeToString(sum[:16])
 }
 
-// routedByDari reports a model call Dari served, which Activity already has.
-func routedByDari(provider, model string) bool {
-	return provider == "dari" || strings.HasPrefix(provider, "dari-") || strings.HasPrefix(model, "dari/")
-}
-
 // catalogModel names a model the way Dari's catalog does, under its owner.
 func catalogModel(provider, model string) string {
 	switch {
@@ -106,155 +116,262 @@ func catalogModel(provider, model string) string {
 	return model
 }
 
-// SessionBuilder collects a session's context windows as its transcript is read.
-type SessionBuilder struct {
-	// Since is the --since cutoff: older model calls are left out.
-	Since   time.Time
-	Session Session
-	done    []Session
+// ReadTranscript reads a transcript's context windows: what was sent to the
+// model and came back, without the calls Dari routed or made before since.
+func ReadTranscript(file transcripts.File, since time.Time) ([]Session, error) {
+	reader, err := transcripts.Open(file, transcripts.Options{})
+	if err != nil {
+		return nil, err
+	}
+	thread := reader.Thread()
+	if thread.ID == "" {
+		return nil, nil
+	}
+	b := builder{harness: file.Harness, since: since, session: Session{Agent: string(file.Harness), SessionID: thread.ID}}
+	if file.Harness == transcripts.Claude {
+		b.session.SessionID = thread.Session
+		if thread.ID != thread.Session {
+			b.session.AgentID = thread.ID
+		}
+	}
+	for {
+		event, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		b.add(event)
+	}
+	unfinished, err := reader.Unfinished()
+	if err != nil {
+		return nil, err
+	}
+	for _, event := range unfinished {
+		b.add(event)
+	}
+	windows := b.finish()
+	if file.Harness == transcripts.Codex {
+		return nameCodexCalls(file.Path, windows, b.records)
+	}
+	return finished(windows), nil
 }
 
-// Add appends items to the conversation.
-func (b *SessionBuilder) Add(items ...Item) {
-	b.Session.Items = append(b.Session.Items, items...)
+// builder collects a session's context windows from its events.
+type builder struct {
+	harness transcripts.Harness
+	since   time.Time
+	session Session
+	calls   []call
+	done    []window
+	// The response being read: where its items end, and its place in calls, or
+	// -1 before its usage.
+	response   string
+	start, end int
+	call       int
+	records    bool // the rollout has Codex usage records
 }
 
-// Turn records a model call, unless Dari routed it, it is older than --since,
-// or its transcript does not say when it was made.
-func (b *SessionBuilder) Turn(entryID string, turn Turn) {
-	if routedByDari(turn.Provider, turn.Model) || turn.ReceivedAt.IsZero() || turn.ReceivedAt.Before(b.Since) {
+// A call is a model call, and what is needed to name it.
+type call struct {
+	Turn
+	entryID string
+	seq     int64
+	counted bool // from a Codex token count
+}
+
+type window struct {
+	Session
+	calls []call
+}
+
+func (b *builder) add(event transcripts.Event) {
+	switch event.Kind {
+	case transcripts.KindCompaction:
+		// OpenCode's are not split yet: its sessions import as one window.
+		if b.harness == transcripts.OpenCode {
+			return
+		}
+		b.compact()
+		for _, item := range event.Context {
+			if item, ok := b.item(item); ok {
+				b.session.Items = append(b.session.Items, item)
+			}
+		}
+		return
+	case transcripts.KindUsage:
+		b.usage(event)
 		return
 	}
-	if turn.CompletedAt.Before(turn.ReceivedAt) {
-		turn.CompletedAt = turn.ReceivedAt
+	item, ok := b.item(event)
+	if event.Response == "" {
+		if ok {
+			b.session.Items = append(b.session.Items, item)
+		}
+		return
 	}
-	turn.Model = catalogModel(turn.Provider, turn.Model)
-	turn.RequestID = RequestID(b.Session.Agent, b.Session.SessionID, entryID)
-	b.Session.Turns = append(b.Session.Turns, turn)
+	b.open(event.Response)
+	if ok {
+		// A tool can finish before the response's later blocks are written;
+		// those blocks still belong before its result.
+		b.session.Items = slices.Insert(b.session.Items, b.end, item)
+		b.end++
+	}
+	if b.call >= 0 {
+		b.calls[b.call].OutputItems = b.end - b.start
+		b.calls[b.call].CompletedAt = event.Time
+	}
 }
 
-// Compact starts a new context window: the agent replaced its history.
-func (b *SessionBuilder) Compact() {
-	if len(b.Session.Turns) > 0 {
-		b.done = append(b.done, b.Session)
+func (b *builder) open(response string) {
+	if b.response != response {
+		b.response, b.start, b.end, b.call = response, len(b.session.Items), len(b.session.Items), -1
 	}
-	b.Session.Items, b.Session.Turns = nil, nil
 }
 
-// Finish closes the last context window and returns the session's windows.
-func (b *SessionBuilder) Finish() []Session {
-	b.Compact()
-	if b.Session.SessionID == "" {
+// usage records a model call, unless Dari routed it, it is older than since, or
+// its transcript does not say when it was made.
+func (b *builder) usage(event transcripts.Event) {
+	used := event.Usage
+	b.records = b.records || (b.harness == transcripts.Codex && !used.Counted)
+	if event.Response == "" {
+		return
+	}
+	b.open(event.Response)
+	switch b.harness {
+	case transcripts.Codex:
+		// A response with nothing to show for it is not a call to import.
+		if b.end == b.start {
+			return
+		}
+	case transcripts.Pi:
+		// Neither is one that failed or was interrupted.
+		if used.Stop == transcripts.StopError || used.Stop == transcripts.StopAborted {
+			return
+		}
+	}
+	if used.Routed || used.Started.IsZero() || used.Started.Before(b.since) {
+		return
+	}
+	provider, completed := used.Provider, event.Time
+	switch b.harness {
+	case transcripts.Claude:
+		provider = "anthropic"
+	case transcripts.Codex:
+		provider = "openai"
+	}
+	if completed.Before(used.Started) && b.harness != transcripts.Claude {
+		completed = used.Started
+	}
+	if b.call < 0 {
+		b.call = len(b.calls)
+		b.calls = append(b.calls, call{entryID: used.ID, seq: event.Seq, counted: used.Counted, Turn: Turn{InputItems: b.start, ReceivedAt: used.Started}})
+	}
+	turn := &b.calls[b.call]
+	turn.OutputItems = b.end - b.start
+	turn.Model, turn.Provider = catalogModel(provider, used.Model), provider
+	turn.CompletedAt = completed
+	turn.StopReason = "stop"
+	if used.Stop == transcripts.StopTools || used.Stop == transcripts.StopLength {
+		turn.StopReason = string(used.Stop)
+	}
+	turn.Usage = Usage{InputTokens: used.InputTokens, OutputTokens: used.OutputTokens, CacheReadTokens: used.CacheReadTokens, CacheWriteTokens: used.CacheWriteTokens}
+}
+
+// item is an event as the gateway's interaction item, for the events Activity
+// shows.
+func (b *builder) item(event transcripts.Event) (Item, bool) {
+	if event.Queued || event.ToolKind == "hosted" {
+		return nil, false
+	}
+	switch event.Kind {
+	case transcripts.KindMessage:
+		return MessageItem(event.Role, event.Text), true
+	case transcripts.KindReasoning:
+		if event.Hidden || (b.harness == transcripts.Codex && !event.Summary) {
+			return nil, false
+		}
+		if event.Summary {
+			return Item{"type": "reasoning", "summary": []string{event.Text}, "content": []string{}}, true
+		}
+		return ReasoningItem(event.Text), true
+	case transcripts.KindToolCall:
+		item := ToolCallItem(event.ToolKind, event.Call, event.Tool, b.input(event.Input))
+		if event.Namespace != "" {
+			item["namespace"] = event.Namespace
+		}
+		return item, true
+	case transcripts.KindToolResult:
+		return ToolResultItem(event.ToolKind, event.Call, event.Text), true
+	}
+	return nil, false
+}
+
+// input is a tool call's arguments, which Codex sends as text.
+func (b *builder) input(raw json.RawMessage) any {
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
 		return nil
 	}
+	if _, text := value.(string); b.harness == transcripts.Codex && !text {
+		return string(raw)
+	}
+	return value
+}
+
+// compact starts a new context window: the agent replaced its history.
+func (b *builder) compact() {
+	b.done = append(b.done, window{b.session, b.calls})
+	b.session.Items, b.calls = nil, nil
+	b.response, b.start, b.end, b.call = "", 0, 0, -1
+}
+
+func (b *builder) finish() []window {
+	b.compact()
 	return b.done
 }
 
-// ReadJSONLines calls visit with each line of a JSONL file and its number.
-// Transcript lines run to megabytes, past a Scanner's limit.
-func ReadJSONLines(path string, visit func(line []byte, number int)) error {
-	file, err := os.Open(path)
-	if err != nil {
-		return err
+// finished names each window's calls and leaves out the windows with none.
+func finished(windows []window) []Session {
+	var sessions []Session
+	for _, w := range windows {
+		for _, c := range w.calls {
+			c.RequestID = RequestID(w.Agent, w.SessionID, c.entryID)
+			w.Turns = append(w.Turns, c.Turn)
+		}
+		if len(w.Turns) > 0 {
+			sessions = append(sessions, w.Session)
+		}
 	}
-	defer file.Close()
-	reader := bufio.NewReaderSize(file, 1<<20)
-	for number := 1; ; number++ {
-		line, err := reader.ReadBytes('\n')
-		if len(line) > 1 {
-			visit(line, number)
+	return sessions
+}
+
+// nameCodexCalls names a rollout's calls. One with no response ID goes by the
+// number of the line its usage is on. A rollout that has usage records may
+// begin with older calls that have only a token count, and those are left out.
+func nameCodexCalls(path string, windows []window, records bool) ([]Session, error) {
+	var unnamed []int64
+	for i := range windows {
+		windows[i].calls = slices.DeleteFunc(windows[i].calls, func(c call) bool { return c.counted && records })
+		for _, c := range windows[i].calls {
+			if c.entryID == "" {
+				unnamed = append(unnamed, c.seq)
+			}
 		}
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
+	}
+	if len(unnamed) > 0 {
+		numbers, err := transcripts.LineNumbers(path, unnamed)
 		if err != nil {
-			return err
+			return nil, err
 		}
-	}
-}
-
-// contentPart is a block of message content in any agent's transcript.
-type contentPart struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
-}
-
-// ContentText reads message content that is a string or a list of parts,
-// keeping its text. An image becomes a placeholder: Activity shows text.
-func ContentText(raw json.RawMessage) string {
-	var text string
-	if json.Unmarshal(raw, &text) == nil {
-		return text
-	}
-	var parts []contentPart
-	if json.Unmarshal(raw, &parts) != nil {
-		return ""
-	}
-	var texts []string
-	for _, part := range parts {
-		switch {
-		case part.Text != "":
-			texts = append(texts, part.Text)
-		case strings.Contains(part.Type, "image"):
-			texts = append(texts, "[image]")
-		}
-	}
-	return strings.Join(texts, "\n")
-}
-
-// FirstTime is the first of times that is set.
-func FirstTime(times ...time.Time) time.Time {
-	for _, t := range times {
-		if !t.IsZero() {
-			return t
-		}
-	}
-	return time.Time{}
-}
-
-// MillisTime reads an epoch-milliseconds timestamp; zero when absent.
-func MillisTime(millis int64) time.Time {
-	if millis == 0 {
-		return time.Time{}
-	}
-	return time.UnixMilli(millis).UTC()
-}
-
-// StopReason maps each agent's stop reason onto the gateway's.
-func StopReason(reason string) string {
-	switch reason {
-	case "tool_use", "toolUse", "tool-calls":
-		return "tool_use"
-	case "max_tokens", "length":
-		return "length"
-	}
-	return "stop"
-}
-
-// TranscriptFiles reads every transcript under a directory whose name matches
-// and that changed since the cutoff.
-func TranscriptFiles(parse func(path string, since time.Time) ([]Session, error), pattern string) func(string, time.Time, func(Session) error) error {
-	return func(root string, since time.Time, visit func(Session) error) error {
-		return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil || entry.IsDir() {
-				return err
-			}
-			if matched, _ := filepath.Match(pattern, entry.Name()); !matched {
-				return nil
-			}
-			if info, err := entry.Info(); err != nil || info.ModTime().Before(since) {
-				return err
-			}
-			sessions, err := parse(path, since)
-			if err != nil {
-				return fmt.Errorf("read %s: %w", path, err)
-			}
-			for _, session := range sessions {
-				if err := visit(session); err != nil {
-					return err
+		for i := range windows {
+			for j := range windows[i].calls {
+				if c := &windows[i].calls[j]; c.entryID == "" {
+					c.entryID = "line:" + strconv.Itoa(numbers[c.seq])
 				}
 			}
-			return nil
-		})
+		}
 	}
+	return finished(windows), nil
 }

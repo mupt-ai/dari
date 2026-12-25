@@ -2,9 +2,9 @@ package pi
 
 import (
 	"context"
-	"path/filepath"
 
 	"github.com/mupt-ai/dari/internal/cli/agents"
+	"github.com/mupt-ai/dari/transcripts"
 )
 
 // Agent is Pi.
@@ -46,12 +46,6 @@ var Agent = agents.Agent{
 			return RemoveSetup(dir)
 		},
 	},
-	Traces: &agents.Traces{
-		Path: func() (string, error) {
-			dir, err := AgentDir()
-			return filepath.Join(dir, "sessions"), err
-		},
-		Sessions: agents.TranscriptFiles(parsePiSession, "*.jsonl"),
-	},
+	Traces:       transcripts.Pi,
 	LeavePrivate: LeavePrivate,
 }

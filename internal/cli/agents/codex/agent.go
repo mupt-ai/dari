@@ -3,11 +3,11 @@ package codex
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/mupt-ai/dari/internal/cli/agents"
+	"github.com/mupt-ai/dari/transcripts"
 )
 
 // Agent is Codex. Its app reads the CLI's own config.
@@ -60,13 +60,7 @@ var Agent = agents.Agent{
 			return RemoveSetup(home)
 		},
 	},
-	Traces: &agents.Traces{
-		Path: func() (string, error) {
-			home, err := Home()
-			return filepath.Join(home, "sessions"), err
-		},
-		Sessions: agents.TranscriptFiles(parseCodexRollout, "rollout-*.jsonl"),
-	},
+	Traces:       transcripts.Codex,
 	LeavePrivate: LeavePrivate,
 }
 

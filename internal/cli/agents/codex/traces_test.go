@@ -8,13 +8,14 @@ import (
 
 	"github.com/mupt-ai/dari/internal/cli/agents"
 	"github.com/mupt-ai/dari/internal/cli/agents/tracetest"
+	"github.com/mupt-ai/dari/transcripts"
 )
 
 // testdata holds synthetic transcripts: each has the shape of the lines
 // Codex writes, with made-up content.
 
 func TestParseCodexRollout(t *testing.T) {
-	sessions, err := parseCodexRollout(filepath.Join("testdata", "rollout.jsonl"), time.Time{})
+	sessions, err := agents.ReadTranscript(transcripts.File{Harness: transcripts.Codex, Path: filepath.Join("testdata", "rollout.jsonl")}, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +65,7 @@ func TestParseCodexRollout(t *testing.T) {
 // legacy-rollout.jsonl is from before usage records: the token count the
 // interface showed closes each response.
 func TestParseCodexRolloutWithoutUsageRecords(t *testing.T) {
-	sessions, err := parseCodexRollout(filepath.Join("testdata", "legacy-rollout.jsonl"), time.Time{})
+	sessions, err := agents.ReadTranscript(transcripts.File{Harness: transcripts.Codex, Path: filepath.Join("testdata", "legacy-rollout.jsonl")}, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +80,7 @@ func TestParseCodexRolloutWithoutUsageRecords(t *testing.T) {
 }
 
 func TestParseCodexRolloutSkipsDariRoutedSessions(t *testing.T) {
-	sessions, err := parseCodexRollout(filepath.Join("testdata", "routed-rollout.jsonl"), time.Time{})
+	sessions, err := agents.ReadTranscript(transcripts.File{Harness: transcripts.Codex, Path: filepath.Join("testdata", "routed-rollout.jsonl")}, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}

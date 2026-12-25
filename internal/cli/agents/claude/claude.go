@@ -3,20 +3,19 @@
 package claude
 
 import (
-	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/mupt-ai/dari/internal/cli/agents"
+	"github.com/mupt-ai/dari/transcripts"
 )
 
 const (
@@ -324,9 +323,9 @@ const subagentQuietAfter = 10 * time.Minute
 // subagentStatusMax is how many running subagents get their own line.
 const subagentStatusMax = 3
 
-// transcriptTail is how much of a transcript's end is read for its latest
-// routing before falling back to all of it.
-const transcriptTail = 512 << 10
+// statusEvents is how many of a transcript's latest events are searched for
+// its routing.
+const statusEvents = 200
 
 // StatusLines renders the status line from the input Claude Code passes on
 // stdin: the session's own routing, then a line for each running subagent
@@ -340,10 +339,11 @@ func StatusLines(input io.Reader, now time.Time) ([]string, error) {
 	if err := json.NewDecoder(io.LimitReader(input, 1<<20)).Decode(&payload); err != nil {
 		return nil, err
 	}
-	session, err := lastRouting(payload.TranscriptPath)
-	if err != nil && session.Model == "" {
+	reader, err := transcripts.Open(transcripts.File{Harness: transcripts.Claude, Path: payload.TranscriptPath}, transcripts.Options{})
+	if err != nil {
 		return nil, err
 	}
+	session := lastRouting(reader)
 	lines := []string{}
 	if text := session.String(); text != "" {
 		lines = append(lines, text)
@@ -352,100 +352,59 @@ func StatusLines(input io.Reader, now time.Time) ([]string, error) {
 }
 
 // subagentStatusLines are the running subagents of the session whose
-// transcript is at transcriptPath, most recently active first. Claude Code
-// keeps each one's transcript and a note about it beside the session's.
+// transcript is at transcriptPath, most recently active first.
 func subagentStatusLines(transcriptPath string, now time.Time) []string {
-	notes, _ := filepath.Glob(filepath.Join(strings.TrimSuffix(transcriptPath, ".jsonl"), "subagents", "agent-*.meta.json"))
-	type subagent struct {
-		line   string
-		active time.Time
-	}
-	var running []subagent
-	for _, note := range notes {
-		var meta struct {
-			AgentType string `json:"agentType"`
-			Finished  bool   `json:"finished"`
-		}
-		data, err := os.ReadFile(note)
-		if err != nil || json.Unmarshal(data, &meta) != nil || meta.Finished {
+	files, _ := transcripts.Subagents(transcripts.File{Harness: transcripts.Claude, Path: transcriptPath})
+	slices.SortStableFunc(files, func(a, b transcripts.File) int { return b.Modified.Compare(a.Modified) })
+	lines, more := []string{}, 0
+	for _, file := range files {
+		if now.Sub(file.Modified) > subagentQuietAfter {
 			continue
 		}
-		transcript := strings.TrimSuffix(note, ".meta.json") + ".jsonl"
-		info, err := os.Stat(transcript)
-		if err != nil || now.Sub(info.ModTime()) > subagentQuietAfter {
+		reader, err := transcripts.Open(file, transcripts.Options{})
+		if err != nil {
 			continue
 		}
-		status, _ := lastRouting(transcript)
+		thread := reader.Thread()
+		// A workflow runs many agents, which have no lines of their own.
+		if thread.Class != transcripts.Subagent || thread.Finished {
+			continue
+		}
+		status := lastRouting(reader)
 		// The session's line carries the Activity link, or says it is private.
 		status.RequestID, status.Private = "", false
 		text := status.String()
-		if text == "" {
-			continue
+		switch {
+		case text == "":
+		case len(lines) == subagentStatusMax:
+			more++
+		default:
+			label := cmp.Or(agents.StatusLabel(thread.AgentType), "subagent")
+			lines = append(lines, "↳ "+label+" · "+text)
 		}
-		label := cmp.Or(agents.StatusLabel(meta.AgentType), "subagent")
-		running = append(running, subagent{line: "↳ " + label + " · " + text, active: info.ModTime()})
 	}
-	slices.SortStableFunc(running, func(a, b subagent) int { return b.active.Compare(a.active) })
-	lines := []string{}
-	for i, agent := range running {
-		if i == subagentStatusMax {
-			lines = append(lines, fmt.Sprintf("↳ +%d more", len(running)-i))
-			break
-		}
-		lines = append(lines, agent.line)
+	if more > 0 {
+		lines = append(lines, fmt.Sprintf("↳ +%d more", more))
 	}
 	return lines
 }
 
-// lastRouting is the routing on a transcript's latest assistant entry. It
-// reads the transcript's end first: the status line runs every few seconds,
-// and a long session's transcript is large.
-func lastRouting(path string) (agents.Status, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return agents.Status{}, err
-	}
-	defer file.Close()
-	if info, err := file.Stat(); err == nil && info.Size() > transcriptTail {
-		if _, err := file.Seek(-transcriptTail, io.SeekEnd); err == nil {
-			tail := bufio.NewReader(file)
-			// The first line is cut off.
-			_, _ = tail.ReadString('\n')
-			if status, err := scanRouting(tail); err == nil && status.Model != "" {
-				return status, nil
-			}
+// lastRouting is the routing on a transcript's latest response that has one,
+// among its last events. The status line runs every few seconds and a long
+// session's transcript is large, so it does not look further back.
+func lastRouting(reader *transcripts.Reader) agents.Status {
+	// A transcript that cannot be read has no routing to show.
+	events, _ := reader.Tail(statusEvents)
+	for _, event := range slices.Backward(events) {
+		if event.Usage == nil {
+			continue
 		}
-		if _, err := file.Seek(0, io.SeekStart); err != nil {
-			return agents.Status{}, err
+		var status agents.Status
+		if json.Unmarshal(event.Usage.Routing, &status) == nil && status.Model != "" {
+			return status
 		}
 	}
-	return scanRouting(file)
-}
-
-// scanRouting keeps whatever it read when the transcript cannot be read to
-// its end, and reads lines of any length: one huge tool result must not
-// blank the status line.
-func scanRouting(transcript io.Reader) (agents.Status, error) {
-	var last agents.Status
-	reader := bufio.NewReaderSize(transcript, 64<<10)
-	for {
-		line, err := reader.ReadBytes('\n')
-		var entry struct {
-			Type    string `json:"type"`
-			Message struct {
-				Routing agents.Status `json:"dari_routing"`
-			} `json:"message"`
-		}
-		if json.Unmarshal(line, &entry) == nil && entry.Type == "assistant" && entry.Message.Routing.Model != "" {
-			last = entry.Message.Routing
-		}
-		if err == io.EOF {
-			return last, nil
-		}
-		if err != nil {
-			return last, err
-		}
-	}
+	return agents.Status{}
 }
 
 // sessionWindow is the one window Claude Code compacts against: the stable

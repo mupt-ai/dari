@@ -1,0 +1,7 @@
+thread id=thread-3 session=thread-3 parent= class=unknown type= title="" dir=
+01:00:01 message class=unknown from=user role=user text="hello"
+01:00:02 message class=unknown from=self role=assistant response=row:366 text="hi"
+01:00:02 usage class=unknown response=row:366 id= model=gpt-6.1 provider=openai routed=false started=01:00:01 stop=stop in=10 out=1 read=2 write=0 reasoning=0
+01:01:01 message class=unknown from=user role=user text="still there?"
+01:01:02 message class=unknown from=self role=assistant response=row:1261 text="yes"
+01:01:02 usage class=unknown response=row:1261 id= model=gpt-6.2 provider=openai routed=false started=01:01:01 stop=stop in=8 out=1 read=12 write=0 reasoning=0

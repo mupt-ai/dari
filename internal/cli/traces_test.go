@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/mupt-ai/dari/internal/cli/agents"
+	"github.com/mupt-ai/dari/internal/cli/agents/tracetest"
 )
 
 // useAgentHomes points every agent's session storage at a temporary home
@@ -136,6 +137,50 @@ func TestTracesImportUploadsEachSession(t *testing.T) {
 		last := session.Turns[len(session.Turns)-1]
 		if session.Agent != "claude" || session.SessionID != "sess-claude" || len(session.Items) != last.InputItems+last.OutputItems {
 			t.Errorf("upload = %+v", session)
+		}
+	}
+}
+
+// traces-import.jsonl is what `dari traces import` uploaded for the transcripts
+// package's test sessions before it was moved onto that package. A request ID
+// or a conversation that changes imports old sessions a second time.
+func TestTracesImportUploadsWhatItAlwaysHas(t *testing.T) {
+	home := t.TempDir()
+	fixtures := filepath.Join("..", "..", "transcripts", "testdata")
+	for from, to := range map[string]string{"claude": "claude/projects", "codex": "codex/sessions", "pi": "pi/sessions"} {
+		if err := os.CopyFS(filepath.Join(home, filepath.FromSlash(to)), os.DirFS(filepath.Join(fixtures, from))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tracetest.OpenCodeDB(t, filepath.Join(home, "data", "opencode", "opencode.db"), filepath.Join(fixtures, "opencode.sql"))
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "claude"))
+	t.Setenv("CODEX_HOME", filepath.Join(home, "codex"))
+	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, "pi"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	useTestAPIKey(t)
+
+	var uploaded []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		uploaded = append(uploaded, string(body))
+		_, _ = io.WriteString(w, `{"imported":0}`)
+	}))
+	defer srv.Close()
+	if _, err := runTracesImport(t, "--api-url", srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	golden, err := os.ReadFile(filepath.Join("testdata", "traces-import.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Split(strings.TrimSuffix(string(golden), "\n"), "\n")
+	for i := 0; i < len(uploaded) || i < len(want); i++ {
+		if i >= len(uploaded) || i >= len(want) || uploaded[i] != want[i] {
+			t.Fatalf("%d uploads, want %d; first difference at %d:\n%s\nwant\n%s", len(uploaded), len(want), i,
+				strings.Join(uploaded[min(i, len(uploaded)):min(i+1, len(uploaded))], ""), strings.Join(want[min(i, len(want)):min(i+1, len(want))], ""))
 		}
 	}
 }

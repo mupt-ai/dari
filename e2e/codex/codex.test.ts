@@ -2,6 +2,7 @@ import { localToolTurn } from "../lib/local.ts";
 import { expect, test } from "bun:test";
 import { DONE } from "../lib/model.ts";
 import { agentSuite, expectAnswer } from "../lib/suite.ts";
+import { typedWhileBusy } from "../lib/transcripts.ts";
 import { launch, CHATGPT_PLAN_TOKEN, DARI_OPENAI_KEY, ON_DARI_GPT, ON_PLAN_GPT } from "../lib/stack.ts";
 
 agentSuite({
@@ -40,6 +41,13 @@ agentSuite({
   },
   atLimit: { plan: "ChatGPT", dariKey: DARI_OPENAI_KEY },
   private: { model: ON_DARI_GPT, reachesTool: true },
+  transcripts: {
+    again: (prompt) => ["exec", "--skip-git-repo-check", "--sandbox", "danger-full-access", "resume", "--last", prompt],
+    also: [
+      { name: "compaction", args: ["exec", "--skip-git-repo-check", "--sandbox", "danger-full-access", "-c", "model_auto_compact_token_limit=1", "e2e:compact"] },
+      typedWhileBusy({ args: ["--sandbox", "danger-full-access", "-a", "never"], ready: "To get started", leave: ["/quit", "\r"] }),
+    ],
+  },
 });
 
 test("codex auto-compacts between tool calls in the same session", async () => {

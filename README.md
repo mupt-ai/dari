@@ -134,6 +134,19 @@ Keep `state` on your server, tied to the signed-in user. Send only `authorizatio
 
 The [SDK quickstart](packages/gateway/README.md#connect-chatgpt) completes sign-in and makes a request. The [routing examples](packages/gateway/README.md#pool-accounts-and-set-fallbacks) show how to try subscriptions before a paid API key.
 
+## Read Agent Transcripts From Go
+
+The [`transcripts`](transcripts) package reads the sessions Claude Code, Codex, Antigravity, OpenCode, and Pi keep on your computer, and gives every agent's as the same events: messages, tool calls, reasoning, compaction, token usage, and status. It pages back through a session, follows one that is running, and picks up where it left off. It needs no account and imports only the standard library.
+
+```go
+file := transcripts.File{Harness: transcripts.Claude, Path: path}
+r, err := transcripts.Open(file, transcripts.Options{})
+page, err := r.Tail(100)
+for event, err := range r.Follow(ctx) {
+	// ...
+}
+```
+
 ## Development
 
 The CLI, SDK, and [router framework](packages/router) ship at one version. See [RELEASING.md](RELEASING.md).

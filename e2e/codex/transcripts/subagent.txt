@@ -1,0 +1,24 @@
+thread thread_1 class=main session=thread_1 dir=work
+  status class=main status=working
+  message class=main from=harness role=user text=…E2E_PROJECT_INSTRUCTIONS_MARKER…
+  message class=main from=user role=user text="e2e:subagent e2e:late"
+  tool_call class=main tool=tool_search tool_kind=hosted response_1 call_1 input={"query":"spawn_agent wait_agent"}
+  usage class=main response_1 model=dari/routing provider=dari routed stop=stop input_tokens=10 output_tokens=5
+  tool_call class=main tool=spawn_agent namespace=multi_agent_v1 tool_kind=function response_2 call_2 input={"message":"e2e:child e2e:late"}
+  usage class=main response_2 model=dari/routing provider=dari routed stop=tool_use input_tokens=10 output_tokens=5
+  tool_result class=main tool_kind=function call_2 agent=thread_2 text="{\"agent_id\":\"<id>\",\"nickname\":\"<name>\"}"
+  tool_call class=main tool=wait_agent namespace=multi_agent_v1 tool_kind=function response_3 call_3 input={"targets":["<id>"]}
+  usage class=main response_3 model=dari/routing provider=dari routed stop=tool_use input_tokens=10 output_tokens=5
+  tool_result class=main tool_kind=function call_3 text=…E2E_CHILD…
+  message class=main from=harness role=user text=…E2E_CHILD…
+  message class=main from=self role=assistant response_4 text="E2E_DONE"
+  usage class=main response_4 model=dari/routing provider=dari routed stop=stop input_tokens=10 output_tokens=5
+  status class=main status=idle
+
+thread thread_2 class=subagent session=thread_1 parent=thread_1 dir=work
+  status class=subagent status=working
+  message class=subagent from=harness role=user text=…E2E_PROJECT_INSTRUCTIONS_MARKER…
+  message class=subagent from=agent role=user agent=thread_1 text="e2e:child e2e:late"
+  message class=subagent from=self role=assistant response_5 text="E2E_CHILD"
+  usage class=subagent response_5 model=dari/routing provider=dari routed stop=stop input_tokens=10 output_tokens=5
+  status class=subagent status=idle

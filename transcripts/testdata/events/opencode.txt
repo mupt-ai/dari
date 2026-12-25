@@ -1,0 +1,22 @@
+thread id=ses_1 session=ses_1 parent= class=main type= title="Test count" dir=/work/shop
+01:00:00 message from=user role=user text="Count the tests"
+01:00:00 status status=working
+01:00:01 reasoning response=m1 text="Search for them"
+01:00:01 tool_call response=m1 call=call_1 tool=grep tool_kind=function input={"pattern": "func Test"}
+01:00:01 tool_call response=m1 call=call_2 tool=subagent tool_kind=function input={"prompt": "Check e2e"}
+01:00:01 usage response=m1 id=m1 model=gpt-6.2 provider=openai routed=false started=01:00:01 stop=tool_use in=20 out=4 read=50 write=5 reasoning=1
+01:00:01 tool_result call=call_1 tool_kind=function text="12 matches"
+01:00:01 tool_result agent=ses_2 call=call_2 tool_kind=function text="3 more"
+01:00:02 message from=harness role=user text="The build finished."
+01:00:03 message from=self role=assistant response=m3 text="Fifteen."
+01:00:03 usage response=m3 id=m3 model=routing provider=dari routed=true started=01:00:03 stop=stop in=20 out=4 read=50 write=5 reasoning=1
+01:00:04 status status=idle
+01:00:05 compaction class=compaction trigger=auto text="Counted the tests."
+    01:00:05 message class=compaction from=harness role=user text="Counted the tests."
+01:00:06 message from=user role=user text="Delete the slow one"
+01:00:06 status status=working
+01:00:07 tool_call response=m7 call=call_3 tool=bash tool_kind=function input={"command": "rm slow_test.go"}
+01:00:07 error response=m7 text="Aborted"
+01:00:07 usage response=m7 id=m7 model=gpt-6.2 provider=openai routed=false started=01:00:07 stop=error in=20 out=4 read=50 write=5 reasoning=1
+01:00:07 tool_result call=call_3 tool_kind=function failed error="not allowed"
+01:00:08 status status=idle

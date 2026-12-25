@@ -1,0 +1,5 @@
+thread id=ses_2 session=ses_1 parent=ses_1 class=subagent type=explore title="Check e2e" dir=/work/shop
+01:00:01 message class=subagent from=agent role=user agent=ses_1 text="Check e2e"
+01:00:01 status class=subagent status=working
+01:00:02 message class=subagent from=self role=assistant response=n1 text="3 more"
+01:00:02 usage class=subagent response=n1 id=n1 model=gpt-6.2 provider=openai routed=false started=01:00:02 stop=stop in=20 out=4 read=50 write=5 reasoning=1

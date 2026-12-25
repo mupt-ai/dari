@@ -1,0 +1,30 @@
+thread id=conv-1 session=conv-1 parent= class=main type= title="" dir=/work/shop
+01:00:00 message from=user role=user text="Check the shop is up"
+01:00:00 status status=working
+01:00:00 message from=harness role=user text="Session hooks ran."
+01:00:03 reasoning response=resp-0 text="Ask it"
+01:00:03 tool_call response=resp-0 call=call_1 tool=run_command tool_kind=function input={"CommandLine": "curl shop.test"}
+01:00:03 tool_call response=resp-0 call=call_2 tool=read_file tool_kind=function input={"Path": "/work/shop/go.mod"}
+01:00:03 usage response=resp-0 id=resp-0 model=gemini-4-neon provider= routed=false started=01:00:01 stop=tool_use in=1300 out=86 read=0 write=0 reasoning=58
+01:00:05 tool_result call=call_1 tool_kind=function text="200 OK"
+01:00:05 tool_result call=call_2 tool_kind=function failed error="file does not exist"
+01:00:10 tool_call response=resp-1 call=call_3 tool=invoke_subagent tool_kind=function input={"Prompt": "Read the logs"}
+01:00:10 usage response=resp-1 id=resp-1 model=gemini-4-neon provider= routed=false started=01:00:08 stop=tool_use in=300 out=40 read=1300 write=0 reasoning=0
+01:00:12 tool_result agent=conv-2 call=call_3 tool_kind=function text="Started"
+01:00:16 reasoning response=resp-2 hidden
+01:00:16 message from=self role=assistant response=resp-2 text="It is up. I am reading the logs."
+01:00:16 usage response=resp-2 id=resp-2 model=gemini-4-neon provider= routed=false started=01:00:14 stop=stop in=200 out=20 read=1600 write=0 reasoning=10
+01:00:16 status status=idle
+01:00:40 message from=agent role=user agent=conv-2 text="The logs are clean."
+01:00:40 status status=working
+01:00:43 message from=self role=assistant response=resp-3 text="The logs are clean too."
+01:00:43 usage response=resp-3 id=resp-3 model=gemini-4-neon provider= routed=false started=01:00:41 stop=stop in=250 out=12 read=1800 write=0 reasoning=0
+01:00:43 status status=idle
+01:01:30 compaction class=compaction text="The shop is up."
+    01:01:30 message class=compaction from=harness role=user text="The shop is up."
+01:01:31 message from=user role=user text="Restart it"
+01:01:31 status status=working
+01:01:32 error text="RESOURCE_EXHAUSTED"
+01:01:37 tool_call response=resp-4 call=call_4 tool=run_command tool_kind=function input={"CommandLine": "systemctl restart shop"}
+01:01:37 usage response=resp-4 id=resp-4 model=gemini-4-neon provider= routed=false started=01:01:35 stop=tool_use in=100 out=15 read=0 write=0 reasoning=0
+01:01:38 status status=blocked

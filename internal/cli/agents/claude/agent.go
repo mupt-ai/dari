@@ -2,9 +2,9 @@ package claude
 
 import (
 	"context"
-	"path/filepath"
 
 	"github.com/mupt-ai/dari/internal/cli/agents"
+	"github.com/mupt-ai/dari/transcripts"
 )
 
 // Agent is Claude Code, and the Claude app set up apart from it.
@@ -78,13 +78,7 @@ var Agent = agents.Agent{
 			return app || cli, err
 		},
 	},
-	Traces: &agents.Traces{
-		Path: func() (string, error) {
-			settings, err := SettingsPath()
-			return filepath.Join(filepath.Dir(settings), "projects"), err
-		},
-		Sessions: agents.TranscriptFiles(parseClaudeTranscript, "*.jsonl"),
-	},
+	Traces:       transcripts.Claude,
 	LeavePrivate: LeavePrivate,
 }
 

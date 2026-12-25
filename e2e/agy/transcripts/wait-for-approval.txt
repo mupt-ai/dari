@@ -1,0 +1,9 @@
+thread thread_1 class=main session=thread_1 dir=work waited
+  message class=main from=user role=user text="e2e:busy"
+  status class=main status=working
+  tool_call class=main tool=run_command tool_kind=function response_1 call_1 input={"CommandLine":"sleep 4; echo E2E_TOOL_RAN","WaitMsBeforeAsync":10000,"toolSummary":"e2e"}
+  usage class=main response_1 model=openai/gpt-6.3-astra routed stop=tool_use input_tokens=10 output_tokens=5
+  tool_result class=main tool_kind=function call_1 text=…E2E_TOOL_RAN…
+  message class=main from=self role=assistant response_2 text="E2E_DONE"
+  usage class=main response_2 model=openai/gpt-6.3-astra routed stop=stop input_tokens=10 output_tokens=5
+  status class=main status=idle

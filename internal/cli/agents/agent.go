@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+
+	"github.com/mupt-ai/dari/transcripts"
 )
 
 // Agent is one coding agent Dari launches and sets up. Each agent's package
@@ -64,7 +66,7 @@ type Agent struct {
 	LocalContextWindow int
 	// Traces reads the sessions the agent keeps on this computer; nil when
 	// `dari traces import` cannot.
-	Traces *Traces
+	Traces transcripts.Harness
 	// LeavePrivate gives a --private launch's agent the leave_private_mode
 	// tool, which asks the user in the agent's own UI; nil for an agent a
 	// launch cannot give it.

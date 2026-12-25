@@ -23,6 +23,7 @@ import {
   type Session,
   type Step,
 } from "./stack.ts";
+import { transcriptTest, type Conversation } from "./transcripts.ts";
 
 export type AgentSpec = {
   agent: Agent;
@@ -67,6 +68,12 @@ export type AgentSpec = {
   // The `dari <agent>` arguments that run one prompt on `model`, a
   // `dari/model/<id>`, at thinking level `level`, picked the agent's own way.
   effort?: { args(prompt: string, model: string, level: string): string[] };
+  // For an agent whose transcripts the `transcripts` package reads: the
+  // `dari <agent>` arguments that send another prompt to its last session,
+  // and any conversations beyond those every agent has.
+  // `impatient` makes it give up on a refused request sooner than the minutes
+  // it would try for, by its arguments or its files.
+  transcripts?: { again(prompt: string): string[]; impatient?: Partial<Pick<Conversation, "args" | "seed">>; also?: Conversation[] };
 };
 
 // A thinking level no model in the stack is served at by default.
@@ -149,6 +156,18 @@ export function agentSuite(spec: AgentSpec): void {
       expect(turn.map((call) => call.step)).toEqual(["shell", "answer"]);
       for (const call of turn) expect(call.token).toBe(spec.onPlan.token);
     }, TIMEOUT_MS);
+  }
+
+  if (spec.transcripts) {
+    const { again, impatient = {}, also = [] } = spec.transcripts;
+    const conversations: Conversation[] = [
+      { name: "conversation", args: spec.args("e2e:conversation e2e:cache", "computer"), followUp: again("e2e:again") },
+      { name: "error", args: spec.args("e2e:error", "computer"), failure: true, ...impatient },
+      ...(spec.subagentType === undefined ? [] : [{ name: "subagent", args: spec.args("e2e:subagent e2e:late", "computer") }]),
+      ...(spec.workflow ? [{ name: "workflow", args: spec.args("e2e:workflow e2e:late", "computer") }] : []),
+      ...also,
+    ];
+    for (const conversation of conversations) transcriptTest(spec.agent, spec.onPlan.model, conversation, PROJECT_FILES);
   }
 
   const withModel = spec.withModel;

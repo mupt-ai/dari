@@ -3,7 +3,14 @@ import { expect, test } from "bun:test";
 
 import { DONE } from "../lib/model.ts";
 import { agentSuite, expectAnswer, PICKED_EFFORT } from "../lib/suite.ts";
+import { typedWhileBusy } from "../lib/transcripts.ts";
 import { CHATGPT_PLAN_TOKEN, launch, ON_DARI_GPT, ON_PLAN_GPT } from "../lib/stack.ts";
+
+// On a model and variant, as a /models pick and Ctrl+T leave OpenCode.
+const onVariant = { ".local/state/opencode/model.json": JSON.stringify({
+  recent: [{ providerID: "dari", modelID: `model/${ON_PLAN_GPT}` }],
+  variant: { [`dari/model/${ON_PLAN_GPT}`]: PICKED_EFFORT },
+}) };
 
 agentSuite({
   agent: "opencode",
@@ -14,6 +21,14 @@ agentSuite({
   auxiliaryType: "title",
   onPlan: { model: ON_PLAN_GPT, token: CHATGPT_PLAN_TOKEN },
   subagentType: "general",
+  transcripts: {
+    again: (prompt) => ["run", "--continue", prompt],
+    also: [
+      { name: "compaction", args: ["run", "e2e:compact-full"] },
+      // It ignores Enter until its models have loaded, when it shows the variant.
+      typedWhileBusy({ args: [], ready: `·${PICKED_EFFORT}`, leave: "\x03", seed: () => onVariant }),
+    ],
+  },
   private: { model: ON_DARI_GPT, reachesTool: false },
 });
 
@@ -31,11 +46,9 @@ test.concurrent("opencode's session title is background work, not a turn", async
 // OpenCode picks a model's thinking level, its variant, only on its screen
 // (Ctrl+T), and `opencode run` does not use it.
 test.concurrent("opencode serves a dari/model/<id> at the variant picked for it", async () => {
-  const model = `dari/model/${ON_PLAN_GPT}`;
   const session = await launch("opencode", ["--version"], {
     model: ON_PLAN_GPT,
-    // On the model and variant, as a /models pick and Ctrl+T leave OpenCode.
-    seed: () => ({ ".local/state/opencode/model.json": JSON.stringify({ recent: [{ providerID: "dari", modelID: model.slice("dari/".length) }], variant: { [model]: PICKED_EFFORT } }) }),
+    seed: () => onVariant,
     drive: {
       args: [],
       steps: [

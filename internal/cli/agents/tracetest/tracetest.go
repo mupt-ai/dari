@@ -2,6 +2,9 @@
 package tracetest
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -34,4 +37,29 @@ func Time(t *testing.T, value string) time.Time {
 		t.Fatal(err)
 	}
 	return parsed
+}
+
+// OpenCodeDB makes an OpenCode database from a file of SQL.
+func OpenCodeDB(t *testing.T, path, statements string) {
+	t.Helper()
+	sqlite, err := exec.LookPath("sqlite3")
+	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("CI needs the sqlite3 command")
+		}
+		t.Skip("needs the sqlite3 command")
+	}
+	input, err := os.Open(statements)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(sqlite, "-bail", path)
+	command.Stdin = input
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("sqlite3: %v: %s", err, output)
+	}
 }

@@ -4,6 +4,7 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { DONE, TOOL_OUTPUT } from "../lib/model.ts";
 import { agentSuite, PICKED_EFFORT } from "../lib/suite.ts";
+import { typedWhileBusy } from "../lib/transcripts.ts";
 import { launch, CLAUDE_PLAN_TOKEN, DARI_ANTHROPIC_KEY, ON_DARI_CLAUDE, ON_PLAN_CLAUDE } from "../lib/stack.ts";
 
 // Past Claude Code's welcome, in a folder it already trusts.
@@ -35,6 +36,15 @@ agentSuite({
   },
   atLimit: { plan: "Claude Code", dariKey: DARI_ANTHROPIC_KEY },
   private: { model: ON_DARI_CLAUDE, reachesTool: true },
+  transcripts: {
+    again: (prompt) => ["--continue", "-p", prompt, "--dangerously-skip-permissions"],
+    impatient: { seed: () => ({ ".claude/settings.json": JSON.stringify({ env: { CLAUDE_CODE_MAX_RETRIES: "1" } }) }) },
+    also: [
+      { name: "compaction", args: ["-p", "e2e:tool", "--dangerously-skip-permissions"], followUp: ["-p", "/compact", "--continue"] },
+      typedWhileBusy({ args: ["--dangerously-skip-permissions"], ready: "shift+tab", leave: ["/exit", "\r"],
+        seed: (home) => ({ ...trusted(home), ".claude/settings.json": JSON.stringify({ skipDangerousModePermissionPrompt: true }) }) }),
+    ],
+  },
 });
 
 // A private router's requests are private, as a --private launch's are:

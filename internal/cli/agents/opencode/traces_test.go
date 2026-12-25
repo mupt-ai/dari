@@ -1,33 +1,29 @@
 package opencode
 
 import (
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/mupt-ai/dari/internal/cli/agents"
 	"github.com/mupt-ai/dari/internal/cli/agents/tracetest"
+	"github.com/mupt-ai/dari/transcripts"
 )
 
-func TestParseOpenCodeMessages(t *testing.T) {
-	messages := []openCodeMessage{
-		{SessionID: "ses_1", ID: "msg_1", Type: "user", Data: `{"text":"count the tests","time":{"created":1772413200000}}`},
-		{SessionID: "ses_1", ID: "msg_2", Type: "assistant", Data: `{"content":[
-			{"type":"reasoning","text":"search for them"},
-			{"type":"tool","id":"call_1","name":"grep","state":{"status":"completed","input":{"pattern":"func Test"},"content":[{"type":"text","text":"12 matches"}]}}],
-			"finish":"tool-calls","model":{"id":"pulse-alpha","providerID":"opencode"},
-			"time":{"created":1772413201000,"completed":1772413203000},
-			"tokens":{"input":20,"output":4,"reasoning":1,"cache":{"read":50,"write":5}}}`},
-		{SessionID: "ses_1", ID: "msg_3", Type: "idle", Data: `{"outcome":"done"}`},
-		{SessionID: "ses_1", ID: "msg_4", Type: "assistant", Data: `{"content":[{"type":"text","text":"Twelve."}],
-			"finish":"stop","model":{"id":"routing","providerID":"dari"},
-			"time":{"created":1772413204000,"completed":1772413205000},"tokens":{"input":9,"output":1,"cache":{"read":0,"write":0}}}`},
-		{SessionID: "ses_2", ID: "msg_5", Type: "user", Data: `{"text":"hello"}`},
-		{SessionID: "ses_2", ID: "msg_6", Type: "assistant", Data: `{"content":[{"type":"text","text":"hi"}],
-			"finish":"stop","model":{"id":"gpt-5.5","providerID":"openai"},
-			"time":{"created":1772413300000,"completed":1772413301000},"tokens":{"input":2,"output":1,"cache":{"read":0,"write":0}}}`},
+// sessions.sql holds made-up sessions in the shape OpenCode writes. It has no
+// table of sessions, as in older versions.
+func TestReadOpenCodeSessions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "opencode.db")
+	tracetest.OpenCodeDB(t, path, filepath.Join("testdata", "sessions.sql"))
+	var sessions []agents.Session
+	err := agents.Sessions(transcripts.OpenCode, path, time.Time{}, func(session agents.Session) error {
+		sessions = append(sessions, session)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	sessions := parseOpenCodeMessages(messages, time.Time{})
 	if len(sessions) != 2 {
 		t.Fatalf("sessions = %d, want 2", len(sessions))
 	}

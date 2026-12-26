@@ -1204,6 +1204,39 @@
     "cloud_providers": []
   },
   {
+    "id": "moonshotai/Kimi-K3.2-Flash",
+    "name": "Kimi K3.2 Flash",
+    "maker": "Moonshot AI",
+    "deprecated": false,
+    "thinking_levels": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "max_output_tokens": 943718,
+    "context_window": 1048576,
+    "standard_context_limit": null,
+    "price": {
+      "input": 0.3,
+      "output": 1.2,
+      "cached_input": 0.006,
+      "cache_write": 0
+    },
+    "average_output_tokens": {
+      "low": 117,
+      "medium": 152,
+      "high": 186,
+      "xhigh": 217,
+      "max": 248
+    },
+    "providers": [
+      "openrouter"
+    ],
+    "cloud_providers": []
+  },
+  {
     "id": "zai-org/GLM-5.4",
     "name": "GLM 5.4",
     "maker": "Z.ai",

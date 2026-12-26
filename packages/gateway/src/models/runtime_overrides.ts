@@ -204,6 +204,7 @@ const MODEL_INPUT_OVERRIDES: Record<string, string[]> = {
   "openai/gpt-6.2-astra": ["text", "image"],
   "openai/gpt-6-astra": ["text", "image"],
   "moonshotai/Kimi-K3": ["text", "image"],
+  "moonshotai/Kimi-K3.2-Flash": ["text", "image"],
   "deepseek-ai/DeepSeek-V4.1-Flash-1017": ["text", "image"],
   "deepseek-ai/DeepSeek-V4.1-Flash-1214": ["text", "image"],
   "zai-org/GLM-5.4": ["text", "image"],

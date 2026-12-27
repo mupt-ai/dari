@@ -450,7 +450,7 @@ function toolCallItem(value: Record<string, unknown>, kind: ToolKind): Interacti
     input:
       kind === "function"
         ? requiredToolArguments(value.arguments, `${prefix}.arguments`)
-        : requiredString(value.input, `${prefix}.input`),
+        : requiredStringAllowEmpty(value.input, `${prefix}.input`),
     status: itemStatus(value.status, `${prefix}.status`),
   };
 }

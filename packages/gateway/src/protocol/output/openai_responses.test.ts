@@ -4,6 +4,9 @@ import { decodeUntrustedProviderContinuationState } from "../../interaction/prov
 import type { InteractionOutput, InteractionRequest, ProviderIdentity } from "../../interaction/types.js";
 import { openAIResponsesResponse } from "./openai_responses.js";
 import { openAIResponsesUsage } from "./openai_responses_output.js";
+import { openAIResponsesToInteraction } from "../input/openai_responses.js";
+import { openAIProviderToolCallItem } from "../../providers/pi_output.js";
+import { buildContext } from "../../providers/pi_context.js";
 
 const OPENAI: ProviderIdentity = { provider: "openai", api: "openai-responses", model: "gpt-5.5" };
 const REQUEST: InteractionRequest = {
@@ -15,6 +18,34 @@ const REQUEST: InteractionRequest = {
   generation: {},
   stream: false,
 };
+
+test("provider custom calls survive Responses output and paired-result replay unchanged", () => {
+  for (const input of ["", " \n", "*** Begin Patch\n*** End Patch\n"]) {
+    const call = openAIProviderToolCallItem({
+      type: "custom_tool_call", id: "ct_1", call_id: "call_1", name: "apply_patch", input,
+    }, OPENAI, new Map());
+    const response = openAIResponsesResponse({
+      id: "request_1", model: "openai/gpt-5.5", request: REQUEST,
+      routing: { selectedModel: "openai/gpt-5.5", reasoningEffort: "off", reason: "test" },
+      output: interactionOutput({ items: [call], stopReason: "tool_use" }),
+    });
+    const replay = openAIResponsesToInteraction({
+      model: "dari/routing",
+      input: [...response.output as Record<string, unknown>[],
+        { type: "custom_tool_call_output", call_id: "call_1", output: "tool result" }],
+      tools: [{ type: "custom", name: "apply_patch" }],
+    });
+    expect(replay.items).toHaveLength(2);
+    expect(replay.items).toMatchObject([
+      { type: "tool_call", callId: "call_1", kind: "custom", input },
+      { type: "tool_result", callId: "call_1", kind: "custom", output: "tool result" },
+    ]);
+    expect(buildContext(replay, OPENAI).messages).toMatchObject([
+      { role: "assistant", content: [{ type: "toolCall", name: "apply_patch", arguments: { input } }] },
+      { role: "toolResult", toolName: "apply_patch" },
+    ]);
+  }
+});
 
 test("serializes ordered interaction output with client-carried continuation state", () => {
   const response = openAIResponsesResponse({

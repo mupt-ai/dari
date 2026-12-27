@@ -752,3 +752,29 @@ test("client tool searches replay as calls and expose only one copy of each disc
   expect(() => openAIResponsesToInteraction({ ...payload, tools: [{ ...search, execution: "server" }] })).toThrow();
   expect(() => openAIResponsesToInteraction({ ...payload, tools: [search, { type: "function", name: "files__read" }] })).toThrow("ambiguous");
 });
+
+test("Responses ingress preserves empty and whitespace custom tool inputs without inventing a call", () => {
+  for (const input of ["", " \n", "*** Begin Patch\n*** End Patch\n"]) {
+    const request = openAIResponsesToInteraction({
+      model: "dari/routing",
+      input: [
+        { type: "custom_tool_call", id: "ct_1", call_id: "call_1", name: "apply_patch", input },
+        { type: "custom_tool_call_output", call_id: "call_1", output: "tool result" },
+      ],
+    });
+    expect(request.items).toMatchObject([
+      { type: "tool_call", id: "ct_1", callId: "call_1", kind: "custom", name: "apply_patch", input },
+      { type: "tool_result", callId: "call_1", kind: "custom", output: "tool result" },
+    ]);
+    expect(request.items).toHaveLength(2);
+  }
+});
+
+test("Responses ingress rejects missing or non-string custom tool inputs", () => {
+  for (const input of [undefined, null, 0, {}]) {
+    expect(() => openAIResponsesToInteraction({
+      model: "dari/routing",
+      input: [{ type: "custom_tool_call", call_id: "call_1", name: "apply_patch", input }],
+    })).toThrow("input.custom_tool_call.input must be a string.");
+  }
+});

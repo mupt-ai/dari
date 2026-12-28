@@ -25,7 +25,7 @@
 </p>
 
 - **Using a coding agent?** [Install the CLI](#install) to connect a ChatGPT subscription or [run a model locally](#run-models-locally) on your Mac.
-- **Building an app?** Use [Dari Link](https://docs.dari.dev/link/overview) to reach a model on your user's Mac, or [embed the SDK](#self-hosted-typescript-sdk) to connect directly to providers from your backend.
+- **Building an app?** Use [Dari Link](https://docs.dari.dev/link/overview) to reach a model on your user's Mac, or [embed the SDK](https://docs.dari.dev/self-hosted/quickstart) to connect directly to providers from your backend.
 
 ## Install
 
@@ -121,37 +121,6 @@ dari pi --local        # or: dari claude --local, dari codex --local, ...
 The first `--local` launch shows what this Mac can run, lets you adjust the context window, and downloads the model. The launch starts on the local model and `/model` still switches to anything else. Without a terminal, run `dari local pull inkling-2-mini` first: only `pull` installs or downloads anything.
 
 `dari local` shows this Mac, the model, and the engine's status. `dari local run inkling-2-mini` serves an OpenAI-compatible API at `http://127.0.0.1:8081/v1`, and `dari local list` and `dari local show` list and inspect models. The engine is a separate open-source project, [dari-inference](https://github.com/mupt-ai/dari-inference), installed at the CLI's version. Its README covers context windows, weights, SSH forwarding, and development (`DARI_INFERENCE_SOURCE` points the CLI at a checkout).
-
-## Self-Hosted TypeScript SDK
-
-Connect a user's ChatGPT subscription directly from Node.js or Bun. You don't need the CLI, a Dari account, or a separate service.
-
-```bash
-npm install @mupt-ai/dari-gateway
-```
-
-```ts
-import { authorize } from "@mupt-ai/dari-gateway/sdk";
-
-const { authorization, state } = await authorize("openai_codex");
-```
-
-Keep `state` on your server, tied to the signed-in user. Send only `authorization` to the browser so the user can enter the device code on OpenAI's site. This is the Codex device flow, not Sign in with ChatGPT on the user's computer.
-
-The [SDK quickstart](packages/gateway/README.md#connect-chatgpt) completes sign-in and makes a request. The [routing examples](packages/gateway/README.md#pool-accounts-and-set-fallbacks) show how to try subscriptions before a paid API key.
-
-## Read Agent Transcripts From Go
-
-The [`transcripts`](transcripts) package reads the sessions Claude Code, Codex, Antigravity, OpenCode, and Pi keep on your computer, and gives every agent's as the same events: messages, tool calls, reasoning, compaction, token usage, and status. It pages back through a session, follows one that is running, and picks up where it left off. It needs no account and imports only the standard library.
-
-```go
-file := transcripts.File{Harness: transcripts.Claude, Path: path}
-r, err := transcripts.Open(file, transcripts.Options{})
-page, err := r.Tail(100)
-for event, err := range r.Follow(ctx) {
-	// ...
-}
-```
 
 ## Development
 

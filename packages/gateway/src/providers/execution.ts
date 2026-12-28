@@ -5,7 +5,7 @@ import type { RoutingDecision } from "@mupt-ai/dari-router/policy-engine";
 import { isContextOverflow, type AssistantMessage } from "@mupt-ai/pi-ai";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { HttpError } from "../http/errors.js";
-import { linkGrantError, linkUnavailableError, plansExhausted } from "../link/errors.js";
+import { linkGrantError, linkUnavailableError, plansExhausted } from "../grants/errors.js";
 import { piMessageToInteractionOutput } from "./pi_output.js";
 import type { InteractionRequest } from "../interaction/types.js";
 import { captureOperationalError } from "../observability/errors.js";

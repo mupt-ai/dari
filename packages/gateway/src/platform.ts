@@ -49,63 +49,37 @@ export {
   type ProviderIdentity,
   type SourceProtocol,
 } from "./interaction/types.js";
-export { budgetBody, limitsBody, validLimits } from "./link/budget.js";
+export { catalogModelFor } from "./grants/access.js";
 export {
-  type LinkCredentialEntry,
-  type LinkCredentialMap,
-  type LinkKeySecret,
-  type LinkPlanSecret,
-  type LinkRequestCredentialMap,
-} from "./link/credentials.js";
-export { delegateRequest } from "./link/device_attempt.js";
-export { handleLinkRequest, linkAppMetadata } from "./link/endpoints.js";
-export {
-  SUBSCRIPTION_PLAN_LABELS,
+  LINK_GRANT_ERROR_CODES,
   credentialsExpired,
   credentialsMissing,
   devicesOffline,
+  linkGrantError,
   linkNothingServed,
+  linkUnavailableError,
   mergeLinkUnavailable,
+  modelNotGranted,
+  mostTelling,
+  noSuchModel,
   planMoved,
   planNeedsReconnect,
   providerRefreshFailed,
   providersUnavailable,
+  type LinkGrantErrorCode,
   type LinkGrantedPlan,
-} from "./link/errors.js";
-export {
-  appServes,
-  linkHash,
-  storedInference,
-  storedKeepModes,
-  type ActiveLinkGrant,
-  type LinkAppRecord,
-  type LinkPin,
-  type LinkTokenIssue,
-  type LinkTokenKind,
-} from "./link/grants.js";
-export {
-  freshKeptPlanAccessToken,
-  isAppCredentialExpired,
-  openChildTokenCredentials,
-  sealChildTokenCredentials,
-  type KeptPlanTokenRecord,
-  type KeptPlanTokenStore,
-} from "./link/kept_credentials.js";
-export { LINK_KEY_PROVIDERS, linkKeyProviderName } from "./link/key_providers.js";
-export { askLinkRelay } from "./link/relay_call.js";
-export {
-  linkPlatform,
-  linkTokenGrant,
-  newLinkApp,
-  newLinkClientSecret,
-  type LinkGrantRecord,
-  type LinkStore,
-  type LinkUsers,
-} from "./link/service.js";
+} from "./grants/errors.js";
+export { CANONICAL_MODELS, canonicalModelDeprecated, canonicalModelName } from "./models/canonical.js";
+export { listedContextWindow } from "./models/context_limits.js";
+export { gatewayFor, isGatewayModel } from "./models/gateways.js";
+export { isReasoningEffort, providerForModel } from "@mupt-ai/dari-router/policy-engine";
+export { API_KEY_PROVIDERS, apiKeyProviderName, type ApiKeyProvider } from "./models/key_providers.js";
+export { providerLabel } from "./models/provider_defaults.js";
 export { contextWindowOverride } from "./models/runtime_overrides.js";
 export { DEFAULT_RESET_MIN_HOURS, candidatesFor, type Source } from "./models/sources.js";
 export {
   DEVICE_PLAN_KINDS,
+  SUBSCRIPTION_PLAN_LABELS,
   isDevicePlanKind,
   modelSubscriptions,
   subscriptionClient,
@@ -117,8 +91,18 @@ export {
   internalChatCompletionsToInteraction,
 } from "./protocol/input/chat_completions.js";
 export { openAIResponsesToInteraction } from "./protocol/input/openai_responses.js";
-export { LINK_CHILD_TOKEN_PREFIX, explicitModelSlug } from "./protocol/input/router_model.js";
+export {
+  CANONICAL_ROUTER_MODEL,
+  LINK_ACCESS_TOKEN_PREFIX,
+  LINK_CHILD_TOKEN_PREFIX,
+  explicitModelId,
+  explicitModelSlug,
+  isLinkToken,
+} from "./protocol/input/router_model.js";
+export { delegateRequest } from "./providers/device_attempt.js";
+export { askLinkRelay } from "./providers/relay_call.js";
 export { checkProviderKey } from "./providers/key_check.js";
+export { requestTags } from "./runtime/request_tags.js";
 export { type HarnessConversationIdentity } from "./runtime/harness_identity/index.js";
 export {
   RoutedRuntimeProviderSettledError,
@@ -137,13 +121,17 @@ export {
   hasMeaningfulUserContent,
 } from "./telemetry/requests/interaction_observability.js";
 export { scrubSecrets } from "./telemetry/scrub.js";
-export { creditExhaustedError, reportRoutingUsage } from "./telemetry/usage.js";
+export { creditExhaustedError, linkRoutes, reportRoutingUsage } from "./telemetry/usage.js";
 export {
   SubscriptionOAuthInputError,
   SubscriptionOAuthProviderError,
   XAI_APPROVAL_PENDING,
   completeOAuth,
   isApprovalPending,
+  refreshOAuth,
   startOAuth,
   type OAuthFetch,
+  type OAuthTokens,
+  type SubscriptionProvider,
 } from "./sdk/oauth.js";
+export { PLAN_REFRESH_MARGIN_MS, expiresWithin, freshPlanAccessToken, type PlanTokenRecord, type PlanTokenStore } from "./sdk/plans/refresh.js";

@@ -22,9 +22,15 @@ builds:
     goos:
       - darwin
       - linux
+      - windows
     goarch:
       - amd64
       - arm64
+    hooks:
+      # Windows executables are signed before they are archived and hashed.
+      post:
+        - cmd: >-
+            bash -c 'if [ "{{ .Os }}" = windows ] && [ "$WINDOWS_SIGNING" = true ]; then scripts/sign-windows.sh "{{ .Path }}"; fi'
 
 archives:
   - id: default
@@ -64,6 +70,7 @@ release:
   # them; the release workflow compiles them before this runs.
   extra_files:
     - glob: ./install.sh
+    - glob: ./install.ps1
     - glob: ./packages/gateway/release/*.tar.gz
   draft: false
   prerelease: auto

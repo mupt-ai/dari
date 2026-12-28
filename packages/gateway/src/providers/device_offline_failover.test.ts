@@ -1,4 +1,5 @@
-import { ATTEMPT_HEADER, DeviceAttempts } from "../link/device_attempt.js";
+import { DeviceAttempts } from "./device_attempt.fixtures.js";
+import { ATTEMPT_HEADER } from "./device_attempt.js";
 import { afterAll, expect, test } from "bun:test";
 
 import { fileURLToPath } from "node:url";

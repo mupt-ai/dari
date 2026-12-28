@@ -8,9 +8,8 @@
 
 import { anthropicToken, bearerToken } from "../http/auth.js";
 import { errorResponse, HttpError } from "../http/errors.js";
-import { LINK_GRANT_ERROR_CODES } from "../link/errors.js";
-import type { LinkRequestCredentialMap } from "../link/credentials.js";
-import { parseRequestCredentials } from "../link/kept_credentials.js";
+import { LINK_GRANT_ERROR_CODES } from "../grants/errors.js";
+import type { LinkRequestCredentialMap } from "../grants/credentials.js";
 import { captureRequestError } from "../observability/errors.js";
 import { gatewayPlatform } from "../platform/platform.js";
 import { anthropicErrorResponse } from "./anthropic_messages.js";
@@ -46,12 +45,7 @@ export async function handleModels(request: Request, routerId: string, embeddedG
     // names its own version in the query, as only Codex does.
     const codexDirect = !anthropicClient && query.has("client_version");
     const clientHarness = namedClientHarness(request.headers) ?? (codexDirect ? "codex" : undefined);
-    const approval = gatewayPlatform().link?.approval;
-    const linkCredentials = parseRequestCredentials(
-      request.headers,
-      apiKey,
-      approval?.sessionSecret ? () => approval.sessionSecret() : undefined,
-    );
+    const linkCredentials = gatewayPlatform().requestCredentials?.(request.headers, apiKey);
     let router;
     try {
       router = await resolveRouter({

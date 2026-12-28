@@ -4,7 +4,6 @@
 // write so the immediate next turn can see next_model. Reporting failures are
 // always logged and swallowed.
 
-import { linkRequestRecorded, linkRequestStarted } from "../link/in_flight.js";
 import {
   selectPrefixHit,
   type CandidateCostEstimate,
@@ -177,8 +176,6 @@ export class RequestReporter {
       billingFinalization: RoutingBillingFinalization;
     }
   ) {
-    // A Dari Link request counts as unrecorded from here until it is sent.
-    if (args.credentials.link_grant_id) linkRequestStarted(args.credentials.link_grant_id, args.requestId, args.receivedAt);
   }
 
   attachSelectorRun(run: SelectorRun): void {
@@ -509,9 +506,6 @@ export class RequestReporter {
         requestId: this.args.requestId,
         routerId: this.args.routerId,
       });
-    } finally {
-      const grantId = this.args.credentials.link_grant_id;
-      if (grantId) linkRequestRecorded(grantId, this.args.requestId);
     }
   }
 

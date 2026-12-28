@@ -1,6 +1,5 @@
 import { bearerToken } from "../http/auth.js";
 import { errorResponse } from "../http/errors.js";
-import { parseRequestCredentials } from "../link/kept_credentials.js";
 import { gatewayPlatform } from "../platform/platform.js";
 import { resolveRouter } from "../strategies/routing.js";
 import { listedContextWindow } from "../models/context_limits.js";
@@ -36,12 +35,7 @@ export async function handleMuseCodeModels(request: Request, routerId: string): 
   try {
     // Only Muse Code fetches this list, so its plans apply even without a Meta key.
     const apiKey = bearerToken(request.headers);
-    const approval = gatewayPlatform().link?.approval;
-    const linkCredentials = parseRequestCredentials(
-      request.headers,
-      apiKey,
-      approval?.sessionSecret ? () => approval.sessionSecret() : undefined,
-    );
+    const linkCredentials = gatewayPlatform().requestCredentials?.(request.headers, apiKey);
     const router = await resolveRouter({
       routerId,
       apiKey,

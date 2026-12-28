@@ -4,7 +4,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -13,12 +12,9 @@ func TestLoginItemRoundTrip(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("DARI_CONFIG_DIR", t.TempDir())
-	var calls []string
-	launchctl = func(args ...string) ([]byte, error) {
-		calls = append(calls, strings.Join(args, " "))
-		return nil, nil
-	}
-	t.Cleanup(func() { launchctl = func(...string) ([]byte, error) { return nil, nil } })
+	real := launchctl
+	launchctl = func(...string) ([]byte, error) { return nil, nil }
+	t.Cleanup(func() { launchctl = real })
 	path := filepath.Join(home, "Library", "LaunchAgents", "dev.dari.gateway.plist")
 
 	if added, err := InstallLoginItem("/opt/a&b/dari"); err != nil || !added {
@@ -43,13 +39,6 @@ func TestLoginItemRoundTrip(t *testing.T) {
 	if output, err := exec.Command("plutil", "-extract", "StandardErrorPath", "raw", "-o", "-", path).Output(); err != nil ||
 		strings.TrimSpace(string(output)) != filepath.Join(os.Getenv("DARI_CONFIG_DIR"), "gateway", "launchd.log") {
 		t.Fatalf("StandardErrorPath = %s, %v", output, err)
-	}
-	// Loading replaces a loaded job, then starts the one written.
-	if err := LoadLoginItem(); err != nil {
-		t.Fatal(err)
-	}
-	if len(calls) != 3 || !strings.HasPrefix(calls[0], "bootout ") || calls[1] != "bootstrap gui/"+strconv.Itoa(os.Getuid())+" "+path || !strings.HasPrefix(calls[2], "kickstart ") {
-		t.Fatalf("launchctl calls = %q", calls)
 	}
 	// Unchanged, it is not new; a moved Dari rewrites it without calling it new.
 	if added, err := InstallLoginItem("/opt/a&b/dari"); err != nil || added {

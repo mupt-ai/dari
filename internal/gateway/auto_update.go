@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -25,8 +24,7 @@ func ScheduleUpdate(version string) bool {
 	if !selfupdate.Eligible(version, updaterPath) {
 		return false
 	}
-	// The Windows tray owns both executables.
-	if runtime.GOOS != "windows" && selfupdate.Due() {
+	if selfupdate.Due() {
 		cmd := exec.Command(updaterPath, "update", "--auto")
 		detach(cmd)
 		if cmd.Start() == nil {
@@ -46,9 +44,8 @@ func lifecycleLock(p localPaths) (func(), error) {
 }
 
 // AutoUpdate returns the installed CLI release or an empty string for no change.
-// It runs in the installed CLI, including bin/dari.exe in a
-// Windows bundle. Reconstruct the connection only for a running hosted
-// gateway and only if the new process would have the same identity.
+// It runs in the installed CLI. Reconstruct the connection only for a running
+// hosted gateway and only if the new process would have the same identity.
 func AutoUpdate(ctx context.Context, version string, hosted Hosted) (string, error) {
 	return autoUpdate(ctx, updaterPath, version, hosted, selfupdate.LatestBundle)
 }
@@ -90,11 +87,6 @@ func autoUpdate(ctx context.Context, exe, version string, hosted Hosted, fetch f
 	}
 	if err := stage(exe, b.CLI); err != nil {
 		return "", err
-	}
-	if b.Tray != nil {
-		if err := stage(selfupdate.TrayPath(exe), b.Tray); err != nil {
-			return "", err
-		}
 	}
 	changeGateway := b.Gateway != nil
 	if changeGateway {
@@ -186,7 +178,7 @@ func resumeConnection(settings *Settings, running string, hosted Hosted) error {
 
 var errGatewayBusy = errors.New("gateway did not accept an idle update")
 
-// The gateway itself can see both open HTTP streams and calls from Link.
+// The gateway itself sees its open streams.
 // A busy, old or unmanaged gateway never accepts a handoff within window.
 // Never signal or force-stop it. Removing the request cancels it before the
 // gateway claims it.

@@ -1,7 +1,7 @@
 import { isRecord } from "@mupt-ai/dari-router/policy-engine";
 
-import { delegateRequest } from "../link/device_attempt.js";
-import { askLinkRelay } from "../link/relay_call.js";
+import { delegateRequest } from "./device_attempt.js";
+import { askLinkRelay } from "./relay_call.js";
 import { DEVICE_OFFLINE_COMMENT, RELAY_UNDELIVERED_HEADER } from "../platform/routing_contract.js";
 
 export type CapturedProviderResponse = {

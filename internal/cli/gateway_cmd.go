@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -29,6 +30,7 @@ func init() {
 		}
 		cmd.AddCommand(
 			newGatewayStatusCmd(),
+			newGatewayInfoCmd(),
 			&cobra.Command{
 				Use:   "start",
 				Short: "Start this computer's gateway in the background",
@@ -124,12 +126,22 @@ func localGateway() (*gatewayConfig, error) {
 }
 
 func newGatewayStatusCmd() *cobra.Command {
-	return &cobra.Command{
+	var asJSON bool
+	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show where coding agents route",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			out := cmd.OutOrStdout()
+			if asJSON {
+				status, err := readComputerStatus(cmd.Context())
+				if err != nil {
+					return err
+				}
+				encoder := json.NewEncoder(out)
+				encoder.SetIndent("", "  ")
+				return encoder.Encode(status)
+			}
 			gw, err := standaloneGateway()
 			if err != nil {
 				return err
@@ -181,4 +193,6 @@ func newGatewayStatusCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "Print this computer's gateway and the plans on it as JSON")
+	return cmd
 }

@@ -9,8 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
-	"time"
 )
 
 // loginItemLabel names the launchd agent that keeps the gateway running.
@@ -21,9 +19,6 @@ const loginItemLabel = "dev.dari.gateway"
 var launchctl = func(args ...string) ([]byte, error) {
 	return exec.Command("launchctl", args...).CombinedOutput()
 }
-
-// launchctlRetry is how long to wait between bootstrap attempts.
-var launchctlRetry = 300 * time.Millisecond
 
 func loginItemPath() (string, error) {
 	home, err := os.UserHomeDir()
@@ -41,7 +36,7 @@ func loginItemDomain() string {
 // on, by running `executable gateway run` under launchd, which starts it
 // again whenever it exits: an agent run directly, or a desktop app, routes
 // through the gateway with no launcher to start it. It reports whether the
-// item is new. It only writes the item; LoadLoginItem starts it now.
+// item is new. It only writes the item, which launchd starts at the next login.
 func InstallLoginItem(executable string) (bool, error) {
 	path, err := loginItemPath()
 	if err != nil {
@@ -113,33 +108,6 @@ func envBlock(entries string) string {
 		return ""
 	}
 	return "\t<key>EnvironmentVariables</key>\n\t<dict>\n" + entries + "\t</dict>\n"
-}
-
-// LoadLoginItem starts the installed item now, replacing a loaded one, so it
-// runs the plist as written. launchd keeps it running from then on.
-func LoadLoginItem() error {
-	path, err := loginItemPath()
-	if err != nil {
-		return err
-	}
-	_, _ = launchctl("bootout", loginItemDomain()+"/"+loginItemLabel)
-	// bootout returns before the old job is gone, and bootstrap fails until it is.
-	var out []byte
-	for range 10 {
-		if out, err = launchctl("bootstrap", loginItemDomain(), path); err == nil {
-			_, _ = launchctl("kickstart", loginItemDomain()+"/"+loginItemLabel)
-			return nil
-		}
-		time.Sleep(launchctlRetry)
-	}
-	return fmt.Errorf("launchctl bootstrap: %s", cmpText(strings.TrimSpace(string(out)), err.Error()))
-}
-
-func cmpText(first, second string) string {
-	if first != "" {
-		return first
-	}
-	return second
 }
 
 // RemoveLoginItem stops the gateway being kept running and reports whether

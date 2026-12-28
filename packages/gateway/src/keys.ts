@@ -21,7 +21,7 @@ import { Sha256 } from "@aws-crypto/sha256-js";
 import { SignatureV4 } from "@smithy/signature-v4";
 
 import { HttpError } from "./http/errors.js";
-import { LINK_KEY_PROVIDERS } from "./link/key_providers.js";
+import { API_KEY_PROVIDERS } from "./models/key_providers.js";
 import { stsAssumeRole, type AssumeRoleFn } from "./providers/aws_assume_role.js";
 import { checkProviderKey } from "./providers/key_check.js";
 import { SecretBox, secretBoxFromEnv } from "./self_host/secret_box.js";
@@ -48,7 +48,7 @@ const BEDROCK = "amazon-bedrock";
  * Amazon Bedrock takes a `BedrockKey`, not a string.
  */
 export const KEY_PROVIDERS: readonly KeyProvider[] = [
-  ...LINK_KEY_PROVIDERS.map((provider) => ({
+  ...API_KEY_PROVIDERS.map((provider) => ({
     ...provider,
     placeholder: PREFIXES[provider.id] === undefined ? "" : `${PREFIXES[provider.id]}…`,
   })),

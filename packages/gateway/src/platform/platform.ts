@@ -1,8 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Source } from "../models/sources.js";
 import type { ActivityPlatform } from "../activity/http.js";
-import type { LinkPlatform } from "../link/contracts.js";
-import type { LinkRequestCredentialMap } from "../link/credentials.js";
+import type { LinkRequestCredentialMap } from "../grants/credentials.js";
 import type {
   Provider,
   ReasoningEffort,
@@ -20,7 +19,7 @@ import type {
   SubscriptionKind,
 } from "../types.js";
 
-export type * from "../link/contracts.js";
+export type * from "../grants/credentials.js";
 
 /**
  * Everything the gateway runtime needs from the deployment around it: router
@@ -109,12 +108,14 @@ export type GatewayPlatform = {
   recordRequest(record: RequestRecord): void;
   captureRequestError(error: unknown, context: RequestErrorContext): void;
   captureOperationalError(error: unknown, context: OperationalErrorContext): void;
+  /** Optional. The platform's own routes, such as Dari Link's; null for any other request. `platform` is this one. */
+  handleRequest?(request: Request, platform: GatewayPlatform): Promise<Response | null>;
   /**
-   * Optional. Dari Link: OAuth grants that let a registered app send one
-   * user's requests through the gateway on the subscriptions the user chose,
-   * and nothing else. Without it the `/v1/link/...` endpoints answer 404.
+   * Optional. The plan and key secrets a request carries for its own grant,
+   * handed to `resolveRouter` as `linkCredentials`; undefined when it carries
+   * none. Throws HttpError(400) for a malformed one.
    */
-  link?: LinkPlatform;
+  requestCredentials?(headers: Headers, apiKey: string): LinkRequestCredentialMap | undefined;
   /**
    * Optional. Activity: the routed requests' usage, spend, conversations, and
    * tools, read under `/v1/organizations/{organization}/routing/activity/`.

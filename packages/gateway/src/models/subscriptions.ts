@@ -17,6 +17,16 @@ const SUBSCRIPTION_CLIENTS: Partial<Record<SubscriptionKind, ClientHarness>> = {
   meta_muse: "muse_code",
 };
 
+/** What each plan is called where a user reads it. */
+export const SUBSCRIPTION_PLAN_LABELS: Record<SubscriptionKind, string> = {
+  anthropic_claude_code: "Claude Pro/Max/Ultra",
+  openai_codex: "ChatGPT Plus/Pro",
+  meta_muse: "Meta Muse",
+  opencode_go: "OpenCode Go",
+  xai_grok: "Grok",
+  vercel_token_pass: "Vercel Token Pass",
+};
+
 /** The model provider whose models a plan serves, such as `openai`. */
 export function subscriptionModelProvider(kind: SubscriptionKind | "local"): string {
   if (kind === "local") return "local";

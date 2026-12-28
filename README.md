@@ -33,6 +33,12 @@
 curl -fsSL https://dari.dev/install.sh | bash
 ```
 
+On Windows, in PowerShell:
+
+```powershell
+irm https://dari.dev/install.ps1 | iex
+```
+
 The installer enables background updates to stable releases on macOS and Linux. Run `dari update --disable-auto` to turn them off or `dari update --enable-auto` to turn them back on. For a fixed version, set `DARI_CLI_VERSION` when running the installer.
 
 ## Get Started

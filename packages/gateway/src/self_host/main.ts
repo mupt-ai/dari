@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-import { localChatGPTRequest } from "./local_chatgpt.js";
 import { chmodSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { hostname as hostName } from "node:os";
@@ -16,7 +15,7 @@ import type { SelectorBackend } from "../strategies/routing.js";
 import { ActivityStore } from "./activity_store.js";
 import { checkForUpdate, claimUpdate, limitStart, takeOver } from "./updates.js";
 import { drainBackgroundTelemetryFor } from "../telemetry/background.js";
-import { DeviceRelay } from "./device_relay.js";
+import { DevicePlans, refusal } from "./device_plans.js";
 import { serveDevicePlan } from "./device_plan.js";
 import { CLIENT_HARNESSES, type ClientHarness } from "../harnesses/index.js";
 import { connectedHandler, createConnectedPlatform, hostedConnectionFromEnv, hostedRouters, type HostedConnection } from "./connected.js";
@@ -40,7 +39,7 @@ import { refreshStaleUsage } from "../sdk/plans/usage.js";
 const SUBSCRIPTION_ROUTES = "/v1/organizations/current/credentials";
 // The models Dari serves, which the Dari CLI's model picker offers.
 const CANONICAL_MODELS_ROUTE = "/v1/canonical-models";
-// This computer's Dari Link relay connection, for the menu bar app.
+// This computer and its plans with their quotas, for the desktop apps.
 const DEVICE_STATUS_ROUTE = "/v1/device/status";
 // How often a connected gateway reads idle plans' usage, so their meters move
 // without a request here.
@@ -180,44 +179,38 @@ export async function startServerRuntime(
     fetch,
     baseUrls,
   });
-  const serve = (request: Request, plan: string, model: string, binding?: string) => serveDevicePlan({
-    subscriptions, fetch, providers: config.providers,
-    ...(platformDeps.localModels === undefined ? {} : { localModels: platformDeps.localModels }),
-    ...(config.planConcurrency === undefined ? {} : { planConcurrency: config.planConcurrency }),
-  }, request, plan, model, binding);
-  const deviceId = hosted?.gatewayId ?? env.DARI_GATEWAY_ID?.trim();
-  const relay = deviceRelayFromEnv(env, hosted);
-  const deviceRelay = new DeviceRelay({
-    relay,
-    ...(env.DARI_GATEWAY_LOCAL_MODELS?.trim() ? { localModels: env.DARI_GATEWAY_LOCAL_MODELS.trim() } : {}),
-    ...(env.DARI_LINK_USER_EMAIL?.trim() ? { userEmail: env.DARI_LINK_USER_EMAIL.trim() } : {}),
-    gateway: {
-      id: deviceId || null,
-      name: hosted?.gatewayName ?? (env.DARI_GATEWAY_NAME?.trim() || hostName()),
-      version: env.DARI_GATEWAY_VERSION?.trim() || "dev",
-    },
+  const serve = async (request: Request, plan: string, model: string, binding?: string) => {
+    // Another app's use of a ChatGPT sign-in reaches OpenAI itself or nothing.
+    if (binding !== undefined && config.providers.chatgpt?.baseUrl) {
+      return refusal(403, "This gateway's config points ChatGPT plans elsewhere.", "permission_denied");
+    }
+    return await serveDevicePlan({
+      subscriptions, fetch, providers: config.providers,
+      ...(platformDeps.localModels === undefined ? {} : { localModels: platformDeps.localModels }),
+      ...(config.planConcurrency === undefined ? {} : { planConcurrency: config.planConcurrency }),
+    }, request, plan, model, binding);
+  };
+  const devicePlans = new DevicePlans({
     subscriptions,
-    // Only this in-process handler accepts the key, for this one verified attempt.
+    ...(platformDeps.localModels === undefined ? {} : { localModels: platformDeps.localModels }),
     serve,
     manage: subscriptionApi,
   });
+  const device = {
+    id: hosted?.gatewayId ?? (env.DARI_GATEWAY_ID?.trim() || null),
+    name: hosted?.gatewayName ?? (env.DARI_GATEWAY_NAME?.trim() || hostName()),
+  };
 
   // Subscriptions, model lists, and router specs are managed with any gateway
   // key; every other path is the gateway's own.
   const handler = async (request: Request): Promise<Response> => {
     const { pathname } = new URL(request.url);
-    if (pathname === "/v1/link/local/responses") {
-      if (!deviceId || !relay || config.providers.chatgpt?.baseUrl) {
-        return Response.json({ error: "local_chatgpt_disabled" }, { status: 403 });
-      }
-      return localChatGPTRequest(request, subscriptions, deviceId, serve);
-    }
     const manages = pathname === SUBSCRIPTION_ROUTES
       || pathname.startsWith(`${SUBSCRIPTION_ROUTES}/`)
       || pathname === CANONICAL_MODELS_ROUTE
       || ROUTERS_ROUTE.test(pathname)
       || pathname === PRIVATE_MODE_ROUTE
-      || pathname === DEVICE_STATUS_ROUTE;
+      || pathname.startsWith("/v1/device/");
     if (!manages) return await gateway(request);
     try {
       if (gatewayKeyIndex(gatewayKeys, bearerToken(request.headers)) === null) {
@@ -228,14 +221,15 @@ export async function startServerRuntime(
     }
     if (pathname === DEVICE_STATUS_ROUTE) {
       return request.method === "GET"
-        ? Response.json(deviceRelay.status(), { headers: { "Cache-Control": "no-store" } })
+        ? Response.json({ device, plans: devicePlans.list() }, { headers: { "Cache-Control": "no-store" } })
         : errorResponse(new HttpError(405, "Method not allowed", "method_not_allowed"));
     }
     if (pathname === PRIVATE_MODE_ROUTE) return await handlePrivateModeRequest(request, privateMode).catch(errorResponse);
     if (pathname === CANONICAL_MODELS_ROUTE && request.method === "GET") {
       return Response.json({ data: CANONICAL_MODELS }, { headers: { "Cache-Control": "no-store" } });
     }
-    return (await subscriptionApi(request))
+    return (await devicePlans.handle(request))
+      ?? (await subscriptionApi(request))
       ?? (await handleRouterSpecsRequest(request, { routerSpecs, changed: routersChanged }))
       ?? errorResponse(new HttpError(404, "Not found", "not_found"));
   };
@@ -274,7 +268,6 @@ export async function startServerRuntime(
   if (updateRequest) await Bun.write(`${updateRequest}.now`, String(process.pid));
   if (env.DARI_SESSION_PORT_FILE) await Bun.write(env.DARI_SESSION_PORT_FILE, String(server.port));
   sync?.start();
-  deviceRelay.start();
   // A batch at a time, so a large backlog never holds up requests.
   let closed = false;
   let pruned: Promise<void> | null = null;
@@ -299,7 +292,7 @@ export async function startServerRuntime(
   const cli = env.DARI_UPDATE_CLI;
   const checks = updateRequest && cli ? setInterval(() => checkForUpdate(cli, env), 60 * 60_000) : null;
   checks?.unref?.();
-  const busy = () => ("pendingRequests" in server && server.pendingRequests > 0) || deviceRelay.activeRequests() > 0;
+  const busy = () => ("pendingRequests" in server && server.pendingRequests > 0);
   // Leaves the port to the gateway replacing this one, finishes the requests
   // already here, and exits.
   async function handOver() {
@@ -308,7 +301,6 @@ export async function startServerRuntime(
       leaving = true;
       void server.stop(false);
       stopBackgroundWork();
-      deviceRelay.leave();
       do {
         while (busy() && Date.now() < deadline) await Bun.sleep(100);
         // An agent may still send its next call on a connection it kept open:
@@ -316,7 +308,6 @@ export async function startServerRuntime(
         if ("closeIdleConnections" in server) server.closeIdleConnections();
         await Bun.sleep(100);
       } while (busy() && Date.now() < deadline);
-      deviceRelay.stop();
       await stopServerForShutdown(server, 2_000, 1_000, platform);
       await drainBackgroundTelemetryFor(5_000);
       db.close();
@@ -325,7 +316,7 @@ export async function startServerRuntime(
     }
   }
   const handover = updateRequest ? setInterval(() => {
-    if (!deviceRelay.connecting() && claimUpdate(updateRequest, () => !busy())) void handOver();
+    if (claimUpdate(updateRequest, () => !busy())) void handOver();
   }, HANDOVER_CHECK_MS) : null;
   handover?.unref?.();
   function stopBackgroundWork() {
@@ -338,7 +329,6 @@ export async function startServerRuntime(
   }
   const close = () => {
     stopBackgroundWork();
-    deviceRelay.stop();
     db.close();
   };
   return {
@@ -346,40 +336,6 @@ export async function startServerRuntime(
     close,
     installShutdown: () => installShutdownHandlers(server, async () => close(), platform),
   };
-}
-
-/**
- * Where this computer's relay connection goes, and with what credential. A
- * paired computer has `DARI_LINK_RELAY_URL` and its device token, which wins
- * over a Dari key. A gateway connected to hosted Dari otherwise connects with
- * its Dari key, at `DARI_LINK_RELAY_URL` or the relay hosted Dari names
- * (`GET /v1/link/devices/relay`). Null for neither.
- */
-function deviceRelayFromEnv(
-  env: Record<string, string | undefined>,
-  hosted: HostedConnection | null,
-): { url: string | (() => Promise<string>); credential: string } | null {
-  const url = env.DARI_LINK_RELAY_URL?.trim();
-  const token = env.DARI_LINK_DEVICE_TOKEN?.trim();
-  if (token) {
-    if (!url) throw new Error("DARI_LINK_DEVICE_TOKEN needs DARI_LINK_RELAY_URL.");
-    if (!hosted && !env.DARI_GATEWAY_ID?.trim()) throw new Error("DARI_LINK_DEVICE_TOKEN needs DARI_GATEWAY_ID.");
-    return { url, credential: token };
-  }
-  if (hosted !== null) return { url: url || (() => hostedRelayUrl(hosted)), credential: hosted.apiKey };
-  if (url) throw new Error("DARI_LINK_RELAY_URL needs DARI_LINK_DEVICE_TOKEN or a gateway connected to hosted Dari.");
-  return null;
-}
-
-async function hostedRelayUrl(hosted: HostedConnection): Promise<string> {
-  const response = await fetch(`${hosted.url}/v1/link/devices/relay`, {
-    headers: { authorization: `Bearer ${hosted.apiKey}` },
-    signal: AbortSignal.timeout(30_000),
-  });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const { relay_url: relayUrl } = await response.json() as { relay_url?: unknown };
-  if (typeof relayUrl !== "string" || !relayUrl) throw new Error("hosted Dari named no relay");
-  return relayUrl;
 }
 
 /** DARI_GATEWAY_RETENTION_DAYS as a whole number of days; unset, the default. */

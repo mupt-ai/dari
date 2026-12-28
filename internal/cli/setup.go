@@ -3,6 +3,7 @@ package cli
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -31,7 +32,7 @@ func init() {
 }
 
 func newSetupCmd() *cobra.Command {
-	var cli, desktop, remove, makeDefault, refresh bool
+	var cli, desktop, remove, makeDefault, refresh, list bool
 	var router string
 	cmd := &cobra.Command{
 		Use:   "setup <agent>",
@@ -50,8 +51,16 @@ func newSetupCmd() *cobra.Command {
 			"desktop app; --remove undoes both.\n\n" +
 			"`dari setup codex --refresh` brings Codex's /model list up to the router's models now, on the\n" +
 			"router it is set up with, without asking anything.",
-		Args: cobra.ExactArgs(1),
+		Args: func(cmd *cobra.Command, args []string) error {
+			if list {
+				return cobra.NoArgs(cmd, args)
+			}
+			return cobra.ExactArgs(1)(cmd, args)
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if list {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(AgentNames())
+			}
 			name := args[0]
 			agent, ok := agentNamed(name)
 			if !ok {
@@ -123,6 +132,9 @@ func newSetupCmd() *cobra.Command {
 	cmd.Flags().StringVar(&router, "router", "", "A template, router spec file, or router ID to use")
 	cmd.Flags().BoolVar(&makeDefault, "default", false, "Make --router the agent's default")
 	cmd.Flags().BoolVar(&refresh, "refresh", false, "Codex: bring the /model list up to the router's models now")
+	// For the desktop apps, which offer the agents dari can set up.
+	cmd.Flags().BoolVar(&list, "list", false, "Print the agents' names as JSON")
+	_ = cmd.Flags().MarkHidden("list")
 	return cmd
 }
 

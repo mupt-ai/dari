@@ -78,10 +78,9 @@ test("the updater inherits proxy and CA settings without gateway credentials", (
     NODE_EXTRA_CA_CERTS: "/extra.pem",
   };
   const env = updateEnvironment({
-    ...network, PORT: "7340", DARI_GATEWAY_KEYS: "test", DARI_HOSTED_API_KEY: "test", DARI_LINK_DEVICE_TOKEN: "test",
+    ...network, PORT: "7340", DARI_GATEWAY_KEYS: "test", DARI_HOSTED_API_KEY: "test",
   });
   expect(env).toMatchObject({ ...network, DARI_GATEWAY_PORT: "7340" });
   expect(env.DARI_GATEWAY_KEYS).toBeUndefined();
   expect(env.DARI_HOSTED_API_KEY).toBeUndefined();
-  expect(env.DARI_LINK_DEVICE_TOKEN).toBeUndefined();
 });

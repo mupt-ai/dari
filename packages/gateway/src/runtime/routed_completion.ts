@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 
 import { HttpError } from "../http/errors.js";
 import { isBackgroundRequest, type InteractionRequest } from "../interaction/types.js";
-import { parseRequestCredentials } from "../link/kept_credentials.js";
 import { gatewayPlatform } from "../platform/platform.js";
 import { PRIVATE_HEADER } from "../platform/routing_contract.js";
 import { explicitModelId } from "../protocol/input/router_model.js";
@@ -51,12 +50,7 @@ export async function handleRoutedCompletion(args: {
     if (protocol !== interaction.sourceProtocol) interaction = { ...interaction, activitySourceProtocol: protocol };
   }
   const prepared = await Promise.resolve().then(async () => {
-    const approval = gatewayPlatform().link?.approval;
-    const linkCredentials = parseRequestCredentials(
-      args.request.headers,
-      args.apiKey,
-      approval?.sessionSecret ? () => approval.sessionSecret() : undefined,
-    );
+    const linkCredentials = gatewayPlatform().requestCredentials?.(args.request.headers, args.apiKey);
     const prepare = () => prepareRoutedCompletion({
       routerId: args.routerId,
       apiKey: args.apiKey,

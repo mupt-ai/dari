@@ -1,6 +1,5 @@
 import { handleActivityRequest } from "../activity/http.js";
 import { handleGitEvents } from "../ingress/git_events.js";
-import { handleLinkRequest, LINK_METADATA_PATH, LINK_ROUTE_PREFIX } from "../link/endpoints.js";
 import { handleMuseCodeModels } from "../ingress/muse_models.js";
 import { anthropicErrorResponse } from "../ingress/anthropic_messages.js";
 import { routedEndpoint, serveEndpoint } from "../sdk/execute.js";
@@ -25,7 +24,7 @@ export type GatewayHandlerOptions = {
  * The gateway's routed HTTP surface: `/v1/{chat/completions,responses,
  * messages,models}` and Gemini's `/v1beta/models` and `/v1beta/models/{model}:{method}` on the default router and `/{router_id}/v1/...` on a
  * named one, the Dari CLI's commit reports at `/v1/dari/git-events` on
- * either, the Dari Link grant endpoints under `/v1/link/`, and the Activity
+ * either, the platform's own routes, and the Activity
  * reads under `/v1/organizations/{organization}/routing/activity/`. Binds
  * `options.platform` for every request it serves.
  */
@@ -53,9 +52,8 @@ export function createRequestHandler(options: GatewayHandlerOptions) {
     if (request.method === "HEAD" && url.pathname === "/api/hello") {
       return new Response(null, { status: 200 });
     }
-    if (url.pathname.startsWith(LINK_ROUTE_PREFIX) || url.pathname === LINK_METADATA_PATH) {
-      return await handleLinkRequest(request, options.platform);
-    }
+    const own = await platform.handleRequest?.(request, platform);
+    if (own) return own;
     const activity = await handleActivityRequest(request, options.platform.activity);
     if (activity !== null) return activity;
     const gitEvents = url.pathname.match(/^(?:\/([^/]+))?\/v1\/dari\/git-events$/);

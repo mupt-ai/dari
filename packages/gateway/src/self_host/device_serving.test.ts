@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, test } from "bun:test";
 
-import { fakeRelay } from "./device_relay_test_support.js";
+import type { DevicePlan } from "./device_plans.js";
 import { secretBoxFromEnv } from "./secret_box.js";
 import { SubscriptionStore } from "./subscriptions/index.js";
 import { tokens } from "./subscriptions/test_support.js";
@@ -14,9 +14,8 @@ import { anthropicReply, chatReply } from "./stub_gateway.fixtures.js";
 import { writeRouterSpecs } from "./routers_test_support.js";
 
 // End to end through the gateway as its own process, so no other test file's
-// module mocks reach it: a Link request the relay forwards
-// is served on the one plan it names, with that plan's own token, and
-// nothing else on this computer can be reached through it.
+// module mocks reach it: a call another program makes on one plan of this
+// computer is served on that plan's own token, and on nothing else.
 const stops: Array<() => unknown> = [];
 afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop();
@@ -61,7 +60,6 @@ async function startDevice(chatGPT = false) {
       return anthropicReply();
     },
   });
-  const relay = fakeRelay();
   const dir = mkdtempSync(join(tmpdir(), "dari-device-"));
   const configPath = join(dir, "dari-gateway.yaml");
   writeRouterSpecs(join(dir, "routers"), { default: { main: [{ models: ["anthropic/claude-sonnet-5-5"] }] } });
@@ -87,19 +85,14 @@ providers:
       contextWindow: 32768, maxOutputTokens: 8192, input: ["text"], share: true,
     }));
     subscriptions.connect(tokens({ provider: "openai_codex", accountId: "workspace", accessToken: "local-test", expiresAt }), null);
-    // Intercept both fixed HTTPS destinations in the test process. No
-    // configurable issuer or provider override on the real local endpoint.
+    // Intercept OpenAI in the test process: a ChatGPT sign-in goes nowhere else.
     writeFileSync(preload, `
-      import { appendFileSync, readFileSync } from "node:fs";
+      import { appendFileSync } from "node:fs";
       import { codexReply } from ${JSON.stringify(fileURLToPath(new URL("./stub_gateway.fixtures.ts", import.meta.url)))};
       const original = fetch;
       globalThis.fetch = Object.assign(async (input, init) => {
         const req = new Request(input, init);
         if (new URL(req.url).hostname === "127.0.0.1") return original(input, init);
-        if (req.url === "https://routing.dari.dev/v1/link/grant") {
-          if (req.headers.get("authorization") !== "Bearer dlk_at_test" || req.body) return new Response(null, {status:401});
-          return new Response(readFileSync(${JSON.stringify(join(dir, "grant"))}, "utf8"));
-        }
         if (req.url !== "https://api.openai.com/v1/responses") throw Error("unexpected destination");
         appendFileSync(${JSON.stringify(log)}, req.headers.get("authorization") + "\\n");
         return codexReply("gpt-5.6-sol");
@@ -118,8 +111,6 @@ providers:
       DARI_GATEWAY_ID: "gw_ada",
       ...(chatGPT && { DARI_GATEWAY_LOCAL_MODELS: dir }),
       DARI_GATEWAY_NAME: "Ada's MacBook",
-      DARI_LINK_RELAY_URL: relay.url,
-      DARI_LINK_DEVICE_TOKEN: "ldv_secret",
       OPERATOR_ANTHROPIC_KEY: "operator-key",
       DARI_SESSION_PORT_FILE: portFile,
       PORT: "0",
@@ -127,69 +118,40 @@ providers:
     stdout: "ignore",
     stderr: "inherit",
   });
-  stops.push(() => provider.stop(true), () => relay.stop(), async () => {
+  stops.push(() => provider.stop(true), async () => {
     gateway.kill();
     await gateway.exited;
   });
   for (let attempt = 0; attempt < 500 && !existsSync(portFile); attempt += 1) await Bun.sleep(10);
-  await relay.until(() => relay.plans());
-  return { relay, state, plan, pat, dir, log, providerCalls, dbPath, baseUrl: `http://127.0.0.1:${readFileSync(portFile, "utf8")}` };
+  const baseUrl = `http://127.0.0.1:${readFileSync(portFile, "utf8")}`;
+  const key = { authorization: "Bearer gw-key" };
+  const plans = async () => (await (await fetch(`${baseUrl}/v1/device/plans`, { headers: key })).json() as { plans: DevicePlan[] }).plans;
+  const call = (id: string, body: object = message, headers: Record<string, string> = key, path = "/v1/messages") =>
+    fetch(`${baseUrl}/v1/device/plans/${encodeURIComponent(id)}${path}`, {
+      method: "POST", headers: { ...CLAUDE_CODE, ...headers }, body: JSON.stringify(body),
+    });
+  return { state, plan, pat, log, providerCalls, dbPath, baseUrl, key, plans, call };
 }
-
-test("a native app selects either model with one token and loses both on revocation", async () => {
-  const { relay, dir, log, baseUrl, providerCalls } = await startDevice(true);
-  const binding = relay.plans()!.find(p => p.provider === "openai_codex")!.id;
-  expect(binding).toMatch(/^siwc_[0-9a-f]{64}$/);
-  const model = "dari/model/openai/gpt-5.6-sol";
-  const grant = join(dir, "grant");
-  const local = "dari/model/local/qwen";
-  const call = (token: string, selected = model) => fetch(`${baseUrl}/v1/link/local/responses`, {
-    method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ model: selected, input: "hello", stream: true }),
-  });
-  writeFileSync(grant, JSON.stringify({ scope: "route", state: "ready", plans: [{
-    device: { id: "gw_ada", online: true }, kind: "local", kept_by: "device", state: "ready", models: [{ id: local }],
-  }, {
-    device: { id: "gw_ada", online: true }, kind: "openai_codex", kept_by: "device", local_chatgpt: binding,
-    state: "ready", models: [{ id: model }],
-  }] }));
-  const response = await call("dlk_at_test");
-  const reply = await response.text();
-  expect(response.status, reply).toBe(200);
-  expect(reply).toContain("hi");
-  const engine = await call("dlk_at_test", local);
-  const output = await engine.text();
-  expect(engine.status, output).toBe(200);
-  expect(output).toContain("hi");
-  expect((await call("dlk_at_test", "dari/model/local/other")).status).toBe(403);
-  expect((await call("dlk_at_revoked")).status).toBe(403);
-  expect((await call("dlk_at_revoked", local)).status).toBe(403);
-  expect(providerCalls).toEqual([{ token: "Bearer no-key", path: "/v1/chat/completions" }]);
-  expect(readFileSync(log, "utf8")).toBe("Bearer local-test\n");
-});
 
 const message = { model: "dari/model/anthropic/claude-sonnet-5-5", max_tokens: 16, stream: true, messages: [{ role: "user", content: "hi" }] };
 
-test("a relayed call is served on its plan's own token, and never on the operator's key or another plan", async () => {
-  const { relay, plan, providerCalls } = await startDevice();
-  expect(relay.plans()!.map((reported) => reported.id)).toEqual([plan.id]);
+test("a call is served on its plan's own token, and never on the operator's key or another plan", async () => {
+  const { plan, pat, providerCalls, dbPath, baseUrl, plans, call } = await startDevice();
+  expect((await plans()).map((reported) => reported.id)).toEqual([plan.id]);
 
-  relay.send(relay.inference("r1", "/v1/messages", { ...CLAUDE_CODE, "X-Dari-Device-Plan": plan.id }, message));
-  const answer = await relay.answer("r1");
+  const served = await call(plan.id);
+  expect(served.status).toBe(200);
+  expect(await served.text()).toContain("hi");
+  expect(providerCalls.map((provider) => provider.token)).toEqual(["sk-ant-oat01-ada"]);
 
-  expect(answer.status).toBe(200);
-  expect(answer.body).toContain("hi");
-  expect(providerCalls.map((call) => call.token)).toEqual(["sk-ant-oat01-ada"]);
-});
-
-test("the owner alone records a delegated request, and replay cannot spend the plan twice", async () => {
-  const { relay, plan, providerCalls, dbPath } = await startDevice();
-  const frame = relay.inference("first", "/v1/messages", { ...CLAUDE_CODE, "X-Dari-Device-Plan": plan.id }, message);
-  relay.send(frame);
-  expect((await relay.answer("first")).status).toBe(200);
-  relay.send({ ...frame, id: "replay" });
-  expect((await relay.answer("replay")).status).toBe(403);
+  expect((await call(plan.id, message, {})).status).toBe(401);
+  expect((await fetch(`${baseUrl}/v1/device/plans`)).status).toBe(401);
+  for (const id of ["cred_gone", pat.id]) expect((await call(id)).status).toBe(404);
+  expect((await call(plan.id, { ...message, model: "dari/routing" })).status).toBe(400);
+  expect((await call(plan.id, message, undefined, "/v1/models")).status).toBe(404);
   expect(providerCalls).toHaveLength(1);
+
+  // Whoever sent the call records it; the gateway's own Activity does not.
   const db = new Database(dbPath, { readonly: true });
   try {
     expect(db.query("SELECT count(*) AS n FROM routing_requests").get()).toEqual({ n: 0 });
@@ -198,70 +160,54 @@ test("the owner alone records a delegated request, and replay cannot spend the p
   }
 });
 
-test("a relayed call for a plan this computer lacks, or another user's, is refused without calling a provider", async () => {
-  const { relay, pat, providerCalls } = await startDevice();
-
-  for (const [id, plan] of [["gone", "cred_gone"], ["pat", pat.id]] as const) {
-    relay.send(relay.inference(id, "/v1/messages", { ...CLAUDE_CODE, "X-Dari-Device-Plan": plan }, message));
-    const answer = await relay.answer(id);
-    expect(answer.status).toBeGreaterThanOrEqual(400);
-    expect(answer.status).toBeLessThan(500);
-  }
-  expect(providerCalls).toEqual([]);
-});
-
-test("a plan at its usage limit is held privately, and no other plan or hosted Dari takes the call", async () => {
-  const { relay, state, plan, providerCalls, baseUrl } = await startDevice();
+test("a plan at its usage limit is held privately, and nothing else takes the call", async () => {
+  const { state, plan, providerCalls, baseUrl, key, plans, call } = await startDevice();
   state.limited = true;
 
-  relay.send(relay.inference("limited", "/v1/messages", { ...CLAUDE_CODE, "X-Dari-Device-Plan": plan.id }, message));
-  const answer = await relay.answer("limited");
-
+  const answer = await call(plan.id);
   expect(answer.status).toBeGreaterThanOrEqual(400);
-  expect(providerCalls.map((call) => call.token)).toEqual(["sk-ant-oat01-ada"]);
-  const status = await fetch(`${baseUrl}/v1/device/status`, { headers: { authorization: "Bearer gw-key" } });
-  const { plans } = await status.json() as { plans: { unavailable_until: string }[] };
-  expect(plans[0]!.unavailable_until).toEqual(expect.any(String));
-  expect(relay.plans()?.[0]?.unavailable_until).toBeNull();
-  expect(answer.body).not.toContain(plans[0]!.unavailable_until);
-  expect(answer.body).not.toContain("resets_at");
-  expect(answer.headers).not.toHaveProperty("retry-after");
+  const body = await answer.text();
+  expect(providerCalls.map((provider) => provider.token)).toEqual(["sk-ant-oat01-ada"]);
+  const status = await (await fetch(`${baseUrl}/v1/device/status`, { headers: key })).json() as { plans: { unavailable_until: string }[] };
+  expect(status.plans[0]!.unavailable_until).toEqual(expect.any(String));
+  expect((await plans())[0]!.unavailable_until).toBeNull();
+  expect(body).not.toContain(status.plans[0]!.unavailable_until);
+  expect(body).not.toContain("resets_at");
 });
 
-test("the plan header means nothing on the gateway's own port", async () => {
-  const { plan, baseUrl, providerCalls } = await startDevice();
+test("a ChatGPT sign-in and a shared local model are each served by the id they are reported by", async () => {
+  const { log, providerCalls, plans, call } = await startDevice(true);
+  const reported = await plans();
+  const binding = reported.find((plan) => plan.provider === "openai_codex")!.id;
+  expect(binding).toMatch(/^siwc_[0-9a-f]{64}$/);
+  const ask = (id: string, model: string) => call(id, { model: `dari/model/${model}`, input: "hello", stream: true }, undefined, "/v1/responses");
 
-  // A gateway key, with a header naming a plan: the gateway's own router serves it on the operator's key.
-  const own = await fetch(`${baseUrl}/v1/messages`, {
-    method: "POST",
-    headers: { ...CLAUDE_CODE, "x-api-key": "gw-key", "x-dari-device-plan": plan.id },
-    body: JSON.stringify(message),
-  });
-  expect(own.status).toBe(200);
-  await own.text();
-  expect(providerCalls.map((call) => call.token)).toEqual(["sk-ant-oat01-ada"]);
+  const gpt = await ask(binding, "openai/gpt-5.6-sol");
+  const reply = await gpt.text();
+  expect(gpt.status, reply).toBe(200);
+  expect(reply).toContain("hi");
+  expect(readFileSync(log, "utf8")).toBe("Bearer local-test\n");
 
-  // Nothing else is a key: not the plan's id, not a made-up relay key, not the header alone.
-  for (const key of [plan.id, "dvc_guess.".concat(plan.id), ""]) {
-    const refused = await fetch(`${baseUrl}/v1/messages`, {
-      method: "POST",
-      headers: { ...CLAUDE_CODE, ...(key === "" ? {} : { "x-api-key": key }), "x-dari-device-plan": plan.id },
-      body: JSON.stringify(message),
-    });
-    expect(refused.status).toBe(401);
-  }
-  expect(providerCalls).toHaveLength(1);
+  const engine = await ask("local/qwen", "local/qwen");
+  expect(engine.status).toBe(200);
+  expect(await engine.text()).toContain("hi");
+  expect((await ask("local/other", "local/other")).status).toBe(404);
+  expect(providerCalls).toEqual([{ token: "Bearer no-key", path: "/v1/chat/completions" }]);
 });
 
-test("the menu bar app reads the relay's state with a gateway key", async () => {
-  const { plan, baseUrl } = await startDevice();
+test("signing out of a plan takes it off the computer", async () => {
+  const { plan, pat, baseUrl, key, plans } = await startDevice();
+  const remove = (id: string) => fetch(`${baseUrl}/v1/device/plans/${id}`, { method: "DELETE", headers: key });
+  expect((await remove(pat.id)).status).toBe(404);
+  expect((await remove(plan.id)).status).toBe(200);
+  expect(await plans()).toEqual([]);
+});
 
+test("the desktop apps read this computer's plans with a gateway key", async () => {
+  const { plan, baseUrl, key } = await startDevice();
   expect((await fetch(`${baseUrl}/v1/device/status`)).status).toBe(401);
-  const status = await (await fetch(`${baseUrl}/v1/device/status`, { headers: { authorization: "Bearer gw-key" } })).json();
-  expect(status).toMatchObject({
-    relay: "connected",
+  expect(await (await fetch(`${baseUrl}/v1/device/status`, { headers: key })).json()).toMatchObject({
     device: { id: "gw_ada", name: "Ada's MacBook" },
     plans: [{ id: plan.id, provider: "anthropic_claude_code" }],
-    serving: { active: 0 },
   });
 });

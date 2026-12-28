@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -154,5 +155,16 @@ func TestChangingTheRouterMovesAnExistingCLISetup(t *testing.T) {
 	data, err := os.ReadFile(settings)
 	if err != nil || !strings.Contains(string(data), "https://routing.dari.dev/rtr_new") || strings.Contains(string(data), "rtr_old") {
 		t.Fatalf("settings = %s, %v", data, err)
+	}
+}
+
+func TestSetupListsAgentsForTheDesktopApps(t *testing.T) {
+	cmd := newRootCmd("test")
+	var out strings.Builder
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"setup", "--list"})
+	var names []string
+	if err := cmd.Execute(); err != nil || json.Unmarshal([]byte(out.String()), &names) != nil || !slices.Equal(names, AgentNames()) {
+		t.Fatalf("%v: %s", err, out.String())
 	}
 }

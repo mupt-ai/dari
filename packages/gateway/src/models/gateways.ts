@@ -1,4 +1,4 @@
-import { gateways, gatewayIds, isGateway, type GatewayId } from "./gateway_metadata.js";
+import { gateways, isGateway, type GatewayId } from "./gateway_metadata.js";
 import { isRecord } from "@mupt-ai/dari-router/policy-engine";
 
 // Gateways are the other kind of execution provider next to model providers:
@@ -50,9 +50,6 @@ const GATEWAYS: Record<GatewayId, Gateway> = {
     }),
   },
 };
-
-/** The gateways a Dari Link user can add an API key for. */
-export const LINK_KEY_GATEWAYS: readonly string[] = gatewayIds;
 
 /** A gateway's model by its full id, `<gateway>/<model>`. */
 export function isGatewayModel(name: string): boolean {

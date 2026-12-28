@@ -2,9 +2,11 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -39,7 +41,7 @@ func newUpdateCmd(gf *globalFlags) *cobra.Command {
 						return err
 					}
 					if !selfupdate.Managed(exe) {
-						return fmt.Errorf("automatic updates require an unpinned install from install.sh or the Windows app")
+						return fmt.Errorf("automatic updates require an unpinned install from install.sh or install.ps1")
 					}
 				}
 				if err := selfupdate.SetAutomatic(enable); err != nil {
@@ -53,11 +55,6 @@ func newUpdateCmd(gf *globalFlags) *cobra.Command {
 				version, err := gateway.AutoUpdate(ctx, gf.version, gateway.Hosted{URL: routingBaseURL, Key: userRoutingKey()})
 				if err != nil {
 					return err
-				}
-				if version != "" {
-					if err := syncDesktop(ctx, version); err != nil {
-						fmt.Fprintln(cmd.ErrOrStderr(), err)
-					}
 				}
 				return printJSON(map[string]bool{"updated": version != ""})
 			}
@@ -76,38 +73,13 @@ func newUpdateCmd(gf *globalFlags) *cobra.Command {
 				})
 			}
 
-			if runtime.GOOS == "darwin" {
-				exe, err := os.Executable()
-				if err != nil {
-					return err
-				}
-				if strings.Contains(exe, ".app/Contents/") {
-					return fmt.Errorf("this CLI is part of a signed app; choose Check For Updates in Dari")
-				}
-			}
-			if runtime.GOOS == "windows" {
-				exe, err := os.Executable()
-				if err != nil {
-					return err
-				}
-				if force || !selfupdate.Eligible(gf.version, exe) || os.Getenv("DARI_CLI") != "" {
-					return fmt.Errorf("enable automatic updates in Dari for Windows or install the bundle from https://dari.dev/download/windows")
-				}
-				// Only the tray can safely wait for pairing to finish and relaunch itself.
-				if err := selfupdate.RequestCheck(); err != nil {
-					return err
-				}
-				tray := exec.Command(selfupdate.TrayPath(exe), "--sync-update")
-				if err := tray.Start(); err != nil {
-					return err
-				}
-				_ = tray.Process.Release()
-				return printJSON(map[string]bool{"desktop_update_requested": true})
-			}
 			// Read before the file is replaced: Linux then names the old one.
 			exe, err := os.Executable()
 			if err != nil {
 				return err
+			}
+			if insideApp(exe) {
+				return errors.New("this dari is part of the Dari app, which updates it")
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
 			defer cancel()
@@ -118,13 +90,6 @@ func newUpdateCmd(gf *globalFlags) *cobra.Command {
 			})
 			if err != nil {
 				return err
-			}
-			version := gf.version
-			if result.Updated {
-				version = result.LatestVersion
-			}
-			if err := syncDesktop(ctx, version); err != nil {
-				fmt.Fprintln(cmd.ErrOrStderr(), err)
 			}
 			// Sessions already open move to the new gateway now, not at the
 			// next launch. The CLI just installed starts the one it came with.
@@ -146,4 +111,17 @@ func newUpdateCmd(gf *globalFlags) *cobra.Command {
 	cmd.Flags().BoolVar(&disable, "disable-auto", false, "Disable automatic updates for this user")
 	cmd.MarkFlagsMutuallyExclusive("check", "force", "auto", "enable-auto", "disable-auto")
 	return cmd
+}
+
+// insideApp reports whether exe is the copy a desktop app ships: in Dari.app,
+// or beside Dari for Windows.
+func insideApp(exe string) bool {
+	if strings.Contains(exe, ".app/Contents/") {
+		return true
+	}
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(filepath.Dir(filepath.Dir(exe)), "Dari.exe"))
+	return err == nil
 }

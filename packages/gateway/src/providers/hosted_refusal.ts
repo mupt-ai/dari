@@ -1,7 +1,7 @@
 import { isRecord } from "@mupt-ai/dari-router/policy-engine";
 
 import { HttpError } from "../http/errors.js";
-import { deviceWentOffline } from "../link/errors.js";
+import { deviceWentOffline } from "../grants/errors.js";
 import { failureWithCode, isProviderFailureMessage, providerFailureFromCaught, providerFailureFromEvent } from "../runtime/provider_stream_outcome.js";
 import type { CapturedProviderResponse, ProviderResponseCapture } from "./response_capture.js";
 

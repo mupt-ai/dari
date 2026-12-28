@@ -14,17 +14,15 @@ import (
 
 const CheckInterval = time.Hour
 
-// A standalone executable is managed only if install.sh marked it. In
-// particular a Homebrew symlink, a pinned download and Dari.app aren't ours.
+// A standalone executable is managed only if its installer (install.sh or
+// install.ps1) marked it. In particular a Homebrew symlink, a pinned download
+// and the copy inside a desktop app aren't ours.
 func Managed(exe string) bool {
+	name := "dari"
 	if runtime.GOOS == "windows" {
-		return strings.EqualFold(filepath.Base(exe), "dari.exe") && strings.EqualFold(filepath.Base(filepath.Dir(exe)), "bin") && regular(TrayPath(exe))
+		name = "dari.exe"
 	}
-	return filepath.Base(exe) == "dari" && !strings.Contains(exe, ".app/Contents/") && regular(exe+".auto-update")
-}
-
-func TrayPath(cli string) string {
-	return filepath.Join(filepath.Dir(filepath.Dir(cli)), "Dari.exe")
+	return filepath.Base(exe) == name && !strings.Contains(exe, ".app/Contents/") && regular(exe+".auto-update")
 }
 
 func regular(path string) bool {
@@ -94,19 +92,6 @@ func Due() bool {
 	return errors.Is(err, os.ErrNotExist) || (err == nil && (time.Since(info.ModTime()) >= CheckInterval || time.Since(info.ModTime()) < 0))
 }
 
-// RequestCheck lets an explicit update request wake the Windows tray even
-// within the hourly interval. BeginCheck still serializes the actual swap.
-func RequestCheck() error {
-	p, err := autoPath("auto-update-check")
-	if err != nil {
-		return err
-	}
-	if err = os.Remove(p); errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
-}
-
 func BeginCheck() (func(), error) {
 	p, err := autoPath("auto-update-check")
 	if err != nil {
@@ -170,7 +155,7 @@ func (r *Replacement) Cleanup() {
 func (r *Replacement) replace() error {
 	if runtime.GOOS == "windows" {
 		// A running executable can be renamed but not overwritten. The old
-		// process may keep this file open until the tray has relaunched.
+		// process may keep this file open until it exits.
 		old := MovedAside(r.target)
 		if err := os.Remove(old); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err

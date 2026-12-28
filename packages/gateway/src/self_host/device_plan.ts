@@ -1,12 +1,10 @@
-/* Serving a Dari Link request on one plan of this computer, which came over
-   the device relay (device_relay.ts). Hosted Dari chose the plan; this gateway
-   serves exactly that plan through the SDK, with no router, API key, hosted
-   Dari fallback, or Activity. */
+/* Serving a call on one named plan of this computer (device_plans.ts):
+   exactly that plan, through the SDK, with no router, API key, hosted Dari
+   fallback, or Activity. */
 
 import { HttpError } from "../http/errors.js";
-import { linkUnavailableError, modelNotGranted, plansExhausted } from "../link/errors.js";
 import { CANONICAL_MODELS } from "../models/canonical.js";
-import { modelSubscriptions, subscriptionModelProvider } from "../models/subscriptions.js";
+import { modelSubscriptions, SUBSCRIPTION_PLAN_LABELS, subscriptionModelProvider } from "../models/subscriptions.js";
 import { LOCAL_PROVIDER } from "../platform/routing_contract.js";
 import { handleGranted, refusal, type EmbeddedGrant } from "../sdk/inference.js";
 import type { Credentials, RoutingUpdate } from "../sdk/pool.js";
@@ -35,7 +33,7 @@ export type DevicePlanDeps = {
 };
 
 /**
- * Serve a relayed request on `plan` alone, for `model`: one of the owner's
+ * Serve a request on `plan` alone, for `model`: one of the owner's
  * plans, or a shared local engine (`local/<id>`). `binding` is a native app's
  * local ChatGPT consent (local_chatgpt.ts), rechecked before every call.
  */
@@ -88,12 +86,13 @@ async function deviceCredentials(deps: DevicePlanDeps, plan: string, model: stri
     throw new HttpError(404, "That plan is not on this computer.", "link_device_plan_missing");
   }
   if (!CANONICAL_MODELS.some(({ id }) => id === model) || !modelSubscriptions(model).includes(current.provider)) {
-    throw modelNotGranted(model);
+    throw new HttpError(424, `That plan does not serve ${model}.`, "model_not_granted");
   }
   const now = new Date();
   const modelHold = activeModelHolds(current, now).find((hold) => hold.model === model);
   if (modelHold !== undefined || isHeld(current, now)) {
-    throw linkUnavailableError(plansExhausted([current.provider], null));
+    // Never says when it is back: that is this computer's to know.
+    throw new HttpError(424, `That ${SUBSCRIPTION_PLAN_LABELS[current.provider]} plan is at its usage limit.`, "subscription_exhausted");
   }
   const accessToken = await freshAccessToken(deps.subscriptions, current, { fetch: deps.fetch });
   const fresh = deps.subscriptions.get(plan) ?? current;

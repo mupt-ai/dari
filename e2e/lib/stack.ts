@@ -269,9 +269,6 @@ export async function launch(agent: Agent, args: string[], options: {
     maxRequestBodySize: 64 * 1024 * 1024,
     async fetch(request) {
       const url = new URL(request.url);
-      // This stand-in has no Link relay. Don't proxy a background WebSocket
-      // upgrade to the inference server while it may be shutting down.
-      if (url.pathname === "/v1/link/devices/relay") return new Response(null, { status: 404 });
       // The routing key a launch issues itself.
       if (url.pathname === "/v1/organizations/current/api-keys") return Response.json({ api_key: DARI_KEY });
       // The organization's one router, which every agent is assigned.

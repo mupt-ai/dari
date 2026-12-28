@@ -79,8 +79,8 @@ export function updateEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return child;
 }
 
-// Linux has no login item or tray running the CLI. Only the CLI it came
-// from may check, and the gateway's provider and relay keys stay here.
+// Linux has no login item running the CLI. Only the CLI it came from may
+// check, and the gateway's keys stay here.
 export function checkForUpdate(executable: string, env: NodeJS.ProcessEnv): void {
   const child = spawn(executable, ["update", "--auto"], {
     detached: true,

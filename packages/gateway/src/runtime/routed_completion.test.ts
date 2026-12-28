@@ -15,7 +15,7 @@ afterAll(() => provider.stop(true));
 const modules = Object.fromEntries(Object.entries({
   handler: "../http/handler.ts",
   errors: "../http/errors.ts",
-  linkErrors: "../link/errors.ts",
+  linkErrors: "../grants/errors.ts",
   selector: "../strategies/priority_selector.ts",
   platform: "../test_support/platform.ts",
 }).map(([name, path]) => [name, fileURLToPath(new URL(path, import.meta.url))]));

@@ -183,16 +183,15 @@ var (
 )
 
 // syncLoginItem keeps this computer's gateway running while an agent set up
-// to run directly routes through it or the computer is paired to Dari Link,
-// and stops that once neither holds: after a removal, or with DARI_GATEWAY_URL
-// pointing at a gateway that runs elsewhere. A set-up agent has no launcher to
+// to run directly routes through it, and stops that once none does: after a
+// removal, or with DARI_GATEWAY_URL pointing at a gateway that runs elsewhere. A set-up agent has no launcher to
 // start the gateway.
 func syncLoginItem(ctx context.Context, stderr io.Writer) {
 	selfHosted, err := selfHostedGateway()
 	if err != nil {
 		return
 	}
-	if selfHosted || (len(setUpAgents(ctx)) == 0 && !linkPaired()) {
+	if selfHosted || len(setUpAgents(ctx)) == 0 {
 		if removed, _ := removeLoginItem(); removed {
 			agentStep(stderr, "This computer's gateway no longer starts when you log in")
 		}
@@ -210,12 +209,6 @@ func syncLoginItem(ctx context.Context, stderr io.Writer) {
 	if added {
 		agentStep(stderr, "This computer's gateway now starts when you log in, so agents run directly find it running")
 	}
-}
-
-// linkPaired reports whether this computer is paired to Dari Link.
-func linkPaired() bool {
-	settings, _, err := gateway.Load()
-	return err == nil && settings.LinkDeviceToken != ""
 }
 
 // codexBackgroundRestartNote is for a Codex whose setup moved from a copy of

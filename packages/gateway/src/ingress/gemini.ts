@@ -1,8 +1,7 @@
 import { ANTIGRAVITY_LEVELS, antigravityLabelHeaders, antigravityModel } from "../harnesses/antigravity.js";
 import { geminiToken } from "../http/auth.js";
 import { errorResponseHeaders, HttpError, normalizeError } from "../http/errors.js";
-import { LINK_GRANT_ERROR_CODES, LINK_TOKEN_ERROR_CODES } from "../link/errors.js";
-import { parseRequestCredentials } from "../link/kept_credentials.js";
+import { LINK_GRANT_ERROR_CODES, LINK_TOKEN_ERROR_CODES } from "../grants/errors.js";
 import { captureRequestError } from "../observability/errors.js";
 import { LOCAL_PROVIDER } from "../platform/routing_contract.js";
 import { gatewayPlatform } from "../platform/platform.js";
@@ -150,12 +149,7 @@ export async function handleGeminiModels(request: Request, routerId: string, emb
     // The Dari CLI names the agent it launched, whose models the router may set apart.
     const apiKey = embeddedGrantId ?? geminiToken(request.headers);
     const clientHarness = namedClientHarness(request.headers);
-    const approval = gatewayPlatform().link?.approval;
-    const linkCredentials = parseRequestCredentials(
-      request.headers,
-      apiKey,
-      approval?.sessionSecret ? () => approval.sessionSecret() : undefined,
-    );
+    const linkCredentials = gatewayPlatform().requestCredentials?.(request.headers, apiKey);
     const router = await resolveRouter({
       routerId,
       apiKey,

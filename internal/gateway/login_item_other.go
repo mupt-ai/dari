@@ -8,6 +8,3 @@ func InstallLoginItem(string) (bool, error) { return false, nil }
 
 // RemoveLoginItem has nothing to remove off macOS.
 func RemoveLoginItem() (bool, error) { return false, nil }
-
-// LoadLoginItem has nothing to start off macOS.
-func LoadLoginItem() error { return nil }

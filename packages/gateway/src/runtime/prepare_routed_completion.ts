@@ -28,8 +28,8 @@ import { RequestReporter, type ReportedCandidatePruning } from "../telemetry/rep
 import { RoutingBillingFinalization } from "../telemetry/billing_finalization.js";
 import type { ClientHarness, ProviderCredential, ResolvedRouter } from "../types.js";
 import { requestTags } from "./request_tags.js";
-import { linkGrantAccess } from "../link/grant_access.js";
-import type { LinkRequestCredentialMap } from "../link/credentials.js";
+import { linkGrantAccess } from "../grants/access.js";
+import type { LinkRequestCredentialMap } from "../grants/credentials.js";
 import { requestRole } from "./tiers.js";
 import { strictProviderAccess } from "./strict_provider_access.js";
 import type { RoutedRuntimeReporter } from "./runtime_reporter.js";

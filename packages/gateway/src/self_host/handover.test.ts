@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, test } from "bun:test";
 
-import { fakeRelay } from "./device_relay_test_support.js";
 import { writeRouterSpecs } from "./routers_test_support.js";
 
 // Two gateways as their own processes, as an update runs them: the new one
@@ -45,8 +44,7 @@ test("a new gateway takes over at once while the old one finishes its reply", as
       }), { headers: { "content-type": "text/event-stream" } });
     },
   });
-  const relay = fakeRelay();
-  stops.push(() => provider.stop(true), () => relay.stop());
+  stops.push(() => provider.stop(true));
   const dir = mkdtempSync(join(tmpdir(), "dari-handover-"));
   writeRouterSpecs(join(dir, "routers"), { default: { main: [{ models: [{ id: "anthropic/claude-sonnet-5-5", sources: ["key"] }] }] } });
   writeFileSync(join(dir, "dari-gateway.yaml"), `
@@ -69,8 +67,6 @@ providers:
         DARI_GATEWAY_ID: "gw_ada",
         DARI_GATEWAY_NAME: name,
         DARI_GATEWAY_UPDATE_REQUEST: join(dir, "update"),
-        DARI_LINK_RELAY_URL: relay.url,
-        DARI_LINK_DEVICE_TOKEN: "ldv_secret",
         DARI_SESSION_PORT_FILE: portFile,
         OPERATOR_ANTHROPIC_KEY: "operator-key",
         PORT: port,
@@ -97,7 +93,6 @@ providers:
     headers: { authorization: "Bearer gw-key", "anthropic-version": "2023-06-01", "content-type": "application/json" },
     body: JSON.stringify({ model: "dari/routing", max_tokens: 100, stream: true, messages: [{ role: "user", content: "hi" }] }),
   });
-  await relay.until(() => relay.plans());
   expect(await serving()).toBe("old");
 
   const reader = (await ask()).body!.getReader();
@@ -119,8 +114,6 @@ providers:
   await serving();
   expect(await serving()).toBe("new");
   expect(await (await ask()).text()).toContain("second");
-  expect(relay.frames.filter((frame) => frame.type === "leaving")).toHaveLength(1);
-  await relay.until(() => relay.handshakes.length === 2);
 
   expect(old.child.exitCode).toBeNull();
   expect(reply).not.toContain("second");

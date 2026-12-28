@@ -1,4 +1,4 @@
-/* A provider sign-in started over the device relay finishes on this computer.
+/* A provider sign-in another program starts here (device_plans.ts) finishes on this computer.
    A provider that only takes a loopback callback (Sign in with ChatGPT, on
    127.0.0.1:1455) is signed in here: the browser opens on this computer and
    the gateway listens on the callback itself, so the user never pastes
@@ -32,12 +32,11 @@ export function openBrowser(url: string): void {
 /**
  * `manage` (the subscription API), where a sign-in whose callback is a
  * loopback URL completes by itself: its `complete` answers 202 until the
- * browser returns, then with the plan, as `complete` does. `changed` runs
- * once the plan is stored.
+ * browser returns, then with the plan, as `complete` does.
  */
 export function withLoopbackSignIn(
   manage: Manage,
-  deps: { open: (url: string) => void; changed: () => void },
+  open: (url: string) => void,
 ): Manage {
   type Answer = { status: number; body: string };
   const reply = (answer: Answer) => new Response(answer.body, { status: answer.status, headers: { "content-type": "application/json" } });
@@ -65,7 +64,6 @@ export function withLoopbackSignIn(
         if (ok(answer)) {
           finished.set(token, answer);
           setTimeout(() => finished.delete(token), FINISHED_MS).unref?.();
-          deps.changed();
         }
         return answer;
       })().finally(() => running.delete(token));
@@ -196,7 +194,7 @@ export function withLoopbackSignIn(
           { status: 409 },
         );
       }
-      deps.open(started.authorization_url);
+      open(started.authorization_url);
       return response;
     }
     const body = await request.clone().json().catch(() => null) as { session_token?: unknown; authorization_response?: unknown } | null;
@@ -229,7 +227,7 @@ export function withLoopbackSignIn(
   };
 }
 
-// Over the relay a sign-in only wants the account's plan on this computer: one
+// Started that way, a sign-in only wants the account's plan on this computer: one
 // already here (connected with the CLI, say) is that plan, not a refusal.
 async function alreadyHere(response: Response | null): Promise<Response | null> {
   if (response?.status !== 409) return response;

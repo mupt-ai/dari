@@ -60,7 +60,7 @@ jobs:
         run: go build ./...
 
       - name: go build for Windows
-        run: GOOS=windows go build ./cmd/dari ./windows
+        run: GOOS=windows go build ./cmd/dari
 
   packages:
     runs-on: ubuntu-latest

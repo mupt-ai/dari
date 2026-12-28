@@ -1,10 +1,10 @@
 import { HttpError } from "../../http/errors.js";
-import { SUBSCRIPTION_PLAN_LABELS } from "../../link/errors.js";
+import { SUBSCRIPTION_PLAN_LABELS } from "../../models/subscriptions.js";
 import {
-  freshKeptPlanAccessToken,
-  type KeptPlanTokenRecord,
-  type KeptPlanTokenStore,
-} from "../../link/kept_credentials.js";
+  freshPlanAccessToken,
+  type PlanTokenRecord,
+  type PlanTokenStore,
+} from "./refresh.js";
 import { SubscriptionOAuthProviderError, type OAuthFetch } from "../oauth.js";
 import type { PlanRecord, PlanStore } from "./store.js";
 
@@ -81,7 +81,7 @@ async function planAccessToken(
   options: { fetch: OAuthFetch; now?: Date; touch: boolean },
 ): Promise<string> {
   try {
-    return await freshKeptPlanAccessToken(subscriptionTokenStore(store), toRecord(credential), options);
+    return await freshPlanAccessToken(subscriptionTokenStore(store), toRecord(credential), options);
   } catch (error) {
     if (!(error instanceof SubscriptionOAuthProviderError) || (error.status !== 400 && error.status !== 401)) throw error;
     const message = `This ${SUBSCRIPTION_PLAN_LABELS[credential.provider]} plan's sign-in no longer works. Sign in to it again.`;
@@ -91,7 +91,7 @@ async function planAccessToken(
   }
 }
 
-function toRecord(credential: PlanRecord): KeptPlanTokenRecord {
+function toRecord(credential: PlanRecord): PlanTokenRecord {
   return {
     id: credential.id,
     provider: credential.provider,
@@ -103,7 +103,7 @@ function toRecord(credential: PlanRecord): KeptPlanTokenRecord {
   };
 }
 
-function subscriptionTokenStore(store: PlanStore): KeptPlanTokenStore {
+function subscriptionTokenStore(store: PlanStore): PlanTokenStore {
   return {
     read(id) {
       const current = store.get(id);

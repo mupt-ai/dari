@@ -97,6 +97,7 @@ export function buildJevSelectorRequest(
       benchmarks[card.name] = {
         score: score.score,
         rank: `${score.rank} of ${score.rank_total}`,
+        ...(score.failure_modes ? { failure_modes: score.failure_modes } : {}),
       };
     }
     criteria[action] = cost === undefined && Object.keys(benchmarks).length === 0

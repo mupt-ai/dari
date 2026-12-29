@@ -141,8 +141,8 @@ test("normalizes exact, generic, and imputed rows over one resolved candidate gr
   const input = imputedInput(
     evalCard([
       { model_id: CHEAP.model, score: 40 },
-      { model_id: STRONG.model, thinking_level: "high", score: 80 },
-      { model_id: MID.model, thinking_level: "low", score: 30 },
+      { model_id: STRONG.model, thinking_level: "high", score: 80, failure_modes: "Misses retries" },
+      { model_id: MID.model, thinking_level: "low", score: 30, failure_modes: "Low only" },
       { model_id: "fireworks/ratio-source", thinking_level: "low", score: 20 },
       { model_id: "fireworks/ratio-source", thinking_level: "medium", score: 40 },
     ]),
@@ -165,6 +165,7 @@ test("normalizes exact, generic, and imputed rows over one resolved candidate gr
       thinking_level: "high",
       score: 80,
       notes: null,
+      failure_modes: "Misses retries",
       rank: 1,
       rank_total: 3,
       z_score: 1.22,
@@ -321,9 +322,10 @@ test("drops invalid anchor estimates before averaging valid anchors", () => {
 test("selector labels borrowed predecessor scores and excludes them when imputation is off", () => {
   const next = { ...MID, model: "anthropic/claude-opus-5-5", reasoningEffort: "high" } satisfies RoutingCandidate;
   const card = evalCard([
-    { model_id: "anthropic/claude-opus-5", thinking_level: "high", score: 71 },
+    { model_id: "anthropic/claude-opus-5", thinking_level: "high", score: 71, failure_modes: "Old model only" },
   ]);
   const imputed = imputedInput(card, [next]);
+  expect(scores(imputed)[0]).not.toHaveProperty("failure_modes");
   expect(scores(imputed)[0]).toMatchObject({
     model_id: next.model,
     score: 71,

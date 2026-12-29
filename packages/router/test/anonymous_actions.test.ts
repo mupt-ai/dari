@@ -594,3 +594,28 @@ test("a custom router's rules become an anonymous system addendum", () => {
   // The data message is the same as for a router without rules.
   expect(userMessage).toEqual(plain.messages[1]);
 });
+
+test("renders one bounded, anonymous failure line only for measured evidence", () => {
+  const slots = assignAnonymousActions(CANDIDATES, rng(42));
+  const input = selectorInput();
+  const scores = (input["imported_evals"] as JsonObject[])[0]!["scores"] as JsonObject[];
+  const render = () => buildAnonymousPolicyPrompt(anonymizeSelectorInput(input, slots), slots)
+    .messages[1].content;
+  const baseline = render();
+  scores[0]!["failure_modes"] = null;
+  scores[1]!["failure_modes"] = "  ";
+  expect(render()).toBe(baseline);
+  scores[0]!["cost_per_task_usd"] = 1.5;
+  scores[0]!["failure_modes"] = ` ${CHEAP}  misses\n retries in Codex, unlike STRONG. `;
+  scores[1]!["failure_modes"] = "skips tests ".repeat(100);
+  scores[2]!["imputed"] = true;
+  scores[2]!["failure_modes"] = "unmeasured";
+  const prompt = render();
+  expect(block(prompt, actionFor(slots, CHEAP)).join("\n")).toContain(
+    "Score 40, $1.50/task\n  Failure modes: anonymous candidate misses retries in anonymous candidate, unlike anonymous candidate.",
+  );
+  const modes = block(prompt, actionFor(slots, STRONG)).join("\n").split("Failure modes: ")[1]!;
+  expect(modes.length).toBeLessThanOrEqual(600);
+  expect(modes).toMatch(/tests…$/);
+  expect(prompt).not.toContain("unmeasured");
+});

@@ -316,3 +316,17 @@ test("selectWithJev posts an anonymized request and maps the answers back", asyn
   expect(decision.leaseTurnsRemaining).toBe(29);
   expect(response.model).toBe("jev-1.13.0");
 });
+
+test("buildJevSelectorRequest forwards scrubbed failure_modes when present", () => {
+  const input = selectorInput();
+  const scores = (input.imported_evals[0]! as Record<string, unknown>)["scores"] as Array<Record<string, unknown>>;
+  scores[0]!["failure_modes"] = `${SOL} skips retries in Codex.`;
+  const anonymous = anonymizeSelectorInput(input as unknown as Record<string, never>, slots());
+  const request = buildJevSelectorRequest(anonymous, CONFIG);
+  const solCriteria = request.questions.action.criteria[actionFor(CANDIDATES[0]!)] as Record<string, Record<string, Record<string, unknown>>>;
+  const sonnetCriteria = request.questions.action.criteria[actionFor(CANDIDATES[1]!)] as Record<string, Record<string, Record<string, unknown>>>;
+  expect(solCriteria["benchmarks"]!["SWE-bench Verified"]!["failure_modes"]).toBe(
+    "anonymous candidate skips retries in anonymous candidate.",
+  );
+  expect(sonnetCriteria["benchmarks"]!["SWE-bench Verified"]).not.toHaveProperty("failure_modes");
+});

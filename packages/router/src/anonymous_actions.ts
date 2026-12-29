@@ -57,6 +57,7 @@ export type AnonymousActionSelection = {
 // produced by anonymizeSelectorInput and consumed by the prompt formatter, so
 // nothing downstream needs to re-parse it.
 export type AnonymousEvalScore = {
+  failure_modes?: string;
   action: string;
   rank: number;
   rank_total: number;
@@ -209,13 +210,14 @@ export function anonymizeSelectorInput(
     slots.map((slot) => [candidateKey(slot.candidate.model, slot.candidate.reasoningEffort), slot.action]),
   );
   assertSelectorCandidates(input["candidate_pairs"], byCandidate);
+  const candidateModels = [...new Set(slots.map((slot) => slot.candidate.model))];
 
   return {
     candidate_actions: slots.map((slot) => ({ action: slot.action })),
-    imported_evals: anonymizeEvals(input["imported_evals"], byCandidate),
+    imported_evals: anonymizeEvals(input["imported_evals"], byCandidate, candidateModels),
     previous_action: anonymizePreviousDecision(input["previous_decision"], byCandidate),
     cost_estimates: anonymizeCosts(input["cost_estimates"], byCandidate),
-    lease_history: anonymizeLeaseHistory(input["lease_history"], byCandidate),
+    lease_history: anonymizeLeaseHistory(input["lease_history"], byCandidate, candidateModels),
     messages: jsonValue(input["messages"], "selector input messages"),
     ...(Array.isArray(input["custom_rules"])
       ? { router_rules: anonymizeRouterRules(input["custom_rules"], input["default_target"], slots) }
@@ -389,6 +391,7 @@ function candidateBlock(action: string, input: AnonymousSelectorInput): string {
           ? line
           : `${line}, ${usd(score.cost_per_task_usd)}/task`,
       );
+      if (score.failure_modes) lines.push(`  Failure modes: ${score.failure_modes}`);
     }
   }
   return lines.join("\n");
@@ -578,13 +581,32 @@ function assertSelectorCandidates(
   }
 }
 
+function anonymousFailureModes(value: unknown, names: RegExp): string {
+  if (value == null) return "";
+  if (typeof value !== "string") throw new Error("failure_modes must be a string");
+  const clean = value.trim().replace(/\s+/g, " ");
+  const text = scrubCandidateNames(clean, names) as string;
+  if (text.length <= 600) return text;
+  const boundary = text.lastIndexOf(" ", 599);
+  return text.slice(0, boundary > 0 ? boundary : 599) + "…";
+}
+
 function anonymizeEvals(
   value: unknown,
   byCandidate: ReadonlyMap<string, string>,
+  candidateModels: readonly string[],
 ): AnonymousEvalCard[] {
   if (!Array.isArray(value)) {
     throw new Error("Selector input imported_evals must be an array");
   }
+  // Reports may refer to a model by its bare catalog ID or name its harness.
+  const names = [
+    ...candidateModels,
+    ...candidateModels.map((model) => model.split("/").at(-1)!),
+    "claude-code", "claude code", "codex", "pi",
+  ].sort((a, b) => b.length - a.length)
+    .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const pattern = new RegExp(`(?<!\\w)(?:${names.join("|")})(?!\\w)`, "gi");
   return value.map((entry, evalIndex) => {
     const card = jsonRecord(entry, `selector eval[${evalIndex}]`);
     const scores = card["scores"];
@@ -614,7 +636,9 @@ function anonymizeEvals(
       if (imputed !== undefined && imputed !== true) {
         throw new Error(`${label}.imputed must be true when present`);
       }
+      const modes = imputed ? "" : anonymousFailureModes(score["failure_modes"], pattern);
       return {
+        ...(modes ? { failure_modes: modes } : {}),
         action: actionForCandidate(
           byCandidate,
           requiredString(score["model_id"], `${label}.model_id`),
@@ -710,12 +734,12 @@ function anonymizeCosts(
 function anonymizeLeaseHistory(
   value: unknown,
   byCandidate: ReadonlyMap<string, string>,
+  candidateModels: readonly string[],
 ): AnonymousLeaseHistoryEntry[] {
   if (value === null || value === undefined) return [];
   if (!Array.isArray(value)) {
     throw new Error("Selector input lease_history must be an array");
   }
-  const candidateModels = [...byCandidate.keys()].map((key) => key.split("\u0000", 1)[0]!);
   return value.map((entry, index) => {
     const label = `selector lease_history[${index}]`;
     const history = jsonRecord(entry, label);
@@ -828,8 +852,12 @@ function positiveInteger(value: unknown, label: string): number {
   return parsed;
 }
 
-function scrubCandidateNames(value: JsonValue, candidateModels: readonly string[]): JsonValue {
+function scrubCandidateNames(
+  value: JsonValue,
+  candidateModels: readonly string[] | RegExp,
+): JsonValue {
   if (typeof value === "string") {
+    if (candidateModels instanceof RegExp) return value.replace(candidateModels, "anonymous candidate");
     return candidateModels.reduce(
       (scrubbed, model) => scrubbed.split(model).join("anonymous candidate"),
       value,

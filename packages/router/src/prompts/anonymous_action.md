@@ -8,6 +8,7 @@
 - Action blocks show raw benchmark scores. Benchmark scores can only be compared within the same benchmark.
 - Missing scores mean unmeasured, NOT zero or failure. Do not make assumptions based on missing scores. 
 - Benchmark $/task is an important number when available. It tells you how token efficient a certain model is - per turn cost does NOT necessarily imply that a model is cheaper, as it may take many more turns than a more expensive model to complete the task. 
+- Use Failure modes: lines alongside scores and costs to avoid actions whose documented failures match the current task or phase. A missing line means this information is unavailable, not that the action never fails.
 - Use both $/task and cost per turn to make cost-aware decisions. 
 
 ## Context

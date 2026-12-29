@@ -64,6 +64,7 @@ type ResolvedEvalScore = {
   thinking_level: ReasoningEffort;
   score: number;
   notes: string | null;
+  failure_modes?: string;
   imputed?: true;
   source_model_id?: string;
   cost_per_task_usd?: number;
@@ -264,6 +265,7 @@ function matchingEvalScores(
         thinking_level: candidate.reasoningEffort,
         score: resolved.score,
         notes: measured?.notes ?? null,
+        ...(measured?.failure_modes == null ? {} : { failure_modes: measured.failure_modes }),
         ...(resolved.imputed ? { imputed: true as const } : {}),
         ...(resolved.sourceModelId ? { source_model_id: resolved.sourceModelId } : {}),
         ...(costPerTask === null ? {} : { cost_per_task_usd: costPerTask }),

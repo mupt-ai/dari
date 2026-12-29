@@ -90,6 +90,8 @@ export type RouterEvalScore = {
   thinking_level?: ReasoningEffort | null;
   // Model API spend in USD for one task of this benchmark, when published.
   cost_per_task_usd?: number | null;
+  // Published summary of how this setting fails on the benchmark, when available.
+  failure_modes?: string | null;
 };
 
 export type RouterEval = {

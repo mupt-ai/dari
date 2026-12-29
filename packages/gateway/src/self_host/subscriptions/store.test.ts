@@ -67,6 +67,19 @@ describe("connecting", () => {
     expect(store.connect(codex("acct_2", "a@example.com"), null, later(2))!.name).toBe("OPENAI_CODEX_OAUTH_TOKEN_2");
   });
 
+  test("one ChatGPT account connects with Codex's sign-in and Sign in with ChatGPT, once each", () => {
+    const store = new SubscriptionStore(new Database(":memory:"));
+    const signIn = (refreshToken: string) => tokens({ provider: "openai_codex", accountId: "acct_1", refreshToken });
+    const codex = store.connect(signIn("codex-refresh"), null, now)!;
+    const chatGPT = store.connect(signIn("siwc:oaiapp_1:refresh"), null, later(1))!;
+    expect(store.list("openai_codex").map((plan) => plan.id)).toEqual([codex.id, chatGPT.id]);
+    expect(() => store.connect(signIn("codex-again"), null, later(2))).toThrow(SubscriptionAccountConnectedError);
+    expect(() => store.connect(signIn("siwc:oaiapp_1:again"), null, later(2))).toThrow(SubscriptionAccountConnectedError);
+    // Reconnecting one with the other's sign-in would leave two of a kind.
+    expect(() => store.connect(signIn("siwc:oaiapp_1:again"), codex.name, later(3))).toThrow(SubscriptionAccountConnectedError);
+    expect(store.connect(signIn("codex-again"), codex.name, later(3))!.refreshToken).toBe("codex-again");
+  });
+
   test("reconnecting a plan to an account another plan already holds is refused; to a new account it is allowed", () => {
     const { store, credentials: [a, b] } = connected("a@example.com", "b@example.com");
     expect(() => store.connect(tokens({ accountEmail: "b@example.com" }), a!.name, later(1))).toThrow(

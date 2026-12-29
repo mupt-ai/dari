@@ -33,7 +33,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 
 import { subscriptionUsageFromWindows, type SubscriptionUsage } from "../../providers/subscription_limits.js";
 import { type SecretBox, openWithoutKey } from "../secret_box.js";
-import type { OAuthTokens, SubscriptionProvider } from "../../sdk/oauth.js";
+import { isChatGPTSignIn, type OAuthTokens, type SubscriptionProvider } from "../../sdk/oauth.js";
 import {
   activeModelHolds,
   currentUsage,
@@ -467,7 +467,8 @@ export class SubscriptionStore implements PlanStore {
         // reported usage, or conversations (whose cache is the previous
         // account's). Reconnecting the same account keeps them.
         const sameAccount = sameConnectedAccount(existing, tokens);
-        if (!sameAccount) this.refuseSecondCopy(tokens, owner ?? null, existing.id);
+        const sameSignIn = isChatGPTSignIn(existing.refreshToken) === isChatGPTSignIn(tokens.refreshToken);
+        if (!sameAccount || !sameSignIn) this.refuseSecondCopy(tokens, owner ?? null, existing.id);
         const usage = sameAccount ? existing.usage : null;
         const refusalHold = existing.signInRefused !== null && existing.unavailableReason === existing.signInRefused;
         this.db.run(
@@ -529,11 +530,14 @@ export class SubscriptionStore implements PlanStore {
     return connected;
   }
 
-  // Throws when the owner's other plans already hold this account.
+  // Throws when the owner's other plans already hold this account by the same
+  // sign-in. A ChatGPT account connects both ways: apps are served by Sign in
+  // with ChatGPT, and Codex's sign-in reports usage and banks resets.
   // `exceptId` is the plan being reconnected, which may not be a copy.
-  private refuseSecondCopy(tokens: AccountRef, owner: string | null, exceptId: string | null): void {
+  private refuseSecondCopy(tokens: OAuthTokens, owner: string | null, exceptId: string | null): void {
     const local = this.every(tokens.provider).find((credential) =>
-      credential.owner === owner && credential.id !== exceptId && sameConnectedAccount(credential, tokens));
+      credential.owner === owner && credential.id !== exceptId && sameConnectedAccount(credential, tokens)
+      && isChatGPTSignIn(credential.refreshToken) === isChatGPTSignIn(tokens.refreshToken));
     if (local !== undefined) throw new SubscriptionAccountConnectedError(connectedAccountMessage(local), local);
   }
 

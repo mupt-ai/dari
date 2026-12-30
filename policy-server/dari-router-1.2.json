@@ -1,0 +1,38 @@
+{
+ "schemaVersion": 1,
+ "artifact": {
+  "adapterMode": "unmerged_lora",
+  "expectedAdapterSha256": "6e2927fe3aded24d23e40559cd5310dd4ce9dc14517bd02c384307c4e726b246",
+  "expectedConvertedSha256": "13410719b75eb333b6887be5077e6b7e82de1812e35107307a2eac4eb51e7b51",
+  "loraAdapterName": "dari-router-1-2-v27-595a722d",
+  "baseModel": "thinkingmachines/Inkling-2-Mini",
+  "baseRevision": "5703cc202c340ac1bfcaa761345d5fd4cfc1d21c",
+  "loraRank": 32,
+  "loraAlpha": 32
+ },
+ "huggingFace": {
+  "repoId": "dari-ai/dari-router-1.2",
+  "revision": "595a722d1dd687c3954693e9d1320bc4a5416298"
+ },
+ "service": {
+  "servedModel": "dari-router-1.2",
+  "maxPromptTokens": 65536,
+  "maxActions": 700,
+  "maxThinkingTokens": 4096,
+  "reasoningStrength": "low",
+  "leaseProtocol": true,
+  "cacheGroupedActions": true,
+  "leaseTurns": [
+   5,
+   10,
+   30
+  ]
+ },
+ "runtime": {
+  "python": "3.12",
+  "cudaImage": "nvidia/cuda:13.0.2-cudnn-devel-ubuntu22.04",
+  "transformers": "5.27.1",
+  "fastapi": ">=0.116,<1",
+  "vllm": "0.36.0"
+ }
+}

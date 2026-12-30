@@ -10,7 +10,7 @@ services:
       context: .
       dockerfile: merge.Dockerfile
     environment:
-      POLICY_CONFIG: ${POLICY_CONFIG:-dari-router-1.1.json}
+      POLICY_CONFIG: ${POLICY_CONFIG:-dari-router-1.2.json}
       HF_TOKEN: ${HF_TOKEN:-}
     volumes:
       - ./data:/data
@@ -19,6 +19,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        POLICY_CONFIG: ${POLICY_CONFIG:-dari-router-1.2.json}
     depends_on:
       merge:
         condition: service_completed_successfully
@@ -26,7 +28,7 @@ services:
     ports:
       - 127.0.0.1:8000:8000
     environment:
-      POLICY_CONFIG: ${POLICY_CONFIG:-dari-router-1.1.json}
+      POLICY_CONFIG: ${POLICY_CONFIG:-dari-router-1.2.json}
       POLICY_API_KEY: ${POLICY_API_KEY:?}
     volumes:
       - ./data:/data

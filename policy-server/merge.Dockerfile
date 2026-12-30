@@ -12,6 +12,6 @@ RUN pip install --no-cache-dir \
     safetensors
 
 ENV PYTHONPATH=/app HF_HOME=/data/huggingface HF_XET_HIGH_PERFORMANCE=1
-COPY merge_weights.py config.py merge.py *.json /app/
+COPY merge_weights.py inkling2_lora.py config.py merge.py *.json /app/
 WORKDIR /app
 CMD ["python", "merge.py"]

@@ -147,11 +147,47 @@ def validate_output_limit(
         raise ValueError(f"{field} must be at least {required_tokens}")
 
 
-def thinking_end_token_id(tokenizer: Any) -> int:
-    token_id = tokenizer.convert_tokens_to_ids("</think>")
+def _special_token_id(tokenizer: Any, token: str) -> int | None:
+    token_id = tokenizer.convert_tokens_to_ids(token)
     if token_id is None or token_id == getattr(tokenizer, "unk_token_id", None):
-        raise RuntimeError("tokenizer has no </think> token for the thinking budget")
+        return None
     return int(token_id)
+
+
+def is_inkling_tokenizer(tokenizer: Any) -> bool:
+    return (
+        _special_token_id(tokenizer, "<|content_thinking|>") is not None
+        and _special_token_id(tokenizer, "<|end_message|>") is not None
+    )
+
+
+def _inkling_header(tokenizer: Any, thinking: bool) -> list[int]:
+    role = _special_token_id(tokenizer, "<|message_model|>")
+    kind = _special_token_id(
+        tokenizer, "<|content_thinking|>" if thinking else "<|content_text|>"
+    )
+    if role is None or kind is None:
+        raise RuntimeError("Inkling tokenizer missing model header special tokens")
+    return [role, kind]
+
+
+def thinking_end_token_id(tokenizer: Any) -> int:
+    if is_inkling_tokenizer(tokenizer):
+        token_id = _special_token_id(tokenizer, "<|end_message|>")
+        if token_id is None:
+            raise RuntimeError("Inkling tokenizer missing <|end_message|> token")
+        return token_id
+    token_id = _special_token_id(tokenizer, "</think>")
+    if token_id is None:
+        raise RuntimeError("tokenizer has no </think> token for the thinking budget")
+    return token_id
+
+
+def forced_thinking_suffix_ids(tokenizer: Any) -> list[int]:
+    end_id = thinking_end_token_id(tokenizer)
+    if is_inkling_tokenizer(tokenizer):
+        return [end_id] + _inkling_header(tokenizer, thinking=False)
+    return [end_id]
 
 
 def validated_prompt_token_ids(
@@ -159,14 +195,27 @@ def validated_prompt_token_ids(
     tokenizer: Any,
     messages: list[dict[str, Any]],
 ) -> list[int]:
-    template_kwargs: dict[str, Any] = {
-        "tokenize": True,
-        "add_generation_prompt": True,
-        "enable_thinking": service["max_thinking_tokens"] > 0,
-    }
-    if service.get("reasoning_strength"):
-        template_kwargs["reasoning_effort"] = service["reasoning_strength"]
-    encoded = tokenizer.apply_chat_template(messages, **template_kwargs)
+    thinking = service["max_thinking_tokens"] > 0
+    if is_inkling_tokenizer(tokenizer):
+        template_kwargs: dict[str, Any] = {
+            "tokenize": True,
+            "add_generation_prompt": True,
+            "reasoning_effort": (
+                service.get("reasoning_strength") if thinking else "none"
+            ),
+        }
+        if template_kwargs["reasoning_effort"] is None:
+            template_kwargs.pop("reasoning_effort")
+        encoded = tokenizer.apply_chat_template(messages, **template_kwargs)
+    else:
+        template_kwargs = {
+            "tokenize": True,
+            "add_generation_prompt": True,
+            "enable_thinking": thinking,
+        }
+        if service.get("reasoning_strength"):
+            template_kwargs["reasoning_effort"] = service["reasoning_strength"]
+        encoded = tokenizer.apply_chat_template(messages, **template_kwargs)
     if hasattr(encoded, "keys") and "input_ids" in encoded:
         encoded = encoded["input_ids"]
     if hasattr(encoded, "tolist"):
@@ -174,6 +223,8 @@ def validated_prompt_token_ids(
     if encoded and isinstance(encoded[0], list):
         encoded = encoded[0]
     prompt_ids = [int(token) for token in encoded]
+    if is_inkling_tokenizer(tokenizer):
+        prompt_ids = prompt_ids + _inkling_header(tokenizer, thinking=thinking)
     if not prompt_ids or len(prompt_ids) > service["max_prompt_tokens"]:
         raise ValueError(
             f"prompt has {len(prompt_ids)} tokens; "
@@ -233,21 +284,55 @@ class PolicyEngine:
         from transformers import AutoTokenizer
         from vllm import AsyncEngineArgs
 
-        merged_dir = model_root / "merged" / self.artifact["merged_model_name"]
-        manifest = json.loads((merged_dir / "merge-manifest.json").read_text())
-        if manifest.get("merged_sha256") != self.artifact["expected_merged_sha256"]:
-            raise RuntimeError(
-                "merged model SHA-256 mismatch: "
-                f"expected {self.artifact['expected_merged_sha256']}, "
-                f"got {manifest.get('merged_sha256')}"
-            )
-        if manifest.get("base_revision") != self.artifact["base_revision"]:
-            raise RuntimeError("merged model base revision does not match config")
-        if bool(manifest.get("multimodal")) != (image_input is not None):
-            raise RuntimeError(
-                "merged model multimodality does not match service.imageInput"
-            )
-        self.tokenizer = AutoTokenizer.from_pretrained(str(merged_dir))
+        adapter_mode = self.artifact.get("adapter_mode", "merged")
+        self.lora_request = None
+        if adapter_mode == "unmerged_lora":
+            from vllm.lora.request import LoRARequest
+            from inkling2_lora import install_h100_inkling2_moe_lora
+
+            adapter_dir = model_root / "adapters" / self.artifact["lora_adapter_name"]
+            manifest = json.loads((adapter_dir / "lora-manifest.json").read_text())
+            expected_converted = self.artifact.get("expected_converted_sha256")
+            if expected_converted and manifest.get("converted_sha256") != expected_converted:
+                raise RuntimeError(
+                    "converted LoRA SHA-256 mismatch: "
+                    f"expected {expected_converted}, got {manifest.get('converted_sha256')}"
+                )
+            if manifest.get("base_revision") != self.artifact["base_revision"]:
+                raise RuntimeError("LoRA adapter base revision does not match config")
+            model_dir = Path(manifest["base_dir"])
+            self.tokenizer = AutoTokenizer.from_pretrained(str(model_dir))
+            self.merged_sha256 = manifest["converted_sha256"]
+            os.environ["DARI_INKLING2_H100_LORA"] = "1"
+            install_h100_inkling2_moe_lora()
+            self.lora_request = LoRARequest("policy", 1, str(adapter_dir))
+            extra_lora_kwargs: dict[str, Any] = {
+                "enable_lora": True,
+                "max_loras": 1,
+                "max_lora_rank": int(manifest["max_lora_rank"]),
+                "lora_dtype": manifest.get("dtype", "bfloat16"),
+                "enable_lora_embedding_modules": (
+                    "lm_head" in manifest.get("target_modules", [])
+                ),
+            }
+        else:
+            model_dir = model_root / "merged" / self.artifact["merged_model_name"]
+            manifest = json.loads((model_dir / "merge-manifest.json").read_text())
+            if manifest.get("merged_sha256") != self.artifact["expected_merged_sha256"]:
+                raise RuntimeError(
+                    "merged model SHA-256 mismatch: "
+                    f"expected {self.artifact['expected_merged_sha256']}, "
+                    f"got {manifest.get('merged_sha256')}"
+                )
+            if manifest.get("base_revision") != self.artifact["base_revision"]:
+                raise RuntimeError("merged model base revision does not match config")
+            if bool(manifest.get("multimodal")) != (image_input is not None):
+                raise RuntimeError(
+                    "merged model multimodality does not match service.imageInput"
+                )
+            self.tokenizer = AutoTokenizer.from_pretrained(str(model_dir))
+            self.merged_sha256 = manifest["merged_sha256"]
+            extra_lora_kwargs = {}
         # Images expand into vision tokens after the prompt-token check, so
         # the window grows by the worst case per image.
         image_tokens = (
@@ -261,28 +346,37 @@ class PolicyEngine:
         # Consecutive lease decisions for one conversation share almost the
         # whole prompt, so prefix caching turns their prefill into an
         # incremental cost instead of re-processing the full context.
-        self.engine = self.async_engine_class().from_engine_args(
-            AsyncEngineArgs(
-                model=str(merged_dir),
-                quantization="fp8",
-                max_model_len=self.service["max_prompt_tokens"]
-                + self.service["max_thinking_tokens"]
-                + image_tokens
-                + 64,
-                gpu_memory_utilization=0.92,
-                enable_prefix_caching=True,
-                # Decisions are long prefills with short decodes; the default
-                # 1024-seq batch only inflates CUDA graph capture at boot.
-                max_num_seqs=64,
-                data_parallel_size=data_parallel_size,
-                **(
-                    {"limit_mm_per_prompt": {"image": image_input["max_images"]}}
-                    if image_input
-                    else {}
-                ),
-            )
+        quant_file = model_dir / "hf_quant_config.json"
+        self.uses_inkling2_quant = (
+            quant_file.exists()
+            and json.loads(quant_file.read_text()).get("quant_method") == "inkling2"
         )
-        self.merged_sha256 = manifest["merged_sha256"]
+        engine_kwargs: dict[str, Any] = {
+            "model": str(model_dir),
+            "max_model_len": self.service["max_prompt_tokens"]
+            + self.service["max_thinking_tokens"]
+            + image_tokens
+            + 64,
+            "gpu_memory_utilization": 0.92,
+            # Inkling2's hybrid SConv + looped pass caches show prefix-cache
+            # logit drift on vLLM 0.36.0; keep prefix caching off for Inkling2
+            # until upstream SConv prefix caching is verified exact.
+            "enable_prefix_caching": not self.uses_inkling2_quant,
+            # Decisions are long prefills with short decodes; the default
+            # 1024-seq batch only inflates CUDA graph capture at boot.
+            "max_num_seqs": 64,
+            "data_parallel_size": data_parallel_size,
+            **extra_lora_kwargs,
+        }
+        if not self.uses_inkling2_quant:
+            engine_kwargs["quantization"] = "fp8"
+        if image_input:
+            engine_kwargs["limit_mm_per_prompt"] = {"image": image_input["max_images"]}
+        elif self.uses_inkling2_quant:
+            engine_kwargs["limit_mm_per_prompt"] = {"image": 0}
+        self.engine = self.async_engine_class().from_engine_args(
+            AsyncEngineArgs(**engine_kwargs)
+        )
 
     def shutdown(self) -> None:
         # Without an explicit engine shutdown, SIGINT drains wedge on vLLM's
@@ -315,10 +409,13 @@ class PolicyEngine:
             else TokensPrompt(prompt_token_ids=prompt_ids)
         )
         final = None
+        gen_kwargs: dict[str, Any] = {"request_id": uuid.uuid4().hex}
+        if self.lora_request is not None:
+            gen_kwargs["lora_request"] = self.lora_request
         async for out in self.engine.generate(
             prompt,
             params,
-            request_id=uuid.uuid4().hex,
+            **gen_kwargs,
         ):
             final = out
         if final is None:
@@ -349,7 +446,7 @@ class PolicyEngine:
         produced = list(output.token_ids)
         if produced and produced[-1] == end_token_id:
             produced.pop()
-        return produced + [end_token_id]
+        return produced + forced_thinking_suffix_ids(self.tokenizer)
 
     @staticmethod
     def constrained_choice_kwargs(completions: list[str]) -> dict[str, Any]:
@@ -458,13 +555,14 @@ class PolicyEngine:
                 }
             )
 
+        runtime_tag = runtime_name(self.artifact)
         return {
             "id": f"chatcmpl-modal-{uuid.uuid4().hex}",
             "object": "chat.completion",
             "created": int(time.time()),
             "model": service["served_model"],
             "system_fingerprint": (
-                f"vllm-fp8:{self.artifact['base_revision'][:12]}:{self.merged_sha256[:12]}"
+                f"{runtime_tag}:{self.artifact['base_revision'][:12]}:{self.merged_sha256[:12]}"
             ),
             "choices": [
                 {
@@ -497,7 +595,7 @@ class PolicyEngine:
             },
             # The routing backend reads serving metadata from this field.
             "x_modal": {
-                "runtime": "vllm-fp8-merged",
+                "runtime": runtime_tag,
                 "model_revision": self.artifact["base_revision"],
                 "adapter_sha256": self.artifact["expected_adapter_sha256"],
                 "hf_adapter_revision": self.hf_revision,
@@ -510,6 +608,14 @@ class PolicyEngine:
                 "inference_latency_ms": latency_ms,
             },
         }
+
+
+def runtime_name(artifact: dict[str, Any]) -> str:
+    if artifact.get("adapter_mode") == "unmerged_lora":
+        return "vllm-inkling2-unmerged-lora"
+    if "inkling" in str(artifact.get("base_model", "")).lower():
+        return "vllm-inkling2-mxfp8-merged"
+    return "vllm-fp8-merged"
 
 
 async def caller_left(request) -> None:
@@ -565,7 +671,7 @@ def create_app(
         return {
             "status": "gateway_ready",
             "model": service["served_model"],
-            "runtime": "vllm-fp8-merged",
+            "runtime": runtime_name(artifact),
             "model_revision": artifact["base_revision"],
             "adapter_sha256": artifact["expected_adapter_sha256"],
             "hf_adapter_revision": config["resolved"]["hf_revision"],

@@ -4,8 +4,8 @@ Serves the open-weight routing policy, [`dari-ai/dari-router-1.1`](https://huggi
 
 One Docker Compose project, no other setup:
 
-- `merge` downloads the Qwen3.8-27B base and the adapter, merges them, and stops unless the result matches the SHA-256 pinned in the config.
-- `policy` serves the merged model with vLLM on every GPU it can see, behind the OpenAI-style API the router calls. Each GPU holds a full fp8 copy, so one H100 and an 8-GPU box run the same files. There is no GPU setting.
+- `merge` downloads the base model and adapter, prepares the serving artifact (CPU weight merge for `dari-router-1.1`, or lossless Tinker-to-vLLM unmerged LoRA conversion for `dari-router-1.2`), and stops unless the SHA-256 matches what the config pins.
+- `policy` serves the policy with vLLM on every GPU it can see, behind the OpenAI-style API the router calls. Each GPU holds a full copy, so one H100 and an 8-GPU box run the same files. There is no GPU setting.
 - `caddy` (optional, `--profile https`) puts it on `https://<your domain>` and gets the certificate itself.
 
 ## Run it
@@ -92,9 +92,11 @@ How the policy behaves on the newer prompt has not been measured.
 
 | File | What it is |
 | --- | --- |
-| `dari-router-1.1.json` | The release: base and adapter pins, SHA-256s, serving limits, runtime versions. |
+| `dari-router-1.2.json` | Inkling-2-Mini unmerged LoRA release: base and adapter pins, SHA-256s, serving limits, runtime versions. |
+| `dari-router-1.1.json` | Qwen3.8-27B merged release: base and adapter pins, SHA-256s, serving limits, runtime versions. |
 | `requirements.txt` | Every package in the server image, pinned. |
 | `policy_service.py` | The server: constrained decoding, request validation, the API. |
+| `inkling2_lora.py`, `sitecustomize.py` | Tinker-to-vLLM Inkling2 LoRA conversion and Hopper SM90 (`HummingExperts`) runtime MoE + attention LoRA hooks. |
 | `serve.py`, `merge.py` | The two container entrypoints. |
 | `merge_weights.py` | The adapter merge, shared with Dari's own deployment so both produce identical bytes. |
 | `openai_contract.py`, `image_input.py`, `config.py` | Request contract, picture handling, config loading. |

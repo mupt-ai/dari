@@ -52,12 +52,17 @@ export type AnonymousActionSelection = {
   turns?: number;
 };
 
+type AnonymousFailureModes = {
+  failure_modes?: string;
+  // Reported for the same model's nearby thinking level or its predecessor.
+  failure_modes_estimated?: true;
+};
+
 // The de-identified selector input. Every field is JSON-serializable so it can
 // cross a process boundary, but it is a concrete type rather than a bag: it is
 // produced by anonymizeSelectorInput and consumed by the prompt formatter, so
 // nothing downstream needs to re-parse it.
-export type AnonymousEvalScore = {
-  failure_modes?: string;
+export type AnonymousEvalScore = AnonymousFailureModes & {
   action: string;
   rank: number;
   rank_total: number;
@@ -74,6 +79,8 @@ export type AnonymousEvalCard = {
   min_score: number;
   max_score: number;
   scores: AnonymousEvalScore[];
+  // Failure reports for actions this card has no score for.
+  unscored?: Array<AnonymousFailureModes & { action: string }>;
 };
 
 export type AnonymousActionCost = {
@@ -324,8 +331,9 @@ export function formatAnonymousPolicyInput(input: AnonymousSelectorInput): strin
       ? [section(
           "benchmarks",
           [
-            ...(input.imported_evals.some((card) => card.scores.some((score) => score.estimated))
-              ? ["Scores marked (est.) were estimated from the same model's other settings or its predecessor, not measured."]
+            ...(input.imported_evals.some((card) => card.scores.some((score) => score.estimated)
+              || [...card.scores, ...card.unscored ?? []].some((entry) => entry.failure_modes_estimated))
+              ? ["Scores and failure modes marked (est.) come from the same model's other settings or its predecessor, not from measuring this one."]
               : []),
             ...input.imported_evals.map((card) => glossaryLine(card)),
           ].join("\n"),
@@ -391,7 +399,11 @@ function candidateBlock(action: string, input: AnonymousSelectorInput): string {
           ? line
           : `${line}, ${usd(score.cost_per_task_usd)}/task`,
       );
-      if (score.failure_modes) lines.push(`  Failure modes: ${score.failure_modes}`);
+    }
+    const report = score ?? card.unscored?.find((entry) => entry.action === action);
+    if (report?.failure_modes) {
+      if (score === undefined) lines.push(`- ${card.name}: No score`);
+      lines.push(`  Failure modes${report.failure_modes_estimated ? " (est.)" : ""}: ${report.failure_modes}`);
     }
   }
   return lines.join("\n");
@@ -581,7 +593,16 @@ function assertSelectorCandidates(
   }
 }
 
-function anonymousFailureModes(value: unknown, names: RegExp): string {
+function anonymousFailureModes(entry: JsonObject, names: RegExp): AnonymousFailureModes {
+  const text = failureModesText(entry["failure_modes"], names);
+  if (!text) return {};
+  return {
+    failure_modes: text,
+    ...(entry["failure_modes_source"] === undefined ? {} : { failure_modes_estimated: true as const }),
+  };
+}
+
+function failureModesText(value: unknown, names: RegExp): string {
   if (value == null) return "";
   if (typeof value !== "string") throw new Error("failure_modes must be a string");
   const clean = value.trim().replace(/\s+/g, " ");
@@ -589,6 +610,29 @@ function anonymousFailureModes(value: unknown, names: RegExp): string {
   if (text.length <= 600) return text;
   const boundary = text.lastIndexOf(" ", 599);
   return text.slice(0, boundary > 0 ? boundary : 599) + "…";
+}
+
+function unscoredEntries(card: JsonObject, label: string): JsonObject[] {
+  const entries = card["unscored_failure_modes"] ?? [];
+  if (!Array.isArray(entries)) throw new Error(`${label}.unscored_failure_modes must be an array`);
+  return entries.map((entry, index) => jsonRecord(entry, `${label}.unscored_failure_modes[${index}]`));
+}
+
+// A borrowed report can name the earlier model it was written about.
+function failureModesSourceModels(evals: JsonValue[]): string[] {
+  return evals.flatMap((value, evalIndex) => {
+    const label = `selector eval[${evalIndex}]`;
+    const card = jsonRecord(value, label);
+    const scores = Array.isArray(card["scores"]) ? card["scores"] : [];
+    return [
+      ...scores.map((score, index) => jsonRecord(score, `${label}.scores[${index}]`)),
+      ...unscoredEntries(card, label),
+    ].flatMap((entry) => {
+      const source = entry["failure_modes_source"];
+      if (source === undefined) return [];
+      return [requiredString(jsonRecord(source, `${label} failure_modes_source`)["model_id"], `${label} failure_modes_source.model_id`)];
+    });
+  });
 }
 
 function anonymizeEvals(
@@ -600,9 +644,10 @@ function anonymizeEvals(
     throw new Error("Selector input imported_evals must be an array");
   }
   // Reports may refer to a model by its bare catalog ID or name its harness.
+  const reportedModels = [...new Set([...candidateModels, ...failureModesSourceModels(value)])];
   const names = [
-    ...candidateModels,
-    ...candidateModels.map((model) => model.split("/").at(-1)!),
+    ...reportedModels,
+    ...reportedModels.map((model) => model.split("/").at(-1)!),
     "claude-code", "claude code", "codex", "pi",
   ].sort((a, b) => b.length - a.length)
     .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
@@ -636,9 +681,8 @@ function anonymizeEvals(
       if (imputed !== undefined && imputed !== true) {
         throw new Error(`${label}.imputed must be true when present`);
       }
-      const modes = imputed ? "" : anonymousFailureModes(score["failure_modes"], pattern);
       return {
-        ...(modes ? { failure_modes: modes } : {}),
+        ...anonymousFailureModes(score, pattern),
         action: actionForCandidate(
           byCandidate,
           requiredString(score["model_id"], `${label}.model_id`),
@@ -652,6 +696,17 @@ function anonymizeEvals(
         ...(imputed === true ? { estimated: true as const } : {}),
       };
     });
+    const unscored = unscoredEntries(card, cardLabel).map((entry, index) => {
+      const label = `${cardLabel}.unscored_failure_modes[${index}]`;
+      return {
+        action: actionForCandidate(
+          byCandidate,
+          requiredString(entry["model_id"], `${label}.model_id`),
+          requiredString(entry["thinking_level"], `${label}.thinking_level`),
+        ),
+        ...anonymousFailureModes(entry, pattern),
+      };
+    });
     return {
       name: requiredString(card["name"], `${cardLabel}.name`),
       description: typeof card["description"] === "string" ? card["description"] : null,
@@ -659,6 +714,7 @@ function anonymizeEvals(
       max_score: maxScore,
       // Explicit allowlist: notes and any future field can name the model.
       scores: anonymousScores,
+      ...(unscored.length === 0 ? {} : { unscored }),
     };
   });
 }

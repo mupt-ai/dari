@@ -13,6 +13,7 @@ export type EvalScoreForImputation = {
   score: number;
   thinking_level?: ReasoningEffort | null;
   cost_per_task_usd?: number | null;
+  failure_modes?: string | null;
 };
 
 export type EvalForImputation = {
@@ -46,6 +47,10 @@ const PREVIOUS_GENERATION: Readonly<Record<string, string>> = {
   "xai/grok-4.7": "xai/grok-4.6",
   "google/gemini-helium": "google/gemini-4-hydrogen",
 };
+
+function previousGeneration(modelId: string): string | undefined {
+  return Object.hasOwn(PREVIOUS_GENERATION, modelId) ? PREVIOUS_GENERATION[modelId] : undefined;
+}
 
 export type ResolvedRouterEvalScore = {
   score: number;
@@ -133,7 +138,7 @@ function resolveRawScore(args: ResolveScoreArgs): ResolvedRouterEvalScore | null
 
   // A measured current-generation score or a valid same-model level
   // estimate always wins. Borrow only for a still-missing candidate level.
-  const previous = Object.hasOwn(PREVIOUS_GENERATION, args.modelId) ? PREVIOUS_GENERATION[args.modelId] : undefined;
+  const previous = previousGeneration(args.modelId);
   if (!previous) return null;
   const borrowed = resolveRawScore({ ...args, modelId: previous });
   return borrowed === null ? null : {
@@ -192,6 +197,45 @@ export function resolveRouterEvalTaskCost(args: {
     return ratio === undefined ? [] : [anchor.cost_per_task_usd! * ratio];
   });
   return estimates.length === 0 ? null : mean(estimates);
+}
+
+// How far apart two thinking levels may be for one's failures to describe the
+// other: low and high share reports, low and max do not.
+const FAILURE_MODES_MAX_LEVEL_DISTANCE = 2;
+
+export type ResolvedFailureModes = {
+  text: string;
+  // Set when the report is about another thinking level or an earlier model.
+  source?: { model_id: string; thinking_level: ReasoningEffort | null };
+};
+
+// The setting's own report wins, then the same model's nearest level within
+// reach (the lower one on a tie), then the same search on its predecessor.
+export function resolveRouterEvalFailureModes(args: {
+  scores: readonly EvalScoreForImputation[];
+  modelId: string;
+  thinkingLevel: ReasoningEffort;
+}): ResolvedFailureModes | null {
+  const target = REASONING_EFFORTS.indexOf(args.thinkingLevel);
+  for (let modelId: string | undefined = args.modelId; modelId; modelId = previousGeneration(modelId)) {
+    const nearest = args.scores
+      .flatMap((row) => {
+        const text = row.model_id === modelId ? row.failure_modes?.trim() : undefined;
+        if (!text) return [];
+        const level = row.thinking_level ?? null;
+        const index = level === null ? target : REASONING_EFFORTS.indexOf(level);
+        return [{ text, level, index, distance: Math.abs(index - target) }];
+      })
+      .filter((row) => row.distance <= FAILURE_MODES_MAX_LEVEL_DISTANCE)
+      // At equal distance and index, a row naming the level beats one that states none.
+      .sort((a, b) => a.distance - b.distance || a.index - b.index
+        || Number(a.level === null) - Number(b.level === null))[0];
+    if (nearest === undefined) continue;
+    return modelId === args.modelId && nearest.distance === 0
+      ? { text: nearest.text }
+      : { text: nearest.text, source: { model_id: modelId, thinking_level: nearest.level } };
+  }
+  return null;
 }
 
 function pairwiseRatioScore(

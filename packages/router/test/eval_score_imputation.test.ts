@@ -3,10 +3,11 @@ import { expect, test } from "bun:test";
 import {
   createTaskCostRatios,
   createThinkingLevelRatios,
+  resolveRouterEvalFailureModes,
   resolveRouterEvalScore,
   resolveRouterEvalTaskCost,
 } from "../src/eval_score_imputation.js";
-import type { RouterEval } from "../src/types.js";
+import type { ReasoningEffort, RouterEval } from "../src/types.js";
 
 function evalCard(
   id: string,
@@ -368,4 +369,27 @@ test("scales a model's priced level by cost ratios and never borrows a predecess
   expect(resolveRouterEvalTaskCost({ ...common, modelId: "openai/gpt-6.1-sol", thinkingLevel: "high" })).toBeNull();
   expect(resolveRouterEvalTaskCost({ ...common, impute: false, modelId: "zai-org/GLM-5.3", thinkingLevel: "high" }))
     .toBeNull();
+});
+
+test("failure modes come from the setting, then its nearest level within two, then its predecessor", () => {
+  const model = "openai/gpt-6.2-sol";
+  const older = "openai/gpt-6.1-sol";
+  const oldest = "openai/gpt-6-sol";
+  const row = (model_id: string, thinking_level: ReasoningEffort | null, failure_modes: string | null) =>
+    ({ model_id, thinking_level, failure_modes, score: 50 });
+  const resolve = (scores: ReturnType<typeof row>[], thinkingLevel: ReasoningEffort) =>
+    resolveRouterEvalFailureModes({ scores, modelId: model, thinkingLevel });
+  const from = (model_id: string, thinking_level: ReasoningEffort | null) => ({ model_id, thinking_level });
+
+  expect(resolve([row(model, "high", "own"), row(model, "medium", "near")], "high")).toEqual({ text: "own" });
+  // A measured setting without a report still borrows one.
+  expect(resolve([row(model, "high", " "), row(model, "low", "low")], "high"))
+    .toEqual({ text: "low", source: from(model, "low") });
+  expect(resolve([row(model, "high", "high"), row(model, "low", "low")], "medium")?.text).toBe("low");
+  // Three levels away is too far, so the predecessor's own level wins.
+  expect(resolve([row(model, "low", "far"), row(older, "xhigh", "older")], "xhigh"))
+    .toEqual({ text: "older", source: from(older, "xhigh") });
+  expect(resolve([row(oldest, "medium", "oldest")], "high")).toEqual({ text: "oldest", source: from(oldest, "medium") });
+  expect(resolve([row(model, null, "any level")], "max")).toEqual({ text: "any level" });
+  expect(resolve([row(model, "low", "far"), row("openai/gpt-6-luna", "max", "other")], "max")).toBeNull();
 });

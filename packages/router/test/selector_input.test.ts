@@ -175,6 +175,8 @@ test("normalizes exact, generic, and imputed rows over one resolved candidate gr
       thinking_level: "medium",
       score: 60,
       notes: null,
+      failure_modes: "Low only",
+      failure_modes_source: { model_id: MID.model, thinking_level: "low" },
       imputed: true,
       rank: 2,
       rank_total: 3,
@@ -319,23 +321,32 @@ test("drops invalid anchor estimates before averaging valid anchors", () => {
   expect(row).toMatchObject({ score: 51.77, imputed: true });
 });
 
-test("selector labels borrowed predecessor scores and excludes them when imputation is off", () => {
+test("selector labels borrowed predecessor scores, and keeps only their failure modes when imputation is off", () => {
   const next = { ...MID, model: "anthropic/claude-opus-5-5", reasoningEffort: "high" } satisfies RoutingCandidate;
   const card = evalCard([
     { model_id: "anthropic/claude-opus-5", thinking_level: "high", score: 71, failure_modes: "Old model only" },
   ]);
   const imputed = imputedInput(card, [next]);
-  expect(scores(imputed)[0]).not.toHaveProperty("failure_modes");
   expect(scores(imputed)[0]).toMatchObject({
     model_id: next.model,
     score: 71,
     imputed: true,
     source_model_id: "anthropic/claude-opus-5",
+    failure_modes: "Old model only",
+    failure_modes_source: { model_id: "anthropic/claude-opus-5", thinking_level: "high" },
   });
   expect(buildSelectorInput({
     candidates: [next], evals: [card], previousDecision: null,
     costEstimates: null, messages: [], imputeEvalScores: false,
-  }).imported_evals).toHaveLength(0);
+  }).imported_evals).toEqual([expect.objectContaining({
+    scores: [],
+    unscored_failure_modes: [{
+      model_id: next.model,
+      thinking_level: "high",
+      failure_modes: "Old model only",
+      failure_modes_source: { model_id: "anthropic/claude-opus-5", thinking_level: "high" },
+    }],
+  })]);
 });
 
 test("selector estimates do not undercut lower effort measurements", () => {

@@ -329,4 +329,7 @@ test("buildJevSelectorRequest forwards scrubbed failure_modes when present", () 
     "anonymous candidate skips retries in anonymous candidate.",
   );
   expect(sonnetCriteria["benchmarks"]!["SWE-bench Verified"]).not.toHaveProperty("failure_modes");
+  scores[0]!["failure_modes_source"] = { model_id: SOL, thinking_level: "low" };
+  const borrowed = buildJevSelectorRequest(anonymizeSelectorInput(input as unknown as Record<string, never>, slots()), CONFIG);
+  expect(JSON.stringify(borrowed.questions.action.criteria[actionFor(CANDIDATES[0]!)])).toContain('"failure_modes_estimated":');
 });

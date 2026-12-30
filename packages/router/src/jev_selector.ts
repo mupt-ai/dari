@@ -93,11 +93,13 @@ export function buildJevSelectorRequest(
     const benchmarks: Record<string, JsonValue> = {};
     for (const card of anonymousInput.imported_evals) {
       const score = card.scores.find((entry) => entry.action === action);
-      if (score === undefined) continue;
+      const report = score ?? card.unscored?.find((entry) => entry.action === action);
+      if (report === undefined) continue;
       benchmarks[card.name] = {
-        score: score.score,
-        rank: `${score.rank} of ${score.rank_total}`,
-        ...(score.failure_modes ? { failure_modes: score.failure_modes } : {}),
+        ...(score === undefined ? {} : { score: score.score, rank: `${score.rank} of ${score.rank_total}` }),
+        ...(report.failure_modes
+          ? { [report.failure_modes_estimated ? "failure_modes_estimated" : "failure_modes"]: report.failure_modes }
+          : {}),
       };
     }
     criteria[action] = cost === undefined && Object.keys(benchmarks).length === 0

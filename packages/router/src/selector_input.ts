@@ -4,9 +4,11 @@
 
 import {
   createThinkingLevelRatios,
+  resolveRouterEvalFailureModes,
   resolveRouterEvalScore,
   resolveRouterEvalTaskCost,
   createTaskCostRatios,
+  type ResolvedFailureModes,
   type ThinkingLevelRatios,
 } from "./eval_score_imputation.js";
 import {
@@ -65,6 +67,8 @@ type ResolvedEvalScore = {
   score: number;
   notes: string | null;
   failure_modes?: string;
+  // Whose report failure_modes is, when it is not this setting's own.
+  failure_modes_source?: ResolvedFailureModes["source"];
   imputed?: true;
   source_model_id?: string;
   cost_per_task_usd?: number;
@@ -207,7 +211,8 @@ function formatImportedEvals(
       thinkingLevelRatios,
       taskCostRatios,
     );
-    if (scores.length === 0) return [];
+    const unscored = unscoredFailureModes(evalCard.scores, candidates, scores);
+    if (scores.length === 0 && unscored.length === 0) return [];
     return [
       {
         id: evalCard.id,
@@ -216,9 +221,34 @@ function formatImportedEvals(
         min_score: evalCard.min_score,
         max_score: evalCard.max_score,
         scores,
+        ...(unscored.length === 0 ? {} : { unscored_failure_modes: unscored }),
       },
     ];
   });
+}
+
+// Reports for candidates this card cannot score, not even by estimate. They
+// stay out of `scores`, where every row has a rank.
+function unscoredFailureModes(
+  rows: RouterEvalScore[],
+  candidates: RoutingCandidate[],
+  scores: Array<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  return candidates.flatMap(({ model, reasoningEffort }) => {
+    if (scores.some((score) => score["model_id"] === model && score["thinking_level"] === reasoningEffort)) return [];
+    const failureModes = failureModesFields(rows, model, reasoningEffort);
+    return failureModes === null ? [] : [{ model_id: model, thinking_level: reasoningEffort, ...failureModes }];
+  });
+}
+
+function failureModesFields(
+  scores: RouterEvalScore[],
+  modelId: string,
+  thinkingLevel: ReasoningEffort,
+): Pick<ResolvedEvalScore, "failure_modes" | "failure_modes_source"> | null {
+  const resolved = resolveRouterEvalFailureModes({ scores, modelId, thinkingLevel });
+  if (resolved === null) return null;
+  return { failure_modes: resolved.text, ...(resolved.source ? { failure_modes_source: resolved.source } : {}) };
 }
 
 function matchingEvalScores(
@@ -265,7 +295,7 @@ function matchingEvalScores(
         thinking_level: candidate.reasoningEffort,
         score: resolved.score,
         notes: measured?.notes ?? null,
-        ...(measured?.failure_modes == null ? {} : { failure_modes: measured.failure_modes }),
+        ...failureModesFields(scores, candidate.model, candidate.reasoningEffort),
         ...(resolved.imputed ? { imputed: true as const } : {}),
         ...(resolved.sourceModelId ? { source_model_id: resolved.sourceModelId } : {}),
         ...(costPerTask === null ? {} : { cost_per_task_usd: costPerTask }),

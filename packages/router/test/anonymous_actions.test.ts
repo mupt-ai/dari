@@ -247,7 +247,7 @@ test("marks estimated scores and restates the routing job after the conversation
     .messages[1].content;
 
   expect(serialized).toContain(
-    "<benchmarks>\nScores marked (est.) were estimated from the same model's other settings or its predecessor, not measured.\n",
+    "<benchmarks>\nScores and failure modes marked (est.) come from the same model's other settings or its predecessor, not from measuring this one.\n",
   );
   expect(block(serialized, actionFor(slots, STRONG))).toContain("- SWE-bench: Score 90 (est.)");
   expect(block(serialized, actionFor(slots, CHEAP))).toContain("- SWE-bench: Score 40");
@@ -595,7 +595,7 @@ test("a custom router's rules become an anonymous system addendum", () => {
   expect(userMessage).toEqual(plain.messages[1]);
 });
 
-test("renders one bounded, anonymous failure line only for measured evidence", () => {
+test("renders one bounded, anonymous failure line, marked when borrowed", () => {
   const slots = assignAnonymousActions(CANDIDATES, rng(42));
   const input = selectorInput();
   const scores = (input["imported_evals"] as JsonObject[])[0]!["scores"] as JsonObject[];
@@ -609,7 +609,8 @@ test("renders one bounded, anonymous failure line only for measured evidence", (
   scores[0]!["failure_modes"] = ` ${CHEAP}  misses\n retries in Codex, unlike STRONG. `;
   scores[1]!["failure_modes"] = "skips tests ".repeat(100);
   scores[2]!["imputed"] = true;
-  scores[2]!["failure_modes"] = "unmeasured";
+  scores[2]!["failure_modes"] = "gpt-old drops edge cases";
+  scores[2]!["failure_modes_source"] = { model_id: "openai/gpt-old", thinking_level: "high" };
   const prompt = render();
   expect(block(prompt, actionFor(slots, CHEAP)).join("\n")).toContain(
     "Score 40, $1.50/task\n  Failure modes: anonymous candidate misses retries in anonymous candidate, unlike anonymous candidate.",
@@ -617,5 +618,25 @@ test("renders one bounded, anonymous failure line only for measured evidence", (
   const modes = block(prompt, actionFor(slots, STRONG)).join("\n").split("Failure modes: ")[1]!;
   expect(modes.length).toBeLessThanOrEqual(600);
   expect(modes).toMatch(/tests…$/);
-  expect(prompt).not.toContain("unmeasured");
+  expect(block(prompt, actionFor(slots, MEDIUM)).join("\n")).toContain(
+    "  Failure modes (est.): anonymous candidate drops edge cases",
+  );
+  expect(prompt).not.toContain("gpt-old");
+});
+
+test("shows a failure line for an action its benchmark has no score for", () => {
+  const slots = assignAnonymousActions(CANDIDATES, rng(42));
+  const input = selectorInput();
+  const [strong] = CANDIDATES.filter((candidate) => candidate.model === STRONG);
+  input["imported_evals"] = [{
+    name: "acme/repo", description: null, min_score: 0, max_score: 100, scores: [],
+    unscored_failure_modes: [{
+      model_id: strong!.model, thinking_level: strong!.reasoningEffort, failure_modes: "Skips tests",
+      failure_modes_source: { model_id: strong!.model, thinking_level: "low" },
+    }],
+  }];
+  const prompt = buildAnonymousPolicyPrompt(anonymizeSelectorInput(input, slots), slots).messages[1].content;
+  expect(block(prompt, actionFor(slots, STRONG)).join("\n"))
+    .toContain("- acme/repo: No score\n  Failure modes (est.): Skips tests");
+  expect(prompt.match(/No score/g)).toHaveLength(1);
 });

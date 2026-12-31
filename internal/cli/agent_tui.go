@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/signal"
 	"regexp"
@@ -827,6 +828,10 @@ func runAgentChoicePage(stdin io.Reader, stderr io.Writer, prompt string, summar
 	return runAgentChoicePageRefreshing(stdin, stderr, prompt, summary, details, options, escHint, agentChoiceRefresh{})
 }
 
+func runAgentChoicePageRefreshing(stdin io.Reader, stderr io.Writer, prompt string, summary, details []string, options []agentChoiceOption, escHint string, refresh agentChoiceRefresh) (int, error) {
+	return runAgentChoicePageTimed(stdin, stderr, prompt, summary, details, options, escHint, refresh, agentAutoPick{})
+}
+
 // agentChoiceRefresh changes a page's display, not its choices. render does
 // not mutate its inputs. An empty frame means the refresh has finished.
 type agentChoiceRefresh struct {
@@ -835,7 +840,14 @@ type agentChoiceRefresh struct {
 	render  func(summary []string, options []agentChoiceOption, frame string) ([]string, []agentChoiceOption)
 }
 
-func runAgentChoicePageRefreshing(stdin io.Reader, stderr io.Writer, prompt string, summary, details []string, options []agentChoiceOption, escHint string, refresh agentChoiceRefresh) (int, error) {
+// agentAutoPick chooses an option by itself once after passes without a key,
+// so a page nobody is at never holds up what follows it. A key stops it.
+type agentAutoPick struct {
+	after  time.Duration
+	choice int
+}
+
+func runAgentChoicePageTimed(stdin io.Reader, stderr io.Writer, prompt string, summary, details []string, options []agentChoiceOption, escHint string, refresh agentChoiceRefresh, auto agentAutoPick) (int, error) {
 	if len(options) == 0 {
 		return 0, errors.New("interactive selection has no options")
 	}
@@ -843,7 +855,14 @@ func runAgentChoicePageRefreshing(stdin io.Reader, stderr io.Writer, prompt stri
 	if err != nil {
 		return 0, err
 	}
+	// left is the whole seconds until auto chooses, 0 once it will not.
+	deadline := time.Now().Add(auto.after)
+	left := int(auto.after / time.Second)
 	draw := func(cursor int, frame string) {
+		details := details
+		if left > 0 {
+			details = append(slices.Clone(details), fmt.Sprintf("Continuing in %ds", left))
+		}
 		session.renderLayout(agentSubtitle, func(width int) []string {
 			rows, shown := summary, options
 			select {
@@ -894,8 +913,23 @@ func runAgentChoicePageRefreshing(stdin io.Reader, stderr io.Writer, prompt stri
 		buf := make([]byte, 256)
 		for {
 			draw(cursor, "")
-			n, readErr := session.file.Read(buf)
-			for _, key := range parseAgentPickerKeys(buf[:n]) {
+			var raw []byte
+			var readErr error
+			if left > 0 {
+				raw, readErr = pollLoginInput(session.file, 250*time.Millisecond)
+				if len(raw) == 0 && readErr == nil {
+					if left = int(math.Ceil(time.Until(deadline).Seconds())); left <= 0 {
+						return auto.choice, nil
+					}
+					continue
+				}
+				left = 0
+			} else {
+				var n int
+				n, readErr = session.file.Read(buf)
+				raw = buf[:n]
+			}
+			for _, key := range parseAgentPickerKeys(raw) {
 				switch key {
 				// A command's first page stops at its ends: it is the tall one,
 				// and jumping from one end to the other is hard to follow.

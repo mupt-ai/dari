@@ -40,6 +40,8 @@ func TestGatewayRunsTemplatesAndSpecFiles(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"id": id, "name": "Saved"})
 		case r.Method == http.MethodGet && r.URL.Path == "/deepseek-subagent/v1/models":
 			_, _ = w.Write([]byte(gatewayCatalog))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/organizations/current/credentials":
+			_, _ = io.WriteString(w, `{"credentials":[]}`)
 		default:
 			t.Errorf("unexpected gateway request %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)

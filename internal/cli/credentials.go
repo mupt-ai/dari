@@ -274,7 +274,11 @@ type subscriptionCredential struct {
 	LastUsedAt        *string           `json:"last_used_at"`
 	UnavailableUntil  *string           `json:"unavailable_until"`
 	UnavailableReason *string           `json:"unavailable_reason"`
-	NeedsReconnect    bool              `json:"needs_reconnect,omitempty"`
+	// NeedsReconnect is a sign-in the provider no longer accepts: the plan
+	// serves nothing until the user signs in again.
+	NeedsReconnect bool `json:"needs_reconnect,omitempty"`
+	// SignInExpiresAt is when the sign-in ends, where the provider says.
+	SignInExpiresAt *string `json:"sign_in_expires_at,omitempty"`
 	// ModelHolds are models at their own usage limit while the plan still
 	// serves the rest; routing skips each until its reset.
 	ModelHolds         []subscriptionModelHold `json:"model_holds"`
@@ -373,7 +377,7 @@ func newSubscriptionCredentialsCmd() *cobra.Command {
 func newSubscriptionListCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
-		Short: "List your subscriptions in plan order, with which is active and which are held",
+		Short: "List your subscriptions in plan order, with which is active, held, or needs you to sign in again",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			client, err := planClient(cmd.Context(), nil, cmd.ErrOrStderr())
@@ -395,6 +399,7 @@ func newSubscriptionListCmd() *cobra.Command {
 					"workspace_name":     subscription.SafeMetadata["workspace_name"],
 					"renews_at":          subscription.SafeMetadata["renews_at"],
 					"status":             subscriptionStatus(subscription),
+					"sign_in_expires_at": subscription.SignInExpiresAt,
 					"unavailable_until":  subscription.UnavailableUntil,
 					"unavailable_reason": subscription.UnavailableReason,
 					"model_holds":        activeModelHolds(subscription, time.Now()),
@@ -629,6 +634,9 @@ func activeModelHolds(subscription subscriptionCredential, now time.Time) []subs
 }
 
 func subscriptionStatus(subscription subscriptionCredential) string {
+	if subscription.NeedsReconnect {
+		return "needs_reconnect"
+	}
 	if subscription.UnavailableUntil != nil {
 		until, err := time.Parse(time.RFC3339Nano, *subscription.UnavailableUntil)
 		if err == nil && until.After(time.Now()) {

@@ -367,6 +367,7 @@ function openCodeGoUsageLimit(
 }
 
 export const CLAUDE_ORG_OAUTH_REFUSAL = "Anthropic does not allow OAuth for this organization.";
+export const CHATGPT_SIGN_IN_REFUSAL = "ChatGPT refused this plan's sign-in. Sign in to it again.";
 
 export function claudeOrganizationRefusesOAuth(captured: CapturedProviderResponse | undefined): boolean {
   if (captured?.status !== 403) return false;

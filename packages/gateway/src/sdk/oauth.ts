@@ -87,6 +87,9 @@ export type OAuthTokens = {
   // null for Claude Code.
   accountId: string | null;
   accountEmail: string | null;
+  // When the sign-in itself ends, which refreshing does not extend; absent
+  // when the provider does not say. Only Claude does.
+  signInExpiresAt?: Date;
 };
 
 const FLOW_TIMEOUT_MS = 15 * 60_000;
@@ -539,6 +542,7 @@ function claudeTokens(
 ): OAuthTokens {
   const account = payload.account;
   const email = isRecord(account) ? account.email_address : undefined;
+  const signInSeconds = payload.refresh_token_expires_in;
   return {
     provider: "anthropic_claude_code",
     accessToken: requiredString(payload, "access_token"),
@@ -546,6 +550,8 @@ function claudeTokens(
     expiresAt: new Date(now.getTime() + positiveInt(payload.expires_in) * 1000),
     accountId: null,
     accountEmail: typeof email === "string" && email ? email : null,
+    ...(typeof signInSeconds === "number" && signInSeconds > 0
+      ? { signInExpiresAt: new Date(now.getTime() + signInSeconds * 1000) } : {}),
   };
 }
 

@@ -1,4 +1,9 @@
-import { subscriptionUsageFromWindows, type SubscriptionUsage } from "../../providers/subscription_limits.js";
+import {
+  CHATGPT_SIGN_IN_REFUSAL,
+  CLAUDE_ORG_OAUTH_REFUSAL,
+  subscriptionUsageFromWindows,
+  type SubscriptionUsage,
+} from "../../providers/subscription_limits.js";
 import type { OAuthTokens, SubscriptionProvider } from "../oauth.js";
 
 export type PlanRecord = {
@@ -24,6 +29,9 @@ export type PlanRecord = {
   // user signs in again, which a hold does not say, since it ends on its own.
   // The reason the refusal's hold gave, to tell that hold from a usage limit's.
   signInRefused: string | null;
+  // When the sign-in ends, however often it is refreshed; null or absent when
+  // the provider did not say.
+  signInExpiresAt?: Date | null;
   // Models at their own usage limit on this plan, including expired holds.
   modelHolds: PlanModelHold[];
   // The last usage a response reported, and when.
@@ -96,6 +104,13 @@ export function planAccount(plan: Pick<PlanRecord, "label" | "accountEmail">): {
 
 export function isHeld(credential: PlanRecord, now: Date): boolean {
   return credential.unavailableUntil !== null && credential.unavailableUntil > now;
+}
+
+/** Whether a plan's last hold is for its sign-in being refused, not a usage limit. */
+export function holdIsSignIn(credential: PlanRecord): boolean {
+  const reason = credential.unavailableReason;
+  return reason !== null
+    && (reason === credential.signInRefused || reason === CHATGPT_SIGN_IN_REFUSAL || reason === CLAUDE_ORG_OAUTH_REFUSAL);
 }
 
 /** The models held at their own limit on a subscription now, by model. */

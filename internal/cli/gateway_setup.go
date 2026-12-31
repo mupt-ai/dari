@@ -110,6 +110,9 @@ func gatewayAgentModels(ctx context.Context, gw *gatewayConfig, baseURL string, 
 	if err := gw.ensure(ctx, stderr); err != nil {
 		return agents.Models{}, err
 	}
+	if err := offerReconnect(ctx, gatewayClient(gw), stdin, stderr); err != nil {
+		return agents.Models{}, err
+	}
 	terminal := agentInputIsTerminal(stdin)
 	models, err := routerModels(ctx, baseURL, gw.key, launch.name)
 	nothingServed := errors.Is(err, errNoProviderCredentials)

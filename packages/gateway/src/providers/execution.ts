@@ -68,6 +68,7 @@ import {
   subscriptionOAuthProviderFor,
   subscriptionUsageFromHeaders,
   museSubscriptionUsage,
+  CHATGPT_SIGN_IN_REFUSAL,
   CLAUDE_ORG_OAUTH_REFUSAL,
   claudeOrganizationRefusesOAuth,
   failureWithSubscriptionUsageLimit,
@@ -1000,7 +1001,7 @@ async function recoverSubscription(
         resetsAt: new Date(Date.now() + SIGN_IN_REFUSED_HOLD_MS),
         reason: orgBlocked
           ? CLAUDE_ORG_OAUTH_REFUSAL
-          : "ChatGPT refused this plan's sign-in. Sign in to it again.",
+          : CHATGPT_SIGN_IN_REFUSAL,
       } : failure,
       sources: execution.sources?.slice() ?? [],
       resetMinHours: execution.subscriptionResetMinHours ?? DEFAULT_RESET_MIN_HOURS,

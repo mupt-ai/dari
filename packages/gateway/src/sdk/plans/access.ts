@@ -86,6 +86,13 @@ async function planAccessToken(
     if (!(error instanceof SubscriptionOAuthProviderError) || (error.status !== 400 && error.status !== 401)) throw error;
     const message = `This ${SUBSCRIPTION_PLAN_LABELS[credential.provider]} plan's sign-in no longer works. Sign in to it again.`;
     const at = options.now ?? new Date();
+    console.warn("subscription refresh refused", JSON.stringify({
+      provider: credential.provider,
+      credential_id: credential.id,
+      status: error.status,
+      error_code: error.errorCode ?? null,
+      sign_in_expires_at: credential.signInExpiresAt?.toISOString() ?? null,
+    }));
     store.markSignInRefused(credential.id, new Date(at.getTime() + REFRESH_REFUSED_HOLD_MS), message, at);
     throw new HttpError(403, message, "subscription_sign_in_refused");
   }

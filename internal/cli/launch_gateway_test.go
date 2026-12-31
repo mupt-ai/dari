@@ -68,6 +68,10 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 // key.
 func TestLaunchRunsThroughTheComputersGateway(t *testing.T) {
 	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/organizations/current/credentials" {
+			_, _ = io.WriteString(w, `{"credentials":[]}`)
+			return
+		}
 		if r.URL.Path != "/rtr_a/v1/models" || r.Header.Get("Authorization") != "Bearer gateway-key" {
 			t.Errorf("gateway got %s %s (%s)", r.Method, r.URL.Path, r.Header.Get("Authorization"))
 			w.WriteHeader(http.StatusForbidden)

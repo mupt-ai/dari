@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 
 import { readCodexUsage } from "../../providers/codex_usage.js";
 import { handleSubscriptionRequest } from "./http.js";
+import { CHATGPT_SIGN_IN_REFUSAL, CLAUDE_ORG_OAUTH_REFUSAL } from "../../providers/subscription_limits.js";
 import { SubscriptionStore } from "./store.js";
 import { codexAccessToken, fakeFetch, jsonResponse, jwt, tokens, type RecordedCall } from "./test_support.js";
 import { refreshStaleUsage } from "../../sdk/plans/usage.js";
@@ -91,6 +92,8 @@ describe("connecting", () => {
         unavailable_until: null,
         unavailable_reason: null,
         model_holds: [],
+        needs_reconnect: false,
+        sign_in_expires_at: null,
         subscription_active: true,
         usage: null,
       },
@@ -275,6 +278,28 @@ describe("managing", () => {
     g.store.markSignInRefused(id, week, "Sign in again", now);
     expect((await g.call("GET", "?reported_only=true"))!.body.credentials[0].needs_reconnect).toBe(true);
     expect(reported.usage.windows.map((w: any) => w.utilization)).toEqual([0.4, 0.01, 0.02]);
+  });
+
+  test("a refused sign-in asks to reconnect and is never shown as a usage limit", async () => {
+    const g = gateway([claudeToken("one@example.com")]);
+    await connectClaude(g);
+    const id = g.store.list()[0]!.id;
+    const week = new Date("2026-10-24T12:00:00Z");
+    g.store.recordUsage(id, { utilization: 0.11, resetsAt: week, windows: [{ minutes: 10080, utilization: 0.11, resetsAt: week }] }, now);
+    const listed = async () => (await g.call("GET", ""))!.body.credentials[0];
+    const until = new Date(now.getTime() + 10 * 60_000);
+    g.store.markSignInRefused(id, until, "Sign in again.", now);
+    expect(await listed()).toMatchObject({ needs_reconnect: true, unavailable_until: until.toISOString() });
+    expect((await listed()).usage.windows.map((w: any) => [w.label, w.utilization])).toEqual([["Weekly", 0.11]]);
+  });
+
+  test("a call the provider refused is not shown as a usage limit either", async () => {
+    for (const reason of [CLAUDE_ORG_OAUTH_REFUSAL, CHATGPT_SIGN_IN_REFUSAL]) {
+      const g = gateway([claudeToken("one@example.com")]);
+      await connectClaude(g);
+      g.store.markUnavailable(g.store.list()[0]!.id, new Date(now.getTime() + 10 * 60_000), reason, now);
+      expect((await g.call("GET", ""))!.body.credentials[0]).toMatchObject({ unavailable_reason: reason, usage: null });
+    }
   });
 
   test("rename, mark-available, and disconnect", async () => {

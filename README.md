@@ -93,6 +93,8 @@ dari accounts
 
 Choose **Add a Subscription** for each account. Dari keeps a conversation on one account to preserve its prompt cache, and retries on another when one hits a usage limit. `dari accounts` also shows your plans and usage, and is where you add provider API keys and configure automatic routing.
 
+When an account's sign-in expires, or a Claude sign-in ends within three days, `dari accounts` says so and every launch offers to reconnect it first. With no answer the launch goes on after ten seconds, on your other accounts and keys.
+
 Subscription restrictions still apply: Claude Code subscriptions serve Claude Code only, ChatGPT subscriptions can serve other supported agents, and pooling does not raise provider limits.
 
 To connect accounts from the command line, run:

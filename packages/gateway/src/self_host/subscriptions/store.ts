@@ -37,6 +37,7 @@ import { isChatGPTSignIn, type OAuthTokens, type SubscriptionProvider } from "..
 import {
   activeModelHolds,
   currentUsage,
+  holdIsSignIn,
   isHeld,
   type PlanModelHold,
   type PlanRecord,
@@ -123,6 +124,7 @@ type CredentialRow = {
   unavailable_until: number | null;
   unavailable_reason: string | null;
   sign_in_refused: string | null;
+  sign_in_expires_at: number | null;
   usage_utilization: number | null;
   usage_resets_at: number | null;
   usage_observed_at: number | null;
@@ -139,6 +141,7 @@ type CredentialRow = {
 // on open.
 const ADDED_COLUMNS = {
   sign_in_refused: "TEXT",
+  sign_in_expires_at: "INTEGER",
   usage_utilization: "REAL",
   usage_resets_at: "INTEGER",
   usage_observed_at: "INTEGER",
@@ -470,10 +473,11 @@ export class SubscriptionStore implements PlanStore {
         const sameSignIn = isChatGPTSignIn(existing.refreshToken) === isChatGPTSignIn(tokens.refreshToken);
         if (!sameAccount || !sameSignIn) this.refuseSecondCopy(tokens, owner ?? null, existing.id);
         const usage = sameAccount ? existing.usage : null;
-        const refusalHold = existing.signInRefused !== null && existing.unavailableReason === existing.signInRefused;
+        const refusalHold = holdIsSignIn(existing);
         this.db.run(
           `UPDATE subscription_credentials SET access_token = ?, refresh_token = ?, expires_at = ?,
              account_id = ?, account_email = ?, unavailable_until = ?, unavailable_reason = ?, sign_in_refused = NULL,
+             sign_in_expires_at = ?,
              usage_utilization = ?, usage_resets_at = ?, usage_observed_at = ?, usage_windows = ?, model_holds = ?,
              updated_at = ?, token_version = token_version + 1
            WHERE id = ?`,
@@ -486,6 +490,7 @@ export class SubscriptionStore implements PlanStore {
             // Signing in again ends a refused sign-in's hold, but not a usage limit's.
             sameAccount && !refusalHold ? existing.unavailableUntil?.getTime() ?? null : null,
             sameAccount && !refusalHold ? existing.unavailableReason : null,
+            tokens.signInExpiresAt?.getTime() ?? null,
             usage?.utilization ?? null,
             usage?.resetsAt.getTime() ?? null,
             usage?.observedAt.getTime() ?? null,
@@ -508,8 +513,8 @@ export class SubscriptionStore implements PlanStore {
         .get()!.next;
       this.db.run(
         `INSERT INTO subscription_credentials (id, provider, name, account_email, account_id, owner,
-           access_token, refresh_token, expires_at, position, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           access_token, refresh_token, expires_at, sign_in_expires_at, position, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           id,
           tokens.provider,
@@ -520,6 +525,7 @@ export class SubscriptionStore implements PlanStore {
           this.seal(tokens.accessToken, tokenPlace(id, "access_token")),
           this.seal(tokens.refreshToken, tokenPlace(id, "refresh_token")),
           tokens.expiresAt.getTime(),
+          tokens.signInExpiresAt?.getTime() ?? null,
           position,
           now.getTime(),
           now.getTime(),
@@ -547,12 +553,14 @@ export class SubscriptionStore implements PlanStore {
   async updateTokens(id: string, tokens: OAuthTokens, now = new Date()): Promise<void> {
     this.db.run(
       `UPDATE subscription_credentials SET access_token = ?, refresh_token = ?, expires_at = ?,
-         account_id = COALESCE(?, account_id), sign_in_refused = NULL, updated_at = ?, token_version = token_version + 1 WHERE id = ?`,
+         account_id = COALESCE(?, account_id), sign_in_expires_at = COALESCE(?, sign_in_expires_at),
+         sign_in_refused = NULL, updated_at = ?, token_version = token_version + 1 WHERE id = ?`,
       [
         this.seal(tokens.accessToken, tokenPlace(id, "access_token")),
         this.seal(tokens.refreshToken, tokenPlace(id, "refresh_token")),
         tokens.expiresAt.getTime(),
         tokens.accountId,
+        tokens.signInExpiresAt?.getTime() ?? null,
         now.getTime(),
         id,
       ],
@@ -573,7 +581,8 @@ export class SubscriptionStore implements PlanStore {
     const changed = this.db.run(
       `UPDATE subscription_credentials
        SET access_token = ?, refresh_token = ?, expires_at = ?,
-           account_id = COALESCE(?, account_id), sign_in_refused = NULL, updated_at = ?,
+           account_id = COALESCE(?, account_id), sign_in_expires_at = COALESCE(?, sign_in_expires_at),
+           sign_in_refused = NULL, updated_at = ?,
            token_version = token_version + 1
        WHERE id = ? AND token_version = ?`,
       [
@@ -581,6 +590,7 @@ export class SubscriptionStore implements PlanStore {
         this.seal(tokens.refreshToken, tokenPlace(id, "refresh_token")),
         tokens.expiresAt.getTime(),
         tokens.accountId,
+        tokens.signInExpiresAt?.getTime() ?? null,
         now.getTime(),
         id,
         expectedVersion,
@@ -835,6 +845,7 @@ function credentialFromRow(row: CredentialRow): PlanRecord {
     unavailableUntil: row.unavailable_until === null ? null : new Date(row.unavailable_until),
     unavailableReason: row.unavailable_reason,
     signInRefused: row.sign_in_refused,
+    signInExpiresAt: row.sign_in_expires_at === null ? null : new Date(row.sign_in_expires_at),
     usage: row.usage_utilization === null || row.usage_resets_at === null || row.usage_observed_at === null
       ? null
       : {

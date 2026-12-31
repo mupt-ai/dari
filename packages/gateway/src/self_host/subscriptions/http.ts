@@ -16,7 +16,7 @@ import {
 } from "../../sdk/oauth.js";
 import { canonicalModelName } from "../../models/canonical.js";
 import type { SubscriptionUsageWindow } from "../../providers/subscription_limits.js";
-import { activeModelHolds, currentUsage, isHeld, type PlanRecord } from "../../sdk/plans/store.js";
+import { activeModelHolds, currentUsage, holdIsSignIn, isHeld, type PlanRecord } from "../../sdk/plans/store.js";
 import { hasBankedResets, listResets, useReset, type ProviderBaseUrls } from "../../sdk/plans/resets.js";
 import { refreshStaleUsage } from "../../sdk/plans/usage.js";
 import { SubscriptionAccountConnectedError, type SubscriptionStore } from "./store.js";
@@ -262,7 +262,8 @@ function usageWindowLabel(window: SubscriptionUsageWindow): string {
 /**
  * The usage to show, as the hosted API shows it: every running window, a
  * held plan's window full. A hold ends when the window that ran out resets,
- * so the shared window resetting with it shows full. Usage reported without
+ * so the shared window resetting with it shows full; a hold for a refused
+ * sign-in is no limit and fills none. Usage reported without
  * per-window detail, and holds without a matching window, are named by how
  * far off their reset is: only a weekly or monthly window resets more than
  * five hours out, and only OpenCode Go's monthly one more than a week.
@@ -279,7 +280,7 @@ export function usageBody(credential: PlanRecord, now: Date, reportedOnly: boole
   if (!reportedOnly && usage !== null && windows.length === 0) {
     windows = [{ minutes: inferred(usage.resetsAt), utilization: usage.utilization, resetsAt: usage.resetsAt }];
   }
-  if (!reportedOnly && isHeld(credential, now)) {
+  if (!reportedOnly && isHeld(credential, now) && !holdIsSignIn(credential)) {
     const held = credential.unavailableUntil!;
     const gap = (window: SubscriptionUsageWindow) => Math.abs(window.resetsAt.getTime() - held.getTime());
     // The hold is the plan's; it never fills a model family's window.
@@ -332,7 +333,8 @@ function credentialBody(credential: PlanRecord, active: boolean, now: Date, repo
     oauth_provider: credential.provider,
     created_at: credential.createdAt.toISOString(),
     last_used_at: credential.lastUsedAt?.toISOString() ?? null,
-    ...(reportedOnly ? { needs_reconnect: credential.signInRefused !== null } : {}),
+    needs_reconnect: credential.signInRefused !== null,
+    sign_in_expires_at: credential.signInExpiresAt?.toISOString() ?? null,
     unavailable_until: held ? credential.unavailableUntil!.toISOString() : null,
     unavailable_reason: held ? credential.unavailableReason : null,
     // Models at their own usage limit; the plan still serves the others.

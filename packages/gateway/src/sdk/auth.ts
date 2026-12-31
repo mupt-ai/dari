@@ -3,7 +3,7 @@ import {
   SubscriptionOAuthInputError, SubscriptionOAuthProviderError, type OAuthTokens, type SubscriptionProvider,
 } from "./oauth.js";
 
-export type SubscriptionCredentials = Omit<OAuthTokens, "expiresAt"> & { expiresAt: string };
+export type SubscriptionCredentials = Omit<OAuthTokens, "expiresAt" | "signInExpiresAt"> & { expiresAt: string };
 export type Authorization = { url: string; expiresAt: string } & (
   | { type: "device_code"; code: string; interval: number }
   | { type: "authorization_code" | "api_key" }
@@ -49,7 +49,7 @@ function failure(error: unknown, refreshing = false): never {
   throw new DariError("provider_error");
 }
 
-function serialize(value: OAuthTokens): SubscriptionCredentials {
+function serialize({ signInExpiresAt: _, ...value }: OAuthTokens): SubscriptionCredentials {
   if (!Number.isFinite(value.expiresAt.getTime())) throw new DariError("provider_error");
   return { ...value, expiresAt: value.expiresAt.toISOString() };
 }

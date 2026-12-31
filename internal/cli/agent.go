@@ -173,6 +173,11 @@ func runAgentLaunch(ctx context.Context, launch agentLaunch, stdin io.Reader, st
 		// gateway that will not start only warns.
 		if err := startComputerGateway(ctx); err != nil {
 			agentStep(stderr, fmt.Sprintf("Could not start this computer's gateway (%v); run `dari gateway start`", err))
+		} else if client, err := planClient(ctx, nil, stderr); err == nil {
+			if err := offerReconnect(ctx, client, stdin, stderr); err != nil {
+				fmt.Fprintln(stderr, err)
+				return 1
+			}
 		}
 	}
 
@@ -376,7 +381,7 @@ func resolveConnectedRouting(ctx context.Context, launch *agentLaunch, choice ag
 	// here and sends the rest on to the same router at Dari. Setup writes the
 	// same route, so the agent run directly reaches a plan kept on this
 	// computer as a launch does.
-	key, url, err := onComputerRouting(ctx, access.key, baseURL, stderr)
+	key, url, err := onComputerRouting(ctx, access.key, baseURL, stdin, stderr)
 	if err != nil {
 		return "", "", agents.Models{}, err
 	}
@@ -402,10 +407,14 @@ func resolveConnectedRouting(ctx context.Context, launch *agentLaunch, choice ag
 
 // onComputerRouting is the key and URL that reach the hosted router at
 // baseURL through this computer's gateway, started and connected with
-// hostedKey.
-func onComputerRouting(ctx context.Context, hostedKey, baseURL string, stderr io.Writer) (string, string, error) {
+// hostedKey. Plans there that need signing in again are offered first, so the
+// launch lists the models they serve.
+func onComputerRouting(ctx context.Context, hostedKey, baseURL string, stdin io.Reader, stderr io.Writer) (string, string, error) {
 	gw, err := launchGateway(ctx, hostedKey, stderr)
 	if err != nil {
+		return "", "", err
+	}
+	if err := offerReconnect(ctx, gatewayClient(gw), stdin, stderr); err != nil {
 		return "", "", err
 	}
 	return gw.key, gw.url + strings.TrimPrefix(baseURL, routingBaseURL), nil

@@ -207,12 +207,21 @@ func subscriptionMeters(subscription subscriptionCredential) []usageMeter {
 	return meters
 }
 
-// subscriptionDetailLines are a subscription's meters, their use starting
-// in the name column, then their age and the plan's renewal.
+// subscriptionDetailLines are what is wrong with a subscription, if anything,
+// its meters, their use starting in the name column, then their age and the
+// plan's renewal.
 func subscriptionDetailLines(subscription subscriptionCredential, columns subscriptionColumns) []string {
 	labelWidth := columns.name - 2 - usageMeterWidth - 2
 	lines := []string{}
-	for _, m := range subscriptionMeters(subscription) {
+	if notice, expired := signInNotice(subscription, time.Now()); expired {
+		lines = append(lines, "  "+ansiRed+notice+ansiReset)
+	} else if notice != "" {
+		lines = append(lines, "  "+ansiCoral+notice+ansiReset)
+	} else if reason := pausedReason(subscription); reason != "" {
+		lines = append(lines, "  "+ansiRed+reason+ansiReset)
+	}
+	meters := subscriptionMeters(subscription)
+	for _, m := range meters {
 		filled := min(usageMeterWidth, int(m.used*usageMeterWidth+0.5))
 		bar := ansiReset + strings.Repeat("▰", filled) + ansiGray + strings.Repeat("▱", usageMeterWidth-filled)
 		used := padRight(fmt.Sprintf("%.0f%% used", m.used*100), len(usageLimitReached))
@@ -222,7 +231,7 @@ func subscriptionDetailLines(subscription subscriptionCredential, columns subscr
 		}
 		lines = append(lines, "  "+ansiGray+padRight(m.label, labelWidth)+"  "+bar+"  "+used+"  resets "+usageResetTime(m.resets)+ansiReset)
 	}
-	if age := subscriptionUsageAge(subscription); age != "" && len(lines) > 0 {
+	if age := subscriptionUsageAge(subscription); age != "" && len(meters) > 0 {
 		lines = append(lines, "  "+ansiGray+age+ansiReset)
 	}
 	if renews, err := time.Parse(time.RFC3339, subscription.SafeMetadata["renews_at"]); err == nil && renews.After(time.Now()) {

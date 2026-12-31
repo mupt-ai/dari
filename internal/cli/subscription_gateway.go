@@ -191,7 +191,8 @@ func (fetch *subscriptionUsageFetch) choiceRefresh(plans []subscriptionCredentia
 	}}
 }
 
-// Only overlay newer usage from the same credential, never the listing, its
+// Only overlay newer usage from the same credential, and whether its sign-in
+// still works, which reading the usage finds out; never the listing, its
 // order, or its settings. An error or missing report leaves the cache intact.
 func withRefreshedUsage(plans, refreshed []subscriptionCredential) []subscriptionCredential {
 	byID := make(map[string]subscriptionCredential, len(refreshed))
@@ -203,10 +204,14 @@ func withRefreshedUsage(plans, refreshed []subscriptionCredential) []subscriptio
 	updated := slices.Clone(plans)
 	for i, plan := range updated {
 		fresh := byID[plan.ID]
-		if fresh.usageObservedAt().After(plan.usageObservedAt()) &&
-			fresh.SafeMetadata["sign_in"] == plan.SafeMetadata["sign_in"] &&
-			fresh.SafeMetadata["account_id"] == plan.SafeMetadata["account_id"] &&
-			fresh.SafeMetadata["account_email"] == plan.SafeMetadata["account_email"] {
+		if fresh.ID == "" ||
+			fresh.SafeMetadata["sign_in"] != plan.SafeMetadata["sign_in"] ||
+			fresh.SafeMetadata["account_id"] != plan.SafeMetadata["account_id"] ||
+			fresh.SafeMetadata["account_email"] != plan.SafeMetadata["account_email"] {
+			continue
+		}
+		updated[i].NeedsReconnect, updated[i].SignInExpiresAt = fresh.NeedsReconnect, fresh.SignInExpiresAt
+		if fresh.usageObservedAt().After(plan.usageObservedAt()) {
 			updated[i].Usage = fresh.Usage
 		}
 	}

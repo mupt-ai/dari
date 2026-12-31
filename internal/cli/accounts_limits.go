@@ -136,9 +136,7 @@ func limitsFor(plan subscriptionCredential, now time.Time) planLimits {
 		Windows: []limitWindow{}, Holds: []limitHold{},
 	}
 	// A rejected sign-in also has a retry deadline. It isn't a quota reset.
-	if plan.NeedsReconnect {
-		row.Status = "needs_reconnect"
-	} else if plan.UnavailableUntil != nil {
+	if !plan.NeedsReconnect && plan.UnavailableUntil != nil {
 		if until, err := time.Parse(time.RFC3339Nano, *plan.UnavailableUntil); err == nil && until.After(now) {
 			row.Holds = append(row.Holds, limitHold{Until: until})
 		}

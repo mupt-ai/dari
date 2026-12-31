@@ -165,12 +165,18 @@ func TestGatewayLaunchesMakeNoHostedCalls(t *testing.T) {
 			_, _ = w.Write([]byte(gatewayCatalog))
 			return
 		}
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/organizations/current/credentials" {
+			_, _ = io.WriteString(w, `{"credentials":[]}`)
+			return
+		}
 		t.Errorf("unexpected gateway request %s %s", r.Method, r.URL.Path)
 		http.NotFound(w, r)
 	})))
 	defer gateway.Close()
 
 	hostedAPIMustNotBeCalled(t)
+	// Every launch first checks the accounts' sign-ins.
+	const accounts = "GET /v1/organizations/current/credentials"
 	// A trailing /v1 is normalized away, and a stale hosted routing key must
 	// not reach the agent.
 	setGatewayEnv(t, gateway.URL+"/v1/")
@@ -182,12 +188,12 @@ func TestGatewayLaunchesMakeNoHostedCalls(t *testing.T) {
 		wantGateway []string
 		check       func(t *testing.T, env map[string]string, args []string)
 	}{
-		{"claude", []string{"GET /v1/models"}, func(t *testing.T, env map[string]string, _ []string) {
+		{"claude", []string{accounts, "GET /v1/models"}, func(t *testing.T, env map[string]string, _ []string) {
 			if env["ANTHROPIC_BASE_URL"] != gateway.URL || env["ANTHROPIC_AUTH_TOKEN"] != gatewayTestKey {
 				t.Errorf("Claude env = %q, %q", env["ANTHROPIC_BASE_URL"], env["ANTHROPIC_AUTH_TOKEN"])
 			}
 		}},
-		{"codex", []string{"GET /v1/models", "GET /v1/models"}, func(t *testing.T, _ map[string]string, args []string) {
+		{"codex", []string{accounts, "GET /v1/models", "GET /v1/models"}, func(t *testing.T, _ map[string]string, args []string) {
 			want := `model_providers.dari.base_url="` + gateway.URL + `/v1"`
 			if !slices.Contains(args, want) {
 				t.Errorf("Codex args missing %s: %q", want, args)
@@ -197,12 +203,12 @@ func TestGatewayLaunchesMakeNoHostedCalls(t *testing.T) {
 				t.Errorf("Codex args missing the model catalog: %q", args)
 			}
 		}},
-		{"opencode", []string{"GET /v1/models"}, func(t *testing.T, env map[string]string, _ []string) {
+		{"opencode", []string{accounts, "GET /v1/models"}, func(t *testing.T, env map[string]string, _ []string) {
 			if !strings.Contains(env["OPENCODE_CONFIG_CONTENT"], `"baseURL":"`+gateway.URL+`/v1"`) {
 				t.Errorf("OpenCode config does not use the gateway: %q", env["OPENCODE_CONFIG_CONTENT"])
 			}
 		}},
-		{"pi", []string{"GET /v1/models"}, func(t *testing.T, env map[string]string, _ []string) {
+		{"pi", []string{accounts, "GET /v1/models"}, func(t *testing.T, env map[string]string, _ []string) {
 			if env["DARI_ROUTING_BASE_URL"] != gateway.URL {
 				t.Errorf("Pi base URL = %q", env["DARI_ROUTING_BASE_URL"])
 			}

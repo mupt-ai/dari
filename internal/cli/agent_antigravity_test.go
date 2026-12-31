@@ -40,6 +40,10 @@ for arg in "$@"; do printf 'ARG %s\n' "$arg" >> "` + record + `"; done
 // pick.
 func TestAgyLaunch(t *testing.T) {
 	routing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/organizations/current/credentials" {
+			_, _ = io.WriteString(w, `{"credentials":[]}`)
+			return
+		}
 		if r.Header.Get("x-dari-client-harness") != "antigravity" {
 			t.Errorf("model list harness = %q", r.Header.Get("x-dari-client-harness"))
 		}

@@ -171,3 +171,20 @@ test("same-millisecond concurrent token write causes atomic token_version CAS to
     tokenVersion: 2,
   });
 });
+
+test("the sign-in's end date is kept across refreshes and replaced by a new sign-in", async () => {
+  const { store, credential } = storeWithCredential(0);
+  expect(store.get(credential.id)!.signInExpiresAt).toBeNull();
+  const fetch = fakeFetch([
+    jsonResponse({ access_token: "one", expires_in: 1, refresh_token_expires_in: 86_400 }),
+    jsonResponse({ access_token: "two", expires_in: 1 }),
+  ]);
+  const ends = new Date(now.getTime() + 86_400_000);
+  await freshAccessToken(store, store.get(credential.id)!, { fetch, now });
+  expect(store.get(credential.id)!.signInExpiresAt).toEqual(ends);
+  // A refresh that does not name the date leaves the known one.
+  expect(await freshAccessToken(store, store.get(credential.id)!, { fetch, now })).toBe("two");
+  expect(store.get(credential.id)!.signInExpiresAt).toEqual(ends);
+  store.connect(tokens({}), credential.name, now);
+  expect(store.get(credential.id)!.signInExpiresAt).toBeNull();
+});

@@ -570,6 +570,17 @@ func (page accountsPage) manageSubscription(ctx context.Context, subscription su
 			})
 		}
 		settings := len(options)
+		reconnect := func() {
+			add(agentChoiceOption{label: "Reconnect"}, func() (bool, error) {
+				err := connectAgentPersonalSubscription(ctx, provider, client, stdin, stderr, subscription.Name)
+				return err == nil, err
+			})
+		}
+		// An expired sign-in needs nothing else first.
+		notice, _ := signInNotice(subscription, time.Now())
+		if notice != "" {
+			reconnect()
+		}
 		if provider.billingURL != "" {
 			add(agentChoiceOption{label: "Manage Plan at " + provider.vendor}, func() (bool, error) {
 				if openAgentBrowser(provider.billingURL) {
@@ -593,10 +604,9 @@ func (page accountsPage) manageSubscription(ctx context.Context, subscription su
 			})
 		}
 		// Reconnect and Disconnect, the connection's own actions, sit together.
-		add(agentChoiceOption{label: "Reconnect"}, func() (bool, error) {
-			err := connectAgentPersonalSubscription(ctx, provider, client, stdin, stderr, subscription.Name)
-			return err == nil, err
-		})
+		if notice == "" {
+			reconnect()
+		}
 		disconnected := false
 		add(agentChoiceOption{label: "Disconnect"}, func() (bool, error) {
 			details := []string{"Routing stops using it."}

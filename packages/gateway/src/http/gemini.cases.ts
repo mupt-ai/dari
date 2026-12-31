@@ -205,7 +205,7 @@ test("the model list is the router's models at each thinking level, in the Gemin
     ],
   });
 
-  router = { ...router, autorouting_enabled: false, allow_long_context: true };
+  router = { ...router, autorouting_enabled: false, long_context_models: [OPUS] };
   const pinned = await (await list("/v1beta/models", { "x-goog-api-key": "gw-key" })).json() as { models: Array<{ name: string; inputTokenLimit: number }> };
   expect(pinned.models.map((model) => [model.name, model.inputTokenLimit])).toEqual([
     [`models/dari/model/${HAIKU}`, 200_000],

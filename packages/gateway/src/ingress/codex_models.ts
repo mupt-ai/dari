@@ -105,7 +105,7 @@ function codexReadable(entry: Record<string, unknown>): Record<string, unknown> 
    that this gateway serves one, so it can point Codex at the URL instead of
    a snapshot that goes stale when the router's models change. */
 export function codexModelsResponse(
-  router: Pick<ResolvedRouter, "enabled_models" | "model_configs" | "allow_long_context" | "autorouting_enabled" | "routing_listed" | "native_compaction" | "model_thinking_levels">,
+  router: Pick<ResolvedRouter, "enabled_models" | "model_configs" | "long_context_models" | "autorouting_enabled" | "routing_listed" | "native_compaction" | "model_thinking_levels">,
   imageInputFor: (model: string) => boolean,
   nativeCompactionFor: (model: string) => boolean = () => false,
   direct = false,
@@ -127,7 +127,7 @@ export function codexModelsResponse(
    instead of on its next timed refresh. Codex reads it only from a successful
    response; a refused stale pick carries the menu hint instead. */
 export function codexModelsEtag(
-  router: Pick<ResolvedRouter, "enabled_models" | "model_configs" | "allow_long_context" | "autorouting_enabled" | "routing_listed" | "model_thinking_levels">,
+  router: Pick<ResolvedRouter, "enabled_models" | "model_configs" | "long_context_models" | "autorouting_enabled" | "routing_listed" | "model_thinking_levels">,
 ): string {
   const menu = codexCatalogEntries(router, () => false).map((entry) => {
     const levels = (entry.supported_reasoning_levels as Array<{ effort: string }>).map((level) => level.effort);
@@ -137,7 +137,7 @@ export function codexModelsEtag(
 }
 
 function codexCatalogEntries(
-  router: Pick<ResolvedRouter, "enabled_models" | "model_configs" | "allow_long_context" | "autorouting_enabled" | "routing_listed" | "model_thinking_levels">,
+  router: Pick<ResolvedRouter, "enabled_models" | "model_configs" | "long_context_models" | "autorouting_enabled" | "routing_listed" | "model_thinking_levels">,
   imageInputFor: (model: string) => boolean,
 ): Record<string, unknown>[] {
   return [

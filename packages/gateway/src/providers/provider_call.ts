@@ -148,7 +148,7 @@ export function prepareProviderExecution(args: {
   const model = args.decision.selectedModel;
   const promptEstimate = promptTokenEstimateFor(args.costEstimates, model, args.decision.reasoningEffort);
   const limit = args.credentials.model_configs?.[model]?.standard_context_limit;
-  if (args.credentials.allow_long_context !== true && limit != null && (promptEstimate === undefined || promptEstimate.promptTokens > limit)) {
+  if (args.credentials.long_context_models?.includes(model) !== true && limit != null && (promptEstimate === undefined || promptEstimate.promptTokens > limit)) {
     throw new HttpError(400, "The prompt exceeds this model's standard-price context range. Shorten or compact the conversation.", "context_length_exceeded");
   }
   const provider = executionProviderForModel(args.credentials, model);
@@ -173,7 +173,7 @@ export function prepareProviderExecution(args: {
     pricing: args.pricing(model),
     config: args.credentials.model_configs?.[model] ? {
       ...args.credentials.model_configs[model]!,
-      allow_long_context: args.credentials.allow_long_context === true,
+      allow_long_context: args.credentials.long_context_models?.includes(model) === true,
       zdr: args.credentials.zdr === true,
     } : undefined,
     conversationId: args.conversationId,

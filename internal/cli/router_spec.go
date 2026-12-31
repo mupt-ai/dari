@@ -91,11 +91,12 @@ func getRouterSpec(cmd *cobra.Command, gf *globalFlags, routerID string) error {
 // routerSpecModel is one model of a router spec tier: written as its bare ID,
 // or as a map when it names thinking levels or a provider.
 type routerSpecModel struct {
-	ID       string   `yaml:"id"`
-	Thinking []string `yaml:"thinking,omitempty"`
-	Provider string   `yaml:"provider,omitempty"`
-	Fast     bool     `yaml:"fast,omitempty"`
-	Sources  []string `yaml:"sources,omitempty"`
+	ID               string   `yaml:"id"`
+	Thinking         []string `yaml:"thinking,omitempty"`
+	Provider         string   `yaml:"provider,omitempty"`
+	AllowLongContext bool     `yaml:"allow_long_context,omitempty"`
+	Fast             bool     `yaml:"fast,omitempty"`
+	Sources          []string `yaml:"sources,omitempty"`
 }
 
 func (m *routerSpecModel) UnmarshalYAML(node *yaml.Node) error {
@@ -107,7 +108,7 @@ func (m *routerSpecModel) UnmarshalYAML(node *yaml.Node) error {
 }
 
 func (m routerSpecModel) MarshalYAML() (any, error) {
-	if len(m.Thinking) == 0 && m.Provider == "" && !m.Fast && len(m.Sources) == 0 {
+	if len(m.Thinking) == 0 && m.Provider == "" && !m.Fast && !m.AllowLongContext && len(m.Sources) == 0 {
 		return m.ID, nil
 	}
 	type plain routerSpecModel

@@ -112,14 +112,14 @@ test("without Dari Auto Routing the model list leaves out dari/routing", async (
   expect(body.models.map((model) => model.slug)).toEqual(["dari/model/local/model-a", "dari/model/local/model-b"]);
 });
 
-test("a failing provider fails the request without trying another model", async () => {
+test("a transient failure gets one retry on the selected model", async () => {
   upstreamCalls.length = 0;
   failingModels.add("model-a");
   try {
     const response = await chat({ model: "dari/routing", content: "please fail" });
     expect(response.status).toBe(502);
     await response.text();
-    expect(upstreamCalls.map((call) => call.model)).toEqual(["model-a"]);
+    expect(upstreamCalls.map((call) => call.model)).toEqual(["model-a", "model-a"]);
   } finally {
     failingModels.delete("model-a");
   }
@@ -267,8 +267,6 @@ subagents:
     sources:
       - key
     prompt: Be brief.
-hosted:
-  speculative_routing: true
 `;
   expect(await (await routers()).json()).toEqual({
     routers: [{ id: "default", name: "default", source: "file" }, { id: "solo", name: "solo", source: "file" }],

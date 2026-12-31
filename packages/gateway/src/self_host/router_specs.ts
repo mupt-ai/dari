@@ -115,7 +115,12 @@ export function routerSpecYaml(spec: unknown): string {
 }
 
 export function storedSpec(text: string): StoredRouterSpec {
-  return { ...parseRouterSpec(parseRouterSpecText(text)), text };
+  const raw = parseRouterSpecText(text);
+  const spec = parseRouterSpec(raw);
+  if (raw && typeof raw === "object" && ("hosted" in raw || "retries" in raw)) {
+    text = routerSpecYaml(routerSpecFor(spec.name, spec.router));
+  }
+  return { ...spec, text };
 }
 
 /**

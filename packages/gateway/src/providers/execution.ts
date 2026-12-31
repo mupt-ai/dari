@@ -837,6 +837,7 @@ async function providerFailedAttempt(
     const planRefused = execution.providerKeySource === "subscription" && (status === 401 || status === 403);
     // The user's own key ran out (rate limit or quota): Dari's key may serve.
     const keyLimited = execution.providerKeySource === "user" && status === 429;
+    const throttled = status === 429 && !/insufficient_quota|quota.exceeded|exceeded.*quota|out of credits/i.test(providerFailureMessage(message));
     return {
       kind: "provider_failed",
       message: rejected
@@ -845,7 +846,7 @@ async function providerFailedAttempt(
           ? failureWithHostedRefusal(message, responseCapture?.last)
           : failureWithStatus(message, status),
       latencyMs,
-      retryable: !isPromptPolicyRejection(message),
+      retryable: !isPromptPolicyRejection(message) && (status == null || status < 400 || status === 408 || throttled || status >= 500),
       // An ordered router's caller decides what follows any failure.
       ...(planRefused || rejected || keyLimited || execution.ordered ? { failover: true as const } : {}),
     };

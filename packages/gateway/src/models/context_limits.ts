@@ -8,7 +8,7 @@ const DEFAULT_LISTED_CONTEXT_WINDOW = 128_000;
  * the largest prompt any of them takes. Coding agents compact against it.
  */
 export function listedContextWindow(
-  router: Pick<ResolvedRouter, "model_configs" | "allow_long_context">,
+  router: Pick<ResolvedRouter, "model_configs" | "long_context_models">,
   models: readonly string[],
 ): number {
   const windows = models.map((model) => {
@@ -18,7 +18,7 @@ export function listedContextWindow(
     const limits = config?.context_window == null && config?.standard_context_limit == null
       ? catalogContextLimits(model, config?.provider)
       : config;
-    const configured = effectiveContextWindow(limits, router.allow_long_context === true);
+    const configured = effectiveContextWindow(limits, router.long_context_models?.includes(model));
     return typeof configured === "number" && Number.isFinite(configured) && configured > 0
       ? Math.floor(configured)
       : DEFAULT_LISTED_CONTEXT_WINDOW;

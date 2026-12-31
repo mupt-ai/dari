@@ -98,7 +98,7 @@ const ANTIGRAVITY_CONVERSATION_TOKENS = 20_000;
  * output it asks for, and asks a model not marked `thinking` for none.
  */
 export function geminiModelsResponse(
-  router: Pick<ResolvedRouter, "enabled_models" | "model_configs" | "model_thinking_levels" | "allow_long_context" | "autorouting_enabled" | "routing_listed">,
+  router: Pick<ResolvedRouter, "enabled_models" | "model_configs" | "model_thinking_levels" | "long_context_models" | "autorouting_enabled" | "routing_listed">,
 ): Record<string, unknown> {
   const metadata = modelMetadataLookup(router.model_configs);
   const limits = (model: string) => {

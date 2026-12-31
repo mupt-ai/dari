@@ -212,9 +212,9 @@ export async function buildRoutingContext(args: {
       pricing,
       promptTokenLimitFor: (model) => effectiveContextWindow(
         args.credentials.model_configs?.[model],
-        args.credentials.allow_long_context === true,
+        args.credentials.long_context_models?.includes(model) === true,
       ),
-      requiresPromptEstimateFor: (model) => args.credentials.allow_long_context !== true
+      requiresPromptEstimateFor: (model) => args.credentials.long_context_models?.includes(model) !== true
         && args.credentials.model_configs?.[model]?.standard_context_limit != null,
       // A self-hosted gateway's configs state no averages, and a model its own
       // provider serves there has no config: the catalog's averages apply.

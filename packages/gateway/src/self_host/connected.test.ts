@@ -513,7 +513,6 @@ test("applies the hosted router's spec: its tiers and settings", async () => {
   expect(config).toMatchObject({
     zdr: true,
     sessionPinning: true,
-    retries: 0,
     resetMinHours: 6,
     main: [{ models: [{ id: SONNET, sources: ["plan"] }] }, { models: [{ id: OPUS, sources: ["managed"] }] }],
     subagents: [{ prompt: "Report back briefly." }],

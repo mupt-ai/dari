@@ -274,7 +274,7 @@ export type ResolvedRouter = {
   // The request asked to stay out of Activity (`x-dari-private: true`): the
   // platform records only what billing needs, and the response says so.
   private?: boolean;
-  allow_long_context?: boolean;
+  long_context_models?: string[];
   speculative_routing?: boolean;
   // Route each session's (and each subagent's) first turn, then serve that
   // pair for the rest of the session instead of selecting or leasing.

@@ -15,6 +15,7 @@ main:
           - high
         provider: opencode-go
         fast: true
+        allow_long_context: true
     sources:
       - plan
       - reset
@@ -33,19 +34,31 @@ subagents:
           - high
         provider: opencode-go
         fast: true
+        allow_long_context: true
     prompt: Be brief.
 session_pinning: true
-retries: 2
 native_compaction: true
-hosted:
-  speculative_routing: true
 `;
 
 const parse = (text: string) => parseRouterSpec(parseRouterSpecText(text));
 
+test("an old router-wide long window does not override a model's standard limit", () => {
+  const { router } = parse(`name: Mixed
+hosted: {allow_long_context: true}
+main:
+  - models:
+      - openai/a
+      - id: openai/b
+        allow_long_context: false
+`);
+  expect(routerSpecFor("Mixed", router).main).toEqual([
+    { models: [{ id: "openai/a", allow_long_context: true }, "openai/b"] },
+  ]);
+});
+
 test("a router spec reads as the tiers the gateway walks", () => {
   // YAML 1.2: an unquoted `off` is the thinking level, not false.
-  const deepseek = { id: "deepseek-ai/DeepSeek-V4.1-Flash-1017", thinking: ["off", "high"], provider: "opencode-go", fast: true };
+  const deepseek = { id: "deepseek-ai/DeepSeek-V4.1-Flash-1017", thinking: ["off", "high"], provider: "opencode-go", fast: true, allow_long_context: true };
   expect<unknown>(parse(EXAMPLE_SPEC)).toEqual({
     name: "Claude, Then OpenAI",
     router: {
@@ -62,7 +75,6 @@ test("a router spec reads as the tiers the gateway walks", () => {
         { kind: "tier", route: "ordered", models: [{ id: "openai/gpt-6.1-sol", sources: ["key"] }] },
       ],
       subagents: [{ kind: "tier", route: "auto", models: [{ ...deepseek, sources: ["plan"] }], prompt: "Be brief." }],
-      retries: 2,
       resetMinHours: 6,
       sessionPinning: true,
       nativeCompaction: true,
@@ -74,7 +86,6 @@ test("a router spec reads as the tiers the gateway walks", () => {
 test("an omitted setting takes its default, and a tier's sources default to plan", () => {
   expect(parse("name: Plain\nmain:\n  - models:\n      - openai/gpt-6.1-sol").router).toEqual({
     main: [{ kind: "tier", route: "auto", models: [{ id: "openai/gpt-6.1-sol", sources: ["plan"] }] }],
-    retries: 1,
     resetMinHours: 24,
     sessionPinning: false,
     nativeCompaction: false,
@@ -87,7 +98,7 @@ test("a router spec that is not one is refused, saying why", () => {
   const refused = (text: string) => () => parse(text);
   expect(refused(`name: R\nmodels:\n  - openai/gpt-6.1-sol`)).toThrow("The router spec has unknown field models");
   expect(refused(`name: R\n${tier}\nprivate: on`)).toThrow("private must be true or false");
-  expect(refused(`name: R\n${tier}\nretries: 9`)).toThrow("retries must be an integer from 0 to 5.");
+  expect(refused(`name: R\n${tier}\nallow_long_context: true`)).toThrow("unknown field allow_long_context");
   expect(refused(`name: R\nmain:\n  - models:\n      - id: openai/gpt-6.1-sol\n        speed: 1`)).toThrow("main[0].models[0] has unknown field speed");
   expect(refused(`name: R\nmain:\n  - models:\n      - id: openai/gpt-6.1-sol\n        thinking:\n          - loud`)).toThrow("invalid thinking levels");
   expect(refused(`name: R\nmain:\n  - models:\n      - openai/gpt-6.1-sol\n    sources:\n      - reset\n      - plan`)).toThrow("Source reset must come right after plan.");
@@ -97,7 +108,7 @@ test("a router spec that is not one is refused, saying why", () => {
   expect(refused(`name: R\n${tier}\n  - reset:\n      - grok`)).toThrow("main[1].reset must list kinds of plan: claude, chatgpt.");
   expect(refused(`name: R\nmain:\n  - models:\n      - openai/gpt-6.1-sol\n    prompt: "${"x".repeat(4001)}"`)).toThrow("prompt must be text of at most 4000 characters.");
   expect(refused(`name: R\n${tier}\n  - models:\n      - id: openai/gpt-6.1-sol\n        thinking:\n          - high`))
-    .toThrow("openai/gpt-6.1-sol is listed with different thinking, provider, or fast settings");
+    .toThrow("openai/gpt-6.1-sol is listed with different thinking, provider, fast, or allow_long_context settings");
   expect(refused(tier)).toThrow("name must be text");
   expect(refused(`name: R\nmain: [openai/gpt-6.1-sol\n`)).toThrow("not valid YAML");
 });

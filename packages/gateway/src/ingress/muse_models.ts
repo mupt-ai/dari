@@ -13,7 +13,7 @@ import type { ResolvedRouter } from "../types.js";
  * context limit each entry states in its `muse-code` metadata.
  */
 export function museCodeModelsResponse(
-  router: Pick<ResolvedRouter, "enabled_models" | "model_configs" | "allow_long_context" | "autorouting_enabled" | "routing_listed">,
+  router: Pick<ResolvedRouter, "enabled_models" | "model_configs" | "long_context_models" | "autorouting_enabled" | "routing_listed">,
 ): Record<string, unknown> {
   const entries = [
     ...(router.autorouting_enabled === false || router.routing_listed === false

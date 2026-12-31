@@ -28,7 +28,6 @@ export type RouterConfig = {
   main: RouterStep[];
   // The steps subagent (and workflow agent) requests walk first, then `main`.
   subagents?: RouterStep[];
-  retries: number;
   // Spend a banked reset only when the plan would otherwise stay out this long.
   resetMinHours: number;
   sessionPinning: boolean;
@@ -71,6 +70,7 @@ export type RouterModelConfig = {
   sources: Source[];
   // Hosted Dari prefers it when a request asks for speed.
   fast?: boolean;
+  allow_long_context?: boolean;
 };
 
 /** The provider that serves a router's model, whose credential it needs. */
@@ -139,6 +139,8 @@ function parseModel(field: string, raw: unknown, tierSources: Source[]): RouterM
     model.provider = entry.provider;
   }
   if (optionalBoolean(entry.fast ?? undefined, `${field}.fast`) === true) model.fast = true;
+  const longContext = optionalBoolean(entry.allow_long_context ?? undefined, `${field}.allow_long_context`);
+  if (longContext !== undefined) model.allow_long_context = longContext;
   return model;
 }
 
@@ -217,14 +219,6 @@ function optionalResetMinHours(value: unknown, field: string): number {
   return value;
 }
 
-function optionalRetries(value: unknown, field: string): number | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 5) {
-    throw new Error(`${field} must be an integer from 0 to 5.`);
-  }
-  return value;
-}
-
 /**
  * A router spec: a whole router as one document, the same one hosted Dari
  * stores, with no credentials and no plans. Requests walk tiers top to bottom
@@ -255,21 +249,19 @@ function optionalRetries(value: unknown, field: string): number | undefined {
  *       - anthropic/claude-sonnet-5-5
  *     prompt: Be brief.
  * session_pinning: false
- * retries: 1
  * native_compaction: false
  * private: false
  * ```
  *
  * A tier's `route` is auto (default), ordered, or rules (with `rules`, run
  * only on hosted Dari); its `sources` (default plan) apply to each model
- * without its own. `hosted` settings and a model's `fast` apply only on hosted
- * Dari.
+ * without its own. A model's `fast` applies only on hosted Dari.
  */
 export type RouterSpec = { name: string; router: RouterConfig };
 
 const SPEC_FIELDS = ["name", "main", "subagents", "reset_min_hours", "session_pinning", "retries", "native_compaction", "private", "hosted"];
 const TIER_FIELDS = ["models", "route", "rules", "sources", "prompt"];
-const SPEC_MODEL_FIELDS = ["id", "thinking", "provider", "fast", "sources"];
+const SPEC_MODEL_FIELDS = ["id", "thinking", "provider", "fast", "allow_long_context", "sources"];
 const SPEC_NAME_MAX_LENGTH = 120;
 
 /** Check a router spec and read it as the router it describes. */
@@ -280,10 +272,15 @@ export function parseRouterSpec(raw: unknown): RouterSpec {
   }
   const main = parseSteps("main", spec.main, true)!;
   const subagents = parseSteps("subagents", spec.subagents, false);
+  // Old saved specs opted every model into long context at once.
+  if (isRecord(spec.hosted) && spec.hosted.allow_long_context === true) {
+    for (const step of [...main, ...(subagents ?? [])]) {
+      if (step.kind === "tier") for (const model of step.models) model.allow_long_context ??= true;
+    }
+  }
   const router: RouterConfig = {
     main,
     ...(subagents === undefined ? {} : { subagents }),
-    retries: optionalRetries(spec.retries ?? undefined, "retries") ?? 1,
     resetMinHours: optionalResetMinHours(spec.reset_min_hours ?? undefined, "reset_min_hours"),
     sessionPinning: optionalBoolean(spec.session_pinning ?? undefined, "session_pinning") ?? false,
     nativeCompaction: optionalBoolean(spec.native_compaction ?? undefined, "native_compaction") ?? false,
@@ -297,8 +294,8 @@ export function parseRouterSpec(raw: unknown): RouterSpec {
     for (const model of step.models) {
       const seen = first.get(model.id);
       if (seen === undefined) first.set(model.id, model);
-      else if (String(seen.thinking) !== String(model.thinking) || seen.provider !== model.provider || seen.fast !== model.fast) {
-        throw new Error(`${model.id} is listed with different thinking, provider, or fast settings; list it the same way in every tier.`);
+      else if (String(seen.thinking) !== String(model.thinking) || seen.provider !== model.provider || seen.fast !== model.fast || Boolean(seen.allow_long_context) !== Boolean(model.allow_long_context)) {
+        throw new Error(`${model.id} is listed with different thinking, provider, fast, or allow_long_context settings; list it the same way in every tier.`);
       }
     }
   }
@@ -314,7 +311,6 @@ export function routerSpecFor(name: string, router: RouterConfig): Record<string
     ...(router.subagents === undefined ? {} : { subagents: router.subagents.map(specStep) }),
     reset_min_hours: router.resetMinHours,
     session_pinning: router.sessionPinning,
-    retries: router.retries,
     native_compaction: router.nativeCompaction,
     ...(router.zdr ? { private: true } : {}),
   };
@@ -333,12 +329,13 @@ function specStep(step: RouterStep): Record<string, unknown> {
     ...(step.route === "auto" ? {} : { route: step.route }),
     models: step.models.map((model) => {
       const own = String(model.sources) === shared ? undefined : model.sources;
-      if (model.thinking === undefined && model.provider === undefined && model.fast === undefined && own === undefined) return model.id;
+      if (model.thinking === undefined && model.provider === undefined && model.fast === undefined && !model.allow_long_context && own === undefined) return model.id;
       return {
         id: model.id,
         ...(model.thinking === undefined ? {} : { thinking: model.thinking }),
         ...(model.provider === undefined ? {} : { provider: model.provider }),
         ...(model.fast === undefined ? {} : { fast: true }),
+        ...(model.allow_long_context ? { allow_long_context: true } : {}),
         ...(own === undefined ? {} : { sources: own }),
       };
     }),

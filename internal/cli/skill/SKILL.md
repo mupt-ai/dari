@@ -13,7 +13,6 @@ A router spec is a whole router in one file, with no credentials and no plans. `
 
 ```yaml
 name: Claude, Then OpenAI, Then Local
-reset_min_hours: 24
 main:
   - models:
       - anthropic/claude-opus-5-5
@@ -35,13 +34,9 @@ subagents:
   - models:
       - anthropic/claude-sonnet-5-5
     prompt: Be brief.
-session_pinning: false
-retries: 1
-hosted:
-  speculative_routing: true   # settings only hosted Dari has
 ```
 
-Top-level fields are `name`, `main`, `subagents`, `reset_min_hours`, `session_pinning`, `retries`, `native_compaction`, `private` and `hosted`; anything else is rejected. Every request starts at the top tier of `main`; the first tier with a model something can pay for now serves, and a conversation moves back up as soon as a higher tier is live again. `subagents` tiers (subagent and workflow-agent requests) are walked first, then `main`. A tier's `route` is `auto` (default, Dari's auto router chooses), `ordered` (first live model) or `rules`. A tier's `sources` (default `plan`; `plan`, `reset`, `key`, `managed`, with `reset` only right after `plan`) apply to each model without its own. `- reset: [claude, chatgpt]` spends a banked reset when nothing above is live. A model listed in several tiers must have the same `thinking`, `provider` and `fast` everywhere. Plans are never named in a router: their order is set on the computer with `dari accounts order`.
+Top-level fields are `name`, `main`, `subagents`, `reset_min_hours` and `private`; anything else is rejected. Every request starts at the top tier of `main`; the first tier with a model something can pay for now serves, and a conversation moves back up as soon as a higher tier is live again. `subagents` tiers (subagent and workflow-agent requests) are walked first, then `main`. A tier's `route` is `auto` (default, Dari's auto router chooses), `ordered` (first live model) or `rules`. A tier's `sources` (default `plan`; `plan`, `reset`, `key`, `managed`, with `reset` only right after `plan`) apply to each model without its own. `- reset: [claude, chatgpt]` spends a banked reset when nothing above is live. A model listed in several tiers must have the same `thinking`, `provider`, `fast` and `allow_long_context` everywhere. Plans are never named in a router: their order is set on the computer with `dari accounts order`.
 
 ## Create A Router
 
@@ -174,7 +169,7 @@ dari opencode run "Explain this repository"
 dari pi -p "Review this repository"
 ```
 
-All four launchers show the serving model, thinking level, routing lease turns (or `pinned` on session-pinned routers), and prompt-cache warmth (warm when the last response read cache within five minutes) using shared formatting. OpenCode and Pi can connect either a ChatGPT or Claude Code subscription. OpenCode gets session-local config through `OPENCODE_CONFIG_CONTENT` and a private `--standalone` server, so `--server` and `pair` are rejected; use `dari opencode serve` for other clients. Codex 0.162.1+ uses a session-local loopback bridge for interactive sessions: status changes only UI display state, never saved session names. Resume with `dari codex resume`, not the temporary remote URL Codex prints on exit. Set `DARI_CODEX_STATUS=0` to disable the bridge; explicit `--remote` or `--profile`/`-p` and non-interactive commands bypass it. OpenClaw and Hermes Agent run every session through a long-lived gateway, so they route through Dari only once `dari setup openclaw --cli` or `dari setup hermes --cli` has written Dari into the agent's own config; until then their launches are refused. Antigravity CLI (`dari agy`) has no config for a model gateway: the launch makes Dari its model gateway with `AGY_LLM_GATEWAY_URL` and `AGY_LLM_GATEWAY_API_KEY`, so it asks for no Google sign-in and `/model` lists the router's models and none of its own. Each model is listed once per thinking level it serves, as `dari/model/<id>-<level>`, which Antigravity CLI shows as one model with an effort gauge in `/model` and `/effort`; `--model dari/model/<id> --effort <level>` picks both for a launch, and it returns by itself to the model and level last picked. The gateway serves that list at `GET /v1beta/models`, so the same two variables work without the launcher, and in the Antigravity app: `dari setup agy --cli` or `--desktop` (one setup) saves them in `~/.gemini/dari-gateway.sh` and has the user's zsh or bash profile read it, which new terminals and the app's start pick up; other shells are refused with the two variables named. A launch's requests go through a launch-local proxy that names the agent to the router and keeps each conversation's routing status for a `statusLine` (`dari agent-status --antigravity <dir>`) passed in `--settings`, which it never saves, and drawn under Antigravity CLI's own; a user's own `--settings` are merged in. Its own subcommands (`dari agy models`, `dari agy acp`) get the gateway and no session flags. A Google AI plan can't serve it: Antigravity CLI sends a plan's requests only to Google. Launches never change any agent's config; `dari setup <agent> --remove` restores the previous default model.
+All four launchers show the serving model, thinking level, routing lease turns, and prompt-cache warmth (warm when the last response read cache within five minutes) using shared formatting. OpenCode and Pi can connect either a ChatGPT or Claude Code subscription. OpenCode gets session-local config through `OPENCODE_CONFIG_CONTENT` and a private `--standalone` server, so `--server` and `pair` are rejected; use `dari opencode serve` for other clients. Codex 0.162.1+ uses a session-local loopback bridge for interactive sessions: status changes only UI display state, never saved session names. Resume with `dari codex resume`, not the temporary remote URL Codex prints on exit. Set `DARI_CODEX_STATUS=0` to disable the bridge; explicit `--remote` or `--profile`/`-p` and non-interactive commands bypass it. OpenClaw and Hermes Agent run every session through a long-lived gateway, so they route through Dari only once `dari setup openclaw --cli` or `dari setup hermes --cli` has written Dari into the agent's own config; until then their launches are refused. Antigravity CLI (`dari agy`) has no config for a model gateway: the launch makes Dari its model gateway with `AGY_LLM_GATEWAY_URL` and `AGY_LLM_GATEWAY_API_KEY`, so it asks for no Google sign-in and `/model` lists the router's models and none of its own. Each model is listed once per thinking level it serves, as `dari/model/<id>-<level>`, which Antigravity CLI shows as one model with an effort gauge in `/model` and `/effort`; `--model dari/model/<id> --effort <level>` picks both for a launch, and it returns by itself to the model and level last picked. The gateway serves that list at `GET /v1beta/models`, so the same two variables work without the launcher, and in the Antigravity app: `dari setup agy --cli` or `--desktop` (one setup) saves them in `~/.gemini/dari-gateway.sh` and has the user's zsh or bash profile read it, which new terminals and the app's start pick up; other shells are refused with the two variables named. A launch's requests go through a launch-local proxy that names the agent to the router and keeps each conversation's routing status for a `statusLine` (`dari agent-status --antigravity <dir>`) passed in `--settings`, which it never saves, and drawn under Antigravity CLI's own; a user's own `--settings` are merged in. Its own subcommands (`dari agy models`, `dari agy acp`) get the gateway and no session flags. A Google AI plan can't serve it: Antigravity CLI sends a plan's requests only to Google. Launches never change any agent's config; `dari setup <agent> --remove` restores the previous default model.
 
 ## Inspect, Update, Delete
 
@@ -185,9 +180,7 @@ dari router apply ./router.yaml --router <router-id-or-endpoint>
 dari router delete <router-id-or-endpoint>
 ```
 
-Set `session_pinning: true` in a spec to route once per session and keep that model for the whole session; each subagent is routed once when it starts. It is off by default.
-
-Set `native_compaction: true` in a spec to let Codex compact context server-side with the provider's native compaction; requests carrying compaction state are routed only to models that support it. It is off by default.
+Codex uses native compaction automatically when supported. Only compatible models can serve requests carrying compaction state.
 
 ## Traces and Activity
 

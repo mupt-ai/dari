@@ -145,7 +145,8 @@ export function startModel(atLimit: readonly string[] = [], localModel = LOCAL_M
       if (api === "openai_chat") return body.stream === true ? chatStream(model, reply, cached) : Response.json(chatCompletion(model, reply, cached));
       // A nearly full context makes the native client decide whether to compact.
       const full = step === "shell" && turn.userText.some(text => text.includes("e2e:compact-full"));
-      return responsesStream(model, reply, full ? 999_990 : 10, cached);
+      const compact = Array.isArray(body.input) && body.input.some(item => item.type === "compaction_trigger");
+      return responsesStream(model, reply, full ? 999_990 : 10, cached, compact);
     },
   });
   return {
@@ -490,9 +491,9 @@ function anthropicStream(model: string, reply: Reply, cached = false): Response 
   ]);
 }
 
-function responsesStream(model: string, reply: Reply, inputTokens: number, cached = false): Response {
+function responsesStream(model: string, reply: Reply, inputTokens: number, cached: boolean, compact: boolean): Response {
   const response = { id: `resp_${id()}`, object: "response", model, status: "in_progress", output: [] as unknown[] };
-  const item = reply.type === "text"
+  const item = compact ? { id: `cmp_${id()}`, type: "compaction", encrypted_content: "e2e" } : reply.type === "text"
     ? { id: `msg_${id()}`, type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: reply.text, annotations: [] }] }
     : { id: `fc_${id()}`, type: "function_call", status: "completed", call_id: `call_${id()}`, name: reply.name, arguments: JSON.stringify(reply.input) };
   const events: Array<Record<string, unknown>> = [{ type: "response.created", response }];
@@ -511,7 +512,9 @@ function responsesStream(model: string, reply: Reply, inputTokens: number, cache
     output.unshift(reasoning);
   }
   const output_index = output.length - 1;
-  if (item.type === "message") {
+  if (item.type === "compaction") {
+    events.push({ type: "response.output_item.added", output_index, item });
+  } else if (item.type === "message") {
     events.push(
       { type: "response.output_item.added", output_index, item: { ...item, status: "in_progress", content: [] } },
       { type: "response.content_part.added", output_index, item_id: item.id, content_index: 0, part: { type: "output_text", text: "", annotations: [] } },

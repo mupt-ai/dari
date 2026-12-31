@@ -117,7 +117,7 @@ export function routerSpecYaml(spec: unknown): string {
 export function storedSpec(text: string): StoredRouterSpec {
   const raw = parseRouterSpecText(text);
   const spec = parseRouterSpec(raw);
-  if (raw && typeof raw === "object" && ("hosted" in raw || "retries" in raw)) {
+  if (raw && typeof raw === "object" && ("hosted" in raw || "retries" in raw || "session_pinning" in raw || "native_compaction" in raw)) {
     text = routerSpecYaml(routerSpecFor(spec.name, spec.router));
   }
   return { ...spec, text };

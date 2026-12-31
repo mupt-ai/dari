@@ -76,8 +76,6 @@ test("a router spec reads as the tiers the gateway walks", () => {
       ],
       subagents: [{ kind: "tier", route: "auto", models: [{ ...deepseek, sources: ["plan"] }], prompt: "Be brief." }],
       resetMinHours: 6,
-      sessionPinning: true,
-      nativeCompaction: true,
       zdr: false,
     },
   });
@@ -87,8 +85,6 @@ test("an omitted setting takes its default, and a tier's sources default to plan
   expect(parse("name: Plain\nmain:\n  - models:\n      - openai/gpt-6.1-sol").router).toEqual({
     main: [{ kind: "tier", route: "auto", models: [{ id: "openai/gpt-6.1-sol", sources: ["plan"] }] }],
     resetMinHours: 24,
-    sessionPinning: false,
-    nativeCompaction: false,
     zdr: false,
   });
 });

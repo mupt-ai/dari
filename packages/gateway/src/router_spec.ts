@@ -30,8 +30,6 @@ export type RouterConfig = {
   subagents?: RouterStep[];
   // Spend a banked reset only when the plan would otherwise stay out this long.
   resetMinHours: number;
-  sessionPinning: boolean;
-  nativeCompaction: boolean;
   zdr: boolean;
 };
 
@@ -226,7 +224,6 @@ function optionalResetMinHours(value: unknown, field: string): number {
  *
  * ```yaml
  * name: Claude, Then OpenAI, Then Local
- * reset_min_hours: 24
  * main:
  *   - models:
  *       - anthropic/claude-opus-5-5
@@ -248,8 +245,6 @@ function optionalResetMinHours(value: unknown, field: string): number {
  *   - models:
  *       - anthropic/claude-sonnet-5-5
  *     prompt: Be brief.
- * session_pinning: false
- * native_compaction: false
  * private: false
  * ```
  *
@@ -282,8 +277,6 @@ export function parseRouterSpec(raw: unknown): RouterSpec {
     main,
     ...(subagents === undefined ? {} : { subagents }),
     resetMinHours: optionalResetMinHours(spec.reset_min_hours ?? undefined, "reset_min_hours"),
-    sessionPinning: optionalBoolean(spec.session_pinning ?? undefined, "session_pinning") ?? false,
-    nativeCompaction: optionalBoolean(spec.native_compaction ?? undefined, "native_compaction") ?? false,
     zdr: optionalBoolean(spec.private ?? undefined, "private") ?? false,
   };
   // One model reads the same everywhere it is listed: its thinking levels,
@@ -305,13 +298,14 @@ export function parseRouterSpec(raw: unknown): RouterSpec {
 
 /** The spec a router amounts to. */
 export function routerSpecFor(name: string, router: RouterConfig): Record<string, unknown> {
+  const usesReset = [...router.main, ...(router.subagents ?? [])].some(
+    (step) => step.kind === "reset" || step.models.some((model) => model.sources.includes("reset")),
+  );
   return {
     name,
     main: router.main.map(specStep),
     ...(router.subagents === undefined ? {} : { subagents: router.subagents.map(specStep) }),
-    reset_min_hours: router.resetMinHours,
-    session_pinning: router.sessionPinning,
-    native_compaction: router.nativeCompaction,
+    ...(router.resetMinHours !== DEFAULT_RESET_MIN_HOURS && usesReset ? { reset_min_hours: router.resetMinHours } : {}),
     ...(router.zdr ? { private: true } : {}),
   };
 }

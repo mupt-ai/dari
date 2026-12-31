@@ -99,7 +99,6 @@ beforeAll(async () => {
             name: "Hosted",
             main: [{ models }],
             subagents: [{ route: "ordered", models: [models[0]], prompt: ROLE_PROMPT }],
-            native_compaction: true,
           },
         });
       }
@@ -436,7 +435,7 @@ test("lists every model of the router itself", async () => {
   for (const id of [SONNET, GPT, OPUS]) expect(slugs).toContain(`dari/model/${id}`);
   // A model hosted Dari serves keeps the window hosted Dari lists for it.
   expect(list.models.find((model) => model.slug === `dari/model/${SOL}`)?.context_window).toBe(272_000);
-  // The router lets Codex compact natively, as hosted Dari says.
+  // Codex can compact natively without a spec flag.
   expect(list.remote_compaction).toBe("v2");
   expect(hosted("/rtr_1/v1/models")).toEqual([]);
 });
@@ -512,7 +511,6 @@ test("applies the hosted router's spec: its tiers and settings", async () => {
   expect(customRules).toBe(false);
   expect(config).toMatchObject({
     zdr: true,
-    sessionPinning: true,
     resetMinHours: 6,
     main: [{ models: [{ id: SONNET, sources: ["plan"] }] }, { models: [{ id: OPUS, sources: ["managed"] }] }],
     subagents: [{ prompt: "Report back briefly." }],
